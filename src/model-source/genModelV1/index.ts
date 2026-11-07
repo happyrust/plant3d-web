@@ -11,7 +11,8 @@
  * - `keypoints`：`keypointSource.ts`（2026-09-12：测量 P-Point → `element/ptset`，成员点集 `include_members`；
  *   基本体关键点服务端无接口，回空带原因）；
  * - `spatial`：`spatialSource.ts`（2026-09-13 空间范围查询 P3：抽屉范围 / 距离查询 → `/api/v1/spatial/{nearby, nearby/refnos,
- *   negative-nouns}`，候选来自服务进程内 `GLOBAL_AABB_TREE`；无专业维度，`capabilities.specValues = false`）。
+ *   negative-nouns}`，候选来自服务进程内 `GLOBAL_AABB_TREE`；无专业维度，`capabilities.specValues = false`）；
+ * - `deliveryDeletes`：`deliveryDeleteSource.ts`（模型中心「待删除节点」页签：`/api/v1/datacenter/deletes{,/tree}`）。
  */
 
 import { createGenModelV1AttributeSource } from './attributeSource';
@@ -21,6 +22,7 @@ import {
   type CollectDbnumOptions,
   type CollectDbnumResult,
 } from './collectDbnum';
+import { createGenModelV1DeliveryDeleteSource } from './deliveryDeleteSource';
 import { createGenModelV1KeypointSource } from './keypointSource';
 import { createGenModelV1MeshBatcher } from './meshBatch';
 import { recordsMemberBatchSize } from './modelRecords';
@@ -158,6 +160,7 @@ export function createGenModelV1ModelSource(): GenModelV1ModelSource {
     keypoints: createGenModelV1KeypointSource(),
     spatial: createGenModelV1SpatialSource(),
     versions: createGenModelV1ModelVersionSource(),
+    deliveryDeletes: createGenModelV1DeliveryDeleteSource(),
     collectDbnum,
     activate,
     dispose,
@@ -174,3 +177,4 @@ export * from './attributeSource';
 export * from './keypointSource';
 export * from './spatialSource';
 export * from './versionSource';
+export * from './deliveryDeleteSource';

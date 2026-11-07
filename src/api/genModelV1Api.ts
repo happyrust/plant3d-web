@@ -2252,6 +2252,109 @@ export function isGenModelV1RouteMissing(error: unknown): boolean {
   return isGenModelV1ApiError(error) && (error.status === 404 || error.status === 405) && !error.hasEnvelope;
 }
 
+// ---- 交付删除记录（spec §4.14 / §4.14.1；模型中心「待删除节点」页签，gen-model #94）----
+
+export type DatacenterDeleteReasonDto = 'deleted' | 'renamed';
+
+/** `GET /api/v1/datacenter/deletes` 的一行：交付单元被删 / 改了位号，那个旧位号还没从中台删掉 */
+export type DatacenterDeleteRowDto = {
+  /** `a/b` */
+  refno: string;
+  /** 要在中台删掉的那个位号（改前位号，E3D `NAME` 原文含首位 `/`） */
+  name: string;
+  /** 交付单元 noun（`BRAN` / `SUPPO` / `EQUI` / `HANG` …） */
+  type: string;
+  /** `a/b`；owner 链上找不到 ZONE 为 null */
+  zone_refno: string | null;
+  dbnum: number;
+  sesno: number;
+  /** RFC3339（增量落的是 UTC）；读不到为 null */
+  sesno_time: string | null;
+  reason: DatacenterDeleteReasonDto | (string & {});
+  published: boolean;
+  published_status: string | null;
+};
+
+export type DatacenterDeletesResponse = {
+  items: DatacenterDeleteRowDto[];
+  /** 过滤后的总行数（不分页） */
+  total: number;
+  start: number;
+  /** 实际生效的页大小 */
+  limit: number;
+  has_more: boolean;
+};
+
+export type DatacenterDeleteTreeZoneDto = {
+  /** `a/b` */
+  zone_refno: string;
+  zone_name: string | null;
+  /** ZONE 在 `pe` 里已软删（墓碑行，名字是删前的） */
+  zone_deleted: boolean;
+  count: number;
+};
+
+export type DatacenterDeleteTreeSiteDto = {
+  /** `a/b`；null = 这一组 ZONE 认不出所属 SITE（排在最后） */
+  site_refno: string | null;
+  site_name: string | null;
+  site_deleted: boolean;
+  count: number;
+  zones: DatacenterDeleteTreeZoneDto[];
+};
+
+/** `GET /api/v1/datacenter/deletes/tree`：`total = Σ sites[].count + unassigned` */
+export type DatacenterDeleteTreeResponse = {
+  total: number;
+  /** owner 链上找不到 ZONE 的行数（「未归属区域」） */
+  unassigned: number;
+  sites: DatacenterDeleteTreeSiteDto[];
+};
+
+export type GenModelV1DatacenterDeleteFilter = {
+  dbnum?: number;
+  reason?: DatacenterDeleteReasonDto;
+};
+
+/** 按 SITE → ZONE 计数（spec §4.14.1）。单元一级用 `genModelV1DatacenterDeletes` 按 ZONE / 未归属区域分页取。 */
+export function genModelV1DatacenterDeleteTree(
+  req: GenModelV1DatacenterDeleteFilter = {},
+  options?: GenModelV1RequestOptions,
+): Promise<DatacenterDeleteTreeResponse> {
+  return genModelV1Fetch<DatacenterDeleteTreeResponse>('/api/v1/datacenter/deletes/tree', {
+    ...options,
+    query: { dbnum: req.dbnum, reason: req.reason },
+  });
+}
+
+export type GenModelV1DatacenterDeletesRequest = GenModelV1DatacenterDeleteFilter & {
+  /** `a_b` / `a/b`：只要这个 ZONE 的行；与 `unassigned` 二选一 */
+  zoneRefno?: string;
+  /** 只要找不到所属 ZONE 的行（「未归属区域」） */
+  unassigned?: boolean;
+  start?: number;
+  /** 缺省 500、上限 5000（服务端夹） */
+  limit?: number;
+};
+
+/** 交付删除记录分页（spec §4.14），行序 `dbnum, sesno, name, id`。 */
+export function genModelV1DatacenterDeletes(
+  req: GenModelV1DatacenterDeletesRequest,
+  options?: GenModelV1RequestOptions,
+): Promise<DatacenterDeletesResponse> {
+  return genModelV1Fetch<DatacenterDeletesResponse>('/api/v1/datacenter/deletes', {
+    ...options,
+    query: {
+      zone_refno: req.zoneRefno ? toV1Refno(req.zoneRefno) : undefined,
+      unassigned: req.unassigned ? true : undefined,
+      dbnum: req.dbnum,
+      reason: req.reason,
+      start: req.start,
+      limit: req.limit,
+    },
+  });
+}
+
 // ---------------------------------------------------------------------------
 // 模型版本时间轴的三条只读路由（spec `model-version-timeline-scrub`；后端 spec §4.15）
 //
