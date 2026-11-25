@@ -12,6 +12,7 @@ import ModelGenerationProgressModal from '@/components/model-tree/ModelGeneratio
 import ModelTreeRow from '@/components/model-tree/ModelTreeRow.vue';
 import { readModelTreeTab, writeModelTreeTab, type ModelTreeTab } from '@/components/model-tree/modelTreeTab';
 import ModelVersionAttrDiffPanel from '@/components/model-tree/ModelVersionAttrDiffPanel.vue';
+import PbsTreePanel from '@/components/model-tree/PbsTreePanel.vue';
 import RoomTreePanel from '@/components/model-tree/RoomTreePanel.vue';
 import { isGetWorkRoot } from '@/composables/modelGetWorkRegistry';
 import { consumeModelLoadStopped, requestStopModelLoad } from '@/composables/modelLoadSession';
@@ -54,12 +55,15 @@ const props = defineProps<{
 }>();
 
 /**
- * 页签：PDMS 属主树 / 「房间」（ADR 0068 房间层级树，`RoomTreePanel`，2026-09-21 起；退役掉的旧 ROOM 页签走的是旧后端）。
- * 搜索 / 类型筛选 / 差异模式 / 右键菜单都只属于 PDMS 树；两棵树都 `v-show` 常驻，切回来时展开与勾选状态还在。
+ * 页签：PDMS 属主树 / 「房间」（ADR 0068 房间层级树，`RoomTreePanel`，2026-09-21 起；退役掉的旧 ROOM 页签走的是旧后端）/
+ * 「PBS」（服务端 PBS 树，`PbsTreePanel`，gen-model 计划 2026-11-25-pbs-tree）。
+ * 搜索 / 类型筛选 / 差异模式 / 右键菜单都只属于 PDMS 树；三棵树都 `v-show` 常驻，切回来时展开与勾选状态还在。
  * 上次停在哪一页记在 localStorage（`modelTreeTab.ts`，收口计划 P3-a），刷新回来还在那一页。
  */
 const activeTab = ref<ModelTreeTab>(readModelTreeTab());
 const isPdmsTab = computed(() => activeTab.value === 'pdms');
+const isRoomTab = computed(() => activeTab.value === 'room');
+const isPbsTab = computed(() => activeTab.value === 'pbs');
 
 // 只剩 PDMS 一棵树：旧后端 `/api/room-tree/*` 的 ROOM 页签 2026-09-20 随 legacy 退役（D1）。
 const pdmsViewerRef = shallowRef<DtxCompatViewer | null>(props.viewer);
@@ -1487,12 +1491,21 @@ function onSearchEnter(value: string) {
           </button>
           <button type="button"
             class="inline-flex h-full items-center justify-center rounded-sm px-3 text-xs font-medium transition-colors"
-            :class="!isPdmsTab ? 'bg-background text-foreground shadow-sm' : 'hover:text-foreground'"
+            :class="isRoomTab ? 'bg-background text-foreground shadow-sm' : 'hover:text-foreground'"
             title="在册房间 → 专业 → 最小交付单元 → 构件（服务端聚合，ADR 0068）"
             data-testid="model-tree-tab-room"
             @mousedown.stop
             @click="switchTab('room')">
             房间
+          </button>
+          <button type="button"
+            class="inline-flex h-full items-center justify-center rounded-sm px-3 text-xs font-medium transition-colors"
+            :class="isPbsTab ? 'bg-background text-foreground shadow-sm' : 'hover:text-foreground'"
+            title="PBS 树：骨架 → 房间 → 专业 → 构件（服务端 pbs / pbs_owner，逐层展开）"
+            data-testid="model-tree-tab-pbs"
+            @mousedown.stop
+            @click="switchTab('pbs')">
+            PBS
           </button>
         </div>
 
@@ -1766,11 +1779,16 @@ function onSearchEnter(value: string) {
     </div>
 
     <!-- 「房间」页签（ADR 0068）：在册房间平铺 + 展开一间房是服务端聚合的层级树；v-show 常驻，切回来状态还在 -->
-    <RoomTreePanel v-show="!isPdmsTab"
+    <RoomTreePanel v-show="isRoomTab"
       ref="roomPanelRef"
       class="min-h-0 flex-1"
       :viewer="props.viewer"
-      :active="!isPdmsTab" />
+      :active="isRoomTab" />
+
+    <!-- 「PBS」页签：服务端 PBS 树逐层懒加载；v-show 常驻，第一次切到前台才取根 -->
+    <PbsTreePanel v-show="isPbsTab"
+      class="min-h-0 flex-1"
+      :active="isPbsTab" />
 
     <!-- 版本差异模式：选中变更构件在 A / B 两版下的属性逐项对比（取数口随差异上下文来，没有就不显示） -->
     <ModelVersionAttrDiffPanel v-if="isPdmsTab && diffActive && diffSelectedModel && diffContext?.attributesAt"

@@ -983,6 +983,8 @@ export type HealthResponse = {
   model_cache?: GenModelV1ModelCacheHealth;
   /** 数据库架构版本（顶层，handlers.rs::storage_version_health）。`null` = 启动核对未跑；缺省 = 旧后端，不支持一键重新部署。 */
   storage_version?: StorageVersionHealth | null;
+  /** PBS 树重建（顶层，gen-model `fast_model/pbs_rebuild.rs::health`）。缺省 = 旧后端，没有 PBS 树。 */
+  pbs?: PbsHealth;
   /** 模型树双数据源支持状态（direct / db）。 */
   tree_sources?: {
     direct?: boolean;
@@ -1013,6 +1015,49 @@ export type StorageVersionHealth = {
   upgrade_required?: boolean;
   upgrade?: StorageVersionUpgradeHealth;
   [key: string]: unknown;
+};
+
+/** PBS 重建的六段，按顺序；`done` 是走完。 */
+export type PbsRebuildStage =
+  | 'clear'
+  | 'major-code'
+  | 'fixed-node'
+  | 'room-node'
+  | 'room-major-node'
+  | 'element-node'
+  | 'done';
+
+/** `pbs` / `pbs_owner` / `pdms_major` 三张表的行数；`null` = 没数到，不是 0。 */
+export type PbsTableCounts = {
+  pbs: number | null;
+  edges: number | null;
+  major: number | null;
+};
+
+/** 最近一次 PBS 重建的回执（`/health.pbs.reinit`，重启后从 `pbs_build:main` 读回）。 */
+export type PbsRebuildReceipt = {
+  status: 'running' | 'done' | 'failed' | (string & {});
+  /** `api` = 部署面板触发；`startup` = 启动开关 `rebuild_ssc_tree` */
+  trigger: string;
+  stage: PbsRebuildStage;
+  started_at: string;
+  finished_at: string | null;
+  /** 清理那一笔删掉多少；清理没提交是 `null` */
+  cleared: PbsTableCounts | null;
+  /** 最近一次数到的行数 */
+  counts: PbsTableCounts | null;
+  /** 每段做完记一笔：这一段新增多少行、用了多久 */
+  stage_counts: { stage: PbsRebuildStage; added: PbsTableCounts; duration_ms: number }[];
+  /** 不判失败但要让人看见的事（比如某段一行没写） */
+  warnings: string[];
+  failed_stage: PbsRebuildStage | null;
+  error: string | null;
+};
+
+/** `/health.pbs`：`idle` = 从没跑过（`reinit` 为 `null`）；其余取最近一次的结局。 */
+export type PbsHealth = {
+  status: 'idle' | 'running' | 'done' | 'failed' | (string & {});
+  reinit: PbsRebuildReceipt | null;
 };
 
 /** `/health.model_cache`（spec §4.15.4）：历史快照与实时历史各自一份读数，互不影响。 */

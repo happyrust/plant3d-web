@@ -6,6 +6,7 @@ import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, ShieldAlert, XCircle }
 import type { DbnumRow } from '@/api/genModelV1Api';
 import type { FollowUpSiteRow } from '@/composables/redeployRvmFollowUp';
 
+import PbsRebuildCard from '@/components/project/PbsRebuildCard.vue';
 import { reconcilePicks } from '@/components/project/redeployPick';
 import RedeployRvmSites from '@/components/project/RedeployRvmSites.vue';
 import Dialog from '@/components/ui/Dialog.vue';
@@ -23,6 +24,7 @@ import { useRvmCheckStore } from '@/composables/useRvmCheckStore';
 /**
  * 「项目 → 一键完全重新部署」：探测 → 选库 → 二次确认（3 s）→ 提交 → 进度 → 结果。
  * 关掉弹窗任务在后台继续；再打开时探测到 `upgrade.state=running` 直接回进度视图。
+ * 顶部另有「PBS 树」分区（gen-model 计划 2026-11-25-pbs-tree）：只挂 `PbsRebuildCard`，与这一套步骤互不影响。
  */
 type Step = 'probing' | 'outdated' | 'probeError' | 'picking' | 'confirming' | 'conflict' | 'progress' | 'result';
 
@@ -45,6 +47,10 @@ const CONFIRM_SECONDS = 3;
 const TASK_TERMINAL = new Set(['succeeded', 'partial', 'yielded', 'failed']);
 
 const step = ref<Step>('probing');
+/** 顶部分区。切分区不动重新部署自己的 `step`；PBS 卡片只在它的分区里挂着，切走即停轮询。 */
+const section = ref<'redeploy' | 'pbs'>('redeploy');
+/** PBS 卡片在二次确认中：与重新部署的确认步一样，不许点遮罩关掉弹窗 */
+const pbsConfirming = ref(false);
 const probeError = ref<string | null>(null);
 const picked = ref<Set<number>>(new Set());
 /** 选库页上次对过账的候选库；之后冒出来的库才算「新出现」。 */
@@ -302,20 +308,44 @@ const resultDoneCount = computed(() => {
 
 <template>
   <Dialog :open="open"
-    :persistent="step === 'confirming' || admin.redeployBusy.value"
+    :persistent="(section === 'redeploy' && step === 'confirming') || pbsConfirming || admin.redeployBusy.value"
     panel-class="max-w-[600px]"
     body-class="max-h-[72vh] overflow-y-auto px-4 py-4 text-[11px] text-zinc-700"
     @update:open="emit('update:open', $event)">
     <template #title>
-      <div class="min-w-0">
+      <div v-if="section === 'pbs'" class="min-w-0">
+        <div class="font-ui text-sm font-semibold text-zinc-900">PBS 树</div>
+        <div class="mt-0.5 text-[11px] font-normal text-zinc-500">全量重建：清理 → 专业码 → 固定节点 → 房间 → 专业 → 构件</div>
+      </div>
+      <div v-else class="min-w-0">
         <div class="font-ui text-sm font-semibold text-zinc-900">一键完全重新部署</div>
         <div class="mt-0.5 text-[11px] font-normal text-zinc-500">清空所选设计库的数据并从源文件重建：解析 → 生成 → 房间</div>
       </div>
     </template>
 
     <div class="flex flex-col gap-3" data-testid="redeploy-dialog">
+      <div class="flex h-8 items-center self-start rounded-md bg-zinc-100 p-1 text-zinc-500" data-testid="redeploy-sections">
+        <button type="button"
+          class="inline-flex h-full items-center rounded-sm px-3 text-xs font-medium transition-colors"
+          :class="section === 'redeploy' ? 'bg-white text-zinc-900 shadow-sm' : 'hover:text-zinc-900'"
+          data-testid="redeploy-section-redeploy"
+          @click="section = 'redeploy'">
+          重新部署
+        </button>
+        <button type="button"
+          class="inline-flex h-full items-center rounded-sm px-3 text-xs font-medium transition-colors"
+          :class="section === 'pbs' ? 'bg-white text-zinc-900 shadow-sm' : 'hover:text-zinc-900'"
+          data-testid="redeploy-section-pbs"
+          @click="section = 'pbs'">
+          PBS 树
+        </button>
+      </div>
+
+      <!-- PBS 树分区：只挂卡片；下面重新部署那一串 v-else-if 只在「重新部署」分区渲染 -->
+      <PbsRebuildCard v-if="section === 'pbs'" @confirming="pbsConfirming = $event" />
+
       <!-- 探测 -->
-      <div v-if="step === 'probing'" class="flex items-center justify-center gap-1.5 py-8 text-zinc-400">
+      <div v-else-if="step === 'probing'" class="flex items-center justify-center gap-1.5 py-8 text-zinc-400">
         <Loader2 class="h-4 w-4 animate-spin" />
         正在检查后端…
       </div>
@@ -564,7 +594,10 @@ const resultDoneCount = computed(() => {
     </div>
 
     <template #footer>
-      <template v-if="step === 'picking'">
+      <template v-if="section === 'pbs'">
+        <button type="button" class="rounded-md border border-zinc-200 px-3 py-1.5 text-xs text-zinc-600 hover:bg-zinc-50" @click="emit('update:open', false)">关闭</button>
+      </template>
+      <template v-else-if="step === 'picking'">
         <button type="button" class="rounded-md border border-zinc-200 px-3 py-1.5 text-xs text-zinc-600 hover:bg-zinc-50" @click="emit('update:open', false)">取消</button>
         <button type="button"
           class="rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"

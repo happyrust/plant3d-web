@@ -11,7 +11,8 @@
  * - `keypoints`：`keypointSource.ts`（2026-09-12：测量 P-Point → `element/ptset`，成员点集 `include_members`；
  *   基本体关键点服务端无接口，回空带原因）；
  * - `spatial`：`spatialSource.ts`（2026-09-13 空间范围查询 P3：抽屉范围 / 距离查询 → `/api/v1/spatial/{nearby, nearby/refnos,
- *   negative-nouns}`，候选来自服务进程内 `GLOBAL_AABB_TREE`；无专业维度，`capabilities.specValues = false`）。
+ *   negative-nouns}`，候选来自服务进程内 `GLOBAL_AABB_TREE`；无专业维度，`capabilities.specValues = false`）；
+ * - `pbs`：`pbsSource.ts`（PBS 树，`/api/v1/pbs/{roots, children, ancestors}` 逐层读）。
  */
 
 import { createGenModelV1AttributeSource } from './attributeSource';
@@ -25,6 +26,7 @@ import { createGenModelV1KeypointSource } from './keypointSource';
 import { createGenModelV1MeshBatcher } from './meshBatch';
 import { recordsMemberBatchSize } from './modelRecords';
 import { createGenModelV1ModelRecordSource, type GenModelV1ModelRecordSource } from './modelRecordSource';
+import { createGenModelV1PbsSource } from './pbsSource';
 import { createGenModelV1SpatialSource } from './spatialSource';
 import { createGenModelV1TreeSource } from './treeSource';
 import { createGenModelV1ModelVersionSource } from './versionSource';
@@ -158,6 +160,7 @@ export function createGenModelV1ModelSource(): GenModelV1ModelSource {
     keypoints: createGenModelV1KeypointSource(),
     spatial: createGenModelV1SpatialSource(),
     versions: createGenModelV1ModelVersionSource(),
+    pbs: createGenModelV1PbsSource(),
     collectDbnum,
     activate,
     dispose,
@@ -174,3 +177,4 @@ export * from './attributeSource';
 export * from './keypointSource';
 export * from './spatialSource';
 export * from './versionSource';
+export * from './pbsSource';

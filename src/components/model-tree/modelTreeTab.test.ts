@@ -27,6 +27,16 @@ describe('modelTreeTab（页签记忆，P3-a）', () => {
     expect(readModelTreeTab(storage)).toBe('pdms');
   });
 
+  it('写 pbs 再读回 pbs；旧的 pdms / room 记忆照读', () => {
+    const storage = memoryStorage();
+    writeModelTreeTab('pbs', storage);
+    expect(storage.map.get(MODEL_TREE_TAB_STORAGE_KEY)).toBe('pbs');
+    expect(readModelTreeTab(storage)).toBe('pbs');
+    expect(readModelTreeTab(memoryStorage({ [MODEL_TREE_TAB_STORAGE_KEY]: 'room' }))).toBe('room');
+    expect(readModelTreeTab(memoryStorage({ [MODEL_TREE_TAB_STORAGE_KEY]: 'pdms' }))).toBe('pdms');
+    expect(readModelTreeTab(memoryStorage({ [MODEL_TREE_TAB_STORAGE_KEY]: 'PBS' }))).toBe('pdms');
+  });
+
   it('存储抛异常（隐私模式 / 配额）：读回 pdms、写不抛', () => {
     const broken = {
       getItem: () => { throw new Error('denied'); },

@@ -1,0 +1,57 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import { createGenModelV1PbsSource, type PbsApi } from './pbsSource';
+
+import { GenModelV1ApiError } from '@/api/genModelV1Api';
+
+const element = {
+  id: 'pbs:24381_145018',
+  name: '/1RX-PIPE-001',
+  noun: 'BRAN',
+  refno: '24381/145018',
+  children_cnt: 0,
+  kind: 'element' as const,
+};
+
+function apiWith(overrides: Partial<PbsApi>): PbsApi {
+  return {
+    roots: vi.fn(async () => ({ nodes: [] })),
+    children: vi.fn(async () => ({ nodes: [] })),
+    ancestors: vi.fn(async () => ({ path: [] })),
+    ...overrides,
+  };
+}
+
+describe('gen-model-v1 PbsSource', () => {
+  it('把服务端节点译成端口形状：refno 归一 a_b，children_cnt → childrenCount', async () => {
+    const source = createGenModelV1PbsSource(apiWith({ children: vi.fn(async () => ({ nodes: [element] })) }));
+    await expect(source.children('pbs:9')).resolves.toEqual({
+      nodes: [
+        {
+          id: 'pbs:24381_145018',
+          name: '/1RX-PIPE-001',
+          noun: 'BRAN',
+          refno: '24381_145018',
+          childrenCount: 0,
+          kind: 'element',
+        },
+      ],
+      rebuilding: false,
+    });
+  });
+
+  it('重建中的标记带给调用方', async () => {
+    const source = createGenModelV1PbsSource(apiWith({ roots: vi.fn(async () => ({ nodes: [], rebuilding: true })) }));
+    await expect(source.roots()).resolves.toEqual({ nodes: [], rebuilding: true });
+  });
+
+  it('构件不在 PBS 树里（404）回空路径，其余错误原样抛', async () => {
+    const notFound = new GenModelV1ApiError({ code: 'not_found', status: 404, message: 'x', path: '/api/v1/pbs/ancestors' });
+    const source = createGenModelV1PbsSource(apiWith({ ancestors: vi.fn(async () => Promise.reject(notFound)) }));
+    await expect(source.ancestors('24381_145018')).resolves.toEqual({ path: [], rebuilding: false });
+
+    const internal = new GenModelV1ApiError({ code: 'internal', status: 500, message: 'x', path: '/api/v1/pbs/ancestors' });
+    const failing = createGenModelV1PbsSource(apiWith({ ancestors: vi.fn(async () => Promise.reject(internal)) }));
+    await expect(failing.ancestors('24381_145018')).rejects.toBe(internal);
+  });
+});
