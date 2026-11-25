@@ -278,6 +278,25 @@ describe('useRoomTree', () => {
     expect(tree.nodeError('room:24381_1280')).toBeNull();
   });
 
+  it('revealRoom：清单还在取（页签首开那一发没回）时等它落地再定位，不当成「不在在册清单」', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const rooms = vi.fn(async () => {
+      await gate;
+      return roomsResult();
+    });
+    const { source } = makeSource({ rooms: rooms as unknown as SpatialSource['rooms'] });
+    const tree = useRoomTree({ value: null }, { source: () => source });
+    void tree.loadRoots();
+    const revealing = tree.revealRoom('24381_35580');
+    release();
+    const hit = await revealing;
+    expect(rooms).toHaveBeenCalledTimes(1);
+    expect(hit?.id).toBe('room:24381_35580');
+    expect(tree.flatRows.value[hit!.index]?.id).toBe('room:24381_35580');
+    expect(tree.isRowSelected('room:24381_35580')).toBe(true);
+  });
+
   it('眼睛：节点下全部构件（先补齐未内联的）写进场景显隐，勾选整枝改、父链推导 indeterminate / unchecked；setVisible 回 true 只对已加载对象生效；单元级及以上连所属 BRAN 的整体（直段 + 房间外构件）一起；点「显示」把构件模型装进场景、隐藏不触发', async () => {
     const viewer = makeViewer(['24381_1240', '24381_7001']);
     const { source, roomTree } = makeSource();

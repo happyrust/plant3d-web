@@ -110,6 +110,8 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
   const checkStateById = ref<Map<string, CheckState>>(new Map());
 
   let rootsSeq = 0;
+  /** 正在取的那一发清单：页签首开与 `revealRoom` 会同时要清单，后到的得等它落地 */
+  let rootsInflight: Promise<void> | null = null;
 
   function setLoading(id: string, loading: boolean) {
     const next = new Set(loadingIds.value);
@@ -123,9 +125,18 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
     errorById.value = next;
   }
 
-  /** 在册房间清单。`force` 重拉；非 ready 的房间体制状态折成 `unavailable` + 原因，不当错误。 */
+  /** 在册房间清单。`force` 重拉；非 ready 的房间体制状态折成 `unavailable` + 原因，不当错误。正在取时回同一发。 */
   async function loadRoots(force = false): Promise<void> {
+    if (!force && rootsStatus.value.status === 'loading' && rootsInflight) return rootsInflight;
     if (!force && (rootsStatus.value.status === 'loading' || rootsStatus.value.status === 'ready')) return;
+    const run = fetchRoots();
+    rootsInflight = run;
+    await run.finally(() => {
+      if (rootsInflight === run) rootsInflight = null;
+    });
+  }
+
+  async function fetchRoots(): Promise<void> {
     const seq = ++rootsSeq;
     rootsStatus.value = { status: 'loading', reason: null, total: 0 };
     try {
