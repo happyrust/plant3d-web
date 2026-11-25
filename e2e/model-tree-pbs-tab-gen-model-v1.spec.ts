@@ -6,10 +6,11 @@
  * ③ 构件行右键「查看所属房间」：开关联房间浮窗；点它的一条归属，再点「在『房间』页签查看全部」→ 切到房间页签、那间房被选中。
  * ④ 部署面板「PBS 树」分区：卡片读出上次回执与六段阶段条；触发重建（二次确认 3 s）→ PBS 页签进「重建中」→
  *   跑完卡片落回「上次完成 / 上次失败」，页签不刷新就重新取回树。
+ * ⑤ 房间行右键「查看所属房间」：切到房间页签、那间房被选中（树里没有房间节点就跳过）。
  *
- * 从根走不到构件时（AvevaMarineSample 就是：两段房间生成器在这个项目上一行没写，构件挂在不存在的房间 / 专业节点下），
- * ② ③ 取 `PBS_E2E_ELEMENT_REFNO`（缺省 `24383_101197`，AvevaMarineSample 的 CAP 1）经 `ancestors` 能上溯到的最高节点，
- * 补进页面收到的 `pbs/roots`——只改这一发，往下的展开、选中、装模型、飞行、房间归属都走真接口。
+ * ② ③ 用 `PBS_E2E_ELEMENT_REFNO`（缺省 `24383_101197`，AvevaMarineSample 的 CAP 1，有房间归属）：`ancestors` 回得到根就走真树；
+ * 回不到根时（房间段没写出行的库，构件挂在不存在的房间 / 专业节点下），把它能上溯到的最高节点补进页面收到的
+ * `pbs/roots`——只改这一发，往下的展开、选中、装模型、飞行、房间归属都走真接口。树里没有它就退回从根找到的第一个构件。
  *
  * 前置：gen-model 在 `GEN_MODEL_V1_BASE_URL`（与房间页签同一份探测），带 `/api/v1/pbs/*`，PBS 树生成过且此刻没在重建；不满足整文件跳过。
  * ④ 会真跑一次全量重建（AvevaMarineSample 约 3.5 分钟，先清后建），只在给了 `PBS_E2E_REBUILD=1` 时跑——别对着别人在用的库跑。
@@ -67,18 +68,39 @@ async function liveTreePath(): Promise<{ path: PbsNode[]; reachesElement: boolea
   return found ? { path: found, reachesElement: true } : { path: deepest, reachesElement: false };
 }
 
+/** 从根深度优先找第一个房间节点，回根 → 房间的整条路；只穿过骨架节点，取数有上限，找不到回空数组。 */
+async function liveRoomPath(): Promise<PbsNode[]> {
+  let budget = 60;
+  const dfs = async (level: PbsNode[], path: PbsNode[]): Promise<PbsNode[] | null> => {
+    const room = level.find((node) => node.kind === 'room');
+    if (room) return [...path, room];
+    for (const node of level.filter((item) => item.kind === 'fixed' && item.children_cnt > 0)) {
+      budget -= 1;
+      if (budget < 0) return null;
+      const found = await dfs((await fetchChildren(node.id)).nodes, [...path, node]);
+      if (found) return found;
+    }
+    return null;
+  };
+  return (await dfs((await fetchRoots()).nodes, [])) ?? [];
+}
+
 /**
- * ② ③ 用的构件与它的路（最后一个是构件）。从根走得到构件就用那一条；走不到就取 `ELEMENT_REFNO` 的 `ancestors`，
- * 这时 `spliced` 为真：路的第一个节点不是根，要经 {@link spliceIntoRoots} 补进根层。
+ * ② ③ 用的构件与它的路（最后一个是构件）。先取 `ELEMENT_REFNO` 的 `ancestors`：回到根就是真树上的路；
+ * 没回到根时 `spliced` 为真，路的第一个节点不是根，要经 {@link spliceIntoRoots} 补进根层。树里没有它就用从根找到的第一个构件。
  */
 async function elementPath(): Promise<{ path: PbsNode[]; spliced: boolean }> {
-  const live = await liveTreePath();
-  if (live.reachesElement) return { path: live.path, spliced: false };
   const response = await fetch(`${GEN_MODEL_BASE}/api/v1/pbs/ancestors?refno=${encodeURIComponent(ELEMENT_REFNO)}`);
-  if (!response.ok) return { path: [], spliced: false };
-  const body = await response.json() as { path: PbsNode[]; complete: boolean };
-  return { path: body.path, spliced: !body.complete };
+  if (response.ok) {
+    const body = await response.json() as { path: PbsNode[]; complete: boolean };
+    if (body.path.length > 0) return { path: body.path, spliced: !body.complete };
+  }
+  const live = await liveTreePath();
+  return { path: live.reachesElement ? live.path : [], spliced: false };
 }
+
+/** 行上的名字：点行要点它——缩进深时行的正中落在行首那颗展开钮上，展开钮只管展开收起。 */
+const pbsRowName = (page: Page, id: string) => page.getByTestId(`pbs-tree-row-${id}`).locator(':scope > span').first();
 
 /** 把一个真实节点补进页面收到的 `pbs/roots`（状态码与其余字段照服务端原样）。 */
 async function spliceIntoRoots(page: Page, node: PbsNode): Promise<void> {
@@ -198,7 +220,7 @@ test('点构件行：全局选中就是它的 refno，三维里装上它、相�
   const pageErrors = await openAtElement(page, path, spliced);
 
   const before = await cameraPosition(page);
-  await pbsRow(page, element.id).click();
+  await pbsRowName(page, element.id).click();
   await expect.poll(async () => page.evaluate(() =>
     import((window as AppModuleWindow).__appModuleUrl?.('/src/composables/useSelectionStore.ts') ?? '/src/composables/useSelectionStore.ts')
       .then((mod) => mod.getGlobalSelectedRefno() as string | null)), { timeout: 30_000 }).toBe(element.refno);
@@ -222,7 +244,7 @@ test('构件行右键「查看所属房间」：开关联房间浮窗，点归�
   test.skip(room === null, `${element.refno} 没有落在在册房间里的归属`);
   await openAtElement(page, path, spliced);
 
-  await pbsRow(page, element.id).click({ button: 'right' });
+  await pbsRowName(page, element.id).click({ button: 'right' });
   await page.getByTestId('pbs-tree-view-room').click();
   const dialog = page.getByTestId('room-info-dialog');
   await expect(dialog).toBeVisible();
@@ -267,5 +289,23 @@ test('部署面板「PBS 树」：卡片读出上次回执；触发重建后页�
   await expect(status).toHaveText(/上次完成|上次失败/, { timeout: 480_000 });
   await page.screenshot({ path: test.info().outputPath('pbs-card-after.png') });
   await expect(pbsRow(page, root.id)).toBeVisible({ timeout: 60_000 });
+  expect(pageErrors).toEqual([]);
+});
+
+test('房间行右键「查看所属房间」：切到房间页签、那间房选中', async ({ page }) => {
+  const path = await liveRoomPath();
+  test.skip(path.length === 0, 'PBS 树里从根走不到房间节点（房间段没写出行）');
+  const room = path[path.length - 1]!;
+  const pageErrors = await openPbsTab(page);
+  await expandAlong(page, path);
+  await expect(pbsRow(page, room.id)).toBeVisible({ timeout: 30_000 });
+
+  await pbsRowName(page, room.id).click({ button: 'right' });
+  await page.getByTestId('pbs-tree-view-room').click();
+  await expect(page.getByTestId('room-tree-panel')).toBeVisible();
+  await expect(page.getByTestId('pbs-tree-panel')).toBeHidden();
+  await expect(page.getByTestId('room-tree-panel').locator(`[data-testid="model-tree-row"][data-refno="${room.refno}"]`))
+    .toHaveAttribute('data-selected', 'true', { timeout: 60_000 });
+  await page.screenshot({ path: test.info().outputPath('pbs-room-row-revealed.png') });
   expect(pageErrors).toEqual([]);
 });
