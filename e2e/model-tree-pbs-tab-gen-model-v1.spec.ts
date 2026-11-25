@@ -1,0 +1,271 @@
+/**
+ * 模型树「PBS」页签与部署面板「PBS 树」卡片 · gen-model-v1 真机回归（gen-model 计划 `.planning/2026-11-25-pbs-tree` Phase 8）。
+ *
+ * ① 切到「PBS」页签：沿服务端的树逐层展开到最深一层（每层都等 `pbs/children` 那一发）；三个页签互斥；整页刷新仍停在 PBS。
+ * ② 点构件行：全局选中就是它的 refno，三维里装上它、相机飞过去。
+ * ③ 构件行右键「查看所属房间」：开关联房间浮窗；点它的一条归属，再点「在『房间』页签查看全部」→ 切到房间页签、那间房被选中。
+ * ④ 部署面板「PBS 树」分区：卡片读出上次回执与六段阶段条；触发重建（二次确认 3 s）→ PBS 页签进「重建中」→
+ *   跑完卡片落回「上次完成 / 上次失败」，页签不刷新就重新取回树。
+ *
+ * 从根走不到构件时（AvevaMarineSample 就是：两段房间生成器在这个项目上一行没写，构件挂在不存在的房间 / 专业节点下），
+ * ② ③ 取 `PBS_E2E_ELEMENT_REFNO`（缺省 `24383_101197`，AvevaMarineSample 的 CAP 1）经 `ancestors` 能上溯到的最高节点，
+ * 补进页面收到的 `pbs/roots`——只改这一发，往下的展开、选中、装模型、飞行、房间归属都走真接口。
+ *
+ * 前置：gen-model 在 `GEN_MODEL_V1_BASE_URL`（与房间页签同一份探测），带 `/api/v1/pbs/*`，PBS 树生成过且此刻没在重建；不满足整文件跳过。
+ * ④ 会真跑一次全量重建（AvevaMarineSample 约 3.5 分钟，先清后建），只在给了 `PBS_E2E_REBUILD=1` 时跑——别对着别人在用的库跑。
+ * 跑法：`PLAYWRIGHT_PORT=3111 GEN_MODEL_V1_BASE_URL=http://127.0.0.1:8023 PBS_E2E_REBUILD=1 npx playwright test e2e/model-tree-pbs-tab-gen-model-v1.spec.ts --workers=1`。
+ */
+import { expect, test, type Page } from '@playwright/test';
+
+import { GEN_MODEL_BASE, openSpatialUiPage, probeGenModelForSpatialUi, sceneOverview } from './helpers/spatialQueryGenModelV1';
+
+test.setTimeout(300_000);
+/** 录屏关掉的理由见 `dtx-camera-focus-intent.spec.ts`（本机没装 ffmpeg，收尾会挂满超时） */
+test.use({ video: 'off' });
+
+const ELEMENT_REFNO = process.env.PBS_E2E_ELEMENT_REFNO || '24383_101197';
+
+type PbsNode = {
+  id: string;
+  name: string;
+  noun: string | null;
+  refno: string | null;
+  children_cnt: number;
+  kind: 'fixed' | 'room' | 'element';
+};
+
+type AppModuleWindow = Window & { __appModuleUrl?: (path: string) => string };
+
+async function getJson<T>(path: string): Promise<T> {
+  const response = await fetch(`${GEN_MODEL_BASE}${path}`);
+  expect(response.ok, `${path} HTTP ${response.status}`).toBe(true);
+  return await response.json() as T;
+}
+
+const fetchRoots = () => getJson<{ nodes: PbsNode[]; rebuilding?: boolean }>('/api/v1/pbs/roots');
+const fetchChildren = (id: string) => getJson<{ nodes: PbsNode[] }>(`/api/v1/pbs/children?parent=${encodeURIComponent(id)}`);
+
+/** 从根深度优先走服务端的树：走得到构件就返回到第一个构件的整条路，否则返回最深的一条；取数有上限。 */
+async function liveTreePath(): Promise<{ path: PbsNode[]; reachesElement: boolean }> {
+  let budget = 60;
+  let deepest: PbsNode[] = [];
+  const dfs = async (level: PbsNode[], path: PbsNode[]): Promise<PbsNode[] | null> => {
+    const element = level.find((node) => node.kind === 'element');
+    if (element) return [...path, element];
+    for (const node of level) {
+      const here = [...path, node];
+      if (here.length > deepest.length) deepest = here;
+      if (node.children_cnt === 0) continue;
+      budget -= 1;
+      if (budget < 0) return null;
+      const found = await dfs((await fetchChildren(node.id)).nodes, here);
+      if (found) return found;
+    }
+    return null;
+  };
+  const found = await dfs((await fetchRoots()).nodes, []);
+  return found ? { path: found, reachesElement: true } : { path: deepest, reachesElement: false };
+}
+
+/**
+ * ② ③ 用的构件与它的路（最后一个是构件）。从根走得到构件就用那一条；走不到就取 `ELEMENT_REFNO` 的 `ancestors`，
+ * 这时 `spliced` 为真：路的第一个节点不是根，要经 {@link spliceIntoRoots} 补进根层。
+ */
+async function elementPath(): Promise<{ path: PbsNode[]; spliced: boolean }> {
+  const live = await liveTreePath();
+  if (live.reachesElement) return { path: live.path, spliced: false };
+  const response = await fetch(`${GEN_MODEL_BASE}/api/v1/pbs/ancestors?refno=${encodeURIComponent(ELEMENT_REFNO)}`);
+  if (!response.ok) return { path: [], spliced: false };
+  const body = await response.json() as { path: PbsNode[]; complete: boolean };
+  return { path: body.path, spliced: !body.complete };
+}
+
+/** 把一个真实节点补进页面收到的 `pbs/roots`（状态码与其余字段照服务端原样）。 */
+async function spliceIntoRoots(page: Page, node: PbsNode): Promise<void> {
+  await page.route((url) => url.pathname.endsWith('/api/v1/pbs/roots'), async (route) => {
+    const response = await route.fetch();
+    const body = await response.json() as { nodes: PbsNode[] };
+    // 体变长了，原样的 content-length 会把新体截断
+    const headers = { ...response.headers() };
+    delete headers['content-length'];
+    await route.fulfill({ status: response.status(), headers, json: { ...body, nodes: [...body.nodes, node] } });
+  });
+}
+
+/** 服务端给这个构件算出的第一条有房间的归属（`e3d.room.lookup`，与关联房间浮窗同一个口）。 */
+async function firstRoomOf(refno: string): Promise<{ refno: string; num: string } | null> {
+  const response = await fetch(`${GEN_MODEL_BASE}/api/v1/query`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ tool: 'e3d.room.lookup', arguments: { refno: refno.replace(/_/g, '/') } }),
+  });
+  if (!response.ok) return null;
+  const body = await response.json() as { result?: { memberships?: { room_refno?: string | null; room_num?: string | null }[] } };
+  const hit = body.result?.memberships?.find((membership) => membership.room_refno && membership.room_num);
+  return hit ? { refno: hit.room_refno!.replace(/\//g, '_'), num: hit.room_num! } : null;
+}
+
+const pbsRow = (page: Page, id: string) => page.getByTestId(`pbs-tree-row-${id}`);
+
+/** 打开页面（不带模型）、确保模型树面板在前台、切到「PBS」页签。 */
+async function openPbsTab(page: Page): Promise<string[]> {
+  const { pageErrors } = await openSpatialUiPage(page, { mode: null, withModel: false });
+  const tab = page.getByTestId('model-tree-tab-pbs');
+  if (!(await tab.isVisible().catch(() => false))) {
+    await page.evaluate(() =>
+      import((window as AppModuleWindow).__appModuleUrl?.('/src/composables/useDockApi.ts') ?? '/src/composables/useDockApi.ts')
+        .then((mod) => mod.ensurePanelAndActivate('modelTree')));
+  }
+  await expect(tab).toBeVisible({ timeout: 30_000 });
+  await tab.click();
+  await expect(page.getByTestId('pbs-tree-panel')).toBeVisible();
+  return pageErrors;
+}
+
+/** 沿着路逐层点开（最后一个不点），每层等 `pbs/children` 那一发回 200。 */
+async function expandAlong(page: Page, path: PbsNode[]): Promise<void> {
+  for (const node of path.slice(0, -1)) {
+    const row = pbsRow(page, node.id);
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    const pending = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname.endsWith('/api/v1/pbs/children') && url.searchParams.get('parent') === node.id;
+    }, { timeout: 60_000 });
+    await row.locator('button').first().click();
+    expect((await pending).status(), `pbs/children?parent=${node.id}`).toBe(200);
+  }
+}
+
+/** ② ③ 的前半：必要时先补根，开页切到 PBS 页签，沿路展开到构件行。 */
+async function openAtElement(page: Page, path: PbsNode[], spliced: boolean): Promise<string[]> {
+  if (spliced) {
+    await spliceIntoRoots(page, path[0]!);
+    test.info().annotations.push({ type: 'pbs-roots-spliced', description: `根下走不到构件：${path[0]!.id}（${path[0]!.name}）补进了 pbs/roots` });
+  }
+  const pageErrors = await openPbsTab(page);
+  await expandAlong(page, path);
+  await expect(pbsRow(page, path[path.length - 1]!.id)).toBeVisible({ timeout: 30_000 });
+  return pageErrors;
+}
+
+async function cameraPosition(page: Page): Promise<number[]> {
+  return page.evaluate(() => {
+    const position = (window as unknown as { __dtxViewer?: { camera: { position: { toArray(): number[] } } } }).__dtxViewer?.camera.position;
+    if (!position) throw new Error('__dtxViewer.camera 不在 window 上');
+    return position.toArray();
+  });
+}
+
+test.beforeEach(async () => {
+  const reason = await probeGenModelForSpatialUi();
+  test.skip(reason !== null, reason ?? '');
+  const health = await getJson<{ pbs?: { status: string } }>('/api/v1/health');
+  test.skip(!health.pbs, '服务没有 /health.pbs（旧版本，没有 PBS 树）');
+  test.skip(health.pbs?.status === 'running', 'PBS 树正在重建');
+  const roots = await fetchRoots();
+  test.skip(roots.nodes.length === 0, 'PBS 树还没生成过');
+});
+
+test('切到「PBS」页签：逐层展开到最深一层；三个页签互斥；整页刷新仍停在 PBS；无 pageerror', async ({ page }) => {
+  const { path } = await liveTreePath();
+  const pageErrors = await openPbsTab(page);
+
+  await expandAlong(page, path);
+  const last = path[path.length - 1]!;
+  await expect(pbsRow(page, last.id)).toBeVisible({ timeout: 30_000 });
+  await expect(pbsRow(page, last.id)).toContainText(last.name.replace(/^\//, '').slice(0, 8));
+  await expect(page.getByTestId('room-tree-panel')).toBeHidden();
+  await page.screenshot({ path: test.info().outputPath('pbs-tab-expanded.png') });
+
+  await page.getByTestId('model-tree-tab-room').click();
+  await expect(page.getByTestId('pbs-tree-panel')).toBeHidden();
+  await expect(page.getByTestId('room-tree-panel')).toBeVisible();
+  await page.getByTestId('model-tree-tab-pbs').click();
+  await expect(page.getByTestId('pbs-tree-panel')).toBeVisible();
+  await expect(page.getByTestId('room-tree-panel')).toBeHidden();
+
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('canvas', { timeout: 60_000 });
+  await expect(page.getByTestId('pbs-tree-panel')).toBeVisible({ timeout: 60_000 });
+  await expect(pbsRow(page, path[0]!.id)).toBeVisible({ timeout: 60_000 });
+  expect(pageErrors).toEqual([]);
+});
+
+test('点构件行：全局选中就是它的 refno，三维里装上它、相机飞过去', async ({ page }) => {
+  const { path, spliced } = await elementPath();
+  test.skip(path.length === 0, `PBS 树里取不到构件（根下没有，${ELEMENT_REFNO} 也不在树里）`);
+  const element = path[path.length - 1]!;
+  const pageErrors = await openAtElement(page, path, spliced);
+
+  const before = await cameraPosition(page);
+  await pbsRow(page, element.id).click();
+  await expect.poll(async () => page.evaluate(() =>
+    import((window as AppModuleWindow).__appModuleUrl?.('/src/composables/useSelectionStore.ts') ?? '/src/composables/useSelectionStore.ts')
+      .then((mod) => mod.getGlobalSelectedRefno() as string | null)), { timeout: 30_000 }).toBe(element.refno);
+  await expect.poll(async () => (await sceneOverview(page)).loadedRefnos.includes(element.refno!), {
+    timeout: 180_000,
+    intervals: [1000, 2000, 5000],
+  }).toBe(true);
+  await expect.poll(async () => {
+    const now = await cameraPosition(page);
+    return Math.hypot(...now.map((value, index) => value - (before[index] ?? 0)));
+  }, { timeout: 30_000 }).toBeGreaterThan(1);
+  await page.screenshot({ path: test.info().outputPath('pbs-element-located.png') });
+  expect(pageErrors).toEqual([]);
+});
+
+test('构件行右键「查看所属房间」：开关联房间浮窗，点归属再「在『房间』页签查看全部」→ 切到房间页签、那间房选中', async ({ page }) => {
+  const { path, spliced } = await elementPath();
+  test.skip(path.length === 0, `PBS 树里取不到构件（根下没有，${ELEMENT_REFNO} 也不在树里）`);
+  const element = path[path.length - 1]!;
+  const room = await firstRoomOf(element.refno!);
+  test.skip(room === null, `${element.refno} 没有落在在册房间里的归属`);
+  await openAtElement(page, path, spliced);
+
+  await pbsRow(page, element.id).click({ button: 'right' });
+  await page.getByTestId('pbs-tree-view-room').click();
+  const dialog = page.getByTestId('room-info-dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText(element.refno!);
+  await dialog.locator('button', { hasText: room!.num }).first().click({ timeout: 60_000 });
+  await page.getByTestId('room-info-view-in-tree').click({ timeout: 60_000 });
+  await page.screenshot({ path: test.info().outputPath('pbs-room-info.png') });
+
+  await expect(page.getByTestId('room-tree-panel')).toBeVisible();
+  await expect(page.getByTestId('pbs-tree-panel')).toBeHidden();
+  await expect(page.getByTestId('room-tree-panel').locator(`[data-testid="model-tree-row"][data-refno="${room!.refno}"]`))
+    .toHaveAttribute('data-selected', 'true', { timeout: 60_000 });
+  await page.screenshot({ path: test.info().outputPath('pbs-room-tab-revealed.png') });
+});
+
+test('部署面板「PBS 树」：卡片读出上次回执；触发重建后页签进「重建中」，跑完卡片落回结局、页签自动取回', async ({ page }) => {
+  test.skip(process.env.PBS_E2E_REBUILD !== '1', '会真跑一次全量重建：给 PBS_E2E_REBUILD=1 才跑');
+  test.setTimeout(600_000);
+  const roots = await fetchRoots();
+  const root = roots.nodes[0]!;
+  const pageErrors = await openPbsTab(page);
+  await expect(pbsRow(page, root.id)).toBeVisible({ timeout: 60_000 });
+
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('openProjectRedeploy')));
+  await page.getByTestId('redeploy-section-pbs').click();
+  await expect(page.getByTestId('pbs-rebuild-card')).toBeVisible();
+  const status = page.getByTestId('pbs-rebuild-status');
+  await expect(status).toHaveText(/上次完成|上次失败/, { timeout: 30_000 });
+  await expect(page.getByTestId('pbs-rebuild-receipt')).toContainText('节点');
+  await expect(page.getByTestId('pbs-rebuild-stages').locator('li')).toHaveCount(6);
+  await page.screenshot({ path: test.info().outputPath('pbs-card-before.png') });
+
+  await page.getByTestId('pbs-rebuild-start').click();
+  const submit = page.getByTestId('pbs-rebuild-submit');
+  await expect(submit).toBeDisabled();
+  await expect(submit).toBeEnabled({ timeout: 6_000 });
+  await submit.click();
+  await expect(status).toHaveText('重建中', { timeout: 15_000 });
+  await expect(page.getByTestId('pbs-tree-rebuilding')).toBeVisible({ timeout: 15_000 });
+  await page.screenshot({ path: test.info().outputPath('pbs-card-running.png') });
+
+  await expect(status).toHaveText(/上次完成|上次失败/, { timeout: 480_000 });
+  await page.screenshot({ path: test.info().outputPath('pbs-card-after.png') });
+  await expect(pbsRow(page, root.id)).toBeVisible({ timeout: 60_000 });
+  expect(pageErrors).toEqual([]);
+});
