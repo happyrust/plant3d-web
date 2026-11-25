@@ -16,7 +16,7 @@
  * ④ 会真跑一次全量重建（AvevaMarineSample 约 3.5 分钟，先清后建），只在给了 `PBS_E2E_REBUILD=1` 时跑——别对着别人在用的库跑。
  * 跑法：`PLAYWRIGHT_PORT=3111 GEN_MODEL_V1_BASE_URL=http://127.0.0.1:8023 PBS_E2E_REBUILD=1 npx playwright test e2e/model-tree-pbs-tab-gen-model-v1.spec.ts --workers=1`。
  */
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import { GEN_MODEL_BASE, openSpatialUiPage, probeGenModelForSpatialUi, sceneOverview } from './helpers/spatialQueryGenModelV1';
 
@@ -129,6 +129,21 @@ async function firstRoomOf(refno: string): Promise<{ refno: string; num: string 
 
 const pbsRow = (page: Page, id: string) => page.getByTestId(`pbs-tree-row-${id}`);
 
+/** 树体是虚拟列表（只渲染视口附近的行）：要找的行不在 DOM 里就把树体往下滚半屏再找。沿路展开时下一层
+ *  总在刚点开的那一行下面，半屏一步又小于 overscan，往下找不会错过。 */
+async function revealRow(page: Page, id: string): Promise<Locator> {
+  const row = pbsRow(page, id);
+  const body = page.getByTestId('pbs-tree-body');
+  await expect(async () => {
+    if ((await row.count()) === 0) {
+      await body.evaluate((element) => { element.scrollTop += element.clientHeight / 2; });
+    }
+    await expect(row).toBeVisible({ timeout: 1_000 });
+  }).toPass({ timeout: 60_000 });
+  await row.scrollIntoViewIfNeeded();
+  return row;
+}
+
 /** 打开页面（不带模型）、确保模型树面板在前台、切到「PBS」页签。 */
 async function openPbsTab(page: Page): Promise<string[]> {
   const { pageErrors } = await openSpatialUiPage(page, { mode: null, withModel: false });
@@ -147,8 +162,7 @@ async function openPbsTab(page: Page): Promise<string[]> {
 /** 沿着路逐层点开（最后一个不点），每层等 `pbs/children` 那一发回 200。 */
 async function expandAlong(page: Page, path: PbsNode[]): Promise<void> {
   for (const node of path.slice(0, -1)) {
-    const row = pbsRow(page, node.id);
-    await expect(row).toBeVisible({ timeout: 60_000 });
+    const row = await revealRow(page, node.id);
     const pending = page.waitForResponse((response) => {
       const url = new URL(response.url());
       return url.pathname.endsWith('/api/v1/pbs/children') && url.searchParams.get('parent') === node.id;
@@ -166,7 +180,7 @@ async function openAtElement(page: Page, path: PbsNode[], spliced: boolean): Pro
   }
   const pageErrors = await openPbsTab(page);
   await expandAlong(page, path);
-  await expect(pbsRow(page, path[path.length - 1]!.id)).toBeVisible({ timeout: 30_000 });
+  await revealRow(page, path[path.length - 1]!.id);
   return pageErrors;
 }
 
@@ -194,7 +208,7 @@ test('切到「PBS」页签：逐层展开到最深一层；三个页签互斥�
 
   await expandAlong(page, path);
   const last = path[path.length - 1]!;
-  await expect(pbsRow(page, last.id)).toBeVisible({ timeout: 30_000 });
+  await revealRow(page, last.id);
   await expect(pbsRow(page, last.id)).toContainText(last.name.replace(/^\//, '').slice(0, 8));
   await expect(page.getByTestId('room-tree-panel')).toBeHidden();
   await page.screenshot({ path: test.info().outputPath('pbs-tab-expanded.png') });
@@ -298,7 +312,7 @@ test('房间行右键「查看所属房间」：切到房间页签、那间房�
   const room = path[path.length - 1]!;
   const pageErrors = await openPbsTab(page);
   await expandAlong(page, path);
-  await expect(pbsRow(page, room.id)).toBeVisible({ timeout: 30_000 });
+  await revealRow(page, room.id);
 
   await pbsRowName(page, room.id).click({ button: 'right' });
   await page.getByTestId('pbs-tree-view-room').click();
