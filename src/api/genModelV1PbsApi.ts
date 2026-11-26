@@ -5,6 +5,7 @@
  *   409 `updating` = 已有一趟在跑；409 `unsupported` = 后端是 Mem 档；503 `not_ready` / `resource_missing`。
  * - `GET /api/v1/pbs/roots` / `children?parent=pbs:<id>` / `ancestors?refno=<a/b>`：逐层读树。
  *   重建进行中三条都回空并带 `rebuilding: true`，别当成空树。
+ * - `GET /api/v1/pbs/refnos?node=pbs:<id>`：节点子树里全部构件的 refno（含它自己），显隐 / 隔离 / 加载整枝用。
  *
  * 单独成文件、只 import `genModelV1Api.ts` 的基座：与 `genModelV1RoomApi.ts` 同一约定。
  */
@@ -44,6 +45,14 @@ export type PbsPathResponse = {
   rebuilding?: boolean;
 };
 
+export type PbsRefnosResponse = {
+  node: string;
+  /** `a_b`，按 refno 排 */
+  refnos: string[];
+  count?: number;
+  rebuilding?: boolean;
+};
+
 /** `POST /api/v1/pbs/rebuild` 的 202 回执。 */
 export type PbsRebuildAccepted = {
   status: 'accepted';
@@ -71,6 +80,14 @@ export function genModelV1PbsAncestors(
     ...options,
     query: { refno: toV1Refno(refno) },
   });
+}
+
+/** 节点子树里全部构件的 refno。节点不在 PBS 树里时服务端回 404 `not_found`。 */
+export function genModelV1PbsRefnos(
+  node: string,
+  options?: GenModelV1RequestOptions,
+): Promise<PbsRefnosResponse> {
+  return genModelV1Fetch<PbsRefnosResponse>('/api/v1/pbs/refnos', { ...options, query: { node } });
 }
 
 export function genModelV1PbsRebuild(options?: GenModelV1RequestOptions): Promise<PbsRebuildAccepted> {

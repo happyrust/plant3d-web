@@ -19,6 +19,7 @@ function apiWith(overrides: Partial<PbsApi>): PbsApi {
     roots: vi.fn(async () => ({ nodes: [] })),
     children: vi.fn(async () => ({ nodes: [] })),
     ancestors: vi.fn(async () => ({ path: [] })),
+    refnos: vi.fn(async () => ({ node: 'pbs:0', refnos: [] })),
     ...overrides,
   };
 }
@@ -62,5 +63,19 @@ describe('gen-model-v1 PbsSource', () => {
     const internal = new GenModelV1ApiError({ code: 'internal', status: 500, message: 'x', path: '/api/v1/pbs/ancestors' });
     const failing = createGenModelV1PbsSource(apiWith({ ancestors: vi.fn(async () => Promise.reject(internal)) }));
     await expect(failing.ancestors('24381_145018')).rejects.toBe(internal);
+  });
+
+  it('节点下的 refno 归一成 a_b；节点不在树里（404）回空清单，重建中带标记', async () => {
+    const refnos = vi.fn(async () => ({ node: 'pbs:9001', refnos: ['24383/300', '24383_301'], count: 2 }));
+    const source = createGenModelV1PbsSource(apiWith({ refnos }));
+    await expect(source.refnos('pbs:9001')).resolves.toEqual({ refnos: ['24383_300', '24383_301'], rebuilding: false });
+    expect(refnos).toHaveBeenCalledWith('pbs:9001', { signal: undefined });
+
+    const notFound = new GenModelV1ApiError({ code: 'not_found', status: 404, message: 'x', path: '/api/v1/pbs/refnos' });
+    const gone = createGenModelV1PbsSource(apiWith({ refnos: vi.fn(async () => Promise.reject(notFound)) }));
+    await expect(gone.refnos('pbs:1')).resolves.toEqual({ refnos: [], rebuilding: false });
+
+    const rebuilding = createGenModelV1PbsSource(apiWith({ refnos: vi.fn(async () => ({ node: 'pbs:1', refnos: [], rebuilding: true })) }));
+    await expect(rebuilding.refnos('pbs:1')).resolves.toEqual({ refnos: [], rebuilding: true });
   });
 });

@@ -1,33 +1,46 @@
 <script setup lang="ts">
 /**
  * 模型树「PBS」页签（gen-model 计划 `2026-11-25-pbs-tree` Phase 6）：服务端 PBS 树逐层懒加载，状态在 `usePbsTree`。
- * 第一版只做浏览与定位：点构件 / 房间行全局选中并飞过去（没装进场景的先加载），点骨架 / 专业行展开收起；
- * 右键只给「定位」与「查看所属房间」。显隐 / 隔离 / 跨层深搜不做：服务端还没有「节点下全部 refno」的预聚合。
+ * 行沿用 `ModelTreeRow`，交互与房间树同手势：眼睛显示 / 隐藏（点亮时把节点下的构件装进场景）、单击 / Ctrl / Shift 选中（场景高亮，
+ * 构件行设全局选中）、右键（聚焦飞行 · 隔离 · 显示 / 隐藏 · 加载模型 · 查看关联房间 / 所属房间 · 查看属性）；
+ * 行尾是子树里的构件数。别处选中构件时沿祖先链展开到它。
  */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 
 import { useVirtualizer } from '@tanstack/vue-virtual';
-import { ChevronDown, ChevronRight, LoaderCircle, RefreshCw, Search, X } from 'lucide-vue-next';
+import { LoaderCircle, RefreshCw, Search, X } from 'lucide-vue-next';
 
+import type { FlatRow } from '@/composables/useModelTree';
 import type { PbsTreeRow } from '@/composables/usePbsTree';
+import type { DtxCompatViewer } from '@/viewer/dtx/DtxCompatViewer';
 
+import ModelTreeRow from '@/components/model-tree/ModelTreeRow.vue';
+import { useConfirmDialogStore } from '@/composables/useConfirmDialogStore';
+import { ensurePanelAndActivate } from '@/composables/useDockApi';
 import { useGenModelV1Health } from '@/composables/useGenModelV1Health';
 import { PBS_STAGE_LABELS } from '@/composables/usePbsRebuild';
-import { pbsRowCountLabel, usePbsTree } from '@/composables/usePbsTree';
+import { pbsRowCountLabel, pbsSubtreeElementCount, usePbsTree } from '@/composables/usePbsTree';
 import { openRoomInfo, useRoomInfo } from '@/composables/useRoomInfo';
-import { setGlobalSelectedRefno } from '@/composables/useSelectionStore';
+import { setGlobalSelectedRefno, useSelectionStore } from '@/composables/useSelectionStore';
 import { showModelByRefnosWithAck } from '@/composables/useViewerContext';
 import { cn } from '@/lib/utils';
 import { emitToast } from '@/ribbon/toastBus';
 
 const props = defineProps<{
+  viewer?: DtxCompatViewer | null;
   /** 页签是否在前台：第一次到前台才取根，切走时停掉重建中的轮询 */
   active?: boolean;
 }>();
 
-const tree = usePbsTree();
+const viewerRef = computed(() => props.viewer ?? null);
+const tree = usePbsTree({ viewer: viewerRef });
 const health = useGenModelV1Health();
 const roomInfo = useRoomInfo();
+const confirmDialog = useConfirmDialogStore();
+const selection = useSelectionStore();
+
+/** 一次显示 / 加载超过这个数先确认（与房间树「加载模型」同阈值） */
+const LARGE_BATCH_LOAD_CONFIRM_THRESHOLD = 200;
 
 const containerRef = ref<HTMLElement | null>(null);
 const rows = computed(() => tree.flatRows.value);
@@ -36,7 +49,7 @@ const status = computed(() => tree.status.value);
 const rowVirtualizer = useVirtualizer({
   count: rows.value.length,
   getScrollElement: () => containerRef.value,
-  estimateSize: () => 28,
+  estimateSize: () => 32,
   overscan: 10,
 });
 
@@ -84,6 +97,11 @@ const emptyText = computed(() => {
   return 'PBS 树是空的';
 });
 
+/** 展开过、取一层失败的节点：一句原因列在树上方（同房间树） */
+const nodeErrors = computed(() => rows.value
+  .filter((row) => row.error)
+  .map((row) => ({ id: row.id, label: row.node.name || row.id, message: row.error! })));
+
 function refresh(): void {
   void tree.loadRoots(true);
 }
@@ -92,10 +110,21 @@ function onSearchInput(ev: Event): void {
   tree.setFilter((ev.target as HTMLInputElement).value);
 }
 
-function kindLabel(row: PbsTreeRow): string | null {
+function flatRowOf(row: PbsTreeRow): FlatRow {
+  return {
+    id: row.id,
+    ...(row.node.refno ? { refno: row.node.refno } : {}),
+    name: row.node.name || row.id,
+    type: row.node.kind === 'fixed' ? '' : row.node.noun ?? '',
+    depth: row.depth,
+    hasChildren: row.expandable,
+  };
+}
+
+function tagOf(row: PbsTreeRow): string | undefined {
   if (row.node.kind === 'room') return '房间';
   if (row.node.kind === 'element') return row.node.noun ?? '构件';
-  return null;
+  return undefined;
 }
 
 function rowTitle(row: PbsTreeRow): string {
@@ -106,46 +135,105 @@ function rowTitle(row: PbsTreeRow): string {
   return parts.join(' · ');
 }
 
-/** 「定位」：没装进场景的先加载，再飞过去（与房间树「加载模型」同一条链）。 */
-async function locate(refno: string): Promise<void> {
-  const result = await showModelByRefnosWithAck({ refnos: [refno], flyTo: true, timeoutMs: 60_000, ensureViewerReady: true });
-  if (result.error) emitToast({ message: result.error, level: 'error' });
-  else if (result.fail.length > 0) emitToast({ message: `定位失败：${result.fail[0]?.error ?? refno}`, level: 'warning' });
+function labelOf(id: string): string {
+  return tree.nodesById.value[id]?.name || id;
 }
 
-function onRowClick(row: PbsTreeRow): void {
-  tree.select(row.id);
-  const refno = row.node.refno;
-  if (row.node.kind === 'fixed' || !refno) {
-    if (row.expandable) void tree.toggleExpand(row.id);
-    return;
-  }
+function failureText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function confirmLargeLoad(count: number, action: string, label: string): Promise<boolean> {
+  if (count <= LARGE_BATCH_LOAD_CONFIRM_THRESHOLD) return true;
+  return confirmDialog.open({
+    title: '加载数量较多',
+    message: `「${action}」（${label}）将加载 ${count} 个模型（超过 ${LARGE_BATCH_LOAD_CONFIRM_THRESHOLD} 个），可能要等一会儿。继续吗？`,
+    confirmText: `加载 ${count} 个`,
+  });
+}
+
+// ---- 选中 ----
+
+/** 树内点选写全局选中时置位：下面的联动 watch 见到它就不再反过来展开 / 滚动（与房间树同法）。 */
+let internalSelection = false;
+
+function publishSelection(refno: string): void {
+  if (selection.selectedRefno.value !== refno) internalSelection = true;
   setGlobalSelectedRefno(refno);
-  void locate(refno);
+}
+
+function onSelect(index: number, ev: MouseEvent): void {
+  const node = tree.selectByRowIndex(index, ev);
+  if (node?.kind === 'element' && node.refno) publishSelection(node.refno);
+}
+
+/** 别处（查看器 / 其它页签 / 面板）选中构件：页签在前台时沿祖先链展开到它、选中并滚到可见。 */
+let revealSeq = 0;
+watch(
+  () => [selection.selectedRefno.value, props.active ?? true] as const,
+  async ([refno, active]) => {
+    if (internalSelection) {
+      internalSelection = false;
+      return;
+    }
+    if (!active || !refno) return;
+    const seq = ++revealSeq;
+    const id = await tree.revealRefno(refno).catch(() => null);
+    if (!id || seq !== revealSeq) return;
+    await nextTick();
+    const index = rows.value.findIndex((row) => row.id === id);
+    if (index < 0 || !containerRef.value) return;
+    rowVirtualizer.value.measure();
+    rowVirtualizer.value.scrollToIndex(index, { align: 'center' });
+  },
+);
+
+// ---- 眼睛 ----
+
+/** 显示：节点下的构件超过阈值先确认；隐藏不问。 */
+async function onToggleVisible(id: string, visible: boolean): Promise<void> {
+  try {
+    if (visible) {
+      const refnos = await tree.collectRefnos(id);
+      if (!(await confirmLargeLoad(refnos.length, '显示', labelOf(id)))) return;
+    }
+    await tree.setVisible(id, visible);
+  } catch (error) {
+    emitToast({ message: `取构件清单失败：${failureText(error)}`, level: 'error' });
+  }
 }
 
 // ---- 右键菜单 ----
 const contextMenuOpen = ref(false);
 const contextMenuPos = ref({ x: 0, y: 0 });
-const contextRow = ref<PbsTreeRow | null>(null);
+const contextMenuRef = ref<HTMLElement | null>(null);
+const contextNodeId = ref<string | null>(null);
+const contextNode = computed(() => (contextNodeId.value ? tree.nodesById.value[contextNodeId.value] ?? null : null));
+const contextCount = computed(() => (contextNode.value ? pbsSubtreeElementCount(contextNode.value) : null));
 
-function openContextMenu(row: PbsTreeRow, ev: MouseEvent): void {
+function clamp(x: number, y: number, width: number, height: number) {
+  const margin = 8;
+  return {
+    x: Math.min(Math.max(margin, x), Math.max(margin, window.innerWidth - width - margin)),
+    y: Math.min(Math.max(margin, y), Math.max(margin, window.innerHeight - height - margin)),
+  };
+}
+
+function openContextMenu(id: string, ev: MouseEvent): void {
   ev.preventDefault();
   ev.stopPropagation();
-  if (!row.node.refno) return;
-  tree.select(row.id);
-  contextRow.value = row;
-  const margin = 8;
-  contextMenuPos.value = {
-    x: Math.min(Math.max(margin, ev.clientX), Math.max(margin, window.innerWidth - 176 - margin)),
-    y: Math.min(Math.max(margin, ev.clientY), Math.max(margin, window.innerHeight - 96 - margin)),
-  };
+  contextNodeId.value = id;
+  contextMenuPos.value = clamp(ev.clientX, ev.clientY, 176, 300);
   contextMenuOpen.value = true;
+  void nextTick(() => {
+    const rect = contextMenuRef.value?.getBoundingClientRect();
+    if (rect) contextMenuPos.value = clamp(contextMenuPos.value.x, contextMenuPos.value.y, rect.width || 176, rect.height || 300);
+  });
 }
 
 function closeContextMenu(): void {
   contextMenuOpen.value = false;
-  contextRow.value = null;
+  contextNodeId.value = null;
 }
 
 function onGlobalMouseDown(ev: MouseEvent): void {
@@ -156,26 +244,92 @@ function onGlobalMouseDown(ev: MouseEvent): void {
 onMounted(() => window.addEventListener('mousedown', onGlobalMouseDown));
 onUnmounted(() => window.removeEventListener('mousedown', onGlobalMouseDown));
 
-function locateFromMenu(): void {
-  const refno = contextRow.value?.node.refno;
+/** 右键动作先取节点再关菜单：`closeContextMenu()` 会把 `contextNodeId` 清成 null。 */
+function takeContextNode() {
+  const node = contextNode.value;
   closeContextMenu();
-  if (!refno) return;
-  setGlobalSelectedRefno(refno);
-  void locate(refno);
+  return node;
 }
 
-/** 房间行：切到「房间」页签展开这间房；构件行：打开关联房间浮窗（房间归属以空间计算为准，不看 PBS 挂在哪）。 */
-function viewOwningRoom(): void {
-  const row = contextRow.value;
+async function focusNode(): Promise<void> {
+  const node = takeContextNode();
+  if (!node) return;
+  try {
+    const ok = await tree.flyTo(node.id);
+    if (!ok) emitToast({ message: '该节点下还没有已加载几何的构件，先「加载模型」再定位', level: 'info' });
+  } catch (error) {
+    emitToast({ message: `取构件清单失败：${failureText(error)}`, level: 'error' });
+  }
+}
+
+async function isolateNode(): Promise<void> {
+  const node = takeContextNode();
+  if (!node) return;
+  try {
+    await tree.isolate(node.id);
+  } catch (error) {
+    emitToast({ message: `取构件清单失败：${failureText(error)}`, level: 'error' });
+  }
+}
+
+function clearIsolation(): void {
   closeContextMenu();
-  const refno = row?.node.refno;
-  if (!row || !refno) return;
-  if (row.node.kind === 'room') {
-    roomInfo.viewInRoomTab(refno);
+  tree.clearIsolation();
+}
+
+function showNode(): void {
+  const node = takeContextNode();
+  if (node) void onToggleVisible(node.id, true);
+}
+
+function hideNode(): void {
+  const node = takeContextNode();
+  if (node) void onToggleVisible(node.id, false);
+}
+
+/** 「加载模型」：节点下全部构件装进场景并飞过去（与房间树同一条链）；超过阈值先确认。 */
+async function loadNodeModels(): Promise<void> {
+  const node = takeContextNode();
+  if (!node) return;
+  let refnos: string[];
+  try {
+    refnos = await tree.collectRefnos(node.id);
+  } catch (error) {
+    emitToast({ message: `取构件清单失败：${failureText(error)}`, level: 'error' });
     return;
   }
-  setGlobalSelectedRefno(refno);
+  if (refnos.length === 0) {
+    emitToast({ message: '该节点下没有构件', level: 'info' });
+    return;
+  }
+  if (!(await confirmLargeLoad(refnos.length, '加载模型', node.name || node.id))) return;
+  const result = await showModelByRefnosWithAck({ refnos, flyTo: true, timeoutMs: 120_000, ensureViewerReady: true });
+  if (result.error) {
+    emitToast({ message: result.error, level: 'error' });
+  } else if (result.fail.length > 0) {
+    emitToast({ message: `${result.ok.length} 个已加载，${result.fail.length} 个失败：${result.fail[0]?.error ?? ''}`, level: 'warning' });
+  }
+}
+
+/** 构件行：打开关联房间浮窗（房间归属以空间计算为准，不看 PBS 挂在哪）。 */
+function viewRoomInfo(): void {
+  const refno = takeContextNode()?.refno;
+  if (!refno) return;
+  publishSelection(refno);
   openRoomInfo(refno);
+}
+
+function viewProperties(): void {
+  const refno = takeContextNode()?.refno;
+  if (!refno) return;
+  publishSelection(refno);
+  ensurePanelAndActivate('properties');
+}
+
+/** 房间行：切到「房间」页签展开这间房。 */
+function viewOwningRoom(): void {
+  const refno = takeContextNode()?.refno;
+  if (refno) roomInfo.viewInRoomTab(refno);
 }
 </script>
 
@@ -210,7 +364,12 @@ function viewOwningRoom(): void {
           <LoaderCircle class="h-3 w-3 animate-spin" /> 重建中，暂无数据（重建完自动刷新）
         </span>
         <span v-else-if="status === 'error'" class="text-destructive">{{ tree.rootsError.value }}</span>
-        <span v-else-if="status === 'ready'">逐层展开；搜索只过滤已展开的层</span>
+        <span v-else-if="status === 'ready'">逐层展开；搜索只过滤已展开的层；眼睛显示 / 隐藏，右键聚焦、隔离、加载模型</span>
+      </div>
+      <div v-if="nodeErrors.length > 0" class="mt-1 space-y-0.5" data-testid="pbs-tree-node-errors">
+        <div v-for="item in nodeErrors" :key="item.id" class="truncate text-[11px] text-destructive" :title="`${item.label}：${item.message}`">
+          {{ item.label }}：{{ item.message }}（收起再展开重试）
+        </div>
       </div>
     </div>
 
@@ -225,38 +384,20 @@ function viewOwningRoom(): void {
           :key="String(vr.key)"
           class="absolute left-0 top-0 w-full"
           :style="{ transform: `translateY(${vr.start}px)` }">
-          <div v-if="rowAt(vr.index)"
-            :class="cn(
-              'flex h-7 cursor-pointer select-none items-center gap-1 rounded pr-1 text-sm',
-              rowAt(vr.index)!.id === tree.selectedId.value ? 'bg-accent text-accent-foreground' : 'hover:bg-muted',
-            )"
-            :style="{ paddingLeft: `${rowAt(vr.index)!.depth * 14 + 4}px` }"
-            :title="rowTitle(rowAt(vr.index)!)"
-            :data-testid="`pbs-tree-row-${rowAt(vr.index)!.id}`"
-            @click="onRowClick(rowAt(vr.index)!)"
-            @contextmenu="openContextMenu(rowAt(vr.index)!, $event)">
-            <button type="button"
-              :class="cn(
-                'inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted',
-                rowAt(vr.index)!.expandable ? '' : 'invisible',
-              )"
-              @click.stop="tree.toggleExpand(rowAt(vr.index)!.id)">
-              <LoaderCircle v-if="rowAt(vr.index)!.loading" class="h-3.5 w-3.5 animate-spin" />
-              <ChevronDown v-else-if="rowAt(vr.index)!.expanded" class="h-3.5 w-3.5" />
-              <ChevronRight v-else class="h-3.5 w-3.5" />
-            </button>
-            <span :class="cn('truncate', rowAt(vr.index)!.matched ? 'font-semibold text-foreground' : '')">
-              {{ rowAt(vr.index)!.node.name || rowAt(vr.index)!.id }}
-            </span>
-            <span v-if="kindLabel(rowAt(vr.index)!)" class="shrink-0 rounded bg-muted px-1 text-[10px] text-muted-foreground">
-              {{ kindLabel(rowAt(vr.index)!) }}
-            </span>
-            <span v-if="rowAt(vr.index)!.error" class="shrink-0 text-[10px] text-destructive" :title="rowAt(vr.index)!.error ?? ''">
-              取数失败，收起再展开重试
-            </span>
-            <span v-if="rowAt(vr.index)!.expandable" class="ml-auto shrink-0 text-[10px] text-muted-foreground">
-              {{ pbsRowCountLabel(rowAt(vr.index)!.node) }}
-            </span>
+          <div v-if="rowAt(vr.index)" :data-testid="`pbs-tree-row-${rowAt(vr.index)!.id}`">
+            <ModelTreeRow :row="flatRowOf(rowAt(vr.index)!)"
+              :index="vr.index"
+              :expanded="rowAt(vr.index)!.expanded"
+              :selected="tree.isRowSelected(rowAt(vr.index)!.id)"
+              :check-state="tree.getCheckState(rowAt(vr.index)!.id)"
+              :loading="rowAt(vr.index)!.loading"
+              :row-title="rowTitle(rowAt(vr.index)!)"
+              :tag="tagOf(rowAt(vr.index)!)"
+              :trailing="rowAt(vr.index)!.expandable ? pbsRowCountLabel(rowAt(vr.index)!.node) : undefined"
+              @toggle-expand="tree.toggleExpand"
+              @toggle-visible="onToggleVisible"
+              @select="onSelect"
+              @context="openContextMenu" />
           </div>
         </div>
       </div>
@@ -264,21 +405,28 @@ function viewOwningRoom(): void {
 
     <Teleport to="body">
       <div v-if="contextMenuOpen"
+        ref="contextMenuRef"
         data-pbs-tree-context-menu="true"
         :class="cn('fixed z-[9999] w-44 rounded-md border border-border bg-background p-1 shadow-md')"
         :style="{ left: `${contextMenuPos.x}px`, top: `${contextMenuPos.y}px` }">
-        <button type="button"
-          class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted"
-          data-testid="pbs-tree-locate"
-          @click="locateFromMenu">
-          定位
+        <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" data-testid="pbs-tree-focus" @click="focusNode">聚焦飞行</button>
+        <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" data-testid="pbs-tree-isolate" @click="isolateNode">隔离（XRAY 其它）</button>
+        <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" data-testid="pbs-tree-clear-isolation" @click="clearIsolation">取消隔离</button>
+        <div class="my-1 h-px bg-border" />
+        <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" data-testid="pbs-tree-show" @click="showNode">显示</button>
+        <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" data-testid="pbs-tree-hide" @click="hideNode">隐藏</button>
+        <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" data-testid="pbs-tree-load-models" @click="loadNodeModels">
+          加载模型{{ contextCount !== null ? `（${contextCount} 个构件）` : '' }}
         </button>
-        <button type="button"
-          class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted"
-          data-testid="pbs-tree-view-room"
-          @click="viewOwningRoom">
-          查看所属房间
-        </button>
+        <template v-if="contextNode?.kind === 'element'">
+          <div class="my-1 h-px bg-border" />
+          <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" data-testid="pbs-tree-view-rooms" @click="viewRoomInfo">查看关联房间</button>
+          <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" data-testid="pbs-tree-view-properties" @click="viewProperties">查看属性</button>
+        </template>
+        <template v-else-if="contextNode?.kind === 'room'">
+          <div class="my-1 h-px bg-border" />
+          <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" data-testid="pbs-tree-view-room" @click="viewOwningRoom">查看所属房间</button>
+        </template>
       </div>
     </Teleport>
   </div>

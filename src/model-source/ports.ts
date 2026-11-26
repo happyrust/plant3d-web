@@ -736,6 +736,9 @@ export type PbsTreeListing = { nodes: PbsTreeNode[]; rebuilding: boolean };
 /** 根在前、构件在最后；构件不在 PBS 树里时为空数组。 */
 export type PbsTreePath = { path: PbsTreeNode[]; rebuilding: boolean };
 
+/** 节点子树里全部构件的 refno（`a_b`，含它自己）；节点不在 PBS 树里时为空数组。 */
+export type PbsRefnoListing = { refnos: string[]; rebuilding: boolean };
+
 /**
  * PBS 树（gen-model 计划 `2026-11-25-pbs-tree`）：服务端 `pbs` / `pbs_owner` 逐层读，模型树「PBS」页签吃它。
  * 重建进行中三个方法都回空并带 `rebuilding: true`——调用方显示「重建中」，不当成空树。
@@ -745,6 +748,8 @@ export type PbsSource = {
   /** 一层子节点，按服务端的顺序 */
   children(id: string, options?: { signal?: AbortSignal }): Promise<PbsTreeListing>;
   ancestors(refno: string, options?: { signal?: AbortSignal }): Promise<PbsTreePath>;
+  /** 显隐 / 隔离 / 加载整枝用 */
+  refnos(id: string, options?: { signal?: AbortSignal }): Promise<PbsRefnoListing>;
 };
 
 export type ModelSource = {

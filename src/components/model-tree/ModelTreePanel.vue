@@ -1788,6 +1788,7 @@ function onSearchEnter(value: string) {
     <!-- 「PBS」页签：服务端 PBS 树逐层懒加载；v-show 常驻，第一次切到前台才取根 -->
     <PbsTreePanel v-show="isPbsTab"
       class="min-h-0 flex-1"
+      :viewer="props.viewer"
       :active="isPbsTab" />
 
     <!-- 版本差异模式：选中变更构件在 A / B 两版下的属性逐项对比（取数口随差异上下文来，没有就不显示） -->

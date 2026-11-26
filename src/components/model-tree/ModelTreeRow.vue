@@ -45,6 +45,10 @@ const props = defineProps<{
   rvmStatus?: RvmNodeStatus | null;
   /** 增量待校验 / 增量后过期时，对应的那一轮增量；不在增量里不传 */
   rvmIncremental?: IncrementalRoot | null;
+  /** 名字后面的小标（PBS 页签的「房间」与构件类型）；不传不画 */
+  tag?: string;
+  /** 行尾眼睛前的一小段字（PBS 页签的「构件 N」）；不传不画 */
+  trailing?: string;
 }>();
 
 const emit = defineEmits<{
@@ -353,6 +357,12 @@ onUnmounted(() => {
         <div v-else class="truncate" :class="isNameFallback ? 'text-muted-foreground text-xs' : 'font-medium'">{{ displayName }}</div>
       </div>
 
+      <span v-if="tag && !ghost"
+        class="inline-flex shrink-0 items-center rounded bg-muted px-1 text-[10px] leading-4 text-muted-foreground"
+        data-testid="model-tree-tag">
+        {{ tag }}
+      </span>
+
       <!-- 规则成员行只画「规则」角标：它同样是二级成员（secondary），但没有经由的 GPITEM，两者不重复显示 -->
       <span v-if="row.rule && !ghost"
         class="inline-flex shrink-0 items-center rounded border border-amber-500/40 px-1 text-[10px] leading-4 text-amber-600 dark:text-amber-400"
@@ -441,6 +451,11 @@ onUnmounted(() => {
         @click.stop="onStatusClick">
         <ModelTreeStatusIcon :verdict="rvmStatus?.verdict ?? null" :generation="generationKind" :outdated="!!rvmIncremental" />
       </button>
+      <span v-if="trailing && !ghost"
+        class="shrink-0 text-[10px] text-muted-foreground"
+        data-testid="model-tree-trailing">
+        {{ trailing }}
+      </span>
       <!-- 眼睛；加载中是转圈。这个节点的加载能停时转圈中间有个小方块，点一下 = 停（2026-11-11）。它保持是这一行最后一个按钮 -->
       <button v-if="!ghost" type="button" class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground focus:opacity-100 transition-opacity disabled:cursor-wait disabled:opacity-100"
         :class="!isVisible ? 'opacity-100 text-destructive/70' : showEyeIcon || props.loading ? 'opacity-100' : 'opacity-0'"

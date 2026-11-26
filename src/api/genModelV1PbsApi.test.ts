@@ -5,6 +5,7 @@ import {
   genModelV1PbsAncestors,
   genModelV1PbsChildren,
   genModelV1PbsRebuild,
+  genModelV1PbsRefnos,
   genModelV1PbsRoots,
   pbsRebuildErrorText,
 } from './genModelV1PbsApi';
@@ -49,6 +50,16 @@ describe('PBS 树接口', () => {
     const { url } = requestOf(fetchImpl);
     expect(url.pathname).toBe('/api/v1/pbs/ancestors');
     expect(url.searchParams.get('refno')).toBe('24381/145018');
+  });
+
+  it('refnos 把节点 id 放进查询串', async () => {
+    const body = { node: 'pbs:9001', refnos: ['24383_300', '24383_301'], count: 2, rebuilding: false };
+    const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse(200, body));
+    await expect(genModelV1PbsRefnos('pbs:9001', { fetchImpl, baseUrl: BASE })).resolves.toEqual(body);
+    const { url, method } = requestOf(fetchImpl);
+    expect(url.pathname).toBe('/api/v1/pbs/refnos');
+    expect(url.searchParams.get('node')).toBe('pbs:9001');
+    expect(method).toBe('GET');
   });
 
   it('rebuild 打 POST；409 updating 抛带 code 的错误', async () => {
