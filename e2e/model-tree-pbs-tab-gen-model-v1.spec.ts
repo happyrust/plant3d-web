@@ -3,8 +3,9 @@
  *
  * ① 切到「PBS」页签：沿服务端的树逐层展开到最深一层（每层都等 `pbs/children` 那一发）；根行与最深一层的父行行尾是服务端给的
  *   「构件 N」（`element_cnt`）；三个页签互斥；整页刷新仍停在 PBS。
- * ② 点构件行：全局选中就是它的 refno，三维里装上它、相机飞过去。
- * ③ 构件行右键「查看所属房间」：开关联房间浮窗；点它的一条归属，再点「在『房间』页签查看全部」→ 切到房间页签、那间房被选中。
+ * ② 点构件行：选中这一行（全局选中就是它的 refno）；右键「加载模型」：三维里装上它、相机飞过去。
+ * ③ 构件行右键「查看关联房间」：开关联房间浮窗；点它的一条归属，再点「在『房间』页签查看全部」→ 切到房间页签、那间房被选中。
+ * ⑥ 眼睛与隔离：整枝加载一段路（构件数 3–200 的祖先），它下面一层点眼睛隐藏 / 再点显示；右键隔离只留这一枝，取消隔离复原。
  * ④ 部署面板「PBS 树」分区：卡片读出上次回执与六段阶段条；触发重建（二次确认 3 s）→ PBS 页签进「重建中」→
  *   跑完卡片落回「上次完成 / 上次失败」，页签不刷新就重新取回树。
  * ⑤ 房间行右键「查看所属房间」：切到房间页签、那间房被选中（树里没有房间节点就跳过）。
@@ -102,8 +103,27 @@ async function elementPath(): Promise<{ path: PbsNode[]; spliced: boolean }> {
   return { path: live.reachesElement ? live.path : [], spliced: false };
 }
 
-/** 行上的名字：点行要点它——缩进深时行的正中落在行首那颗展开钮上，展开钮只管展开收起。 */
-const pbsRowName = (page: Page, id: string) => page.getByTestId(`pbs-tree-row-${id}`).locator(':scope > span').first();
+/** 行上的名字：点 / 右键点它——行尾是眼睛、行首是展开钮，点名字只选中这一行。 */
+const pbsRowName = (page: Page, id: string) => page.getByTestId(`pbs-tree-row-${id}`).getByTestId('model-tree-row').locator('.truncate').first();
+
+/** 全局选中的 refno；这一构建取不到 `useSelectionStore` 模块（生产构建只有打包后的产物）时回 undefined。 */
+async function globalSelectedRefno(page: Page): Promise<string | null | undefined> {
+  return page.evaluate(() =>
+    import((window as AppModuleWindow).__appModuleUrl?.('/src/composables/useSelectionStore.ts') ?? '/src/composables/useSelectionStore.ts')
+      .then((mod) => mod.getGlobalSelectedRefno() as string | null)
+      .catch(() => undefined));
+}
+
+/** 场景里一个对象的显隐 / XRAY；还没装进场景回 null。 */
+async function objectState(page: Page, refno: string): Promise<{ visible: boolean; xrayed: boolean } | null> {
+  return page.evaluate((id) => {
+    const scene = (window as unknown as {
+      __xeokitViewer: { scene: { objects: Record<string, { visible?: boolean; xrayed?: boolean } | undefined> } };
+    }).__xeokitViewer.scene;
+    const state = scene.objects[id];
+    return state ? { visible: state.visible !== false, xrayed: state.xrayed === true } : null;
+  }, refno);
+}
 
 /** 把一个真实节点补进页面收到的 `pbs/roots`（状态码与其余字段照服务端原样）。 */
 async function spliceIntoRoots(page: Page, node: PbsNode): Promise<void> {
@@ -238,17 +258,23 @@ test('切到「PBS」页签：逐层展开到最深一层，行尾是构件数�
   expect(pageErrors).toEqual([]);
 });
 
-test('点构件行：全局选中就是它的 refno，三维里装上它、相机飞过去', async ({ page }) => {
+test('点构件行：选中这一行（全局选中就是它的 refno）；右键「加载模型」：三维里装上它、相机飞过去', async ({ page }) => {
   const { path, spliced } = await elementPath();
   test.skip(path.length === 0, `PBS 树里取不到构件（根下没有，${ELEMENT_REFNO} 也不在树里）`);
   const element = path[path.length - 1]!;
   const pageErrors = await openAtElement(page, path, spliced);
 
-  const before = await cameraPosition(page);
   await pbsRowName(page, element.id).click();
-  await expect.poll(async () => page.evaluate(() =>
-    import((window as AppModuleWindow).__appModuleUrl?.('/src/composables/useSelectionStore.ts') ?? '/src/composables/useSelectionStore.ts')
-      .then((mod) => mod.getGlobalSelectedRefno() as string | null)), { timeout: 30_000 }).toBe(element.refno);
+  await expect(pbsRow(page, element.id).getByTestId('model-tree-row')).toHaveAttribute('data-selected', 'true');
+  if ((await globalSelectedRefno(page)) === undefined) {
+    test.info().annotations.push({ type: 'global-selection', description: '这一构建取不到 useSelectionStore 模块：只核对了行的选中样式' });
+  } else {
+    await expect.poll(() => globalSelectedRefno(page), { timeout: 30_000 }).toBe(element.refno);
+  }
+
+  const before = await cameraPosition(page);
+  await pbsRowName(page, element.id).click({ button: 'right' });
+  await page.getByTestId('pbs-tree-load-models').click();
   await expect.poll(async () => (await sceneOverview(page)).loadedRefnos.includes(element.refno!), {
     timeout: 180_000,
     intervals: [1000, 2000, 5000],
@@ -261,7 +287,7 @@ test('点构件行：全局选中就是它的 refno，三维里装上它、相�
   expect(pageErrors).toEqual([]);
 });
 
-test('构件行右键「查看所属房间」：开关联房间浮窗，点归属再「在『房间』页签查看全部」→ 切到房间页签、那间房选中', async ({ page }) => {
+test('构件行右键「查看关联房间」：开关联房间浮窗，点归属再「在『房间』页签查看全部」→ 切到房间页签、那间房选中', async ({ page }) => {
   const { path, spliced } = await elementPath();
   test.skip(path.length === 0, `PBS 树里取不到构件（根下没有，${ELEMENT_REFNO} 也不在树里）`);
   const element = path[path.length - 1]!;
@@ -270,7 +296,7 @@ test('构件行右键「查看所属房间」：开关联房间浮窗，点归�
   await openAtElement(page, path, spliced);
 
   await pbsRowName(page, element.id).click({ button: 'right' });
-  await page.getByTestId('pbs-tree-view-room').click();
+  await page.getByTestId('pbs-tree-view-rooms').click();
   const dialog = page.getByTestId('room-info-dialog');
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText(element.refno!);
@@ -283,6 +309,52 @@ test('构件行右键「查看所属房间」：开关联房间浮窗，点归�
   await expect(page.getByTestId('room-tree-panel').locator(`[data-testid="model-tree-row"][data-refno="${room!.refno}"]`))
     .toHaveAttribute('data-selected', 'true', { timeout: 60_000 });
   await page.screenshot({ path: test.info().outputPath('pbs-room-tab-revealed.png') });
+});
+
+test('眼睛隐藏 / 显示整枝；右键隔离只留这一枝、取消隔离复原', async ({ page }) => {
+  const { path, spliced } = await elementPath();
+  test.skip(path.length === 0, `PBS 树里取不到构件（根下没有，${ELEMENT_REFNO} 也不在树里）`);
+  // 整枝加载路上最近的一个「构件数 3–200」的节点（不弹「加载数量较多」），眨眼 / 隔离它下面那一层，场景里才有枝外的对象
+  let scopeIndex = -1;
+  for (let index = path.length - 2; index >= 0; index -= 1) {
+    const node = path[index]!;
+    const total = (node.element_cnt ?? 0) + (node.kind === 'element' ? 1 : 0);
+    if (total >= 3 && total <= 200) {
+      scopeIndex = index;
+      break;
+    }
+  }
+  test.skip(scopeIndex < 0, '路上没有构件数 3–200 的节点可以整枝加载');
+  const scope = path[scopeIndex]!;
+  const branch = path[scopeIndex + 1]!;
+  const element = path[path.length - 1]!;
+  const pageErrors = await openAtElement(page, path, spliced);
+
+  await pbsRow(page, scope.id).scrollIntoViewIfNeeded();
+  await pbsRowName(page, scope.id).click({ button: 'right' });
+  await page.getByTestId('pbs-tree-load-models').click();
+  await expect.poll(async () => (await sceneOverview(page)).loadedRefnos.includes(element.refno!), {
+    timeout: 180_000,
+    intervals: [1000, 2000, 5000],
+  }).toBe(true);
+
+  const branchEye = pbsRow(page, branch.id).getByTestId('model-tree-eye');
+  await branchEye.click();
+  await expect.poll(() => objectState(page, element.refno!)).toMatchObject({ visible: false });
+  await expect(pbsRow(page, element.id).getByTestId('model-tree-eye')).toHaveClass(/text-destructive/);
+  await branchEye.click();
+  await expect.poll(() => objectState(page, element.refno!)).toMatchObject({ visible: true });
+
+  await pbsRowName(page, branch.id).click({ button: 'right' });
+  await page.getByTestId('pbs-tree-isolate').click();
+  await expect.poll(async () => (await sceneOverview(page)).xrayedIds.length, { timeout: 30_000 }).toBeGreaterThan(0);
+  await expect.poll(() => objectState(page, element.refno!)).toMatchObject({ xrayed: false });
+  await page.screenshot({ path: test.info().outputPath('pbs-isolated.png') });
+
+  await pbsRowName(page, branch.id).click({ button: 'right' });
+  await page.getByTestId('pbs-tree-clear-isolation').click();
+  await expect.poll(async () => (await sceneOverview(page)).xrayedIds.length, { timeout: 30_000 }).toBe(0);
+  expect(pageErrors).toEqual([]);
 });
 
 test('部署面板「PBS 树」：卡片读出上次回执；触发重建后页签进「重建中」，跑完卡片落回结局、页签自动取回', async ({ page }) => {
