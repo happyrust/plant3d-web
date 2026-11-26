@@ -49,6 +49,8 @@ const props = defineProps<{
   tag?: string;
   /** 行尾眼睛前的一小段字（PBS 页签的「构件 N」）；不传不画 */
   trailing?: string;
+  /** 每一层缩进的像素；不传是 20。PBS 树深到十几层，用窄一点的 */
+  indent?: number;
 }>();
 
 const emit = defineEmits<{
@@ -67,6 +69,7 @@ const emit = defineEmits<{
 }>();
 
 const INDENT_PX = 20;
+const indentPx = computed(() => props.indent ?? INDENT_PX);
 const safeDepth = computed(() => {
   const d = Number(props.row.depth);
   if (!Number.isFinite(d) || d <= 0) return 0;
@@ -332,7 +335,7 @@ onUnmounted(() => {
     @contextmenu="onContext">
     <!-- Indentation guides -->
     <div class="flex h-full shrink-0 select-none">
-      <span v-for="n in safeDepth" :key="n" class="h-full border-r border-border/40" :style="{ width: `${INDENT_PX}px` }" />
+      <span v-for="n in safeDepth" :key="n" class="h-full border-r border-border/40" data-testid="model-tree-indent" :style="{ width: `${indentPx}px` }" />
     </div>
 
     <div class="flex min-w-0 flex-1 items-center gap-1.5 pl-1">

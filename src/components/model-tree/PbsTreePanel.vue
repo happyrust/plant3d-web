@@ -41,6 +41,9 @@ const selection = useSelectionStore();
 
 /** 一次显示 / 加载超过这个数先确认（与房间树「加载模型」同阈值） */
 const LARGE_BATCH_LOAD_CONFIRM_THRESHOLD = 200;
+/** PBS 树深到十几层：每层缩进窄一点，行至少留这么宽放展开钮、名字、小标和行尾，放不下就横向滚动，名字不被挤没 */
+const PBS_INDENT_PX = 14;
+const PBS_ROW_MIN_CONTENT_PX = 240;
 
 const containerRef = ref<HTMLElement | null>(null);
 const rows = computed(() => tree.flatRows.value);
@@ -383,10 +386,14 @@ function viewOwningRoom(): void {
         <div v-for="vr in virtualRows"
           :key="String(vr.key)"
           class="absolute left-0 top-0 w-full"
-          :style="{ transform: `translateY(${vr.start}px)` }">
+          :style="{
+            transform: `translateY(${vr.start}px)`,
+            minWidth: `${(rowAt(vr.index)?.depth ?? 0) * PBS_INDENT_PX + PBS_ROW_MIN_CONTENT_PX}px`,
+          }">
           <div v-if="rowAt(vr.index)" :data-testid="`pbs-tree-row-${rowAt(vr.index)!.id}`">
             <ModelTreeRow :row="flatRowOf(rowAt(vr.index)!)"
               :index="vr.index"
+              :indent="PBS_INDENT_PX"
               :expanded="rowAt(vr.index)!.expanded"
               :selected="tree.isRowSelected(rowAt(vr.index)!.id)"
               :check-state="tree.getCheckState(rowAt(vr.index)!.id)"
