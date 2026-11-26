@@ -11,6 +11,8 @@ import RvmStoreBrowser from './RvmStoreBrowser.vue';
 import { useRvmStoreBrowser } from './useRvmStoreBrowser';
 
 import type {
+  RvmStoreElement,
+  RvmStoreElementFilter,
   RvmStoreMismatch,
   RvmStoreMismatchFilter,
   RvmStoreReasonCount,
@@ -26,12 +28,15 @@ const api = vi.hoisted(() => ({
   fetchRvmStoreRuns: vi.fn(),
   fetchRvmStoreMismatches: vi.fn(),
   fetchRvmStoreReasons: vi.fn(),
+  fetchRvmStoreElements: vi.fn(),
+  fetchRvmStoreElementGrades: vi.fn(),
 }));
 const locateRow = vi.hoisted(() => vi.fn(async () => null));
+const locateElement = vi.hoisted(() => vi.fn(async () => null));
 
 vi.mock('@/api/rvmCheckStoreApi', () => ({ RVM_STORE_MAX_LIMIT: 5000, ...api }));
 vi.mock('./useRvmMismatchLocate', () => ({
-  useRvmMismatchLocate: () => ({ resolved: {}, locateRow, showProblems: vi.fn(), clear: vi.fn() }),
+  useRvmMismatchLocate: () => ({ resolved: {}, locateRow, locateElement, showProblems: vi.fn(), clear: vi.fn() }),
 }));
 
 const ZONE_BATCH = 'accept-20261110/7999-zone';
@@ -266,6 +271,16 @@ function installServer(): void {
       && (!filter.severity || row.severity === filter.severity));
     return { count: rows.length, rows };
   });
+  api.fetchRvmStoreElementGrades.mockResolvedValue({
+    count: 0,
+    rows: 0,
+    passed: 0,
+    not_passed: 0,
+    grades: {},
+    counts: {},
+    units: [],
+  });
+  api.fetchRvmStoreElements.mockResolvedValue({ count: 0, more: false, rows: [] });
 }
 
 const browser = useRvmStoreBrowser();
@@ -316,6 +331,7 @@ let mounted: ReturnType<typeof mount> | null = null;
 beforeEach(() => {
   for (const mock of Object.values(api)) mock.mockReset();
   locateRow.mockClear();
+  locateElement.mockClear();
   installServer();
   browser.openBatches();
   browser.view.value = 'store';
@@ -739,5 +755,207 @@ describe('页面单根核对', () => {
     await click(one(host, 'rvm-store-unit-open'));
     await appear(host, 'rvm-store-run-header');
     expect(crumbs(host)).toEqual(['全部批次', '页面单根核对', 'SITE/1WCC-PIPEBJ']);
+  });
+});
+
+describe('构件级查看与按 refno 查询 (#128)', () => {
+  const ZONE_RUN = run({
+    run_id: `${ZONE_BATCH}/ams7999/24383_66457`,
+    refno: '24383/66457',
+    noun: 'ZONE',
+    name: '/1WCC-PIPE-RX',
+    verdict: 'fail',
+    status: 'fail',
+    counts: { both: 3, exact: 2, off: 1, only_baseline: 1, only_generated: 0, kind_differ: 0 },
+    mismatch_total: 2,
+  });
+
+  const ELEMENT_ROWS: RvmStoreElement[] = [
+    {
+      key: '24383_66459',
+      refno: '24383/66459',
+      refno_resolved: true,
+      derived: false,
+      noun: 'ELBO',
+      name: 'ELBO 1 of /1WCC1135/B1',
+      unit_refno: '24383/66457',
+      unit_kind: 'zone',
+      root_refno: SITE,
+      run_id: ZONE_RUN.run_id,
+      batch_id: ZONE_BATCH,
+      source: 'batch',
+      grade: 'exact',
+      passed: true,
+      kind_match: true,
+      severity: 'ok',
+      max_axis_delta_mm: 0.04,
+      baseline_kinds: ['CircularTorus'],
+      generated_kinds: ['CircularTorus'],
+      baseline_aabb: [0, 0, 0, 100, 100, 100],
+      generated_aabb: [0, 0, 0, 100, 100, 100],
+      aabb_frame: 'local',
+    },
+    {
+      key: '24383_66459:tube:1',
+      refno: '24383/66459',
+      refno_resolved: true,
+      derived: true,
+      derived_kind: 'implied_tube',
+      derived_ordinal: 1,
+      tube_from: '24383/66460',
+      tube_to: '24383/66461',
+      noun: 'TUBI',
+      name: 'TUBI 1 of /1WCC1135/B1',
+      unit_refno: '24383/66457',
+      unit_kind: 'zone',
+      root_refno: SITE,
+      run_id: ZONE_RUN.run_id,
+      batch_id: ZONE_BATCH,
+      source: 'batch',
+      grade: 'exact',
+      passed: true,
+      kind_match: true,
+      severity: 'ok',
+      max_axis_delta_mm: 0.01,
+      baseline_kinds: ['Cylinder'],
+      generated_kinds: ['Cylinder'],
+    },
+    {
+      key: '24383_66500',
+      refno: '24383/66500',
+      refno_resolved: true,
+      derived: false,
+      noun: 'VALV',
+      name: '/1WCC1135-V1',
+      unit_refno: '24383/66457',
+      unit_kind: 'zone',
+      root_refno: SITE,
+      run_id: ZONE_RUN.run_id,
+      batch_id: ZONE_BATCH,
+      source: 'batch',
+      grade: 'off',
+      passed: false,
+      kind_match: true,
+      severity: 'error',
+      max_axis_delta_mm: 18.5,
+      baseline_kinds: ['Box', 'Cylinder'],
+      generated_kinds: ['Box'],
+      baseline_aabb: [-50, -50, -50, 50, 50, 50],
+      generated_aabb: [-50, -50, -50, 50, 50, 31.5],
+      aabb_frame: 'local',
+      reason_kind: 'aabb_shifted',
+      reason: 'Z 轴偏差 18.5 mm',
+    },
+    {
+      key: 'unresolved:1',
+      refno: null,
+      refno_resolved: false,
+      derived: false,
+      noun: 'GASK',
+      name: 'GASKET 3 of BRANCH /1WCC1135/B1',
+      unit_refno: '24383/66457',
+      unit_kind: 'zone',
+      root_refno: SITE,
+      run_id: ZONE_RUN.run_id,
+      batch_id: ZONE_BATCH,
+      source: 'batch',
+      grade: 'only_baseline',
+      passed: false,
+      severity: 'error',
+      reason_kind: 'missing_unnamed_element',
+      reason: 'E3D 导出有、生成侧没有',
+    },
+  ];
+
+  function mockElementsServer(): void {
+    api.fetchRvmStoreRuns.mockResolvedValue({ count: 1, runs: [ZONE_RUN] });
+    api.fetchRvmStoreElementGrades.mockImplementation(async (filter: RvmStoreElementFilter = {}) => {
+      const matched = ELEMENT_ROWS.filter((r) =>
+        (filter.passed === undefined || r.passed === filter.passed)
+        && (!filter.noun || r.noun === filter.noun)
+        && (filter.derived === undefined || r.derived === filter.derived)
+        && (filter.refno_resolved === undefined || r.refno_resolved === filter.refno_resolved));
+      const grades: Record<string, number> = {};
+      for (const r of matched) grades[r.grade] = (grades[r.grade] ?? 0) + 1;
+      const passed = matched.filter((r) => r.passed).length;
+      return {
+        count: 1,
+        rows: matched.length,
+        passed,
+        not_passed: matched.length - passed,
+        grades,
+        counts: { both: 3, exact: 2, off: 1, only_baseline: 1 },
+        units: [],
+      };
+    });
+    api.fetchRvmStoreElements.mockImplementation(async (filter: RvmStoreElementFilter = {}) => {
+      const matched = ELEMENT_ROWS.filter((r) =>
+        (!filter.refno || r.refno === filter.refno)
+        && (filter.passed === undefined || r.passed === filter.passed)
+        && (!filter.grade || r.grade === filter.grade)
+        && (!filter.noun || r.noun === filter.noun)
+        && (filter.derived === undefined || r.derived === filter.derived)
+        && (filter.refno_resolved === undefined || r.refno_resolved === filter.refno_resolved));
+      const start = filter.offset ?? 0;
+      const lim = filter.limit ?? 100;
+      const slice = matched.slice(start, start + lim);
+      return { count: slice.length, more: start + lim < matched.length, rows: slice };
+    });
+  }
+
+  it('ZONE 单元切到「构件」页签：总件数与汇总计数一致，通过/未过/派生件/未解出 refno 均展示，支持展开、筛选、翻页与定位', async () => {
+    mockElementsServer();
+    browser.openBatch(ZONE_BATCH);
+    browser.openRoot(SITE);
+    browser.openRun({ refno: ZONE_RUN.refno, runId: ZONE_RUN.run_id });
+    mounted = mount({ locatable: true });
+    const { host } = mounted;
+    await appear(host, 'rvm-store-run-header');
+
+    const elTab = host.querySelector<HTMLElement>('[data-testid="rvm-store-tab"][data-tab="elements"]');
+    expect(elTab?.textContent).toContain('构件 (4)');
+    await click(elTab);
+
+    await appear(host, 'rvm-store-element-row');
+    expect(all(host, 'rvm-store-element-row')).toHaveLength(4);
+    expect(text(host, 'rvm-store-element-summary')).toContain('共 4 件');
+    expect(text(host, 'rvm-store-derived')).toBe('');
+    expect(text(host, 'rvm-store-element-derived')).toBe('派生·隐式管身 #1');
+    expect(text(host, 'rvm-store-element-unresolved')).toBe('refno 未解出');
+
+    // 点开第 3 行（VALV 超差），看两侧图元种类、包围盒与原因
+    await click(all(host, 'rvm-store-element-toggle')[2]);
+    const detail = await appear(host, 'rvm-store-element-detail');
+    expect(detail.textContent).toContain('Z 轴偏差 18.5 mm');
+    expect(detail.textContent).toContain('local');
+
+    // 点定位：直接按构件 refno 调 locateElement
+    await click(all(host, 'rvm-store-locate-element')[0]);
+    expect(locateElement).toHaveBeenCalledWith('24383/66457', '24383/66459', 'ELBO 1 of /1WCC1135/B1');
+
+    // 按判档 off 筛选 -> 只剩 1 行
+    await choose(one(host, 'rvm-store-element-filter-grade'), 'off');
+    await vi.waitFor(() => expect(all(host, 'rvm-store-element-row')).toHaveLength(1));
+    expect(text(host, 'rvm-store-element-noun')).toBe('VALV');
+  });
+
+  it('顶栏按 refno 直接查构件：规整 =24383_66459，列出本人与派生管身，点「所属运行」跳进对应单元运行', async () => {
+    mockElementsServer();
+    mounted = mount({ locatable: true });
+    const { host } = mounted;
+    await appear(host, 'rvm-store-batch-row');
+
+    const input = one(host, 'rvm-store-refno-input') as HTMLInputElement;
+    input.value = '=24383_66459';
+    input.dispatchEvent(new Event('input'));
+    await click(one(host, 'rvm-store-refno-submit'));
+
+    await appear(host, 'rvm-store-refno-lookup');
+    await vi.waitFor(() => expect(all(host, 'rvm-store-element-row')).toHaveLength(2));
+    expect(api.fetchRvmStoreElements).toHaveBeenCalledWith({ refno: '24383/66459', limit: 100 }, expect.anything());
+
+    await click(all(host, 'rvm-store-element-open-run')[0]);
+    expect(browser.place.run).toEqual({ refno: '24383/66457', runId: ZONE_RUN.run_id });
+    expect(one(host, 'rvm-store-refno-lookup')).toBeNull();
   });
 });

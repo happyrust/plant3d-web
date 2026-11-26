@@ -8,11 +8,14 @@ import { computed, toValue, type MaybeRefOrGetter } from 'vue';
 import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/vue-query';
 
 import {
+  fetchRvmStoreElementGrades,
+  fetchRvmStoreElements,
   fetchRvmStoreMismatches,
   fetchRvmStoreReasons,
   fetchRvmStoreRollup,
   fetchRvmStoreRuns,
   RVM_STORE_MAX_LIMIT,
+  type RvmStoreElementFilter,
   type RvmStoreMismatchFilter,
   type RvmStoreRun,
   type RvmStoreRunFilter,
@@ -150,6 +153,28 @@ export function useRvmStoreReasons(filter: MaybeRefOrGetter<RvmStoreMismatchFilt
   return useQuery({
     queryKey: computed(() => [RVM_STORE_QUERY_KEY, 'reasons', toValue(filter)] as const),
     queryFn: ({ signal }) => fetchRvmStoreReasons(toValue(filter), { signal }),
+    placeholderData: keepPreviousData,
+    ...COMMON,
+  });
+}
+
+/** 构件级结果的一页；条件为 null 时不发请求（#128）。 */
+export function useRvmStoreElementPage(filter: MaybeRefOrGetter<RvmStoreElementFilter | null>) {
+  return useQuery({
+    queryKey: computed(() => [RVM_STORE_QUERY_KEY, 'elements', toValue(filter)] as const),
+    queryFn: ({ signal }) => fetchRvmStoreElements(toValue(filter) ?? {}, { signal }),
+    enabled: computed(() => toValue(filter) !== null),
+    placeholderData: keepPreviousData,
+    ...COMMON,
+  });
+}
+
+/** 构件行按判档计数（#128）；条件为 null 时不发请求。 */
+export function useRvmStoreElementGrades(filter: MaybeRefOrGetter<RvmStoreElementFilter | null>) {
+  return useQuery({
+    queryKey: computed(() => [RVM_STORE_QUERY_KEY, 'element-grades', toValue(filter)] as const),
+    queryFn: ({ signal }) => fetchRvmStoreElementGrades(toValue(filter) ?? {}, { signal }),
+    enabled: computed(() => toValue(filter) !== null),
     placeholderData: keepPreviousData,
     ...COMMON,
   });

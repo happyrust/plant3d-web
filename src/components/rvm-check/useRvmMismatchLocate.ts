@@ -131,9 +131,29 @@ export function useRvmMismatchLocate() {
     return { located: refnos.length, missing, error: null };
   }
 
+  /** 构件级结果单行「定位」（#128）：有已解析 refno 时直接装入单元与目标构件并高亮飞行；未解出 refno 时退回按名称查找。 */
+  async function locateElement(
+    unitRefno: string,
+    elementRefno: string | null | undefined,
+    fallbackName?: string | null,
+  ): Promise<string | null> {
+    if (elementRefno) {
+      const target = fromV1Refno(elementRefno);
+      const root = fromV1Refno(unitRefno);
+      const error = await load([root, target], false);
+      if (error && !viewer.viewerRef.value) return error;
+      scene.clearIsolation();
+      return highlight([target]) ? null : '构件还没有几何对象';
+    }
+    if (fallbackName) {
+      return locateRow(unitRefno, fallbackName);
+    }
+    return '该行没有可定位的 refno 或名称';
+  }
+
   function clear(): void {
     scene.clearIsolation();
   }
 
-  return { resolved, resolve, locateRow, showProblems, clear };
+  return { resolved, resolve, locateRow, locateElement, showProblems, clear };
 }

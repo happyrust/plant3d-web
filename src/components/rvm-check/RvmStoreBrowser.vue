@@ -7,15 +7,18 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 
 import { useIsFetching } from '@tanstack/vue-query';
-import { ChevronRight, ExternalLink, RefreshCw } from 'lucide-vue-next';
+import { ChevronRight, ExternalLink, RefreshCw, Search } from 'lucide-vue-next';
 
 import RvmStoreBatchTable from './RvmStoreBatchTable.vue';
 import RvmStoreBatchView from './RvmStoreBatchView.vue';
-import { elementName } from './rvmStoreFormat';
+import { elementName, normalizeElementQueryRefno } from './rvmStoreFormat';
+import RvmStoreRefnoLookup from './RvmStoreRefnoLookup.vue';
 import RvmStoreRootView from './RvmStoreRootView.vue';
 import RvmStoreRunView from './RvmStoreRunView.vue';
 import { standaloneStoreUrl, useRvmStoreBrowser, type RvmStoreLevel } from './useRvmStoreBrowser';
-import { RVM_STORE_QUERY_KEY, useRvmStoreRefresh, useRvmStoreRollup, useRvmStoreRun } from './useRvmStoreQueries';
+import { RVM_STORE_PAGE_RUNS, RVM_STORE_QUERY_KEY, useRvmStoreRefresh, useRvmStoreRollup, useRvmStoreRun } from './useRvmStoreQueries';
+
+import type { RvmStoreElement } from '@/api/rvmCheckStoreApi';
 
 /** 工作台里有三维视图，差异行才给「定位」；独立页没有 */
 withDefaults(defineProps<{ locatable?: boolean }>(), { locatable: false });
@@ -34,6 +37,40 @@ const refresh = useRvmStoreRefresh();
 const fetching = useIsFetching({ queryKey: [RVM_STORE_QUERY_KEY] });
 
 const autoRefresh = ref(false);
+const refnoDraft = ref('');
+const lookupRefno = ref<string | null>(null);
+const refnoHint = ref('');
+
+function submitRefnoLookup(): void {
+  const raw = refnoDraft.value.trim();
+  if (!raw) {
+    lookupRefno.value = null;
+    refnoHint.value = '';
+    return;
+  }
+  const normalized = normalizeElementQueryRefno(raw);
+  if (!normalized) {
+    refnoHint.value = '请输入形如 24383/66459 的参考号';
+    return;
+  }
+  refnoHint.value = '';
+  refnoDraft.value = normalized;
+  lookupRefno.value = normalized;
+}
+
+function clearRefnoLookup(): void {
+  lookupRefno.value = null;
+  refnoHint.value = '';
+}
+
+function jumpToElementRun(row: RvmStoreElement): void {
+  lookupRefno.value = null;
+  browser.showInStore({
+    batchId: row.batch_id || RVM_STORE_PAGE_RUNS,
+    rootRefno: row.root_refno ?? null,
+    run: { refno: row.unit_refno, runId: row.run_id },
+  });
+}
 let timer: ReturnType<typeof setInterval> | null = null;
 watch(autoRefresh, (on) => {
   if (timer) clearInterval(timer);
@@ -105,6 +142,21 @@ const crumbs = computed<Crumb[]>(() => {
           </li>
         </ol>
       </nav>
+      <form class="flex items-center gap-1" @submit.prevent="submitRefnoLookup">
+        <input v-model="refnoDraft"
+          type="text"
+          placeholder="按 refno 查构件，如 24383/66459"
+          class="w-48 rounded border border-border bg-background px-2 py-0.5 font-mono text-[11px] text-foreground"
+          :title="refnoHint || '输入构件 refno 直接查看最近一次核对结果'"
+          data-testid="rvm-store-refno-input" />
+        <button type="submit"
+          class="inline-flex items-center gap-0.5 rounded border border-border bg-background px-2 py-0.5 text-[11px] hover:bg-muted"
+          data-testid="rvm-store-refno-submit">
+          <Search class="h-3 w-3" aria-hidden="true" />
+          查构件
+        </button>
+        <span v-if="refnoHint" class="text-[11px] text-red-700" data-testid="rvm-store-refno-hint">{{ refnoHint }}</span>
+      </form>
       <label class="flex items-center gap-1 text-[11px] text-muted-foreground" title="批量命令每跑完一个单元就落库一行；正在跑的批次开着它就能看着结果进来">
         <input v-model="autoRefresh" type="checkbox" data-testid="rvm-store-auto-refresh" />
         每 15 秒自动刷新
@@ -128,6 +180,11 @@ const crumbs = computed<Crumb[]>(() => {
     </div>
     <!-- 面板很矮时（工作台底部停靠）整块内容自己滚，不把表格压没 -->
     <div class="flex min-h-0 flex-1 flex-col overflow-auto p-3">
+      <RvmStoreRefnoLookup v-if="lookupRefno"
+        :refno="lookupRefno"
+        :locatable="locatable"
+        @close="clearRefnoLookup"
+        @open-run="jumpToElementRun" />
       <RvmStoreBatchTable v-if="level === 'batches' || !place.batchId" @open="browser.openBatch" />
       <RvmStoreRunView v-else-if="place.run"
         :key="`${place.batchId}|${place.run.refno}|${place.run.runId ?? ''}`"

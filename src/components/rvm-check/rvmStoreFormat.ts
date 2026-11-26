@@ -575,3 +575,92 @@ export function describeStoreError(cause: unknown): RvmStoreErrorText {
   }
   return { message, hint: '' };
 }
+
+// ---------------------------------------------------------------------------
+// 构件级判档、派生件标记与 refno 查询规范化（#128）
+// ---------------------------------------------------------------------------
+
+export type RvmElementGradeInfo = {
+  grade: string;
+  label: string;
+  hint: string;
+  badgeClass: string;
+};
+
+const ELEMENT_GRADES: Record<string, Omit<RvmElementGradeInfo, 'grade'>> = {
+  exact: { label: '完全一致', hint: '包围盒逐轴差在精确容差内', badgeClass: 'bg-emerald-50 text-emerald-800 ring-emerald-200' },
+  chord: { label: '弦高容差内', hint: '曲面离散弦高差在容差内，按通过计', badgeClass: 'bg-emerald-50 text-emerald-800 ring-emerald-200' },
+  reference_artifact: { label: '断开薄片容差内', hint: '滤掉参考薄片伪影后在容差内，按通过计', badgeClass: 'bg-teal-50 text-teal-800 ring-teal-200' },
+  film: { label: '贴体薄膜容差内', hint: '滤掉贴体薄膜差后在容差内，按通过计', badgeClass: 'bg-teal-50 text-teal-800 ring-teal-200' },
+  off: { label: '包围盒超差', hint: '配对构件两侧包围盒偏差超出容差', badgeClass: 'bg-red-50 text-red-800 ring-red-200' },
+  only_baseline: { label: '仅基准有', hint: '只在 E3D 导出基准中存在，生成侧缺失', badgeClass: 'bg-red-50 text-red-800 ring-red-200' },
+  only_generated: { label: '仅生成有', hint: '只在生成侧存在，E3D 基准中无对应件', badgeClass: 'bg-red-50 text-red-800 ring-red-200' },
+  unkeyable_baseline: { label: '基准无名未配', hint: 'E3D 基准侧无法生成稳定配对键的无名构件', badgeClass: 'bg-amber-50 text-amber-800 ring-amber-200' },
+  unkeyable_generated: { label: '生成无名未配', hint: '生成侧无法生成稳定配对键的无名构件', badgeClass: 'bg-amber-50 text-amber-800 ring-amber-200' },
+  centreline_only: { label: '仅中心线', hint: '基准只画中心线，不计入实体不一致判据', badgeClass: 'bg-slate-100 text-slate-700 ring-slate-200' },
+  container_exact: { label: '容器管一致', hint: '并组容器管身内逐根核对一致', badgeClass: 'bg-emerald-50 text-emerald-800 ring-emerald-200' },
+  container_chord: { label: '容器管弦差内', hint: '并组容器管身弦高差在容差内', badgeClass: 'bg-emerald-50 text-emerald-800 ring-emerald-200' },
+  container_off: { label: '容器管超差', hint: '并组容器管身包围盒超差', badgeClass: 'bg-red-50 text-red-800 ring-red-200' },
+  container_only_baseline: { label: '容器管仅基准有', hint: '容器管组内仅基准侧存在的记录', badgeClass: 'bg-red-50 text-red-800 ring-red-200' },
+  container_only_generated: { label: '容器管仅生成有', hint: '容器管组内仅生成侧存在的记录', badgeClass: 'bg-red-50 text-red-800 ring-red-200' },
+};
+
+const ELEMENT_GRADE_ORDER = [
+  'off',
+  'only_baseline',
+  'only_generated',
+  'unkeyable_baseline',
+  'unkeyable_generated',
+  'container_off',
+  'container_only_baseline',
+  'container_only_generated',
+  'exact',
+  'chord',
+  'reference_artifact',
+  'film',
+  'container_exact',
+  'container_chord',
+  'centreline_only',
+];
+
+export function elementGradeInfo(grade: string | null | undefined): RvmElementGradeInfo {
+  const key = String(grade ?? '').trim();
+  const known = ELEMENT_GRADES[key];
+  if (known) return { grade: key, ...known };
+  return { grade: key, label: key || '未知', hint: '', badgeClass: 'bg-slate-100 text-slate-700 ring-slate-200' };
+}
+
+export function sortedElementGradeOptions(grades: Record<string, number> | null | undefined): (RvmElementGradeInfo & { count: number })[] {
+  const rank = (g: string) => {
+    const idx = ELEMENT_GRADE_ORDER.indexOf(g);
+    return idx < 0 ? ELEMENT_GRADE_ORDER.length : idx;
+  };
+  return Object.entries(grades ?? {})
+    .filter(([, count]) => count > 0)
+    .sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
+    .map(([g, count]) => ({ ...elementGradeInfo(g), count }));
+}
+
+const DERIVED_KIND_LABELS: Record<string, string> = {
+  implied_tube: '派生·隐式管身',
+  hang_axis_tube: '派生·吊架轴线',
+  container_tubes: '派生·容器管组',
+  container_record: '派生·容器管记录',
+};
+
+export function derivedBadgeText(derived: boolean | null | undefined, derivedKind?: string | null, ordinal?: number | null): string | null {
+  if (!derived) return null;
+  const base = DERIVED_KIND_LABELS[String(derivedKind ?? '').trim()] ?? '派生件';
+  return ordinal && ordinal > 0 ? `${base} #${ordinal}` : base;
+}
+
+/** 把用户输入的 `=24383/66459`、`24383_66459`、`pe:24383_66459` 规整成服务端认的 `24383/66459`；非法输入返回 null。 */
+export function normalizeElementQueryRefno(raw: string | null | undefined): string | null {
+  const cleaned = String(raw ?? '')
+    .trim()
+    .replace(/^pe:/i, '')
+    .replace(/^=/, '')
+    .replace(/_/g, '/');
+  if (!/^\d+\/\d+$/.test(cleaned)) return null;
+  return cleaned;
+}

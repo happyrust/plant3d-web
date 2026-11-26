@@ -229,3 +229,118 @@ export function fetchRvmStoreReasons(
 ): Promise<RvmStoreReasons> {
   return genModelV1Fetch<RvmStoreReasons>('/api/v1/rvm-check/reasons', { query: filter, signal: options.signal });
 }
+
+// ---------------------------------------------------------------------------
+// 构件级核对结果（`rvm_check_element`，#128）
+// ---------------------------------------------------------------------------
+
+/** `rvm_check_element` 的一行：一个带几何的构件（或记在属主名下的派生件）最近一次核对的结果 */
+export type RvmStoreElement = {
+  /** 记录 id 的键（`record::id(id)`） */
+  key: string;
+  /** 构件自己的 refno（`a/b`）；派生件是属主 refno；没解出时缺失 */
+  refno?: string | null;
+  refno_resolved: boolean;
+  derived: boolean;
+  /** `implied_tube` / `hang_axis_tube` / `container_tubes` / `container_record` */
+  derived_kind?: string | null;
+  derived_ordinal?: number | null;
+  tube_from?: string | null;
+  tube_to?: string | null;
+  key_shared?: boolean | null;
+  dbnum?: number | null;
+  noun: string;
+  name: string;
+  pair_key?: string | null;
+  unit_refno: string;
+  unit_kind: string;
+  root_refno?: string | null;
+  scope_kind?: string | null;
+  scope_refno?: string | null;
+  run_id: string;
+  batch_id?: string | null;
+  source: string;
+  grade: string;
+  passed: boolean;
+  kind_match?: boolean | null;
+  severity: string;
+  max_axis_delta_mm?: number | null;
+  significant_max_axis_delta_mm?: number | null;
+  baseline_kinds?: string[] | null;
+  generated_kinds?: string[] | null;
+  baseline_aabb?: number[] | null;
+  generated_aabb?: number[] | null;
+  aabb_frame?: string | null;
+  reason_kind?: string | null;
+  reason?: string | null;
+  finished_at?: string | null;
+  finished_unix_ms?: number | null;
+};
+
+export type RvmStoreElements = {
+  count: number;
+  more: boolean;
+  rows: RvmStoreElement[];
+};
+
+export type RvmStoreElementGradesUnit = {
+  run_id: string;
+  unit_refno: string;
+  root_refno?: string | null;
+  rows: number;
+  passed: number;
+  not_passed: number;
+  grades: Record<string, number>;
+  counts: Partial<RvmCounts>;
+};
+
+export type RvmStoreElementGrades = {
+  count: number;
+  rows: number;
+  passed: number;
+  not_passed: number;
+  grades: Record<string, number>;
+  counts: Partial<RvmCounts>;
+  units: RvmStoreElementGradesUnit[];
+};
+
+export type RvmStoreElementFilter = {
+  refno?: string;
+  unit_refno?: string;
+  root_refno?: string;
+  dbnum?: number;
+  batch_id?: string;
+  run_id?: string;
+  source?: string;
+  noun?: string;
+  grade?: string;
+  severity?: string;
+  passed?: boolean;
+  kind_match?: boolean;
+  derived?: boolean;
+  refno_resolved?: boolean;
+  limit?: number;
+  offset?: number;
+};
+
+/** 构件级结果分页查询（按记录 id 顺序，返回当前页行与 `more`）。 */
+export function fetchRvmStoreElements(
+  filter: RvmStoreElementFilter = {},
+  options: RvmStoreRequestOptions = {},
+): Promise<RvmStoreElements> {
+  return genModelV1Fetch<RvmStoreElements>('/api/v1/rvm-check/elements', {
+    query: filter,
+    signal: options.signal,
+  });
+}
+
+/** 构件行按判档计数（用于取总行数、通过/未过计数与各判档分布）。 */
+export function fetchRvmStoreElementGrades(
+  filter: RvmStoreElementFilter = {},
+  options: RvmStoreRequestOptions = {},
+): Promise<RvmStoreElementGrades> {
+  return genModelV1Fetch<RvmStoreElementGrades>('/api/v1/rvm-check/element-grades', {
+    query: filter,
+    signal: options.signal,
+  });
+}
