@@ -113,21 +113,20 @@ function onSearchInput(ev: Event): void {
   tree.setFilter((ev.target as HTMLInputElement).value);
 }
 
+/** 构件行带类型（行组件按 PDMS 树的规矩画成「BRAN 名字」并配图标）；房间的 FRMW 是内部类型，不带，靠「房间」小标。 */
 function flatRowOf(row: PbsTreeRow): FlatRow {
   return {
     id: row.id,
     ...(row.node.refno ? { refno: row.node.refno } : {}),
     name: row.node.name || row.id,
-    type: row.node.kind === 'fixed' ? '' : row.node.noun ?? '',
+    type: row.node.kind === 'element' ? row.node.noun ?? '' : '',
     depth: row.depth,
     hasChildren: row.expandable,
   };
 }
 
 function tagOf(row: PbsTreeRow): string | undefined {
-  if (row.node.kind === 'room') return '房间';
-  if (row.node.kind === 'element') return row.node.noun ?? '构件';
-  return undefined;
+  return row.node.kind === 'room' ? '房间' : undefined;
 }
 
 function rowTitle(row: PbsTreeRow): string {
