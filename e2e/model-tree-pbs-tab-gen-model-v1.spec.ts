@@ -1,7 +1,8 @@
 /**
  * 模型树「PBS」页签与部署面板「PBS 树」卡片 · gen-model-v1 真机回归（gen-model 计划 `.planning/2026-11-25-pbs-tree` Phase 8）。
  *
- * ① 切到「PBS」页签：沿服务端的树逐层展开到最深一层（每层都等 `pbs/children` 那一发）；三个页签互斥；整页刷新仍停在 PBS。
+ * ① 切到「PBS」页签：沿服务端的树逐层展开到最深一层（每层都等 `pbs/children` 那一发）；根行与最深一层的父行行尾是服务端给的
+ *   「构件 N」（`element_cnt`）；三个页签互斥；整页刷新仍停在 PBS。
  * ② 点构件行：全局选中就是它的 refno，三维里装上它、相机飞过去。
  * ③ 构件行右键「查看所属房间」：开关联房间浮窗；点它的一条归属，再点「在『房间』页签查看全部」→ 切到房间页签、那间房被选中。
  * ④ 部署面板「PBS 树」分区：卡片读出上次回执与六段阶段条；触发重建（二次确认 3 s）→ PBS 页签进「重建中」→
@@ -32,6 +33,8 @@ type PbsNode = {
   noun: string | null;
   refno: string | null;
   children_cnt: number;
+  /** 旧版后端没有这一格 */
+  element_cnt?: number;
   kind: 'fixed' | 'room' | 'element';
 };
 
@@ -202,14 +205,22 @@ test.beforeEach(async () => {
   test.skip(roots.nodes.length === 0, 'PBS 树还没生成过');
 });
 
-test('切到「PBS」页签：逐层展开到最深一层；三个页签互斥；整页刷新仍停在 PBS；无 pageerror', async ({ page }) => {
+test('切到「PBS」页签：逐层展开到最深一层，行尾是构件数；三个页签互斥；整页刷新仍停在 PBS；无 pageerror', async ({ page }) => {
   const { path } = await liveTreePath();
   const pageErrors = await openPbsTab(page);
+  const root = path[0]!;
+  if (typeof root.element_cnt === 'number') {
+    await expect(pbsRow(page, root.id).getByText(`构件 ${root.element_cnt}`, { exact: true })).toBeVisible();
+  }
 
   await expandAlong(page, path);
   const last = path[path.length - 1]!;
   await revealRow(page, last.id);
   await expect(pbsRow(page, last.id)).toContainText(last.name.replace(/^\//, '').slice(0, 8));
+  const parent = path[path.length - 2];
+  if (parent && typeof parent.element_cnt === 'number') {
+    await expect(pbsRow(page, parent.id).getByText(`构件 ${parent.element_cnt}`, { exact: true })).toBeVisible();
+  }
   await expect(page.getByTestId('room-tree-panel')).toBeHidden();
   await page.screenshot({ path: test.info().outputPath('pbs-tab-expanded.png') });
 
