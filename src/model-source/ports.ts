@@ -726,6 +726,8 @@ export type PbsTreeNode = {
   /** `a_b`；骨架与专业节点为 null */
   refno: string | null;
   childrenCount: number;
+  /** 子树里的构件节点数（含子构件）；服务端没给时为 null */
+  elementCount: number | null;
   kind: PbsTreeNodeKind;
 };
 

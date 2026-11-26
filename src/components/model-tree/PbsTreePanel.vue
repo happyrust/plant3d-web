@@ -13,7 +13,7 @@ import type { PbsTreeRow } from '@/composables/usePbsTree';
 
 import { useGenModelV1Health } from '@/composables/useGenModelV1Health';
 import { PBS_STAGE_LABELS } from '@/composables/usePbsRebuild';
-import { usePbsTree } from '@/composables/usePbsTree';
+import { pbsRowCountLabel, usePbsTree } from '@/composables/usePbsTree';
 import { openRoomInfo, useRoomInfo } from '@/composables/useRoomInfo';
 import { setGlobalSelectedRefno } from '@/composables/useSelectionStore';
 import { showModelByRefnosWithAck } from '@/composables/useViewerContext';
@@ -102,6 +102,7 @@ function rowTitle(row: PbsTreeRow): string {
   const parts = [row.node.name || row.id];
   if (row.node.refno) parts.push(row.node.refno);
   if (row.expandable) parts.push(`${row.node.childrenCount} 个子节点`);
+  if (row.expandable && row.node.elementCount !== null) parts.push(`${row.node.elementCount} 个构件`);
   return parts.join(' · ');
 }
 
@@ -254,7 +255,7 @@ function viewOwningRoom(): void {
               取数失败，收起再展开重试
             </span>
             <span v-if="rowAt(vr.index)!.expandable" class="ml-auto shrink-0 text-[10px] text-muted-foreground">
-              {{ rowAt(vr.index)!.node.childrenCount }}
+              {{ pbsRowCountLabel(rowAt(vr.index)!.node) }}
             </span>
           </div>
         </div>

@@ -27,6 +27,8 @@ export type PbsNodeDto = {
   refno: string | null;
   /** 服务端读时现算的子节点数 */
   children_cnt: number;
+  /** 子树里的构件节点数（含子构件）；旧版后端没有这一格 */
+  element_cnt?: number;
   kind: PbsNodeKind;
 };
 

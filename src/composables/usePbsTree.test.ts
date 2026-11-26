@@ -3,7 +3,7 @@ import { effectScope } from 'vue';
 
 import type { PbsSource, PbsTreeListing, PbsTreeNode } from '@/model-source/ports';
 
-import { invalidatePbsTree, usePbsTree } from '@/composables/usePbsTree';
+import { invalidatePbsTree, pbsRowCountLabel, usePbsTree } from '@/composables/usePbsTree';
 
 vi.mock('@/model-source', () => ({
   getModelSource: () => {
@@ -12,8 +12,16 @@ vi.mock('@/model-source', () => ({
 }));
 
 function node(id: string, name: string, childrenCount = 0): PbsTreeNode {
-  return { id, name, noun: null, refno: null, childrenCount, kind: 'fixed' };
+  return { id, name, noun: null, refno: null, childrenCount, elementCount: null, kind: 'fixed' };
 }
+
+describe('pbsRowCountLabel', () => {
+  it('服务端给了构件数就显示构件数，空房间是 0；没给就退回子节点数', () => {
+    expect(pbsRowCountLabel({ ...node('pbs:1', 'R512', 7), elementCount: 485 })).toBe('构件 485');
+    expect(pbsRowCountLabel({ ...node('pbs:2', 'L509', 7), elementCount: 0 })).toBe('构件 0');
+    expect(pbsRowCountLabel(node('pbs:3', '一号机组', 4))).toBe('4');
+  });
+});
 
 function listing(nodes: PbsTreeNode[], rebuilding = false): PbsTreeListing {
   return { nodes, rebuilding };

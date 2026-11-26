@@ -55,6 +55,11 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** 行尾的数：服务端给了构件数就显示「构件 N」（这一层下面一共多少构件，空房间是 0），旧版后端没给就退回子节点数。 */
+export function pbsRowCountLabel(node: PbsTreeNode): string {
+  return node.elementCount === null ? String(node.childrenCount) : `构件 ${node.elementCount}`;
+}
+
 export function usePbsTree(options: PbsTreeOptions = {}) {
   const source = options.source ?? (() => getModelSource().pbs);
   const pollMs = options.pollMs ?? PBS_REBUILD_POLL_MS;

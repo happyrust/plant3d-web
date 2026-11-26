@@ -1,6 +1,7 @@
 /**
  * gen-model-v1 的 `PbsSource`（gen-model 计划 `2026-11-25-pbs-tree` Phase 5）：`/api/v1/pbs/*` 的薄适配。
- * - 出参：`children_cnt` → `childrenCount`，refno 归一 `a_b`，`rebuilding` 缺省 false。
+ * - 出参：`children_cnt` → `childrenCount`，`element_cnt` → `elementCount`（旧版后端没有时为 null），refno 归一 `a_b`，
+ *   `rebuilding` 缺省 false。
  * - `ancestors` 的 404 `not_found`（构件不在 PBS 树里）折成空路径；其余 `GenModelV1ApiError` 原样抛出。
  */
 import type { PbsSource, PbsTreeNode } from '../ports';
@@ -28,6 +29,7 @@ function toTreeNode(dto: PbsNodeDto): PbsTreeNode {
     noun: dto.noun ?? null,
     refno: dto.refno ? fromV1Refno(dto.refno) : null,
     childrenCount: dto.children_cnt ?? 0,
+    elementCount: typeof dto.element_cnt === 'number' ? dto.element_cnt : null,
     kind: dto.kind,
   };
 }

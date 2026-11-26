@@ -9,7 +9,8 @@ const element = {
   name: '/1RX-PIPE-001',
   noun: 'BRAN',
   refno: '24381/145018',
-  children_cnt: 0,
+  children_cnt: 2,
+  element_cnt: 5,
   kind: 'element' as const,
 };
 
@@ -23,7 +24,7 @@ function apiWith(overrides: Partial<PbsApi>): PbsApi {
 }
 
 describe('gen-model-v1 PbsSource', () => {
-  it('把服务端节点译成端口形状：refno 归一 a_b，children_cnt → childrenCount', async () => {
+  it('把服务端节点译成端口形状：refno 归一 a_b，children_cnt → childrenCount，element_cnt → elementCount', async () => {
     const source = createGenModelV1PbsSource(apiWith({ children: vi.fn(async () => ({ nodes: [element] })) }));
     await expect(source.children('pbs:9')).resolves.toEqual({
       nodes: [
@@ -32,12 +33,20 @@ describe('gen-model-v1 PbsSource', () => {
           name: '/1RX-PIPE-001',
           noun: 'BRAN',
           refno: '24381_145018',
-          childrenCount: 0,
+          childrenCount: 2,
+          elementCount: 5,
           kind: 'element',
         },
       ],
       rebuilding: false,
     });
+  });
+
+  it('旧版后端没给 element_cnt：elementCount 是 null，不当成 0', async () => {
+    const { element_cnt: _dropped, ...legacy } = element;
+    const source = createGenModelV1PbsSource(apiWith({ roots: vi.fn(async () => ({ nodes: [legacy] })) }));
+    const { nodes } = await source.roots();
+    expect(nodes[0]?.elementCount).toBeNull();
   });
 
   it('重建中的标记带给调用方', async () => {
