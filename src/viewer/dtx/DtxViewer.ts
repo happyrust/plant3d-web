@@ -16,6 +16,8 @@ import {
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { ViewportGizmo } from 'three-viewport-gizmo';
 
+import { resolveDynamicCameraNear, shouldUpdateCameraNear } from '@/viewer/camera/clipPlanes';
+
 export type FlyToOptions = {
   duration?: number; // ms
 };
@@ -69,6 +71,10 @@ export class DtxViewer {
   readonly gizmo: ViewportGizmo | null;
 
   private _rafId: number | null = null;
+  private _sceneBaseNear = 0.5;
+  private readonly _onControlsChangeForNear = () => {
+    this.syncDynamicNearPlane();
+  };
   /**
    * 在途 `flyTo` 动画的 raf 句柄。两次 `flyTo` 并发时两个 step 循环会各写各的插值，
    * 最后一帧谁先谁赢（看起来就是「晚落地的那笔把相机从用户最新那一下上拽走」）。
@@ -128,6 +134,7 @@ export class DtxViewer {
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
     this.controls.target.set(-21.93, 1.35, 29.45);
+    this.controls.addEventListener('change', this._onControlsChangeForNear);
     this.controls.update();
 
     // 解析 gizmo 配置
@@ -248,6 +255,7 @@ export class DtxViewer {
     const tick = () => {
       this._rafId = window.requestAnimationFrame(tick);
       this.controls.update();
+      this.syncDynamicNearPlane();
       this.renderer.render(this.scene, this.camera);
       // 渲染 gizmo（如果启用）
       if (this.gizmo) {
@@ -268,6 +276,7 @@ export class DtxViewer {
     this.stop();
     this.cancelFlyTo();
     try {
+      this.controls.removeEventListener('change', this._onControlsChangeForNear);
       this.controls.dispose();
     } catch {
       // ignore
@@ -294,22 +303,47 @@ export class DtxViewer {
    *
    * 见 docs/issues/dtx-model-z-fighting-flicker-2026-04-29.md Tier 2.1。
    */
+  /** 记录外部或场景包围盒决定的基础 near 分档上限，并在推进靠近时按当前距离动态收缩 near（#191）。 */
+  setBaseNearPlane(baseNear: number): void {
+    if (Number.isFinite(baseNear) && baseNear > 0) {
+      this._sceneBaseNear = baseNear;
+    }
+  }
+
+  /** 按相机到旋转中心距离收缩近裁剪面（#191），返回投影矩阵是否已更新。 */
+  syncDynamicNearPlane(baseNearOverride?: number): boolean {
+    if (baseNearOverride !== undefined && Number.isFinite(baseNearOverride) && baseNearOverride > 0) {
+      this._sceneBaseNear = baseNearOverride;
+    }
+    const dist = this.camera.position.distanceTo(this.controls.target);
+    const nextNear = resolveDynamicCameraNear(this._sceneBaseNear, dist);
+    if (!shouldUpdateCameraNear(this.camera.near, nextNear)) {
+      return false;
+    }
+    this.camera.near = nextNear;
+    this.camera.updateProjectionMatrix();
+    return true;
+  }
+
   fitClipPlanesToBox(box: Box3): void {
     if (!box || box.isEmpty()) return;
     const size = new Vector3();
     box.getSize(size);
     const diag = Math.hypot(size.x, size.y, size.z);
     if (!Number.isFinite(diag) || diag <= 0) return;
-    const nextNear = Math.max(0.05, diag * 0.0005);
+    const baseNear = Math.max(0.05, diag * 0.0005);
+    this._sceneBaseNear = baseNear;
+    const dist = this.camera.position.distanceTo(this.controls.target);
+    const nextNear = resolveDynamicCameraNear(baseNear, dist);
     const nextFar = Math.max(diag * 5, 5_000);
-    if (Math.abs(this.camera.near - nextNear) < 1e-3 && Math.abs(this.camera.far - nextFar) < 1e-3) {
+    if (!shouldUpdateCameraNear(this.camera.near, nextNear) && Math.abs(this.camera.far - nextFar) < 1e-3) {
       return;
     }
     this.camera.near = nextNear;
     this.camera.far = nextFar;
     this.camera.updateProjectionMatrix();
     if (this._debug) {
-      console.log('[DtxViewer] fitClipPlanesToBox', { diag, near: nextNear, far: nextFar });
+      console.log('[DtxViewer] fitClipPlanesToBox', { diag, baseNear, near: nextNear, far: nextFar });
     }
   }
 

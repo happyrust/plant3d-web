@@ -9,6 +9,9 @@ import {
   computeClipPlanesByDiag,
   computeSceneClipPlanes,
   MAX_CLIP_PLANE_RATIO,
+  MIN_DYNAMIC_NEAR_M,
+  resolveDynamicCameraNear,
+  shouldUpdateCameraNear,
 } from './clipPlanes';
 
 import {
@@ -172,5 +175,36 @@ describe('computeSceneClipPlanes (#139)', () => {
     const nextPlanes = computeSceneClipPlanes({ modelDiagM: 0.8, combinedDiagM: spanDiagM });
     expect(nextPlanes.near).toBe(0.01);
     expect(countVisibleInsideNearFar(nextPlanes.near, nextPlanes.far)).toBe(bareInputs.length);
+  });
+
+  it('shrinks near dynamically on dolly close-up (#191) without altering far or overview near', () => {
+    // 1. Large plant (diag = 600 m -> base near = 1 m, far = 10000 m):
+    // Overview (camera 650 m away): near stays 1 m verbatim.
+    expect(computeSceneClipPlanes({ modelDiagM: 600, cameraDistanceM: 650 })).toEqual({
+      near: 1,
+      far: 10000,
+    });
+
+    // Dollying close to a pipe/fitting (1 cm..1 m from surface): near shrinks well below surface distance!
+    for (const distM of [1.0, 0.25, 0.06, 0.01]) {
+      const planes = computeSceneClipPlanes({ modelDiagM: 600, cameraDistanceM: distM });
+      expect(planes.far).toBe(10000);
+      expect(planes.near).toBeLessThan(distM);
+      expect(planes.near).toBeGreaterThanOrEqual(MIN_DYNAMIC_NEAR_M);
+    }
+
+    // Even when OrbitControls.target remains at the center of a 4 m-radius vessel while camera is 2 cm outside its wall (dist = 4.02 m):
+    const vesselCloseup = resolveDynamicCameraNear(1, 4.02);
+    expect(vesselCloseup).toBeLessThan(0.02);
+
+    // 2. Small scene (diag = 6 m -> base near = 0.05 m): close-up to 1 cm still stays unclipped!
+    const smallCloseup = computeSceneClipPlanes({ modelDiagM: 6, cameraDistanceM: 0.01 });
+    expect(smallCloseup.near).toBe(MIN_DYNAMIC_NEAR_M);
+    expect(smallCloseup.near).toBeLessThan(0.01);
+    expect(smallCloseup.far).toBe(100);
+
+    // 3. Relative deadband suppresses micro-jitter projection updates while allowing genuine dolly updates:
+    expect(shouldUpdateCameraNear(0.1, 0.102)).toBe(false);
+    expect(shouldUpdateCameraNear(0.1, 0.005)).toBe(true);
   });
 });

@@ -205,7 +205,7 @@ import {
   buildMeasurementValueText,
 } from '@/utils/xeokitMeasurementFormat';
 import { beginCameraIntent, isCameraIntentCurrent, supersedeCameraIntents } from '@/viewer/camera/cameraIntent';
-import { computeSceneClipPlanes } from '@/viewer/camera/clipPlanes';
+import { computeSceneClipPlanes, resolveDynamicCameraNear } from '@/viewer/camera/clipPlanes';
 import { flyToScope } from '@/viewer/camera/focusScope';
 import { CadGrid } from '@/viewer/dtx/dtxCadGrid';
 import { DtxCompatViewer } from '@/viewer/dtx/DtxCompatViewer';
@@ -1672,6 +1672,8 @@ function computeMbdWorldBoundsBox(system: DimensionSystem | null): Box3 | null {
   return box.isEmpty() ? null : box;
 }
 
+let sceneBaseNearM = 0.5;
+
 function applyDtxCameraClipByLayerBBox(dtxViewer: DtxViewer, dtxLayer: DTXLayer): boolean {
   const { clip } = readDtxScaleConfigFromUrl();
   if (!clip) return false;
@@ -1687,10 +1689,15 @@ function applyDtxCameraClipByLayerBBox(dtxViewer: DtxViewer, dtxLayer: DTXLayer)
     combinedDiagM = getBoxDiag(combinedBox);
   }
 
-  const { near: nextNear, far: nextFar } = computeSceneClipPlanes({
+  const basePlanes = computeSceneClipPlanes({
     modelDiagM,
     combinedDiagM,
   });
+  sceneBaseNearM = basePlanes.near;
+  dtxViewer.setBaseNearPlane(sceneBaseNearM);
+  const cameraDistanceM = dtxViewer.camera.position.distanceTo(dtxViewer.controls.target);
+  const nextNear = resolveDynamicCameraNear(sceneBaseNearM, cameraDistanceM);
+  const nextFar = basePlanes.far;
   const changed = dtxViewer.camera.near !== nextNear || dtxViewer.camera.far !== nextFar;
   if (changed) {
     dtxViewer.camera.near = nextNear;
@@ -3738,6 +3745,13 @@ function renderFrame() {
     const targetDeltaSq = tmpCameraTarget.distanceToSquared(
       dtxViewer.controls.target,
     );
+    if (posDeltaSq > CAMERA_EPS_SQ || targetDeltaSq > CAMERA_EPS_SQ) {
+      // 推进/缩放改变相机距离时按需收缩 near，并同步拖拽投影基线避免静帧误触发降级（#191 / #102）
+      if (dtxViewer.syncDynamicNearPlane(sceneBaseNearM)) {
+        syncDragProjectionBaseline(dtxViewer);
+        tmpProjMatrix.copy(dtxViewer.camera.projectionMatrix);
+      }
+    }
     const projChanged = !tmpProjMatrix.equals(dtxViewer.camera.projectionMatrix);
     const cameraChanged =
             posDeltaSq > CAMERA_EPS_SQ || targetDeltaSq > CAMERA_EPS_SQ || projChanged;
