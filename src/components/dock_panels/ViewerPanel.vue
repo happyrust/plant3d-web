@@ -28,6 +28,13 @@ import {
 
 import type { PtsetResponse } from '@/api/genModelPdmsAttrApi';
 
+import {
+  MODEL_LINE_KINDS,
+  MODEL_LINE_KIND_LABELS,
+  createDefaultLineKindVisibility,
+  type LineKindVisibility,
+  type ModelLineKind,
+} from '@/api/genModelV1Api';
 import { fetchMbdV2ObjectData, fetchMbdV2ObjectsData } from '@/api/mbdV2Api';
 import {
   reviewRecordCreate,
@@ -181,6 +188,7 @@ import {
 } from '@/dimension';
 import { getOutputProjectFromUrl, onCurrentProjectPathChange } from '@/lib/currentProject';
 import { getModelSource } from '@/model-source';
+import { fetchModelLinesForRoots } from '@/model-source/genModelV1/modelLines';
 import { onCommand } from '@/ribbon/commandBus';
 import { emitToast } from '@/ribbon/toastBus';
 import { DEFAULT_DROPDOWN_PLACEMENT, measureNaturalHeight, resolveDropdownPlacement, type DropdownPlacement } from '@/utils/dropdownPlacement';
@@ -195,20 +203,12 @@ import {
 } from '@/utils/modelUnitVersionCompare';
 import { toRefnoKey } from '@/utils/refnoKey';
 import { parseRefnoList, SHOW_REFNO_PARAM } from '@/utils/refnoListParam';
-import {
-  MODEL_LINE_KINDS,
-  MODEL_LINE_KIND_LABELS,
-  createDefaultLineKindVisibility,
-  type LineKindVisibility,
-  type ModelLineKind,
-} from '@/api/genModelV1Api';
-import { fetchModelLinesForRoots } from '@/model-source/genModelV1/modelLines';
-import { LineOverlayLayer } from '@/utils/three/lineOverlayLayer';
 import { DTXLayer, DTXSelectionController, DTXViewCullController, readViewCullOptions } from '@/utils/three/dtx';
 import { bindDynamicPivotToCanvas, createRememberedPivotMarker } from '@/utils/three/dtx/DynamicPivotCanvasBinding';
 import { DynamicPivotController } from '@/utils/three/dtx/DynamicPivotController';
 import { loadModelDisplayConfig } from '@/utils/three/dtx/materialConfig';
 import { DTXOverlayHighlighter } from '@/utils/three/dtx/selection/DTXOverlayHighlighter';
+import { LineOverlayLayer } from '@/utils/three/lineOverlayLayer';
 import {
   buildMeasurementComponentsText,
   buildMeasurementValueText,

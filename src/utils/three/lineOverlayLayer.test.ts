@@ -1,8 +1,10 @@
-import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { DecodedLineGroup } from '@/model-source/genModelV1/modelLines';
+import * as THREE from 'three';
+
 import { LineOverlayLayer } from './lineOverlayLayer';
+
+import type { DecodedLineGroup } from '@/model-source/genModelV1/modelLines';
 
 function group(
   rootKey: string,

@@ -6,6 +6,7 @@ import type { PdmsTypeInfoResponse } from '@/api/genModelPdmsAttrApi';
 import type { DbnumRow } from '@/api/genModelV1Api';
 import type { RecordPageItem } from '@/model-source/ports';
 import type { InstanceEntry } from '@/utils/instances/instanceManifest';
+import type { LineOverlayLayer } from '@/utils/three/lineOverlayLayer';
 
 import { judgeDbnumFreshness } from '@/composables/dbnumFreshness';
 import {
@@ -49,8 +50,6 @@ import {
   resolveDtxRefnosByUnitRefno,
   type MeshProgressListener,
 } from '@/composables/useDbnoInstancesDtxLoader';
-import { fetchModelLinesForRoots } from '@/model-source/genModelV1/modelLines';
-import type { LineOverlayLayer } from '@/utils/three/lineOverlayLayer';
 import { getGenModelV1Dbnums, peekGenModelV1Dbnums } from '@/composables/useGenModelV1Dbnums';
 import { noteDbnumModelGenerated, reconcileDbnumModelStatus, scheduleDbnumModelReprobe } from '@/composables/useGenModelV1DbnumStatus';
 import { useGenModelV1Health } from '@/composables/useGenModelV1Health';
@@ -69,6 +68,7 @@ import {
 } from '@/composables/useLoadedNodeStatus';
 import { useModelLoadStatus } from '@/composables/useModelLoadStatus';
 import { getGenModelV1ModelSource, getModelSource, subscribeModelSourceProgress, type GenModelV1ModelSource } from '@/model-source';
+import { fetchModelLinesForRoots } from '@/model-source/genModelV1/modelLines';
 import { emitToast, type ToastPayload } from '@/ribbon/toastBus';
 import { toRefnoKey } from '@/utils/refnoKey';
 import { beginCameraIntent, isCameraIntentCurrent } from '@/viewer/camera/cameraIntent';

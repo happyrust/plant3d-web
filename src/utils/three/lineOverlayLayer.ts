@@ -9,6 +9,8 @@
  */
 import * as THREE from 'three';
 
+import type { DecodedLineGroup } from '@/model-source/genModelV1/modelLines';
+
 import {
   MODEL_LINE_KINDS,
   MODEL_LINE_KIND_COLORS,
@@ -16,7 +18,6 @@ import {
   type LineKindVisibility,
   type ModelLineKind,
 } from '@/api/genModelV1Api';
-import type { DecodedLineGroup } from '@/model-source/genModelV1/modelLines';
 
 const NOOP_RAYCAST: THREE.Object3D['raycast'] = () => {};
 
@@ -169,14 +170,14 @@ export class LineOverlayLayer {
         acc.chunks.length === 1
           ? acc.chunks[0]!
           : (() => {
-              const out = new Float32Array(acc.totalFloats);
-              let off = 0;
-              for (const c of acc.chunks) {
-                out.set(c, off);
-                off += c.length;
-              }
-              return out;
-            })();
+            const out = new Float32Array(acc.totalFloats);
+            let off = 0;
+            for (const c of acc.chunks) {
+              out.set(c, off);
+              off += c.length;
+            }
+            return out;
+          })();
       const geom = new THREE.BufferGeometry();
       geom.setAttribute('position', new THREE.BufferAttribute(merged, 3));
       geom.computeBoundingBox();
