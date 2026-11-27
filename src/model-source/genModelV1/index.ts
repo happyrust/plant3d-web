@@ -170,6 +170,7 @@ export function createGenModelV1ModelSource(): GenModelV1ModelSource {
 export * from './collectDbnum';
 export * from './treeSource';
 export * from './meshBatch';
+export * from './modelLines';
 export * from './modelRecords';
 export * from './modelRecordSource';
 export * from './instanceMapping';

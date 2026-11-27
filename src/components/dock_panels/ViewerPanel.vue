@@ -195,6 +195,14 @@ import {
 } from '@/utils/modelUnitVersionCompare';
 import { toRefnoKey } from '@/utils/refnoKey';
 import { parseRefnoList, SHOW_REFNO_PARAM } from '@/utils/refnoListParam';
+import {
+  MODEL_LINE_KINDS,
+  MODEL_LINE_KIND_LABELS,
+  createDefaultLineKindVisibility,
+  type LineKindVisibility,
+  type ModelLineKind,
+} from '@/api/genModelV1Api';
+import { LineOverlayLayer } from '@/utils/three/lineOverlayLayer';
 import { DTXLayer, DTXSelectionController, DTXViewCullController, readViewCullOptions } from '@/utils/three/dtx';
 import { bindDynamicPivotToCanvas, createRememberedPivotMarker } from '@/utils/three/dtx/DynamicPivotCanvasBinding';
 import { DynamicPivotController } from '@/utils/three/dtx/DynamicPivotController';
@@ -566,6 +574,13 @@ function onSglLookAaChange(enabled: boolean): void {
   renderLookStore.setAa(enabled);
 }
 
+function onLineKindVisibilityToggle(kind: ModelLineKind): void {
+  const next = !lineKindVisibility.value[kind];
+  lineKindVisibility.value = { ...lineKindVisibility.value, [kind]: next };
+  lineOverlayLayerRef.value?.setKindVisible(kind, next);
+  requestRender();
+}
+
 /** sglDx11 内嵌的环境立方体贴图：页面里只加载一次，加载完套到所有 DTX 层上 */
 function ensureSglEnvCubeLoaded(): void {
   if (sglEnvCubeRef.value || sglEnvCubeLoading) return;
@@ -821,6 +836,8 @@ const projectSettingsOpen = ref(false);
 
 const dtxViewerRef = shallowRef<DtxViewer | null>(null);
 const dtxLayerRef = shallowRef<DTXLayer | null>(null);
+const lineOverlayLayerRef = shallowRef<LineOverlayLayer | null>(null);
+const lineKindVisibility = ref<LineKindVisibility>(createDefaultLineKindVisibility());
 const showDbnumExtraDtxLayers: DTXLayer[] = [];
 const attachedShowDbnumExtraDtxLayers = new WeakSet<DTXLayer>();
 /**
@@ -1633,6 +1650,7 @@ function applyDtxGlobalTransformOnce(_dbno: number, dtxLayer: DTXLayer): void {
     );
   }
   dtxLayer.setGlobalModelMatrix(m);
+  lineOverlayLayerRef.value?.setGlobalModelMatrix(m);
   dimensionSystem?.notifyViewerChanged();
 
   dtxLoadViewportState.markGlobalTransformApplied({ scale, recenter });
@@ -4376,7 +4394,13 @@ onMounted(async () => {
   compat.scene.setAutoFocusTransparencyEnabled(focusTransparencyEnabled.value, {
     dimOpacity: focusDimOpacityPercent.value / 100,
   });
-  // 让 useModelGeneration 能识别 DTX 后端
+  // 让 useModelGeneration 能识别 DTX 后端与独立 3D 线框层
+  const lineOverlayLayer = new LineOverlayLayer(lineKindVisibility.value);
+  lineOverlayLayer.addToScene(dtxViewer.scene);
+  lineOverlayLayer.setGlobalModelMatrix(dtxLayer.getGlobalModelMatrix());
+  lineOverlayLayerRef.value = lineOverlayLayer;
+  (compat as any).__lineOverlayLayer = lineOverlayLayer;
+  (compat as any).__requestRender = requestRender;
   (compat as any).__dtxLayer = dtxLayer;
   (window as any).__dtxLayer = dtxLayer;
   (compat as any).__dtxAfterInstancesLoaded = (
@@ -5982,6 +6006,13 @@ onUnmounted(() => {
   cadGridRef.value = null;
 
   try {
+    lineOverlayLayerRef.value?.dispose();
+  } catch {
+    // ignore
+  }
+  lineOverlayLayerRef.value = null;
+
+  try {
     dtxLayerRef.value?.dispose();
   } catch {
     // ignore
@@ -6594,6 +6625,23 @@ onUnmounted(() => {
                 {{ SGL_LOOK_PRESETS[sglLookPreset].description }}
                 反射采 sglDx11 内嵌的环境立方体贴图；边线 / 伪阴影 / 4× 抗锯齿是 sglDx11 同款后处理；选中按 E3D 染色（CE yellow、其余 white，无描边）；版本分屏时暂不套用。
                 完整说明见「设置 → 渲染模式」。
+              </div>
+            </div>
+
+            <div class="space-y-1.5 border-t border-border/60 pt-2">
+              <div class="flex items-center justify-between">
+                <label class="text-xs text-muted-foreground">3D 线框图层</label>
+                <span class="text-[11px] text-muted-foreground">独立于实体拾取与 X 光</span>
+              </div>
+              <div class="grid grid-cols-5 gap-1">
+                <button v-for="kind in MODEL_LINE_KINDS"
+                  :key="kind"
+                  type="button"
+                  class="h-7 rounded-md border px-1 text-[11px] transition-colors hover:bg-muted"
+                  :class="lineKindVisibility[kind] ? 'border-ring bg-muted font-medium text-foreground' : 'border-border text-muted-foreground'"
+                  @click.stop="onLineKindVisibilityToggle(kind)">
+                  {{ MODEL_LINE_KIND_LABELS[kind] }}
+                </button>
               </div>
             </div>
 

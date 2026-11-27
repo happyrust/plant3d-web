@@ -940,6 +940,8 @@ export type HealthInitialization = {
 export type GenModelV1Capabilities = {
   dbnum_model_ensure?: boolean;
   dbnum_model_ready_roots?: boolean;
+  /** 独立 3D 线框端点 `POST /api/v1/model/lines` 可用标志（2026-11-27 全链路线框计划）。缺席 = 老后端，自动跳过 */
+  model_lines?: boolean;
   model_records_batch_max_roots?: number;
   mesh_formats?: string[];
   /** 网格打包取（`POST /api/v1/meshes/batch`，规范 §4.11.4）一次最多几个键。没有这一格的后端没有这条路由 */
@@ -1511,6 +1513,233 @@ export async function genModelV1ModelRecords(req: GenModelV1RecordsRequest, opti
     method: 'POST',
     body,
   });
+}
+
+// ---------------------------------------------------------------------------
+// 独立 3D 线框查询（POST /api/v1/model/lines，2026-11-27 全链路线框计划）
+// ---------------------------------------------------------------------------
+
+export type ModelLineKind = 'grid' | 'drafting_aid' | 'terrain' | 'node' | 'centreline';
+
+export const MODEL_LINE_KINDS: readonly ModelLineKind[] = [
+  'grid',
+  'drafting_aid',
+  'terrain',
+  'node',
+  'centreline',
+] as const;
+
+export const MODEL_LINE_KIND_LABELS: Record<ModelLineKind, string> = {
+  grid: '轴网',
+  drafting_aid: '辅助线',
+  terrain: '等高线',
+  node: '节点',
+  centreline: '中心线',
+};
+
+export const MODEL_LINE_KIND_COLORS: Record<ModelLineKind, number> = {
+  grid: 0x66ccff,
+  drafting_aid: 0xffb84d,
+  terrain: 0x66d98c,
+  node: 0xff66b2,
+  centreline: 0xffd700,
+};
+
+export type LineKindVisibility = Record<ModelLineKind, boolean>;
+
+export function createDefaultLineKindVisibility(): LineKindVisibility {
+  return {
+    grid: true,
+    drafting_aid: true,
+    terrain: true,
+    node: false,
+    centreline: false,
+  };
+}
+
+export type GenModelV1LinesRequest = {
+  /** 单个祖先（`a_b` / `a/b`）；与 `generationRoots` 必须且只能给一个 */
+  generationRoot?: string;
+  /** 批量祖先（1..=64，与 `generationRoot` 互斥） */
+  generationRoots?: string[];
+  /** 可选线框语义分类过滤 */
+  kinds?: ModelLineKind[];
+  /** JSON 模式下是否带端点坐标（缺省 true） */
+  includePoints?: boolean;
+};
+
+export type ModelLineJsonItem = {
+  record_id: string;
+  root: string;
+  source_refno: string;
+  dbnum: number;
+  source_sesno: number;
+  noun: string;
+  name?: string;
+  kind: ModelLineKind;
+  line_id: string;
+  entry_count: number;
+  segment_count: number;
+  world_bounds: [[number, number, number], [number, number, number]];
+  points?: number[];
+};
+
+export type ModelLinesJsonResponse = {
+  source: string;
+  dbnum?: number | null;
+  generation_root?: string;
+  generation_roots?: string[];
+  roots?: { generation_root: string; entries: number; segments: number }[];
+  total_entries: number;
+  total_segments: number;
+  items: ModelLineJsonItem[];
+};
+
+function buildModelLinesPayload(
+  req: GenModelV1LinesRequest,
+  format: 'json' | 'bin',
+): Record<string, unknown> {
+  const path = '/api/v1/model/lines';
+  const single = typeof req.generationRoot === 'string' && req.generationRoot.trim() !== '';
+  const batch = Array.isArray(req.generationRoots);
+  if (single === batch) {
+    throw new GenModelV1ApiError({
+      code: 'bad_request',
+      status: 400,
+      path,
+      message: 'model/lines 的 generationRoot 与 generationRoots 必须且只能给一个',
+    });
+  }
+  const body: Record<string, unknown> = { format };
+  if (batch) {
+    const roots = req.generationRoots!;
+    if (roots.length < 1 || roots.length > MAX_MODEL_RECORDS_ROOTS) {
+      throw new GenModelV1ApiError({
+        code: 'bad_request',
+        status: 400,
+        path,
+        message: `model/lines 一批只能 1..=${MAX_MODEL_RECORDS_ROOTS} 根，给了 ${roots.length}`,
+      });
+    }
+    body.generation_roots = roots.map(toV1Refno);
+  } else {
+    body.generation_root = toV1Refno(req.generationRoot!);
+  }
+  if (req.kinds && req.kinds.length > 0) {
+    body.kinds = req.kinds;
+  }
+  if (format === 'json' && req.includePoints !== undefined) {
+    body.include_points = req.includePoints;
+  }
+  return body;
+}
+
+/** `POST /api/v1/model/lines`（JSON 模式，便于诊断与单测）。 */
+export function genModelV1ModelLinesJson(
+  req: GenModelV1LinesRequest,
+  options?: GenModelV1RequestOptions,
+): Promise<ModelLinesJsonResponse> {
+  const body = buildModelLinesPayload(req, 'json');
+  return genModelV1Fetch<ModelLinesJsonResponse>('/api/v1/model/lines', {
+    ...options,
+    timeoutMs: options?.timeoutMs ?? RECORDS_TIMEOUT_MS,
+    method: 'POST',
+    body,
+  });
+}
+
+/** `POST /api/v1/model/lines`（8 字节对齐 `PML1` 二进制流，零拷贝直建 `Float32Array`）。 */
+export async function genModelV1ModelLinesBinary(
+  req: GenModelV1LinesRequest,
+  options?: GenModelV1RequestOptions,
+): Promise<ArrayBuffer> {
+  const path = '/api/v1/model/lines';
+  const body = buildModelLinesPayload(req, 'bin');
+  const base = options?.baseUrl ?? buildGenModelV1Url('');
+  const identity = identityEntries(options?.identity);
+  const url = joinUrl(base, path);
+  const fetchImpl = options?.fetchImpl ?? globalThis.fetch;
+  if (typeof fetchImpl !== 'function') {
+    throw new GenModelV1ApiError({
+      code: 'network',
+      status: 0,
+      path,
+      message: 'fetch 不可用（非浏览器环境且未注入 fetchImpl）',
+    });
+  }
+
+  const controller = new AbortController();
+  const timeoutMs = options?.timeoutMs ?? RECORDS_TIMEOUT_MS;
+  let abortSource: GenModelV1AbortSource = null;
+  const timer = setTimeout(() => {
+    if (controller.signal.aborted) return;
+    abortSource = 'timeout';
+    controller.abort(new Error(`gen-model 请求超时 ${timeoutMs} ms: ${path}`));
+  }, timeoutMs);
+  const onOuterAbort = () => {
+    if (controller.signal.aborted) return;
+    abortSource = 'caller';
+    controller.abort(options?.signal?.reason);
+  };
+  if (options?.signal) {
+    if (options.signal.aborted) onOuterAbort();
+    else options.signal.addEventListener('abort', onOuterAbort, { once: true });
+  }
+
+  let resp: Response;
+  try {
+    resp = await fetchImpl(url, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/octet-stream',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ ...identity, ...body }),
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => '');
+      let json: unknown;
+      try {
+        json = text ? JSON.parse(text) : undefined;
+      } catch {
+        json = undefined;
+      }
+      const env = readEnvelope(json);
+      const code: GenModelV1ErrorCode =
+        typeof env?.code === 'string' && env.code.length > 0
+          ? env.code
+          : resp.status === 405
+            ? 'method_not_allowed'
+            : statusFallbackCode(resp.status);
+      const message =
+        typeof env?.message === 'string' && env.message.length > 0
+          ? env.message
+          : (text || `HTTP ${resp.status} ${path}`);
+      throw new GenModelV1ApiError({
+        code,
+        status: resp.status,
+        path,
+        message,
+        detail: env?.detail,
+      });
+    }
+    return await resp.arrayBuffer();
+  } catch (error) {
+    if (error instanceof GenModelV1ApiError) throw error;
+    const cancelledByCaller = abortSource === 'caller';
+    throw new GenModelV1ApiError({
+      code: cancelledByCaller ? 'cancelled' : 'network',
+      status: 0,
+      path,
+      message: `gen-model 请求失败 POST ${url}: ${error instanceof Error ? error.message : String(error)}`,
+      cause: error,
+      abortSource,
+    });
+  } finally {
+    clearTimeout(timer);
+    options?.signal?.removeEventListener('abort', onOuterAbort);
+  }
 }
 
 export function genModelV1Dbnums(options?: GenModelV1RequestOptions): Promise<DbnumsResponse> {

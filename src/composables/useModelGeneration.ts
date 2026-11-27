@@ -49,6 +49,8 @@ import {
   resolveDtxRefnosByUnitRefno,
   type MeshProgressListener,
 } from '@/composables/useDbnoInstancesDtxLoader';
+import { fetchModelLinesForRoots } from '@/model-source/genModelV1/modelLines';
+import type { LineOverlayLayer } from '@/utils/three/lineOverlayLayer';
 import { getGenModelV1Dbnums, peekGenModelV1Dbnums } from '@/composables/useGenModelV1Dbnums';
 import { noteDbnumModelGenerated, reconcileDbnumModelStatus, scheduleDbnumModelReprobe } from '@/composables/useGenModelV1DbnumStatus';
 import { useGenModelV1Health } from '@/composables/useGenModelV1Health';
@@ -717,6 +719,7 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
   type LoadUndoLog = {
     session: ModelLoadSession
     dbno: number
+    root?: string
     loadedKeys: string[]
     unhidden: string[]
   };
@@ -833,12 +836,20 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
    * 记录和网格留在缓存里，再点眼睛只取没取完的。回拿掉了几个构件。
    */
   function withdrawStoppedLoad(undo: LoadUndoLog): number {
-    const anyViewer = viewer as ProgressiveViewer & { __dtxLayer?: Parameters<typeof evictDtxRefnos>[0] };
+    const anyViewer = viewer as ProgressiveViewer & {
+      __dtxLayer?: Parameters<typeof evictDtxRefnos>[0]
+      __lineOverlayLayer?: LineOverlayLayer
+      __requestRender?: () => void
+    };
     const layer = anyViewer?.__dtxLayer;
     const evicted = layer && undo.loadedKeys.length > 0
       ? evictDtxRefnos(layer, undo.dbno, undo.loadedKeys, { release: true })
       : [];
     if (undo.unhidden.length > 0) anyViewer?.scene?.setObjectsVisible?.(undo.unhidden, false);
+    if (undo.root && anyViewer?.__lineOverlayLayer) {
+      anyViewer.__lineOverlayLayer.removeRoot(undo.dbno, undo.root);
+      anyViewer.__requestRender?.();
+    }
     // 对象表变了：让拾取用的空间索引等跟着刷新
     if (evicted.length > 0) anyViewer?.__dtxAfterInstancesLoaded?.(undo.dbno, []);
     undo.loadedKeys = [];
@@ -1288,6 +1299,10 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
       // 这一笔不可见是撤下时顺手记的，不是人藏的（见 `hiddenByLoader`）
       for (const target of targets) hiddenByLoader.add(target);
       if (evicted.length > 0) anyViewer?.__dtxAfterInstancesLoaded?.(dbno, []);
+      if (anyViewer?.__lineOverlayLayer) {
+        anyViewer.__lineOverlayLayer.removeRoot(dbno, root);
+        anyViewer.__requestRender?.();
+      }
     }
     markRootWithdrawn(root);
     loadedRefnosByRoot.delete(root);
@@ -1464,6 +1479,12 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
       // 是显隐回放的权威）时，只 return 不会有任何视觉变化——把可见态拉回 true，并留一条日志让控制台不再静默。
       const ensureShown = () => {
         (viewer as any)?.scene?.setObjectsVisible?.([normalizedRoot], true);
+        const lineLayer = (viewer as any)?.__lineOverlayLayer as LineOverlayLayer | undefined;
+        const dbno = dbnoOfRoot(normalizedRoot);
+        if (lineLayer && dbno != null) {
+          lineLayer.setRootVisible(dbno, normalizedRoot, true);
+          (viewer as any)?.__requestRender?.();
+        }
       };
       if (genuinelyLoaded) {
         ensureShown();
@@ -1550,7 +1571,7 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
 
     isGenerating.value = true;
     lastLoadDebug.value = null;
-    const undo: LoadUndoLog = { session, dbno: 0, loadedKeys: [], unhidden: [] };
+    const undo: LoadUndoLog = { session, dbno: 0, root: normalizedRoot, loadedKeys: [], unhidden: [] };
     /** 这一次显示里把节点记成了「已加载」（被叫停时要不要撤掉看它） */
     let markedLoadedHere = false;
     /** 后端对这个节点的生成预检（补齐之前问到的）；没问、没问到、服务端没有那个接口为 `null` */
@@ -2575,6 +2596,8 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
 
       const anyViewer = viewer as unknown as {
         __dtxLayer?: unknown
+        __lineOverlayLayer?: LineOverlayLayer
+        __requestRender?: () => void
         __dtxAfterInstancesLoaded?: (dbno: number, loadedRefnos: string[], options?: DtxAfterInstancesLoadedOptions) => void
         scene?: {
           objects?: Record<string, { visible?: boolean } | undefined>
@@ -2587,7 +2610,32 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
       const dtxLayer = anyViewer.__dtxLayer as any;
       if (!dtxLayer) throw new Error('DTXLayer 未初始化，无法加载模型');
 
+      const syncOverlayLines = async (): Promise<number> => {
+        const lineLayer = anyViewer.__lineOverlayLayer;
+        if (!lineLayer) return 0;
+        try {
+          const groups = await fetchModelLinesForRoots([normalizedRoot], { signal: session.signal });
+          const segs = lineLayer.setRootLines(dbno, normalizedRoot, groups);
+          if (segs > 0) anyViewer.__requestRender?.();
+          return segs;
+        } catch (err) {
+          console.warn(`[model-lines] 加载 ${normalizedRoot} 3D 线框失败（已降级忽略）:`, err);
+          return 0;
+        }
+      };
+
       if (loadScope.actualLoadRefnos.length === 0) {
+        if (!scopeIncomplete) {
+          const loadedLineSegs = await syncOverlayLines();
+          if (loadedLineSegs > 0) {
+            markRootLoaded(normalizedRoot);
+            status.message = `refno=${normalizedRoot} 已加载 3D 线框（${loadedLineSegs} 段）`;
+            status.progress = 100;
+            status.publish();
+            consoleStore.addLog('info', `[model-lines] refno=${normalizedRoot} 纯线框根加载完成，共 ${loadedLineSegs} 段`);
+            return true;
+          }
+        }
         // 收集没完成而一个构件都没有（根全在生成中）：不是「无可见实例」，也不算显示成功——节点不进 loadedRoots，下次再问
         status.message = scopeIncomplete
           ? `refno=${normalizedRoot} 模型尚未就绪（${incompleteTail}）`
@@ -2675,6 +2723,8 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
       if (typeof anyViewer.scene?.ensureRefnos === 'function') {
         anyViewer.scene.ensureRefnos(loadRefnos, { computeAabb: false });
       }
+      // 独立 3D 线框层与 DTX 实体并行收尾，不影响实体状态与拾取
+      await syncOverlayLines();
       // 边取边画时第一批到就飞过一次；收齐后再对整体对一次焦——除非用户在这期间自己动过视口
       if (camera.flyTo && !progressiveLoad?.cameraTakenOverByUser()) {
         try {
@@ -2990,7 +3040,20 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
       },
       onRefnosReady: async ({ refnos, rootsDone, rootsTotal, site, complete }) => {
         loadedRootCount = rootsDone;
-        if (site) siteBatches.push({ site: normalizeRefnoString(site.refno), refnos: [...refnos], complete: complete === true });
+        if (site) {
+          const siteKey = normalizeRefnoString(site.refno);
+          siteBatches.push({ site: siteKey, refnos: [...refnos], complete: complete === true });
+          const lineLayer = (anyViewer as { __lineOverlayLayer?: LineOverlayLayer; __requestRender?: () => void }).__lineOverlayLayer;
+          if (lineLayer && siteKey) {
+            fetchModelLinesForRoots([siteKey])
+              .then((groups) => {
+                if (lineLayer.setRootLines(dbno, siteKey, groups) > 0) {
+                  (anyViewer as { __requestRender?: () => void }).__requestRender?.();
+                }
+              })
+              .catch(() => {});
+          }
+        }
         if (refnos.length === 0) return;
         liveBatches += 1;
         const from = status.progress;
