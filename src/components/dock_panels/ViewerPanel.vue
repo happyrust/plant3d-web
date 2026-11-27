@@ -202,6 +202,7 @@ import {
   type LineKindVisibility,
   type ModelLineKind,
 } from '@/api/genModelV1Api';
+import { fetchModelLinesForRoots } from '@/model-source/genModelV1/modelLines';
 import { LineOverlayLayer } from '@/utils/three/lineOverlayLayer';
 import { DTXLayer, DTXSelectionController, DTXViewCullController, readViewCullOptions } from '@/utils/three/dtx';
 import { bindDynamicPivotToCanvas, createRememberedPivotMarker } from '@/utils/three/dtx/DynamicPivotCanvasBinding';
@@ -4932,19 +4933,66 @@ onMounted(async () => {
       if (isStale()) return;
       const { prepared, unresolved, hints, failures: prepareFailures } = plan;
 
+      const loadShowRefnoLines = async (roots: string[], autoFit: boolean): Promise<number> => {
+        const lineLayer = lineOverlayLayerRef.value;
+        if (!lineLayer || roots.length === 0) return 0;
+        try {
+          const groups = await fetchModelLinesForRoots(roots);
+          if (isStale() || groups.length === 0) return 0;
+          const byDbno = new Map<number, typeof groups>();
+          for (const g of groups) {
+            const list = byDbno.get(g.dbnum) ?? [];
+            list.push(g);
+            byDbno.set(g.dbnum, list);
+          }
+          const rootTag = roots.join(',');
+          let totalSegs = 0;
+          for (const [lineDbno, dbGroups] of byDbno) {
+            const segs = lineLayer.setRootLines(lineDbno, rootTag, dbGroups);
+            totalSegs += segs;
+            if (segs > 0) {
+              (compat as any).__dtxAfterLinesLoaded?.(lineDbno, { autoFit });
+            }
+          }
+          return totalSegs;
+        } catch (err) {
+          console.warn('[show_refno] 加载 3D 线框失败（已降级忽略）:', err);
+          return 0;
+        }
+      };
+
+      if (prepared.length === 0 && prepareFailures.length === 0) {
+        const pureLineSegs = await loadShowRefnoLines(loadRefnos, true);
+        if (pureLineSegs > 0) {
+          emitToast({
+            message: `[成功] 已加载 3D 线框 ${pureLineSegs} 段（${loadRefnos.join('、')}）`,
+            level: 'success',
+          });
+          consoleStore.addLog(
+            'info',
+            `[show_refno] 纯线框根加载完成（refno=${loadRefnos.join('、')}，共 ${pureLineSegs} 段）`,
+          );
+          return;
+        }
+        if (unresolved.length > 0) {
+          console.error('[show_refno] 无法解析 dbnum 的 refno:', unresolved);
+          consoleStore.addLog(
+            'error',
+            `[show_refno] 无法解析 dbnum（refno=${unresolved.join('、')}）`,
+          );
+        }
+        emitToast({
+          message: `[错误] 无法解析 dbnum（refno=${loadRefnos.join('、')}）`,
+          level: 'error',
+        });
+        return;
+      }
       if (unresolved.length > 0) {
         console.error('[show_refno] 无法解析 dbnum 的 refno:', unresolved);
         consoleStore.addLog(
           'error',
           `[show_refno] 无法解析 dbnum（refno=${unresolved.join('、')}）`,
         );
-      }
-      if (prepared.length === 0 && prepareFailures.length === 0) {
-        emitToast({
-          message: `[错误] 无法解析 dbnum（refno=${loadRefnos.join('、')}）`,
-          level: 'error',
-        });
-        return;
       }
       if (prepareFailures.length > 0) {
         const failureText = formatGroupFailures(prepareFailures);
@@ -5003,6 +5051,8 @@ onMounted(async () => {
         })),
       ];
       publishShowRefnoApplied();
+      // 同步加载地址栏根名下的独立 3D 线框层（与 DTX 实体并行，不干扰拾取与 X 光）
+      await loadShowRefnoLines(loadRefnos, false);
       // 取最新：地址栏直装的根登记在册；一组只有一个根时顺带记下实际落成几何的构件（修复 KG1：不把无几何的容器根自身算进去）
       for (const outcome of loadOutcome.succeeded) {
         const groupRoots = loadRefnos.filter(refno => outcome.refnos.includes(refno));

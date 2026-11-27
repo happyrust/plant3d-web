@@ -1789,6 +1789,36 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
         await ensureDbMetaInfoLoaded();
         const mappedDbno = tryGetDbnumByRefno(normalizedRoot);
         if (mappedDbno == null) {
+          // 纯线框或补充库（extra_element_dbnums）的 ref0 可能不在 db_meta_info 中：若视口挂载了独立线框层，先查 /api/v1/model/lines
+          const anyV = viewer as unknown as {
+            __lineOverlayLayer?: LineOverlayLayer
+            __dtxAfterLinesLoaded?: (dbno: number, options?: { autoFit?: boolean }) => void
+            __requestRender?: () => void
+          };
+          if (anyV?.__lineOverlayLayer) {
+            try {
+              const groups = await fetchModelLinesForRoots([normalizedRoot], { signal: session.signal });
+              if (groups.length > 0) {
+                const lineDbno = groups[0]!.dbnum || 0;
+                const segs = anyV.__lineOverlayLayer.setRootLines(lineDbno, normalizedRoot, groups);
+                if (segs > 0) {
+                  if (anyV.__dtxAfterLinesLoaded) {
+                    anyV.__dtxAfterLinesLoaded(lineDbno, { autoFit: allowAutoFit() });
+                  } else {
+                    anyV.__requestRender?.();
+                  }
+                  markRootLoaded(normalizedRoot);
+                  status.message = `refno=${normalizedRoot} 已加载 3D 线框（${segs} 段）`;
+                  status.progress = 100;
+                  status.publish();
+                  consoleStore.addLog('info', `[model-lines] refno=${normalizedRoot}（dbnum=${lineDbno}）纯线框根加载完成，共 ${segs} 段`);
+                  return true;
+                }
+              }
+            } catch (err) {
+              console.warn(`[model-lines] 兜底查询 ${normalizedRoot} 3D 线框失败:`, err);
+            }
+          }
           status.message = `refno=${normalizedRoot} 不在当前项目模型库映射中`;
           status.progress = 100;
           status.publish();
@@ -2551,6 +2581,37 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
           status.progress = 100;
           status.publish();
           return false;
+        }
+        // 纯线框根（如 REFGLN 轴网 / TRNCUR 等高线 / AIDGRO）：实体记录恒为空，先尝试独立 3D 线框层
+        if (!scopeIncomplete) {
+          const anyV = viewer as unknown as {
+            __lineOverlayLayer?: LineOverlayLayer
+            __dtxAfterLinesLoaded?: (dbno: number, options?: { autoFit?: boolean }) => void
+            __requestRender?: () => void
+          };
+          if (anyV?.__lineOverlayLayer) {
+            try {
+              const groups = await fetchModelLinesForRoots([normalizedRoot], { signal: session.signal });
+              if (groups.length > 0) {
+                const segs = anyV.__lineOverlayLayer.setRootLines(dbno, normalizedRoot, groups);
+                if (segs > 0) {
+                  if (anyV.__dtxAfterLinesLoaded) {
+                    anyV.__dtxAfterLinesLoaded(dbno, { autoFit: allowAutoFit() });
+                  } else {
+                    anyV.__requestRender?.();
+                  }
+                  markRootLoaded(normalizedRoot);
+                  status.message = `refno=${normalizedRoot} 已加载 3D 线框（${segs} 段）`;
+                  status.progress = 100;
+                  status.publish();
+                  consoleStore.addLog('info', `[model-lines] refno=${normalizedRoot} 纯线框根加载完成，共 ${segs} 段`);
+                  return true;
+                }
+              }
+            } catch (err) {
+              console.warn(`[model-lines] 查询 ${normalizedRoot} 3D 线框失败:`, err);
+            }
+          }
         }
         // 没收齐（409 库正被整库任务占用 / 部分节点出错 / 预算外）时不发：不知道是不是真空，generate 也多半撞锁
         const caveat = scopeIncomplete ? null : dbnumEmptyQueryCaveat(peekDbnumRow(dbno));
