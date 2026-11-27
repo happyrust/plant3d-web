@@ -101,6 +101,27 @@ export class LineOverlayLayer {
     return this.group.matrix.clone();
   }
 
+  /** 返回当前全部已加载线段的原始（E3D 毫米）包围盒；无有效线段时返回空 Box3。 */
+  getRawBoundingBox(): THREE.Box3 {
+    const box = new THREE.Box3();
+    for (const bucket of this.roots.values()) {
+      for (const seg of bucket.meshes.values()) {
+        if (!seg.geometry.boundingBox) seg.geometry.computeBoundingBox();
+        if (seg.geometry.boundingBox && !seg.geometry.boundingBox.isEmpty()) {
+          box.union(seg.geometry.boundingBox);
+        }
+      }
+    }
+    return box;
+  }
+
+  /** 返回应用 `globalModelMatrix` 后的设计世界坐标包围盒（供纯线框根自动居中与相机取景）。 */
+  getWorldBoundingBox(): THREE.Box3 {
+    const raw = this.getRawBoundingBox();
+    if (raw.isEmpty()) return raw;
+    return raw.applyMatrix4(this.group.matrix);
+  }
+
   getKindVisibility(): LineKindVisibility {
     return { ...this.visibility };
   }

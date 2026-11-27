@@ -2598,6 +2598,7 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
         __dtxLayer?: unknown
         __lineOverlayLayer?: LineOverlayLayer
         __requestRender?: () => void
+        __dtxAfterLinesLoaded?: (dbno: number, options?: { autoFit?: boolean }) => void
         __dtxAfterInstancesLoaded?: (dbno: number, loadedRefnos: string[], options?: DtxAfterInstancesLoadedOptions) => void
         scene?: {
           objects?: Record<string, { visible?: boolean } | undefined>
@@ -2610,13 +2611,19 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
       const dtxLayer = anyViewer.__dtxLayer as any;
       if (!dtxLayer) throw new Error('DTXLayer 未初始化，无法加载模型');
 
-      const syncOverlayLines = async (): Promise<number> => {
+      const syncOverlayLines = async (autoFit = false): Promise<number> => {
         const lineLayer = anyViewer.__lineOverlayLayer;
         if (!lineLayer) return 0;
         try {
           const groups = await fetchModelLinesForRoots([normalizedRoot], { signal: session.signal });
           const segs = lineLayer.setRootLines(dbno, normalizedRoot, groups);
-          if (segs > 0) anyViewer.__requestRender?.();
+          if (segs > 0) {
+            if (anyViewer.__dtxAfterLinesLoaded) {
+              anyViewer.__dtxAfterLinesLoaded(dbno, { autoFit });
+            } else {
+              anyViewer.__requestRender?.();
+            }
+          }
           return segs;
         } catch (err) {
           console.warn(`[model-lines] 加载 ${normalizedRoot} 3D 线框失败（已降级忽略）:`, err);
@@ -2626,7 +2633,7 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
 
       if (loadScope.actualLoadRefnos.length === 0) {
         if (!scopeIncomplete) {
-          const loadedLineSegs = await syncOverlayLines();
+          const loadedLineSegs = await syncOverlayLines(allowAutoFit());
           if (loadedLineSegs > 0) {
             markRootLoaded(normalizedRoot);
             status.message = `refno=${normalizedRoot} 已加载 3D 线框（${loadedLineSegs} 段）`;
@@ -3043,12 +3050,24 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
         if (site) {
           const siteKey = normalizeRefnoString(site.refno);
           siteBatches.push({ site: siteKey, refnos: [...refnos], complete: complete === true });
-          const lineLayer = (anyViewer as { __lineOverlayLayer?: LineOverlayLayer; __requestRender?: () => void }).__lineOverlayLayer;
+          const lineLayer = (anyViewer as {
+            __lineOverlayLayer?: LineOverlayLayer
+            __dtxAfterLinesLoaded?: (dbno: number, options?: { autoFit?: boolean }) => void
+            __requestRender?: () => void
+          }).__lineOverlayLayer;
           if (lineLayer && siteKey) {
             fetchModelLinesForRoots([siteKey])
               .then((groups) => {
                 if (lineLayer.setRootLines(dbno, siteKey, groups) > 0) {
-                  (anyViewer as { __requestRender?: () => void }).__requestRender?.();
+                  const v = anyViewer as {
+                    __dtxAfterLinesLoaded?: (dbno: number, options?: { autoFit?: boolean }) => void
+                    __requestRender?: () => void
+                  };
+                  if (v.__dtxAfterLinesLoaded) {
+                    v.__dtxAfterLinesLoaded(dbno, { autoFit: loadOptions?.flyTo !== false });
+                  } else {
+                    v.__requestRender?.();
+                  }
                 }
               })
               .catch(() => {});

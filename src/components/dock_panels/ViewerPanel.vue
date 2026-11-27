@@ -1628,11 +1628,16 @@ function applyDtxGlobalTransformOnce(_dbno: number, dtxLayer: DTXLayer): void {
   // 因此在首次归一化时，先临时置为 identity 再取“原始（mm）bbox”。
   const prevMatrix = dtxLayer.getGlobalModelMatrix();
   dtxLayer.setGlobalModelMatrix(new Matrix4());
-  const rawBox = dtxLayer.getBoundingBox();
+  let rawBox = dtxLayer.getBoundingBox();
   if (rawBox.isEmpty()) {
-    // 兜底：避免因 bbox 不可用导致把矩阵永久置为 identity
-    dtxLayer.setGlobalModelMatrix(prevMatrix);
-    return;
+    const lineRaw = lineOverlayLayerRef.value?.getRawBoundingBox();
+    if (lineRaw && !lineRaw.isEmpty()) {
+      rawBox = lineRaw;
+    } else {
+      // 兜底：避免因 bbox 不可用导致把矩阵永久置为 identity
+      dtxLayer.setGlobalModelMatrix(prevMatrix);
+      return;
+    }
   }
 
   const centerMm = new Vector3();
@@ -4401,6 +4406,32 @@ onMounted(async () => {
   lineOverlayLayerRef.value = lineOverlayLayer;
   (compat as any).__lineOverlayLayer = lineOverlayLayer;
   (compat as any).__requestRender = requestRender;
+  (compat as any).__dtxAfterLinesLoaded = (
+    dbno: number,
+    options?: { autoFit?: boolean },
+  ) => {
+    applyDtxGlobalTransformOnce(dbno, dtxLayer);
+    lineOverlayLayer.setGlobalModelMatrix(dtxLayer.getGlobalModelMatrix());
+    if (options?.autoFit !== false && dtxLayer.getBoundingBox().isEmpty()) {
+      const box = lineOverlayLayer.getWorldBoundingBox();
+      if (!box.isEmpty()) {
+        cadGridRef.value?.fitToBoundingBox(box);
+        const center = new Vector3();
+        const size = new Vector3();
+        box.getCenter(center);
+        box.getSize(size);
+        const maxDim = Math.max(size.x, size.y, size.z, 1);
+        const dist = Math.max(maxDim * 1.8, 5);
+        dtxViewer.flyTo(
+          new Vector3(center.x + dist * 0.7, center.y + dist * 0.6, center.z + dist * 0.7),
+          center,
+          { duration: 0 },
+        );
+        syncDragPoseBaseline(dtxViewer);
+      }
+    }
+    requestRender();
+  };
   (compat as any).__dtxLayer = dtxLayer;
   (window as any).__dtxLayer = dtxLayer;
   (compat as any).__dtxAfterInstancesLoaded = (

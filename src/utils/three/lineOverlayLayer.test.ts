@@ -90,10 +90,19 @@ describe('LineOverlayLayer (Three.js batched LineSegments)', () => {
 
   it('syncs globalModelMatrix (mm -> m + recenter) with DTXLayer', () => {
     const layer = new LineOverlayLayer();
+    layer.setRootLines(251007, '251007_12', [
+      group('251007_12', 251007, 'grid', [1000, 2000, 3000, 5000, 6000, 7000]),
+    ]);
     const m = new THREE.Matrix4().makeScale(0.001, 0.001, 0.001);
-    m.setPosition(-10, -20, -30);
+    m.setPosition(-1, -2, -3);
     layer.setGlobalModelMatrix(m);
     expect(layer.getGlobalModelMatrix().elements).toEqual(m.elements);
+    const raw = layer.getRawBoundingBox();
+    expect(raw.min.toArray()).toEqual([1000, 2000, 3000]);
+    expect(raw.max.toArray()).toEqual([5000, 6000, 7000]);
+    const world = layer.getWorldBoundingBox();
+    expect(world.min.x).toBeCloseTo(0, 5);
+    expect(world.max.x).toBeCloseTo(4, 5);
     layer.dispose();
   });
 });
