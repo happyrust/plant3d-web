@@ -46,7 +46,7 @@ BACKEND_ORIGIN=http://127.0.0.1:8022 \
 gh auth status                                          # 已登录 github.com 即可
 gh workflow run deploy-ubuntu.yml --ref main            # 也可 --ref deploy/<日期分支>
 gh run list --workflow deploy-ubuntu.yml --limit 2      # 拿到 run id
-gh run watch <run-id> --exit-status                     # 约 2 分钟：npm ci → build-only → 写 version.json → rsync → nginx 模板 → reload
+gh run watch <run-id> --exit-status                     # 约 2 分钟：npm ci → zrimo:assets → build-only → 写 version.json → rsync → nginx 模板 → reload
 ```
 
 验收：

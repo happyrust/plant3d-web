@@ -41,8 +41,11 @@ run_remote() {
   sshpass -p "$REMOTE_PASS" ssh "${SSH_OPTS[@]}" "$REMOTE_USER@$REMOTE_HOST" "$@"
 }
 
+# rsync 先传根目录的 index.html，再传 assets/。只用 --delete 时入口先换成新的，新分包还在路上、旧分包已经删掉，
+# 上传期间首页引用的包是 404（2026-11-29 那次部署白屏一两分钟）。
+# --delay-updates：新文件先放在各目录的 .~tmp~ 里，全部传完再一起改名到位；--delete-delay：旧文件等传完再删。
 run_rsync() {
-  sshpass -p "$REMOTE_PASS" rsync -az --delete -e "ssh ${SSH_OPTS[*]}" "$@"
+  sshpass -p "$REMOTE_PASS" rsync -az --delete-delay --delay-updates -e "ssh ${SSH_OPTS[*]}" "$@"
 }
 
 run_rsync_file() {
@@ -81,6 +84,9 @@ if [[ -f package-lock.json ]]; then
 else
   npm install
 fi
+# public/vendor/ 不入库。校审附件预览用的 Zrimo 查看器按需从 /vendor/zrimo/ 取旧版 .doc 的转换 worker / wasm 和回退字体，
+# 缺了这个目录 .doc 附件打不开。文件由 zrimo:assets 拷进 public/vendor/zrimo；它挂在 prebuild 上，build-only 不会触发，所以单独跑。
+npm run zrimo:assets
 npm run build-only
 CURRENT_COMMIT="$(git rev-parse HEAD)"
 CURRENT_VERSION="$(node -p "require('./package.json').version")"
@@ -95,6 +101,10 @@ EOF
 
 [[ -d "$PROJECT_DIR/dist" ]] || {
   printf 'Build failed: dist directory does not exist\n' >&2
+  exit 1
+}
+[[ -d "$PROJECT_DIR/dist/vendor/zrimo/workers" ]] || {
+  printf 'Build failed: dist/vendor/zrimo is missing (npm run zrimo:assets did not populate public/vendor/zrimo)\n' >&2
   exit 1
 }
 
