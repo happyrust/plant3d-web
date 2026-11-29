@@ -20,6 +20,9 @@ export type RuleCheckHighlightColor = 'red' | 'yellow';
 /** 实测值口径：`exact` 为三维网格外表面距（精算），`aabb` 为包围盒距离（估算，真实距离的下界）。 */
 export type RuleCheckAccuracy = 'exact' | 'aabb';
 
+/** 精确复核执行状态：`full` 全部精算，`partial` 超上限部分精算，`failed` 未执行（整批退回估算）。 */
+export type RuleCheckPreciseStatus = 'full' | 'partial' | 'failed';
+
 // ---------------------------------------------------------------------------
 // 后端原始契约类型（与 gen-model `src/fast_model/rule_check/*.rs` 逐字段对齐）
 // ---------------------------------------------------------------------------
@@ -60,7 +63,10 @@ export interface SpatialPreciseStatsJson {
   candidates: number;
   exact: number;
   unavailable: number;
+  capped?: number;
   cleared: number;
+  dedup_merged?: number;
+  kept?: number;
 }
 
 export interface SpatialRuleResultJson {
@@ -82,6 +88,10 @@ export interface SpatialRuleCheckResponse {
   tree_state: string;
   /** 本次是否真的做了网格精算（请求 `precise=1` 且后端没有整批放弃）。 */
   precise?: boolean;
+  /** `precise=1` 时的执行状态：`full` 全量精算、`partial` 超上限部分精算、`failed` 未执行。 */
+  precise_status?: RuleCheckPreciseStatus | string;
+  precise_pairs_total?: number;
+  precise_pairs_capped?: number;
   rules_run: number;
   results: SpatialRuleResultJson[];
   elapsed_ms: number;
@@ -303,8 +313,14 @@ export interface UnifiedPreciseStats {
   exact: number;
   /** 缺网格、保留包围盒结果的候选数。 */
   unavailable: number;
+  /** 超过候选对上限未精算、保留包围盒结果的候选数。 */
+  capped: number;
   /** 精算后全部候选都过阈值、被剔除的源物项数。 */
   cleared: number;
+  /** 互检规则两个方向合并成一条所折掉的源物项数。 */
+  dedupMerged: number;
+  /** 实际保留的检出数（满足 aabbFindings = cleared + dedupMerged + kept）。 */
+  kept: number;
 }
 
 export interface UnifiedRuleResult {
@@ -332,6 +348,9 @@ export interface UnifiedRuleCheckBatchResult {
   warnings: string[];
   results: UnifiedRuleResult[];
   precise?: boolean;
+  preciseStatus?: RuleCheckPreciseStatus;
+  precisePairsTotal?: number;
+  precisePairsCapped?: number;
   bransTotal?: number;
   bransChecked?: number;
   bransFailed?: number;
@@ -339,12 +358,16 @@ export interface UnifiedRuleCheckBatchResult {
 
 /** 可精算规则的复核统计合计。 */
 export interface UnifiedPreciseSummary {
+  status: RuleCheckPreciseStatus;
   refinableRules: number;
   aabbFindings: number;
   cleared: number;
+  dedupMerged: number;
+  kept: number;
   candidates: number;
   exact: number;
   unavailable: number;
+  capped: number;
 }
 
 export interface UnifiedBranRunAllSummary {
@@ -404,16 +427,23 @@ export function fetchBranRulesCatalog(
   return genModelV1Fetch<BranRuleCatalogRow[]>('/api/v1/rule-check/bran/rules', { ...options });
 }
 
+export interface BranRuleCheckRunOptions {
+  /** 按专业/关键字筛选目录而非手工勾选规则时置 true，使点名的仪表管规则仍按适用范围跳过。 */
+  respectScope?: boolean;
+}
+
 export function runBranRuleCheck(
   branchRefno: string,
   ruleIds?: string[],
   options?: GenModelV1RequestOptions,
+  runOptions?: BranRuleCheckRunOptions,
 ): Promise<BranRuleCheckResponse> {
   return genModelV1Fetch<BranRuleCheckResponse>('/api/v1/rule-check/bran/run', {
     ...options,
     query: {
       refno: normalizeRuleRefnoToken(branchRefno),
       rules: formatRulesQuery(ruleIds),
+      ...(runOptions?.respectScope ? { respect_scope: '1' } : {}),
     },
   });
 }
@@ -421,10 +451,14 @@ export function runBranRuleCheck(
 export function runBranRuleCheckAll(
   ruleIds?: string[],
   options?: GenModelV1RequestOptions,
+  runOptions?: BranRuleCheckRunOptions,
 ): Promise<BranRunAllResponse> {
   return genModelV1Fetch<BranRunAllResponse>('/api/v1/rule-check/bran/run-all', {
     ...options,
-    query: { rules: formatRulesQuery(ruleIds) },
+    query: {
+      rules: formatRulesQuery(ruleIds),
+      ...(runOptions?.respectScope ? { respect_scope: '1' } : {}),
+    },
   });
 }
 
@@ -567,67 +601,108 @@ function normalizeAccuracy(raw?: string): RuleCheckAccuracy | undefined {
   return undefined;
 }
 
-function normalizePreciseStats(raw?: SpatialPreciseStatsJson): UnifiedPreciseStats | undefined {
+function normalizePreciseStats(
+  raw?: SpatialPreciseStatsJson,
+  violationTotal = 0,
+): UnifiedPreciseStats | undefined {
   if (!raw) return undefined;
+  const kept = raw.kept ?? (raw.refinable ? violationTotal : Math.max(0, raw.aabb_findings - raw.cleared));
+  const dedupMerged = raw.dedup_merged ?? Math.max(0, raw.aabb_findings - raw.cleared - kept);
   return {
     refinable: raw.refinable,
     aabbFindings: raw.aabb_findings,
     candidates: raw.candidates,
     exact: raw.exact,
     unavailable: raw.unavailable,
+    capped: raw.capped ?? 0,
     cleared: raw.cleared,
+    dedupMerged,
+    kept,
   };
 }
 
-export function normalizeSpatialResponse(res: SpatialRuleCheckResponse): UnifiedRuleCheckBatchResult {
+function normalizePreciseStatus(
+  rawStatus: string | undefined,
+  precise: boolean,
+  cappedTotal: number,
+  requestedPrecise?: boolean,
+): RuleCheckPreciseStatus | undefined {
+  if (rawStatus === 'full' || rawStatus === 'partial' || rawStatus === 'failed') {
+    return rawStatus;
+  }
+  if (precise) {
+    return cappedTotal > 0 ? 'partial' : 'full';
+  }
+  if (requestedPrecise) {
+    return 'failed';
+  }
+  return undefined;
+}
+
+export function normalizeSpatialResponse(
+  res: SpatialRuleCheckResponse,
+  runOptions?: SpatialRuleCheckRunOptions,
+): UnifiedRuleCheckBatchResult {
   const precise = res.precise === true;
+  const mappedResults = (res.results ?? []).map((r) => ({
+    engine: 'spatial' as const,
+    id: r.id,
+    issue: r.issue,
+    discipline: r.discipline,
+    title: r.title,
+    requirement: r.requirement,
+    checkedCount: r.source_items,
+    violationTotal: r.violation_total,
+    truncated: r.truncated,
+    warnings: [],
+    precise: normalizePreciseStats(r.precise, r.violation_total),
+    violations: (r.violations ?? []).map((v, idx) => {
+      const srcRef = v.highlight_refnos?.[0] ?? String(v.source.refno);
+      const tgtRef = v.highlight_refnos?.[1] ?? String(v.target.refno);
+      const accuracy = normalizeAccuracy(v.accuracy);
+      const basis = accuracy === 'exact' ? '网格精算；' : accuracy === 'aabb' && precise ? '包围盒估算；' : '';
+      return {
+        key: `spatial:${r.id}:${idx}:${srcRef}:${tgtRef}`,
+        engine: 'spatial' as const,
+        ruleId: r.id,
+        issue: r.issue,
+        discipline: r.discipline,
+        title: r.title,
+        requirement: r.requirement,
+        sourceLabel: `${v.source.noun} ${srcRef}`,
+        targetLabel: `${v.target.noun} ${tgtRef}`,
+        measuredMm: v.measured_mm,
+        thresholdMm: v.threshold_mm,
+        marginMm: v.margin_mm,
+        unit: r.unit,
+        severity: 'violation' as const,
+        highlightRefnos: (v.highlight_refnos ?? []).map(normalizeRuleRefnoToken).filter(Boolean),
+        accuracy,
+        exactSurfaceMm: v.exact_surface_mm,
+        copyNamed: v.copy_named === true || undefined,
+        detail: `${v.source.noun} ${srcRef} ↔ ${v.target.noun} ${tgtRef} 实测 ${v.measured_mm.toFixed(1)} ${r.unit}（${basis}规范 ${r.requirement}，阈值 ${v.threshold_mm.toFixed(1)} ${r.unit}）`,
+      };
+    }),
+  }));
+  const cappedFromRules = mappedResults.reduce((acc, r) => acc + (r.precise?.capped ?? 0), 0);
+  const precisePairsCapped = res.precise_pairs_capped ?? cappedFromRules;
+  const preciseStatus = normalizePreciseStatus(
+    res.precise_status,
+    precise,
+    precisePairsCapped,
+    runOptions?.precise,
+  );
   return {
     engine: 'spatial',
     treeState: res.tree_state,
     precise,
+    preciseStatus,
+    precisePairsTotal: res.precise_pairs_total,
+    precisePairsCapped: precisePairsCapped > 0 ? precisePairsCapped : undefined,
     rulesRun: res.rules_run,
     elapsedMs: res.elapsed_ms,
     warnings: res.warnings ?? [],
-    results: (res.results ?? []).map((r) => ({
-      engine: 'spatial',
-      id: r.id,
-      issue: r.issue,
-      discipline: r.discipline,
-      title: r.title,
-      requirement: r.requirement,
-      checkedCount: r.source_items,
-      violationTotal: r.violation_total,
-      truncated: r.truncated,
-      warnings: [],
-      precise: normalizePreciseStats(r.precise),
-      violations: (r.violations ?? []).map((v, idx) => {
-        const srcRef = v.highlight_refnos?.[0] ?? String(v.source.refno);
-        const tgtRef = v.highlight_refnos?.[1] ?? String(v.target.refno);
-        const accuracy = normalizeAccuracy(v.accuracy);
-        const basis = accuracy === 'exact' ? '网格精算；' : accuracy === 'aabb' && precise ? '包围盒估算；' : '';
-        return {
-          key: `spatial:${r.id}:${idx}:${srcRef}:${tgtRef}`,
-          engine: 'spatial',
-          ruleId: r.id,
-          issue: r.issue,
-          discipline: r.discipline,
-          title: r.title,
-          requirement: r.requirement,
-          sourceLabel: `${v.source.noun} ${srcRef}`,
-          targetLabel: `${v.target.noun} ${tgtRef}`,
-          measuredMm: v.measured_mm,
-          thresholdMm: v.threshold_mm,
-          marginMm: v.margin_mm,
-          unit: r.unit,
-          severity: 'violation',
-          highlightRefnos: (v.highlight_refnos ?? []).map(normalizeRuleRefnoToken).filter(Boolean),
-          accuracy,
-          exactSurfaceMm: v.exact_surface_mm,
-          copyNamed: v.copy_named === true || undefined,
-          detail: `${v.source.noun} ${srcRef} ↔ ${v.target.noun} ${tgtRef} 实测 ${v.measured_mm.toFixed(1)} ${r.unit}（${basis}规范 ${r.requirement}，阈值 ${v.threshold_mm.toFixed(1)} ${r.unit}）`,
-        };
-      }),
-    })),
+    results: mappedResults,
   };
 }
 

@@ -243,13 +243,50 @@ describe('useRuleCheck', () => {
       { precise: true },
     );
     expect(store.summaryStats.value.precise).toEqual({
+      status: 'full',
       refinableRules: 1,
       aabbFindings: 4,
       cleared: 3,
+      dedupMerged: 0,
+      kept: 1,
       candidates: 6,
       exact: 5,
       unavailable: 1,
+      capped: 0,
     });
+  });
+
+  it('passes respectScope=true when filtering BRAN by discipline, and omits it when user explicitly checks a rule', async () => {
+    runBranRuleCheckAllMock.mockResolvedValue({
+      brans_total: 10,
+      brans_checked: 10,
+      brans_failed: 0,
+      rules_run: 1,
+      elapsed_ms: 80,
+      warnings: [],
+      results: [],
+    });
+
+    const store = useRuleCheck();
+    await store.loadCatalogs();
+    store.state.activeEngine = 'bran';
+    store.state.branScope = 'all';
+    store.state.activeDiscipline = '仪控';
+    await store.runChecks();
+
+    expect(runBranRuleCheckAllMock).toHaveBeenLastCalledWith(
+      ['INST-222'],
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      { respectScope: true },
+    );
+
+    store.toggleRuleSelection('INST-222');
+    await store.runChecks();
+
+    expect(runBranRuleCheckAllMock).toHaveBeenLastCalledWith(
+      ['INST-222'],
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
   });
 
   it('runs project-wide BRAN without a refno when the BRAN scope is all', async () => {

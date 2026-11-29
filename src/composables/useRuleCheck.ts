@@ -184,16 +184,34 @@ export function useRuleCheck() {
       }
     }
     let precise: UnifiedPreciseSummary | null = null;
-    if (state.batches.some((b) => b.precise)) {
-      precise = { refinableRules: 0, aabbFindings: 0, cleared: 0, candidates: 0, exact: 0, unavailable: 0 };
+    const spatialBatch = state.batches.find((b) => b.engine === 'spatial' && (b.precise || b.preciseStatus));
+    if (spatialBatch) {
+      precise = {
+        status: spatialBatch.preciseStatus ?? (spatialBatch.precise ? 'full' : 'failed'),
+        refinableRules: 0,
+        aabbFindings: 0,
+        cleared: 0,
+        dedupMerged: 0,
+        kept: 0,
+        candidates: 0,
+        exact: 0,
+        unavailable: 0,
+        capped: 0,
+      };
       for (const r of state.results) {
         if (!r.precise?.refinable) continue;
         precise.refinableRules += 1;
         precise.aabbFindings += r.precise.aabbFindings;
         precise.cleared += r.precise.cleared;
+        precise.dedupMerged += r.precise.dedupMerged;
+        precise.kept += r.precise.kept;
         precise.candidates += r.precise.candidates;
         precise.exact += r.precise.exact;
         precise.unavailable += r.precise.unavailable;
+        precise.capped += r.precise.capped;
+      }
+      if (precise.capped > 0 && precise.status === 'full') {
+        precise.status = 'partial';
       }
     }
     const runAllBatch = state.batches.find((b) => b.bransTotal !== undefined);
@@ -329,14 +347,19 @@ export function useRuleCheck() {
         plans.push({
           engine: eng,
           label,
-          run: (opts) => runSpatialRuleCheck(passIds, opts, { precise }).then(normalizeSpatialResponse),
+          run: (opts) => runSpatialRuleCheck(passIds, opts, { precise }).then((res) => normalizeSpatialResponse(res, { precise })),
         });
       } else if (eng === 'bran') {
+        const respectScope = selectedSet.size === 0 && passIds !== undefined;
         if (state.branScope === 'all') {
           plans.push({
             engine: eng,
             label: 'BRAN 全项目',
-            run: (opts) => runBranRuleCheckAll(passIds, opts).then(normalizeBranRunAllResponse),
+            run: (opts) => (
+              respectScope
+                ? runBranRuleCheckAll(passIds, opts, { respectScope: true })
+                : runBranRuleCheckAll(passIds, opts)
+            ).then(normalizeBranRunAllResponse),
           });
           continue;
         }
@@ -351,7 +374,11 @@ export function useRuleCheck() {
         plans.push({
           engine: eng,
           label,
-          run: (opts) => runBranRuleCheck(bran, passIds, opts).then(normalizeBranResponse),
+          run: (opts) => (
+            respectScope
+              ? runBranRuleCheck(bran, passIds, opts, { respectScope: true })
+              : runBranRuleCheck(bran, passIds, opts)
+          ).then(normalizeBranResponse),
         });
       } else if (eng === 'rooms') {
         plans.push({
