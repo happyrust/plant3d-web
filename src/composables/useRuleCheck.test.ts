@@ -312,8 +312,92 @@ describe('useRuleCheck', () => {
       undefined,
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
-    expect(store.summaryStats.value.branAll).toEqual({ bransTotal: 10, bransChecked: 9, bransFailed: 1 });
+    expect(store.summaryStats.value.branAll).toEqual({
+      bransTotal: 10,
+      bransChecked: 9,
+      bransSkipped: 0,
+      bransMissingDb: 0,
+      bransFailed: 1,
+      scopeApplied: undefined,
+    });
     expect(store.state.totalElapsedMs).toBe(1500);
+  });
+
+  it('shares siteZoneScope across spatial and project-wide BRAN runs', async () => {
+    runSpatialRuleCheckMock.mockResolvedValue({
+      tree_state: 'ready',
+      scope_applied: ['24381/42520'],
+      rules_run: 1,
+      elapsed_ms: 5,
+      warnings: [],
+      results: [],
+    });
+    runBranRuleCheckAllMock.mockResolvedValue({
+      brans_total: 4,
+      brans_checked: 3,
+      brans_skipped: 0,
+      brans_missing_db: 1,
+      brans_failed: 0,
+      scope_applied: ['24381/42520'],
+      rules_run: 1,
+      elapsed_ms: 12,
+      warnings: [],
+      results: [],
+    });
+    runRoomRuleCheckMock.mockResolvedValue({
+      tree_state: 'ready',
+      room_count: 10,
+      diagnostics: {
+        rooms_total: 10,
+        rooms_with_bounds: 10,
+        rooms_with_items: 8,
+        equipments_in_rooms: 15,
+        multi_room_equipments: 1,
+        cabinets_matched: 0,
+        batteries_matched: 0,
+        transformers_matched: 0,
+        electrical_rooms_matched: 0,
+        top_equipment_suffixes: [{ suffix: 'SWG', count: 6 }],
+      },
+      rules_run: 1,
+      elapsed_ms: 3,
+      warnings: [],
+      results: [
+        {
+          id: 'ELEC-250',
+          issue: 250,
+          discipline: '电气',
+          title: '通道',
+          requirement: '>=1500mm',
+          unit: 'mm',
+          rooms_checked: 0,
+          violation_total: 0,
+          truncated: false,
+          violations: [],
+        },
+      ],
+    });
+    runAttrRuleCheckMock.mockResolvedValue({ elapsed_ms: 1, results: [] });
+
+    const store = useRuleCheck();
+    await store.loadCatalogs();
+    store.state.branScope = 'all';
+    store.appendSiteZoneScopeRefno('24381/42520');
+    await store.runChecks();
+
+    expect(runSpatialRuleCheckMock).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      { precise: false, scope: ['24381_42520'] },
+    );
+    expect(runBranRuleCheckAllMock).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      { scope: ['24381_42520'] },
+    );
+    expect(store.summaryStats.value.branAll?.bransMissingDb).toBe(1);
+    expect(store.summaryStats.value.roomDiagnostics?.roomsCheckedTotal).toBe(0);
+    expect(store.summaryStats.value.roomDiagnostics?.topEquipmentSuffixes[0]).toEqual({ suffix: 'SWG', count: 6 });
   });
 
   it('records each engine run, keeps the other engines when one fails, and retries only the failed one', async () => {

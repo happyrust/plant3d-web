@@ -844,4 +844,78 @@ describe('RuleCheckPanel', () => {
     expect(host.querySelector('[data-testid="rule-check-precise-summary"]')?.textContent).toContain('精确复核未生效');
     expect(host.querySelector('[data-testid="rule-check-settings-summary"]')?.textContent).toContain('精确复核（未生效）');
   });
+
+  it('passes SITE/ZONE scope from panel input and displays room zero-check diagnostics and missing-DB BRAN counts', async () => {
+    runBranRuleCheckAllMock.mockResolvedValueOnce({
+      brans_total: 12,
+      brans_checked: 10,
+      brans_skipped: 1,
+      brans_missing_db: 1,
+      brans_failed: 0,
+      scope_applied: ['24381/777'],
+      rules_run: 1,
+      elapsed_ms: 25,
+      warnings: [],
+      results: [],
+    });
+    runRoomRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      room_count: 211,
+      diagnostics: {
+        rooms_total: 211,
+        rooms_with_bounds: 211,
+        rooms_with_items: 140,
+        equipments_in_rooms: 88,
+        multi_room_equipments: 3,
+        cabinets_matched: 0,
+        batteries_matched: 0,
+        transformers_matched: 0,
+        electrical_rooms_matched: 0,
+        top_equipment_suffixes: [{ suffix: 'SWG', count: 12 }],
+      },
+      rules_run: 1,
+      elapsed_ms: 4,
+      warnings: [],
+      results: [
+        {
+          id: 'ELEC-250',
+          issue: 250,
+          discipline: '电气',
+          title: '配电室通道',
+          requirement: '>=1500mm',
+          unit: 'mm',
+          rooms_checked: 0,
+          violation_total: 0,
+          truncated: false,
+          violations: [],
+        },
+      ],
+    });
+
+    app = createApp({ render: () => h(RuleCheckPanel) });
+    app.mount(host);
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-bran-scope-all"]')!.click();
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-site-zone-scope-add-btn"]')!.click();
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
+    await flushUi();
+
+    expect(runSpatialRuleCheckMock).toHaveBeenCalledWith(undefined, expect.anything(), {
+      precise: false,
+      scope: ['24381_777'],
+    });
+    expect(runBranRuleCheckAllMock).toHaveBeenCalledWith(undefined, expect.anything(), {
+      scope: ['24381_777'],
+    });
+    const branSummary = host.querySelector('[data-testid="rule-check-bran-all-summary"]')?.textContent ?? '';
+    expect(branSummary).toContain('范围内 BRAN');
+    expect(branSummary).toContain('不适用 1 根');
+    expect(branSummary).toContain('缺依赖库 1 根');
+    const roomDiag = host.querySelector('[data-testid="rule-check-room-diagnostics"]')?.textContent ?? '';
+    expect(roomDiag).toContain('房间语义 0 间命中');
+    expect(roomDiag).toContain('常见设备后缀 SWG(12)');
+  });
 });

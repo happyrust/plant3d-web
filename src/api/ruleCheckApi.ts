@@ -92,6 +92,7 @@ export interface SpatialRuleCheckResponse {
   precise_status?: RuleCheckPreciseStatus | string;
   precise_pairs_total?: number;
   precise_pairs_capped?: number;
+  scope_applied?: string[];
   rules_run: number;
   results: SpatialRuleResultJson[];
   elapsed_ms: number;
@@ -171,7 +172,10 @@ export interface BranRunAllRuleResultJson {
 export interface BranRunAllResponse {
   brans_total: number;
   brans_checked: number;
+  brans_skipped?: number;
+  brans_missing_db?: number;
   brans_failed: number;
+  scope_applied?: string[];
   rules_run: number;
   results: BranRunAllRuleResultJson[];
   elapsed_ms: number;
@@ -212,9 +216,23 @@ export interface RoomRuleResultJson {
   truncated: boolean;
 }
 
+export interface RoomDiagnosticsJson {
+  rooms_total: number;
+  rooms_with_bounds: number;
+  rooms_with_items: number;
+  equipments_in_rooms: number;
+  multi_room_equipments: number;
+  cabinets_matched: number;
+  batteries_matched: number;
+  transformers_matched: number;
+  electrical_rooms_matched: number;
+  top_equipment_suffixes: { suffix: string; count: number }[];
+}
+
 export interface RoomRuleCheckResponse {
   tree_state: string;
   room_count: number;
+  diagnostics?: RoomDiagnosticsJson;
   rules_run: number;
   results: RoomRuleResultJson[];
   elapsed_ms: number;
@@ -338,11 +356,26 @@ export interface UnifiedRuleResult {
   precise?: UnifiedPreciseStats;
 }
 
+export interface UnifiedRoomDiagnostics {
+  roomsTotal: number;
+  roomsWithBounds: number;
+  roomsWithItems: number;
+  equipmentsInRooms: number;
+  multiRoomEquipments: number;
+  cabinetsMatched: number;
+  batteriesMatched: number;
+  transformersMatched: number;
+  electricalRoomsMatched: number;
+  topEquipmentSuffixes: { suffix: string; count: number }[];
+}
+
 export interface UnifiedRuleCheckBatchResult {
   engine: RuleCheckEngine;
   treeState?: string;
   branchRefno?: string;
   roomCount?: number;
+  roomDiagnostics?: UnifiedRoomDiagnostics;
+  scopeApplied?: string[];
   rulesRun: number;
   elapsedMs?: number;
   warnings: string[];
@@ -353,6 +386,8 @@ export interface UnifiedRuleCheckBatchResult {
   precisePairsCapped?: number;
   bransTotal?: number;
   bransChecked?: number;
+  bransSkipped?: number;
+  bransMissingDb?: number;
   bransFailed?: number;
 }
 
@@ -373,7 +408,10 @@ export interface UnifiedPreciseSummary {
 export interface UnifiedBranRunAllSummary {
   bransTotal: number;
   bransChecked: number;
+  bransSkipped: number;
+  bransMissingDb: number;
   bransFailed: number;
+  scopeApplied?: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -405,6 +443,8 @@ export function fetchSpatialRulesCatalog(
 export interface SpatialRuleCheckRunOptions {
   /** 最小净距类规则先包围盒估算，再按三维网格精算外表面距离。 */
   precise?: boolean;
+  /** 可选 `SITE` / `ZONE` 范围 refno 列表（只收窄源物项，目标集保持全量）。 */
+  scope?: string[];
 }
 
 export function runSpatialRuleCheck(
@@ -412,11 +452,13 @@ export function runSpatialRuleCheck(
   options?: GenModelV1RequestOptions,
   runOptions?: SpatialRuleCheckRunOptions,
 ): Promise<SpatialRuleCheckResponse> {
+  const scopeQuery = formatRefnoListQuery(runOptions?.scope);
   return genModelV1Fetch<SpatialRuleCheckResponse>('/api/v1/rule-check/run', {
     ...options,
     query: {
       rules: formatRulesQuery(ruleIds),
       ...(runOptions?.precise ? { precise: '1' } : {}),
+      ...(scopeQuery ? { scope: scopeQuery } : {}),
     },
   });
 }
@@ -430,6 +472,8 @@ export function fetchBranRulesCatalog(
 export interface BranRuleCheckRunOptions {
   /** 按专业/关键字筛选目录而非手工勾选规则时置 true，使点名的仪表管规则仍按适用范围跳过。 */
   respectScope?: boolean;
+  /** `bran/run-all` 可选 `SITE` / `ZONE` 范围 refno 列表。 */
+  scope?: string[];
 }
 
 export function runBranRuleCheck(
@@ -453,11 +497,13 @@ export function runBranRuleCheckAll(
   options?: GenModelV1RequestOptions,
   runOptions?: BranRuleCheckRunOptions,
 ): Promise<BranRunAllResponse> {
+  const scopeQuery = formatRefnoListQuery(runOptions?.scope);
   return genModelV1Fetch<BranRunAllResponse>('/api/v1/rule-check/bran/run-all', {
     ...options,
     query: {
       rules: formatRulesQuery(ruleIds),
       ...(runOptions?.respectScope ? { respect_scope: '1' } : {}),
+      ...(scopeQuery ? { scope: scopeQuery } : {}),
     },
   });
 }
@@ -699,6 +745,7 @@ export function normalizeSpatialResponse(
     preciseStatus,
     precisePairsTotal: res.precise_pairs_total,
     precisePairsCapped: precisePairsCapped > 0 ? precisePairsCapped : undefined,
+    scopeApplied: res.scope_applied,
     rulesRun: res.rules_run,
     elapsedMs: res.elapsed_ms,
     warnings: res.warnings ?? [],
@@ -762,7 +809,10 @@ export function normalizeBranRunAllResponse(res: BranRunAllResponse): UnifiedRul
     elapsedMs: res.elapsed_ms,
     bransTotal: res.brans_total,
     bransChecked: res.brans_checked,
+    bransSkipped: res.brans_skipped ?? 0,
+    bransMissingDb: res.brans_missing_db ?? 0,
     bransFailed: res.brans_failed,
+    scopeApplied: res.scope_applied,
     warnings: res.warnings ?? [],
     results: (res.results ?? []).map((r) => ({
       engine: 'bran',
@@ -815,10 +865,25 @@ function toUnifiedBranViolation(
 }
 
 export function normalizeRoomResponse(res: RoomRuleCheckResponse): UnifiedRuleCheckBatchResult {
+  const diag = res.diagnostics;
   return {
     engine: 'rooms',
     treeState: res.tree_state,
     roomCount: res.room_count,
+    roomDiagnostics: diag
+      ? {
+        roomsTotal: diag.rooms_total,
+        roomsWithBounds: diag.rooms_with_bounds,
+        roomsWithItems: diag.rooms_with_items,
+        equipmentsInRooms: diag.equipments_in_rooms,
+        multiRoomEquipments: diag.multi_room_equipments,
+        cabinetsMatched: diag.cabinets_matched,
+        batteriesMatched: diag.batteries_matched,
+        transformersMatched: diag.transformers_matched,
+        electricalRoomsMatched: diag.electrical_rooms_matched,
+        topEquipmentSuffixes: diag.top_equipment_suffixes ?? [],
+      }
+      : undefined,
     rulesRun: res.rules_run,
     elapsedMs: res.elapsed_ms,
     warnings: res.warnings ?? [],
