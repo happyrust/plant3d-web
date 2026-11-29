@@ -2,6 +2,7 @@ import type {
   RuleCheckEngine,
   UnifiedBranRunAllSummary,
   UnifiedPreciseSummary,
+  UnifiedRoomDiagnostics,
   UnifiedRuleCheckBatchResult,
   UnifiedRuleResult,
   UnifiedRuleViolation,
@@ -30,6 +31,7 @@ export type RuleCheckExportSummary = {
   totalElapsedMs: number;
   precise?: UnifiedPreciseSummary | null;
   branAll?: UnifiedBranRunAllSummary | null;
+  roomDiagnostics?: (UnifiedRoomDiagnostics & { roomsCheckedTotal?: number }) | null;
 }
 
 export type RuleCheckExportPayload = {
@@ -137,12 +139,19 @@ export function buildRuleCheckJson(payload: RuleCheckExportPayload): string {
       treeState: b.treeState,
       branchRefno: b.branchRefno,
       roomCount: b.roomCount,
+      roomDiagnostics: b.roomDiagnostics,
+      scopeApplied: b.scopeApplied,
       rulesRun: b.rulesRun,
       elapsedMs: b.elapsedMs,
       warnings: b.warnings,
       precise: b.precise,
+      preciseStatus: b.preciseStatus,
+      precisePairsTotal: b.precisePairsTotal,
+      precisePairsCapped: b.precisePairsCapped,
       bransTotal: b.bransTotal,
       bransChecked: b.bransChecked,
+      bransSkipped: b.bransSkipped,
+      bransMissingDb: b.bransMissingDb,
       bransFailed: b.bransFailed,
     })),
     results: payload.results.map((r) => ({
@@ -157,6 +166,7 @@ export function buildRuleCheckJson(payload: RuleCheckExportPayload): string {
       truncated: r.truncated,
       warnings: r.warnings,
       precise: r.precise,
+      relation: r.relation,
     })),
     violations: payload.violations,
   };

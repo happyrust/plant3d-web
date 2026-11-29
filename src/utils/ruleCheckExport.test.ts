@@ -125,14 +125,78 @@ describe('ruleCheckExport', () => {
         totalElapsedMs: 14,
       },
       warnings: ['w1'],
-      batches: [],
-      results: [],
+      batches: [
+        {
+          engine: 'spatial',
+          treeState: 'ready',
+          scopeApplied: ['24381/46775'],
+          rulesRun: 1,
+          elapsedMs: 10,
+          warnings: [],
+          precise: true,
+          preciseStatus: 'partial',
+          precisePairsTotal: 359190,
+          precisePairsCapped: 59190,
+          results: [],
+        },
+        {
+          engine: 'bran',
+          rulesRun: 1,
+          elapsedMs: 4,
+          warnings: [],
+          bransTotal: 1490,
+          bransChecked: 1396,
+          bransSkipped: 0,
+          bransMissingDb: 94,
+          bransFailed: 0,
+          results: [],
+        },
+      ],
+      results: [
+        {
+          engine: 'spatial',
+          id: 'layout-022',
+          issue: 192,
+          discipline: '布置',
+          title: '双金属温度计管座安装空间',
+          requirement: '≥300mm',
+          checkedCount: 5,
+          violationTotal: 1,
+          truncated: false,
+          warnings: [],
+          violations: [],
+          relation: {
+            kind: 'exact',
+            peerId: 'layout-023',
+            isSecondary: false,
+            note: '与 layout-023 完全等价',
+          },
+        },
+      ],
       violations: [],
     });
     const parsed = JSON.parse(jsonText);
     expect(parsed.schemaVersion).toBe(1);
     expect(parsed.exportedAt).toBe('2026-11-22T14:00:00.000Z');
     expect(parsed.summary.firezones).toBe(1);
+    expect(parsed.batches[0]).toMatchObject({
+      scopeApplied: ['24381/46775'],
+      preciseStatus: 'partial',
+      precisePairsTotal: 359190,
+      precisePairsCapped: 59190,
+    });
+    expect(parsed.batches[1]).toMatchObject({
+      bransTotal: 1490,
+      bransChecked: 1396,
+      bransMissingDb: 94,
+      bransFailed: 0,
+    });
+    expect(parsed.results[0].relation).toEqual({
+      kind: 'exact',
+      peerId: 'layout-023',
+      isSecondary: false,
+      note: '与 layout-023 完全等价',
+    });
     expect(formatExportTimestamp(new Date(2026, 10, 22, 9, 5, 3))).toBe('20261122-090503');
   });
 
