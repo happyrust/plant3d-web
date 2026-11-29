@@ -18,6 +18,7 @@ import {
   type RuleCheckEngine,
   type UnifiedBranRunAllSummary,
   type UnifiedPreciseSummary,
+  type UnifiedRoomDiagnostics,
   type UnifiedRuleCatalogRow,
   type UnifiedRuleCheckBatchResult,
   type UnifiedRuleResult,
@@ -75,6 +76,7 @@ function createInitialState() {
     selectedRuleIds: [] as string[],
 
     branRefno: '',
+    siteZoneScopeText: '',
     attrScopeText: '',
     precise: false,
     branScope: 'single' as RuleCheckBranScope,
@@ -219,7 +221,17 @@ export function useRuleCheck() {
       ? {
         bransTotal: runAllBatch.bransTotal ?? 0,
         bransChecked: runAllBatch.bransChecked ?? 0,
+        bransSkipped: runAllBatch.bransSkipped ?? 0,
+        bransMissingDb: runAllBatch.bransMissingDb ?? 0,
         bransFailed: runAllBatch.bransFailed ?? 0,
+        scopeApplied: runAllBatch.scopeApplied,
+      }
+      : null;
+    const roomBatch = state.batches.find((b) => b.engine === 'rooms' && b.roomDiagnostics);
+    const roomDiagnostics: (UnifiedRoomDiagnostics & { roomsCheckedTotal: number }) | null = roomBatch?.roomDiagnostics
+      ? {
+        ...roomBatch.roomDiagnostics,
+        roomsCheckedTotal: roomBatch.results.reduce((acc, r) => acc + r.checkedCount, 0),
       }
       : null;
     return {
@@ -231,6 +243,7 @@ export function useRuleCheck() {
       firezones,
       precise,
       branAll,
+      roomDiagnostics,
     };
   });
 
@@ -273,6 +286,16 @@ export function useRuleCheck() {
 
   function setBranRefno(refno: string) {
     state.branRefno = refno.trim();
+  }
+
+  function appendSiteZoneScopeRefno(refno: string) {
+    const normalized = normalizeRuleRefnoToken(refno);
+    if (!normalized) return;
+    const existing = parseScopeRefnoList(state.siteZoneScopeText);
+    if (!existing.includes(normalized)) {
+      existing.push(normalized);
+    }
+    state.siteZoneScopeText = existing.join(', ');
   }
 
   function appendScopeRefno(refno: string) {
@@ -333,6 +356,7 @@ export function useRuleCheck() {
     const warnings: string[] = [];
     const plans: EngineRunPlan[] = [];
     const scopeRefnos = parseScopeRefnoList(state.attrScopeText);
+    const siteZoneScope = parseScopeRefnoList(state.siteZoneScopeText);
     const precise = state.precise;
     const runAllForEngine = state.catalog.length === 0
       || (selectedSet.size === 0 && state.activeDiscipline === 'all' && !state.searchKeyword.trim());
@@ -344,20 +368,28 @@ export function useRuleCheck() {
       const label = RULE_CHECK_ENGINE_LABELS[eng];
 
       if (eng === 'spatial') {
+        const spatialRunOpts = siteZoneScope.length > 0 ? { precise, scope: siteZoneScope } : { precise };
         plans.push({
           engine: eng,
           label,
-          run: (opts) => runSpatialRuleCheck(passIds, opts, { precise }).then((res) => normalizeSpatialResponse(res, { precise })),
+          run: (opts) => runSpatialRuleCheck(passIds, opts, spatialRunOpts).then((res) => normalizeSpatialResponse(res, spatialRunOpts)),
         });
       } else if (eng === 'bran') {
         const respectScope = selectedSet.size === 0 && passIds !== undefined;
         if (state.branScope === 'all') {
+          const hasAllRunOpts = respectScope || siteZoneScope.length > 0;
+          const allRunOpts = hasAllRunOpts
+            ? {
+              ...(respectScope ? { respectScope: true } : {}),
+              ...(siteZoneScope.length > 0 ? { scope: siteZoneScope } : {}),
+            }
+            : undefined;
           plans.push({
             engine: eng,
             label: 'BRAN 全项目',
             run: (opts) => (
-              respectScope
-                ? runBranRuleCheckAll(passIds, opts, { respectScope: true })
+              allRunOpts
+                ? runBranRuleCheckAll(passIds, opts, allRunOpts)
                 : runBranRuleCheckAll(passIds, opts)
             ).then(normalizeBranRunAllResponse),
           });
@@ -542,6 +574,7 @@ export function useRuleCheck() {
     selectAllFiltered,
     clearRuleSelection,
     setBranRefno,
+    appendSiteZoneScopeRefno,
     appendScopeRefno,
     clearResults,
     cancelRun,

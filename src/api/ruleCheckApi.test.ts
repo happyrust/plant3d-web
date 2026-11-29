@@ -98,6 +98,11 @@ describe('ruleCheckApi', () => {
       query: { rules: 'HYD-001,LAY-189' },
     });
 
+    await runSpatialRuleCheck(['HYD-001'], undefined, { precise: true, scope: ['24381/42520'] });
+    expect(genModelV1FetchMock).toHaveBeenLastCalledWith('/api/v1/rule-check/run', {
+      query: { rules: 'HYD-001', precise: '1', scope: '24381_42520' },
+    });
+
     await runSpatialRuleCheck(['HYD-001'], undefined, { precise: true });
     expect(genModelV1FetchMock).toHaveBeenLastCalledWith('/api/v1/rule-check/run', {
       query: { rules: 'HYD-001', precise: '1' },
@@ -118,9 +123,9 @@ describe('ruleCheckApi', () => {
       query: { rules: 'INST-222' },
     });
 
-    await runBranRuleCheckAll(['INST-222'], undefined, { respectScope: true });
+    await runBranRuleCheckAll(['INST-222'], undefined, { respectScope: true, scope: ['24381/42520'] });
     expect(genModelV1FetchMock).toHaveBeenLastCalledWith('/api/v1/rule-check/bran/run-all', {
-      query: { rules: 'INST-222', respect_scope: '1' },
+      query: { rules: 'INST-222', respect_scope: '1', scope: '24381_42520' },
     });
 
     await runRoomRuleCheck(['ELEC-250']);

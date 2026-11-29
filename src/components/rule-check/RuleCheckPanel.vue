@@ -96,6 +96,7 @@ const {
   selectAllFiltered,
   clearRuleSelection,
   setBranRefno,
+  appendSiteZoneScopeRefno,
   appendScopeRefno,
   clearResults,
   cancelRun,
@@ -192,6 +193,13 @@ const showBranInput = computed(
   () => state.activeEngine === 'bran' || state.activeEngine === 'all',
 );
 
+const showSiteZoneScopeInput = computed(
+  () =>
+    state.activeEngine === 'all'
+    || state.activeEngine === 'spatial'
+    || (state.activeEngine === 'bran' && state.branScope === 'all'),
+);
+
 const showScopeInput = computed(
   () => state.activeEngine === 'attrs' || state.activeEngine === 'all',
 );
@@ -212,10 +220,12 @@ const settingsSummary = computed(() => {
           : '精确复核',
     );
   }
+  const siteZoneCount = showSiteZoneScopeInput.value ? parseScopeRefnoList(state.siteZoneScopeText).length : 0;
   if (showBranInput.value) {
     const bran = state.branRefno.trim();
     parts.push(state.branScope === 'all' ? 'BRAN 全项目' : bran ? `BRAN ${bran}` : 'BRAN 未填');
   }
+  if (siteZoneCount > 0) parts.push(`范围 ${siteZoneCount} 个 SITE/ZONE`);
   const scopeCount = showScopeInput.value ? parseScopeRefnoList(state.attrScopeText).length : 0;
   if (scopeCount > 0) parts.push(`选集 ${scopeCount}`);
   return parts.join(' · ');
@@ -224,6 +234,14 @@ const settingsSummary = computed(() => {
 const preciseSummary = computed(() => summaryStats.value.precise);
 
 const branAllSummary = computed(() => summaryStats.value.branAll);
+
+const roomZeroNotice = computed(() => {
+  const diag = summaryStats.value.roomDiagnostics;
+  if (!diag || diag.roomsCheckedTotal > 0 || diag.roomsTotal === 0) return null;
+  const topSuffix = diag.topEquipmentSuffixes.slice(0, 3).map((s) => `${s.suffix}(${s.count})`).join('、');
+  const suffixTail = topSuffix ? `；常见设备后缀 ${topSuffix}` : '';
+  return `房间语义 0 间命中 · 共 ${diag.roomsTotal} 间（有物项 ${diag.roomsWithItems} 间、设备 ${diag.equipmentsInRooms} 台；识别柜 ${diag.cabinetsMatched} / 蓄电池 ${diag.batteriesMatched} / 配电室 ${diag.electricalRoomsMatched}${suffixTail}）`;
+});
 
 const resultAccuracyCounts = computed(() => countViolationsByAccuracy(allViolations.value));
 
@@ -281,10 +299,7 @@ const truncatedByRule = computed(() => new Map(truncatedResults.value.map((r) =>
 const truncatedNotice = computed(() => {
   const list = truncatedResults.value;
   if (list.length === 0) return null;
-  const hasSpatial = list.some((r) => r.engine === 'spatial');
-  const tail = hasSpatial
-    ? '每条规则按最严重优先返回，未列出项已计入总数。'
-    : '收窄专业或选集后重跑可看全部。';
+  const tail = '可按 SITE / ZONE 收窄范围、或收窄专业与选集后重跑查看全部。';
   if (list.length === 1) {
     const r = list[0]!;
     return `${r.id} 共 ${r.violationTotal} 项，后端只返回前 ${r.violations.length} 项；${tail}`;
@@ -709,6 +724,13 @@ function handleFillBranFromSelection() {
   }
 }
 
+function handleAppendSiteZoneScopeFromSelection() {
+  const refno = selectionStore.selectedRefno.value;
+  if (refno) {
+    appendSiteZoneScopeRefno(refno);
+  }
+}
+
 function handleAppendScopeFromSelection() {
   const refno = selectionStore.selectedRefno.value;
   if (refno) {
@@ -921,6 +943,22 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
           :disabled="state.branScope === 'all'"
           @click="handleFillBranFromSelection()">
           取选中
+        </button>
+      </div>
+
+      <div v-if="showSiteZoneScopeInput" class="flex items-center gap-1.5">
+        <label class="w-10 shrink-0 text-[11px] text-muted-foreground">范围</label>
+        <input v-model="state.siteZoneScopeText"
+          type="text"
+          data-testid="rule-check-site-zone-scope-input"
+          placeholder="可选：SITE / ZONE refno（空间净距与 BRAN 全项目共用）"
+          class="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 font-mono text-[11px] focus:border-primary focus:outline-none" />
+        <button type="button"
+          data-testid="rule-check-site-zone-scope-add-btn"
+          class="shrink-0 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-muted"
+          title="追加当前三维选中的 SITE / ZONE"
+          @click="handleAppendSiteZoneScopeFromSelection()">
+          +选中
         </button>
       </div>
 
@@ -1324,14 +1362,28 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
             </template>
           </div>
 
-          <div v-if="branAllSummary" data-testid="rule-check-bran-all-summary" class="flex items-center gap-1.5 text-[12px]">
+          <div v-if="branAllSummary" data-testid="rule-check-bran-all-summary" class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px]">
             <GitBranch class="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-            <span class="font-medium text-foreground/80">全项目 BRAN</span>
+            <span class="font-medium text-foreground/80">
+              {{ branAllSummary.scopeApplied && branAllSummary.scopeApplied.length > 0 ? '范围内 BRAN' : '全项目 BRAN' }}
+            </span>
             <span class="font-mono tabular-nums">已检 {{ branAllSummary.bransChecked }} / {{ branAllSummary.bransTotal }} 根</span>
+            <span v-if="branAllSummary.bransSkipped > 0" class="text-[11px] text-muted-foreground">
+              · 不适用 {{ branAllSummary.bransSkipped }} 根
+            </span>
+            <span v-if="branAllSummary.bransMissingDb > 0" class="text-[11px] text-amber-800">
+              · 缺依赖库 {{ branAllSummary.bransMissingDb }} 根
+            </span>
             <span class="flex-1" />
             <span class="text-[11px]" :class="branAllSummary.bransFailed > 0 ? 'text-amber-800' : 'text-muted-foreground'">
               读取失败 {{ branAllSummary.bransFailed }} 根
             </span>
+          </div>
+
+          <div v-if="roomZeroNotice"
+            data-testid="rule-check-room-diagnostics"
+            class="text-[11px] leading-snug text-muted-foreground">
+            {{ roomZeroNotice }}
           </div>
 
           <div v-if="cancelledRuns.length > 0" class="text-[11px] text-amber-800">
