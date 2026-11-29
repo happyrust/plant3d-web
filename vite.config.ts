@@ -1,5 +1,5 @@
 import { execSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath, URL } from 'node:url';
 
 import vue from '@vitejs/plugin-vue';
@@ -8,6 +8,19 @@ import { defineConfig, loadEnv } from 'vite';
 import vuetify from 'vite-plugin-vuetify';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
+
+function resolveServerFsAllow(): string[] {
+  const allowed = [__dirname];
+  try {
+    const realNodeModules = realpathSync(fileURLToPath(new URL('./node_modules', import.meta.url)));
+    if (!allowed.includes(realNodeModules)) {
+      allowed.push(realNodeModules);
+    }
+  } catch {
+    // node_modules 尚未安装或非软链目录时仅放行仓库根目录
+  }
+  return allowed;
+}
 
 function readPkgVersion(): string {
   try {
@@ -107,6 +120,9 @@ export default defineConfig(({ mode }) => {
       host: true,
       port: 3101,
       strictPort: true,
+      fs: {
+        allow: resolveServerFsAllow(),
+      },
       watch: {
         // tmp/、.scratch/ 是本地验收 / 联调目录（gitignored），里面跑着后端（.gen-model.instance.lock）和 Chrome profile，
         // 文件被锁会让 watcher EBUSY 崩掉；.scratch/redeploy-sandbox/run/*.lock 同理（独占锁）。
