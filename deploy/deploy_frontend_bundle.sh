@@ -41,8 +41,11 @@ run_remote() {
   sshpass -p "$REMOTE_PASS" ssh "${SSH_OPTS[@]}" "$REMOTE_USER@$REMOTE_HOST" "$@"
 }
 
+# rsync 先传根目录的 index.html，再传 assets/。只用 --delete 时入口先换成新的，新分包还在路上、旧分包已经删掉，
+# 上传期间首页引用的包是 404（2026-11-29 那次部署白屏一两分钟）。
+# --delay-updates：新文件先放在各目录的 .~tmp~ 里，全部传完再一起改名到位；--delete-delay：旧文件等传完再删。
 run_rsync() {
-  sshpass -p "$REMOTE_PASS" rsync -az --delete -e "ssh ${SSH_OPTS[*]}" "$@"
+  sshpass -p "$REMOTE_PASS" rsync -az --delete-delay --delay-updates -e "ssh ${SSH_OPTS[*]}" "$@"
 }
 
 run_rsync_file() {
