@@ -459,6 +459,14 @@ export function fetchSpatialRulesCatalog(
   return genModelV1Fetch<SpatialRuleCatalogRow[]>('/api/v1/rule-check/rules', { ...options });
 }
 
+/**
+ * 规则执行请求默认超时预算（5 分钟）。
+ * 全量 82 条空间规则叠加 Dabacon 属性/保温层遍历、网格精确复核（最多 300,000 候选对）
+ * 或全项目 BRAN 拓扑扫描在大项目上实测可达 60–120 s，默认 30 s 会误中断正在进行的校验；
+ * 用户仍可通过面板「取消」按钮经 `AbortSignal` 立即终止。
+ */
+export const RULE_CHECK_RUN_TIMEOUT_MS = 300_000;
+
 export interface SpatialRuleCheckRunOptions {
   /** 最小净距类规则先包围盒估算，再按三维网格精算外表面距离。 */
   precise?: boolean;
@@ -474,6 +482,7 @@ export function runSpatialRuleCheck(
   const scopeQuery = formatRefnoListQuery(runOptions?.scope);
   return genModelV1Fetch<SpatialRuleCheckResponse>('/api/v1/rule-check/run', {
     ...options,
+    timeoutMs: options?.timeoutMs ?? RULE_CHECK_RUN_TIMEOUT_MS,
     query: {
       rules: formatRulesQuery(ruleIds),
       ...(runOptions?.precise ? { precise: '1' } : {}),
@@ -503,6 +512,7 @@ export function runBranRuleCheck(
 ): Promise<BranRuleCheckResponse> {
   return genModelV1Fetch<BranRuleCheckResponse>('/api/v1/rule-check/bran/run', {
     ...options,
+    timeoutMs: options?.timeoutMs ?? RULE_CHECK_RUN_TIMEOUT_MS,
     query: {
       refno: normalizeRuleRefnoToken(branchRefno),
       rules: formatRulesQuery(ruleIds),
@@ -519,6 +529,7 @@ export function runBranRuleCheckAll(
   const scopeQuery = formatRefnoListQuery(runOptions?.scope);
   return genModelV1Fetch<BranRunAllResponse>('/api/v1/rule-check/bran/run-all', {
     ...options,
+    timeoutMs: options?.timeoutMs ?? RULE_CHECK_RUN_TIMEOUT_MS,
     query: {
       rules: formatRulesQuery(ruleIds),
       ...(runOptions?.respectScope ? { respect_scope: '1' } : {}),
@@ -539,6 +550,7 @@ export function runRoomRuleCheck(
 ): Promise<RoomRuleCheckResponse> {
   return genModelV1Fetch<RoomRuleCheckResponse>('/api/v1/rule-check/rooms/run', {
     ...options,
+    timeoutMs: options?.timeoutMs ?? RULE_CHECK_RUN_TIMEOUT_MS,
     query: { rules: formatRulesQuery(ruleIds) },
   });
 }
@@ -556,6 +568,7 @@ export function runAttrRuleCheck(
 ): Promise<AttrRuleCheckResponse> {
   return genModelV1Fetch<AttrRuleCheckResponse>('/api/v1/rule-check/attrs/run', {
     ...options,
+    timeoutMs: options?.timeoutMs ?? RULE_CHECK_RUN_TIMEOUT_MS,
     query: {
       rules: formatRulesQuery(ruleIds),
       refno: formatRefnoListQuery(scopeRefnos),

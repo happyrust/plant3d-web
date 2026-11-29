@@ -17,6 +17,7 @@ import {
   normalizeRuleRefnoToken,
   normalizeSpatialResponse,
   resolveSpatialRuleRelation,
+  RULE_CHECK_RUN_TIMEOUT_MS,
   runAttrRuleCheck,
   runBranRuleCheck,
   runBranRuleCheckAll,
@@ -96,46 +97,55 @@ describe('ruleCheckApi', () => {
 
     await runSpatialRuleCheck(['HYD-001', 'LAY-189']);
     expect(genModelV1FetchMock).toHaveBeenLastCalledWith('/api/v1/rule-check/run', {
+      timeoutMs: RULE_CHECK_RUN_TIMEOUT_MS,
       query: { rules: 'HYD-001,LAY-189' },
     });
 
-    await runSpatialRuleCheck(['HYD-001'], undefined, { precise: true, scope: ['24381/42520'] });
+    await runSpatialRuleCheck(['HYD-001'], { timeoutMs: 45_000 }, { precise: true, scope: ['24381/42520'] });
     expect(genModelV1FetchMock).toHaveBeenLastCalledWith('/api/v1/rule-check/run', {
+      timeoutMs: 45_000,
       query: { rules: 'HYD-001', precise: '1', scope: '24381_42520' },
     });
 
     await runSpatialRuleCheck(['HYD-001'], undefined, { precise: true });
     expect(genModelV1FetchMock).toHaveBeenLastCalledWith('/api/v1/rule-check/run', {
+      timeoutMs: RULE_CHECK_RUN_TIMEOUT_MS,
       query: { rules: 'HYD-001', precise: '1' },
     });
 
     await runBranRuleCheck('24381/145018', ['INST-222']);
     expect(genModelV1FetchMock).toHaveBeenLastCalledWith('/api/v1/rule-check/bran/run', {
+      timeoutMs: RULE_CHECK_RUN_TIMEOUT_MS,
       query: { refno: '24381_145018', rules: 'INST-222' },
     });
 
     await runBranRuleCheck('24381/145018', ['INST-222'], undefined, { respectScope: true });
     expect(genModelV1FetchMock).toHaveBeenLastCalledWith('/api/v1/rule-check/bran/run', {
+      timeoutMs: RULE_CHECK_RUN_TIMEOUT_MS,
       query: { refno: '24381_145018', rules: 'INST-222', respect_scope: '1' },
     });
 
     await runBranRuleCheckAll(['INST-222']);
     expect(genModelV1FetchMock).toHaveBeenLastCalledWith('/api/v1/rule-check/bran/run-all', {
+      timeoutMs: RULE_CHECK_RUN_TIMEOUT_MS,
       query: { rules: 'INST-222' },
     });
 
     await runBranRuleCheckAll(['INST-222'], undefined, { respectScope: true, scope: ['24381/42520'] });
     expect(genModelV1FetchMock).toHaveBeenLastCalledWith('/api/v1/rule-check/bran/run-all', {
+      timeoutMs: RULE_CHECK_RUN_TIMEOUT_MS,
       query: { rules: 'INST-222', respect_scope: '1', scope: '24381_42520' },
     });
 
     await runRoomRuleCheck(['ELEC-250']);
     expect(genModelV1FetchMock).toHaveBeenLastCalledWith('/api/v1/rule-check/rooms/run', {
+      timeoutMs: RULE_CHECK_RUN_TIMEOUT_MS,
       query: { rules: 'ELEC-250' },
     });
 
     await runAttrRuleCheck(['ELEC-282', 'LAY-191'], ['24381/1', '24381/2']);
     expect(genModelV1FetchMock).toHaveBeenLastCalledWith('/api/v1/rule-check/attrs/run', {
+      timeoutMs: RULE_CHECK_RUN_TIMEOUT_MS,
       query: { rules: 'ELEC-282,LAY-191', refno: '24381_1,24381_2' },
     });
   });
