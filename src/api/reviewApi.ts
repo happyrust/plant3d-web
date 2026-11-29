@@ -829,11 +829,26 @@ function buildReviewApiHttpError(
   });
 }
 
+/** 后端报错里的负责人字段名 → 界面上的节点叫法。`approver` 同时是审核（sh）和批准（pz）两个节点的负责人字段。 */
+const REVIEW_OWNER_SOURCE_LABELS: Record<string, string> = {
+  requester: '编制',
+  checker: '校对',
+  reviewer: '校对',
+  approver: '审核·批准',
+};
+
+const REVIEW_OWNER_MISMATCH_PATTERN = /不是\s*(requester|checker|reviewer|approver)\s*节点负责人\s*([^\s，。,；;]+)/;
+
+/**
+ * 操作者不是当前节点负责人时，后端回「…不是 {字段名} 节点负责人 {负责人}」
+ * （保存确认记录与 `workflow/sync` 都是这个形状）。字段名换成节点叫法，负责人用后端给的；
+ * 消息里没带负责人就原样返回。
+ */
 function localizeReviewApiMessage(message: string): string {
-  if (message.includes('不是 approver 节点负责人')) {
-    return '当前节点（审核）负责人是 PZ';
-  }
-  return message;
+  const matched = REVIEW_OWNER_MISMATCH_PATTERN.exec(message);
+  if (!matched) return message;
+  const [, ownerSource, ownerId] = matched;
+  return `当前节点（${REVIEW_OWNER_SOURCE_LABELS[ownerSource!]}）负责人是 ${ownerId}`;
 }
 
 export function getReviewApiErrorMessage(error: unknown, fallbackMessage: string): string {

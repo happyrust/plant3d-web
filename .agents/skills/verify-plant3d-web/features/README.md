@@ -1,0 +1,111 @@
+# plant3d-web 三维校审验证地图
+
+这个目录是验证三维校审用户可见行为的依据。先读本页，再用对应的功能文件当配方。启动、体检、清理的命令在 [../SKILL.md](../SKILL.md)。
+
+## Baseline preconditions
+
+- 已执行 `node .agents/skills/verify-plant3d-web/scripts/verify.mjs launch`，并且 `doctor` 退出码为 0。
+- 后端是联调后端 `http://127.0.0.1:8022`，或者服务器 `http://123.57.182.243`。服务器只读。
+- 项目是 `AvevaMarineSample`。四个身份是 `SJ`（编制，角色 `sj`）、`JH`（校对，`jd`）、`SH`（审核，`sh`）、`PZ`（批准，`pz`）。
+- 测试构件是 BRAN `24381_145018`。
+- 联调后端的校审库可能是空的。只读配方需要一张现成的单。先跑一条写入用例，它建的单在 `cleanup` 之前都可以用。服务器上有历史测试单，用 `forms` 列出。
+- 不要驱动不是本轮启动的站点。
+
+## Driving conventions
+
+- 每条命令照字面执行。引号里的文字和参数不要改。
+- 每条配方从 `doctor` 通过的状态开始。
+- `<…>` 是要替换的值。`<FORM-编号>` 来自 `forms` 的输出，或者写入用例输出里的 `form=FORM-…`。
+- 写入用例只对联调后端执行。
+- 写入用例一条一条跑。并行没有试过。
+- 做完执行 `cleanup`。它不删证据。
+
+## Proof and skip reporting
+
+- 既记录用户动作，也记录动作之后的状态。
+- 只读配方的证据是 `result.json`、`api.json` 和截图。`result.json` 里的 `checks` 全为 `true` 才算通过。
+- 写入用例的证据是 `<时间戳>-report.json`、逐步截图和 `stdout.log`。汇总行写着「N/N 步通过」才算通过。
+- 写入要有第二个视角的读回。写入用例每一步之后都用 `workflow/sync` 的 `query`、批注状态或流转历史读回。
+- 每份证据连同 `runId`、功能编号和所走的入口一起报告。
+- 走不到的入口，报告尝试过的命令和缺的前提。
+- 没走的入口不要算作通过别的入口验证过。
+
+## Feature entry contract
+
+每个功能文件以一个 H1 标题和一段用户可见行为的描述开头，然后是四个 H2，顺序固定：
+
+1. `Sub-features` 列出短编号，每个编号一行。
+2. `How to get to it (user POV)` 列出用户的每个入口。
+3. `Driving it with verify.mjs` 以 `Preconditions:` 开头，用带标签的条目把用户动作、确切命令和可观察的结果配成对。
+4. `Gotchas` 列出会浪费或作废一次验证的坑。
+
+地图里不写实现细节。只写用户路径、稳定句柄、需要的状态、命令和可观察的证明。
+
+## Features
+
+- [按角色落地](./embed-role-landing.md) 覆盖从 PMS 打开一张单时，不同角色、不同单据状态落到哪个面板。含坏链接和轮询刷新。
+- [发起与保存编校审单](./initiate-review-form.md) 覆盖设计建单、重开后修改、送审后不能再改。
+- [加证据并确认当前数据](./annotate-and-confirm.md) 覆盖校对加批注和测量、确认后进入确认记录、待处理批注拦住流程。
+- [设计处理退回的批注](./designer-annotation-handling.md) 覆盖退回、标「已修改」、重提、校对同意，以及批注单停在本单上。
+- [流程流转](./workflow-moves.md) 覆盖外部流程模式下的送审、同意、驳回、批准，以及终态重开。
+
+## 各层自动化在哪
+
+改校审代码时按这个顺序跑。前三层不需要后端。草稿隔离 e2e 要带 `--config=playwright.novideo.config.ts`。缺省配置会录像，这台 Windows 机器上录像收尾卡到超时，5 条用例全部被判失败。
+
+| 层 | 命令 | 覆盖 | 需要 |
+|---|---|---|---|
+| 单元 | `npx vitest run src/components/review src/composables/useReview src/api/reviewApi` | 面板、状态库、接口封装的逻辑。后端全是替身 | 无 |
+| 双胞胎面板 | `AGENTS.md`「提交与 Pull Request 规范」里列的 5 个文件 | 改 `ReviewPanel.vue` 或 `DesignerCommentHandlingPanel.vue` 时必跑的回归守护 | 无 |
+| 草稿隔离 e2e | `npx @playwright/test test e2e/review-u0-task-isolation.spec.ts --config=playwright.novideo.config.ts` | 本机草稿按任务、用户、轮次隔离 | 端口 3101 空闲，本机 Chrome |
+| 活体旅程 | 本技能的 `drive landing` 与 `drive acceptance` | 嵌入页落地、建单、证据、流转、批注处理 | 后端 |
+| 真实 PMS 链路 | `npx tsx scripts/pms-chrome-devtools-flow.ts`，环境变量见 `docs/verification/pms-3d-review-integration-e2e.md` | 从 PMS 登录到校核的整条链路 | `PMS_E2E_PASSWORD`、`PMS_EMBEDDED_SITE_SUBSTRING` |
+
+## 还没有入图的功能
+
+这些功能有现成的脚本或用例，但还没有按上面的格式写成功能文件，也没有在本技能下驱动过。
+
+- 附件上传与 Word、PDF 预览：`scripts/verify-review-word-preview.mjs`、`scripts/verify-pms-simulator-doc-preview.mjs`。
+- 批注下的讨论（评论）：单元测试 `src/components/review/ReviewCommentsTimeline.test.ts`。
+- 仿 PMS 调试页 `pms-review-simulator.html`：`scripts/pms-simulator-bootstrap.ts`。
+- 内部流程模式下的任务列表与提交、驳回按钮。前端构建缺省是外部流程模式，这些入口在页面上不出现。
+
+## 实跑记录
+
+2026-11-29，前端提交 `a0f47b64`，Windows，本机 Chrome 156。证据在跑这两轮的那台机器的 `tmp/verify-plant3d-web/<runId>/evidence/` 下，不入库。
+
+第一轮 `20261129-120518-6bcb`，联调后端 0.1.56，校审库起始为空：
+
+| 配方 | 结果 |
+|---|---|
+| `drive acceptance tc1` | 20/20 步通过 |
+| `drive acceptance tc2` | 33/33 步通过 |
+| `drive acceptance resave` | 23/23 步通过 |
+| 校审工作台（JH） | 通过 |
+| 已批准的单（PZ） | 通过 |
+| 重开后是干净的（JH） | 通过 |
+| 批注单停在本单上，从 Ribbon 进（SJ） | 通过 |
+| 坏链接（JH） | 通过 |
+| 轮询刷新（JH，40 秒内 3 次） | 通过 |
+| 批注单停在本单上，从浮层进（SJ） | 未通过：钩子注入的批注没有构件绑定，页面上没有浮层。改在服务器的单上跑 |
+| `cleanup` | 4 张测试单软删除，后端回到 0 张单，证据 12 个目录保留 |
+
+第二轮 `20261129-122826-0ff7`，服务器 0.1.44，只读：
+
+| 配方 | 单据 | 结果 |
+|---|---|---|
+| 已保存的单（SJ） | `FORM-9BFD56B32A40` | 通过 |
+| 退回的单（SJ） | `FORM-A8E072CC9AF4` | 通过 |
+| 批注单停在本单上，从浮层进（SJ） | `FORM-CB658BB5921A` | 通过 |
+| 校审工作台加轮询（JH） | `FORM-2E20E443DFCD` | 通过 |
+| 不带 `--allow-writes` 执行 `drive acceptance tc1` | 无 | 按预期拒绝，退出码 2 |
+
+同一天在同一个检出上跑的前三层：
+
+| 层 | 结果 |
+|---|---|
+| 单元 | 57 个文件，667 条通过 |
+| 双胞胎面板 | 5 个文件，145 条通过 |
+| 草稿隔离 e2e | 5 条通过。其中一条原先对相机坐标做逐位相等比较，末位浮点抖动使它必红，已改成按 1e-6 比较 |
+
+真实 PMS 链路和「还没有入图的功能」里的各项没有跑过。

@@ -413,7 +413,11 @@ test.describe('U0 任务隔离 · 异步回执守卫（计划 §4 V2）', () => 
     const bAfter = await readSnapshot(page);
     expect(bAfter.exportJSON).toBe(bBefore.exportJSON);
     expect(bAfter.selection).toEqual(bBefore.selection);
-    expect(bAfter.camera).toEqual(bBefore.camera);
+    // 相机每帧重算，末位会抖（实测 1e-14 量级）。这里要守的是迟到的回执没有把视角带走，按 1e-6 比
+    expect(bAfter.camera).toHaveLength(bBefore.camera.length);
+    bAfter.camera.forEach((value, index) => {
+      expect(value).toBeCloseTo(bBefore.camera[index] ?? Number.NaN, 6);
+    });
     expect(bAfter.textIds).toEqual([]);
     expect(bAfter.cloudIds).toEqual([]);
     const containerA = await readContainer(page, scopeKeyA);

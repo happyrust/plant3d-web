@@ -1023,15 +1023,17 @@ async function flushPendingConfirmForExternalAction(
   }
 
   try {
+    // 差异只用来判断要不要存。服务端按单据 + 节点 + 操作者整槽替换批注和测量数组，写入必须是完整草稿（与三处手动确认
+    // 一致，见 useReviewConfirmSession）；只交未确认的那部分，同槽里已经确认过的条目会从记录里消失。
     await addConfirmedRecord({
       type: 'batch',
-      annotations: unsavedPayload.annotations as AnnotationRecord[],
-      cloudAnnotations: unsavedPayload.cloudAnnotations as CloudAnnotationRecord[],
-      rectAnnotations: unsavedPayload.rectAnnotations as RectAnnotationRecord[],
-      obbAnnotations: unsavedPayload.obbAnnotations as ObbAnnotationRecord[],
-      measurements: unsavedPayload.measurements as unknown as MeasurementRecord[],
-      dimensionDocument: unsavedPayload.dimensionDocument,
-      dimensionDocumentVersion: unsavedPayload.dimensionDocumentVersion,
+      annotations: draftPayload.annotations as AnnotationRecord[],
+      cloudAnnotations: draftPayload.cloudAnnotations as CloudAnnotationRecord[],
+      rectAnnotations: draftPayload.rectAnnotations as RectAnnotationRecord[],
+      obbAnnotations: draftPayload.obbAnnotations as ObbAnnotationRecord[],
+      measurements: draftPayload.measurements as unknown as MeasurementRecord[],
+      dimensionDocument: draftPayload.dimensionDocument,
+      dimensionDocumentVersion: draftPayload.dimensionDocumentVersion,
       note: 'PMS workflow_pre_action 自动保存',
     });
     return { ok: true };

@@ -443,6 +443,118 @@ describe('reviewPanelActions', () => {
     expect(unsaved.measurements).toEqual([]);
   });
 
+  // 下面两组条目的形状取自服务器上 FORM-CA48FCC4D679 / FORM-CB658BB5921A 的确认记录，和同一张单在全新浏览器里
+  // 回放后落进本机容器的内容（2026-11-29）：什么都没动，状态条却显示「有未确认修改」。
+  const recordedTextAnnotation = {
+    id: 'e2e-annot-1792152747665',
+    authorId: 'JH',
+    title: '验收批注',
+    description: '校对人员创建的文字批注',
+    entityId: '24381/145018',
+    refnos: ['24381/145018'],
+    worldPos: [0, 0, 0],
+    collapsed: false,
+    visible: true,
+    createdAt: 1792152747665,
+    reviewState: { resolutionStatus: 'open', decisionStatus: 'pending', history: [] },
+  };
+  const replayedTextAnnotation = {
+    ...recordedTextAnnotation,
+    reviewState: { resolutionStatus: 'fixed', decisionStatus: 'agreed', reviewRound: 2, history: [{ id: 'event-1', action: 'fixed' }] },
+    formId: 'FORM-CA48FCC4D679',
+    taskId: 'task-8e18dce0',
+    comments: [],
+  };
+  const recordedCloudAnnotation = {
+    id: 'cloud-1789995166633',
+    authorId: 'JH',
+    title: '云线批注 1',
+    description: '此段立管弯头处保温层与支架干涉',
+    anchorWorldPos: [1, 2, 3],
+    objectIds: ['24381_145018'],
+    refnos: ['24381_145018'],
+    severity: 'general',
+    visible: true,
+    createdAt: 1789995166633,
+  };
+  const replayedCloudAnnotation = {
+    ...recordedCloudAnnotation,
+    formId: 'FORM-CB658BB5921A',
+    taskId: 'task-565542bf',
+  };
+  const recordedMeasurement = {
+    id: 'e2e-measure-1792152747710',
+    kind: 'distance' as const,
+    approximate: true,
+    source: 'classic',
+    visible: true,
+    createdAt: 1792152747710,
+    origin: { entityId: '24381_145018:origin', worldPos: [0, 0, 0] as [number, number, number] },
+    target: { entityId: '24381_145018:target', worldPos: [1, 0, 0] as [number, number, number] },
+    provenance: { method: 'legacy-unknown', accuracyClass: 'legacy-unknown', coordinateSpace: 'scene-world', lengthUnit: 'm' },
+  };
+  const replayedMeasurement = {
+    ...recordedMeasurement,
+    source: 'replay',
+    visible: false,
+    provenance: { ...recordedMeasurement.provenance, sourceModelVersion: null, errorBoundM: null },
+    formId: 'FORM-CA48FCC4D679',
+    taskId: 'task-8e18dce0',
+  };
+
+  it('回放补上的归属、空评论和显隐状态不算未确认修改', () => {
+    const baseline = buildReviewConfirmSnapshotPayload({
+      annotations: [recordedTextAnnotation],
+      cloudAnnotations: [recordedCloudAnnotation],
+      measurements: [recordedMeasurement as never],
+    });
+    const current = buildReviewConfirmSnapshotPayload({
+      annotations: [{ ...replayedTextAnnotation, visible: false }],
+      cloudAnnotations: [replayedCloudAnnotation],
+      measurements: [replayedMeasurement as never],
+    });
+
+    expect(buildReviewEvidenceSnapshotKey(current)).toBe(buildReviewEvidenceSnapshotKey(baseline));
+    const unsaved = buildUnsavedReviewEvidencePayload(current, baseline);
+    expect(unsaved.annotations).toEqual([]);
+    expect(unsaved.cloudAnnotations).toEqual([]);
+    expect(unsaved.measurements).toEqual([]);
+    expect(hasReviewEvidenceData(unsaved)).toBe(false);
+  });
+
+  it('回放过的条目里真正改过的内容仍然算未确认修改', () => {
+    const baseline = buildReviewConfirmSnapshotPayload({
+      annotations: [recordedTextAnnotation],
+      cloudAnnotations: [recordedCloudAnnotation],
+      measurements: [recordedMeasurement as never],
+    });
+    const retitled = { ...replayedTextAnnotation, title: '改过的标题' };
+    const reseverity = { ...replayedCloudAnnotation, severity: 'principle' };
+    const moved = { ...replayedMeasurement, target: { entityId: '24381_145018:target', worldPos: [2, 0, 0] as [number, number, number] } };
+    const current = buildReviewConfirmSnapshotPayload({
+      annotations: [retitled],
+      cloudAnnotations: [reseverity],
+      measurements: [moved as never],
+    });
+
+    expect(buildReviewEvidenceSnapshotKey(current)).not.toBe(buildReviewEvidenceSnapshotKey(baseline));
+    const unsaved = buildUnsavedReviewEvidencePayload(current, baseline);
+    expect(unsaved.annotations.map((item) => (item as { id: string }).id)).toEqual([retitled.id]);
+    expect(unsaved.cloudAnnotations.map((item) => (item as { id: string }).id)).toEqual([reseverity.id]);
+    expect(unsaved.measurements.map((item) => item.id)).toEqual([moved.id]);
+  });
+
+  it('严重度从有值改成未设置（null）算修改，缺省和 null 之间不算', () => {
+    const baseline = buildReviewConfirmSnapshotPayload({ cloudAnnotations: [recordedCloudAnnotation] });
+    const cleared = buildReviewConfirmSnapshotPayload({ cloudAnnotations: [{ ...replayedCloudAnnotation, severity: null }] });
+    expect(buildUnsavedReviewEvidencePayload(cleared, baseline).cloudAnnotations).toHaveLength(1);
+
+    const { severity: _severity, ...withoutSeverity } = recordedCloudAnnotation;
+    const unsetBaseline = buildReviewConfirmSnapshotPayload({ cloudAnnotations: [withoutSeverity] });
+    const unsetCurrent = buildReviewConfirmSnapshotPayload({ cloudAnnotations: [{ ...withoutSeverity, severity: null, formId: 'FORM-CB658BB5921A' }] });
+    expect(buildUnsavedReviewEvidencePayload(unsetCurrent, unsetBaseline).cloudAnnotations).toEqual([]);
+  });
+
   it('尺寸文档内容变化时提交完整文档和当前基线版本', () => {
     const baselineDocument = {
       schemaVersion: 2 as const,

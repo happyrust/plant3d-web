@@ -647,6 +647,14 @@ watch(
     if (!firstReturnedTask) return;
     const activeTask = reviewStore.currentTask.value;
     if (activeTask && returnedTasks.value.some((task) => task.id === activeTask.id)) return;
+    // 嵌入页是为某一张单打开的：这张单在退回列表里就选它；不在（已送审 / 已批准）就保持当前单据，
+    // 不把面板带到同一个人名下别的退回单上。
+    const embeddedFormId = embeddedLandingFormId.value;
+    if (embeddedFormId) {
+      const embeddedTask = returnedTasks.value.find((task) => task.formId?.trim() === embeddedFormId);
+      if (embeddedTask) await selectTask(embeddedTask);
+      return;
+    }
     await selectTask(firstReturnedTask);
   },
   { immediate: true },
