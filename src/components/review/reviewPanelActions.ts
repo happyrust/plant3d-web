@@ -349,6 +349,45 @@ function normalizeSnapshotForComparison(value: unknown): unknown {
 }
 
 /**
+ * 条目上不是用户证据、但回放和水合会改写的字段，比较时不看。不剔掉的话，一张什么都没动的已确认单据
+ * 重新打开就会显示「有未确认修改」：
+ * - `formId` / `taskId`：记录里的条目没带归属时，回放会按记录补上（`reviewRecordReplay` 的 `injectContextIntoItems`）；
+ * - `comments`：评论走自己的接口，进场景时还会补一个空数组；
+ * - `visible`：显隐是视图状态，测量从本机容器水合回来一律先隐藏（`hideRestoredMeasurements`）；
+ * - 测量的 `source`：经典测量回放后被标成 `replay`。
+ * 值为 null 的键按没有这个键算：回放会把缺省的 provenance 字段补成 null。
+ */
+const ANNOTATION_NON_EVIDENCE_FIELDS: ReadonlySet<string> = new Set(['formId', 'taskId', 'comments', 'visible']);
+const MEASUREMENT_NON_EVIDENCE_FIELDS: ReadonlySet<string> = new Set(['formId', 'taskId', 'visible', 'source']);
+
+function omitNullEntries(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => omitNullEntries(item));
+  }
+  if (!isPlainObject(value)) return value;
+
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, entry]) => entry !== null)
+      .map(([key, entry]) => [key, omitNullEntries(entry)])
+  );
+}
+
+function toEvidenceComparableItem(item: unknown, nonEvidenceFields: ReadonlySet<string>): unknown {
+  if (!isPlainObject(item)) return item;
+  return omitNullEntries(Object.fromEntries(
+    Object.entries(item).filter(([key]) => !nonEvidenceFields.has(key))
+  ));
+}
+
+function normalizeSnapshotItemsForComparison(
+  items: readonly unknown[],
+  nonEvidenceFields: ReadonlySet<string>,
+): unknown {
+  return normalizeSnapshotForComparison(items.map((item) => toEvidenceComparableItem(item, nonEvidenceFields)));
+}
+
+/**
  * 尺寸文档参与内容比对的口径：一份**从未落过版的空文档**（没有任何尺寸记录，且 `dimensionDocumentVersion` 为 0 / 缺省）
  * 等价于「没有尺寸文档」。视口一打开就会给当前工程绑一份本地空文档（`dimension-document:local:project=…`，baseVersion 0），
  * 它不代表用户写了任何东西；不归一的话，一个什么都没画的任务也会被判成「有未确认修改」——U0 状态条本机行显示
@@ -386,17 +425,19 @@ export function buildReviewConfirmSnapshotKey(payload: ReviewConfirmSnapshotPayl
   return JSON.stringify({
     clearanceSnapshot: reviewClearanceEvidenceKey(payload.clearanceSnapshot),
     modelContext: payload.modelContext ? reviewModelVersionKey(payload.modelContext) : undefined,
-    annotations: normalizeSnapshotForComparison(payload.annotations),
-    cloudAnnotations: normalizeSnapshotForComparison(payload.cloudAnnotations),
-    rectAnnotations: normalizeSnapshotForComparison(payload.rectAnnotations),
-    obbAnnotations: normalizeSnapshotForComparison(payload.obbAnnotations),
-    measurements: normalizeSnapshotForComparison(payload.measurements),
+    annotations: normalizeSnapshotItemsForComparison(payload.annotations, ANNOTATION_NON_EVIDENCE_FIELDS),
+    cloudAnnotations: normalizeSnapshotItemsForComparison(payload.cloudAnnotations, ANNOTATION_NON_EVIDENCE_FIELDS),
+    rectAnnotations: normalizeSnapshotItemsForComparison(payload.rectAnnotations, ANNOTATION_NON_EVIDENCE_FIELDS),
+    obbAnnotations: normalizeSnapshotItemsForComparison(payload.obbAnnotations, ANNOTATION_NON_EVIDENCE_FIELDS),
+    measurements: normalizeSnapshotItemsForComparison(payload.measurements, MEASUREMENT_NON_EVIDENCE_FIELDS),
     dimensionDocument: normalizeDimensionDocumentForComparison(payload),
   });
 }
 
-function buildSnapshotItemKey(item: unknown): string {
-  return JSON.stringify(normalizeSnapshotForComparison(item));
+function buildSnapshotItemKey(item: unknown, nonEvidenceFields?: ReadonlySet<string>): string {
+  return JSON.stringify(normalizeSnapshotForComparison(
+    nonEvidenceFields ? toEvidenceComparableItem(item, nonEvidenceFields) : item
+  ));
 }
 
 function getSnapshotItemId(item: unknown): string | null {
@@ -407,13 +448,17 @@ function getSnapshotItemId(item: unknown): string | null {
   return trimmed || null;
 }
 
-function diffSnapshotCollection(current: unknown[], baseline: unknown[]): unknown[] {
+function diffSnapshotCollection(
+  current: unknown[],
+  baseline: unknown[],
+  nonEvidenceFields: ReadonlySet<string>,
+): unknown[] {
   const baselineById = new Map<string, string>();
   const baselineWithoutId = new Set<string>();
 
   for (const item of baseline) {
     const itemId = getSnapshotItemId(item);
-    const itemKey = buildSnapshotItemKey(item);
+    const itemKey = buildSnapshotItemKey(item, nonEvidenceFields);
     if (itemId) {
       baselineById.set(itemId, itemKey);
       continue;
@@ -426,7 +471,7 @@ function diffSnapshotCollection(current: unknown[], baseline: unknown[]): unknow
 
   return current.filter((item) => {
     const itemId = getSnapshotItemId(item);
-    const itemKey = buildSnapshotItemKey(item);
+    const itemKey = buildSnapshotItemKey(item, nonEvidenceFields);
     if (itemId) {
       if (baselineById.get(itemId) === itemKey) return false;
       const dedupeKey = `${itemId}|${itemKey}`;
@@ -454,13 +499,13 @@ export function buildUnsavedReviewConfirmPayload(
       ? { clearanceSnapshot: current.clearanceSnapshot } : {}),
     ...(current.modelContext && currentVersionKey !== baselineVersionKey
       ? { modelContext: current.modelContext } : {}),
-    annotations: diffSnapshotCollection(current.annotations, baseline.annotations),
-    cloudAnnotations: diffSnapshotCollection(current.cloudAnnotations, baseline.cloudAnnotations),
-    rectAnnotations: diffSnapshotCollection(current.rectAnnotations, baseline.rectAnnotations),
-    obbAnnotations: diffSnapshotCollection(current.obbAnnotations, baseline.obbAnnotations),
+    annotations: diffSnapshotCollection(current.annotations, baseline.annotations, ANNOTATION_NON_EVIDENCE_FIELDS),
+    cloudAnnotations: diffSnapshotCollection(current.cloudAnnotations, baseline.cloudAnnotations, ANNOTATION_NON_EVIDENCE_FIELDS),
+    rectAnnotations: diffSnapshotCollection(current.rectAnnotations, baseline.rectAnnotations, ANNOTATION_NON_EVIDENCE_FIELDS),
+    obbAnnotations: diffSnapshotCollection(current.obbAnnotations, baseline.obbAnnotations, ANNOTATION_NON_EVIDENCE_FIELDS),
     // diffSnapshotCollection 保持逐项原样透传（只做 id/内容比对），因此返回值就是 measurements 的子集，
     // 这里补回元素类型即可，不改运行路径。
-    measurements: diffSnapshotCollection(current.measurements, baseline.measurements) as ReviewSnapshotMeasurementPayload[],
+    measurements: diffSnapshotCollection(current.measurements, baseline.measurements, MEASUREMENT_NON_EVIDENCE_FIELDS) as ReviewSnapshotMeasurementPayload[],
     ...(JSON.stringify(normalizeDimensionDocumentForComparison(current) ?? null)
       !== JSON.stringify(normalizeDimensionDocumentForComparison(baseline) ?? null)
       ? {
