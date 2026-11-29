@@ -27,8 +27,7 @@ function fixture(name: string): ArrayBuffer {
 
 function maxValue(values: ArrayLike<number>): number {
   let max = 0;
-  for (let index = 0; index < values.length; index += 1) {
-    const value = values[index] ?? 0;
+  for (const value of Array.from(values)) {
     if (value > max) max = value;
   }
   return max;

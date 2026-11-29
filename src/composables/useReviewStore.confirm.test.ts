@@ -530,4 +530,70 @@ describe('useReviewStore - confirm without OBB', () => {
       offContext();
     }
   });
+
+  it('PMS 预保存提交当前完整草稿，不把同槽里已确认的批注盖掉', async () => {
+    const review = useReviewStore();
+    const toolStore = useToolStore();
+    await review.setCurrentTask({
+      id: 'flush-full-task',
+      formId: 'FORM-FLUSH-FULL',
+      title: 'Flush full draft',
+      description: '',
+      modelName: 'Fixture',
+      status: 'in_review',
+      priority: 'medium',
+      requesterId: 'designer',
+      requesterName: 'Designer',
+      checkerId: 'reviewer-1',
+      checkerName: 'Reviewer',
+      reviewerId: 'reviewer-1',
+      reviewerName: 'Reviewer',
+      approverId: 'approver',
+      approverName: 'Approver',
+      components: [],
+      createdAt: 1,
+      updatedAt: 1,
+      currentNode: 'jd',
+    });
+
+    toolStore.addAnnotation({
+      id: 'text-confirmed', entityId: 'e1', worldPos: [0, 0, 0],
+      visible: true, glyph: '1', title: '已确认的批注', description: '', createdAt: 1,
+    });
+    await review.addConfirmedRecord({
+      type: 'batch',
+      annotations: [...toolStore.annotations.value],
+      cloudAnnotations: [],
+      rectAnnotations: [],
+      measurements: [],
+      note: '第一次确认',
+    });
+    toolStore.addAnnotation({
+      id: 'text-new', entityId: 'e2', worldPos: [1, 0, 0],
+      visible: true, glyph: '2', title: '确认之后新加的批注', description: '', createdAt: 2,
+    });
+
+    // 服务端按单据 + 节点 + 操作者整槽替换批注数组：这次请求里有什么，记录里就只剩什么。
+    vi.mocked(reviewRecordCreate).mockClear();
+    vi.mocked(reviewRecordCreate).mockImplementationOnce(async (record) => ({
+      success: true,
+      record: {
+        ...record,
+        id: 'record-mocked-1',
+        recordRevision: 'revision-flushed',
+        currentNode: 'jd',
+        operatorId: 'reviewer-1',
+        confirmedAt: 1700000000001,
+      },
+    }) as never);
+
+    const result = await review.flushPendingConfirmForExternalAction('FORM-FLUSH-FULL');
+
+    expect(result).toEqual({ ok: true });
+    expect(reviewRecordCreate).toHaveBeenCalledTimes(1);
+    const sent = vi.mocked(reviewRecordCreate).mock.calls[0]![0];
+    expect(sent.annotations.map((item) => (item as { id: string }).id).sort())
+      .toEqual(['text-confirmed', 'text-new']);
+    expect(sent.note).toBe('PMS workflow_pre_action 自动保存');
+  });
 });

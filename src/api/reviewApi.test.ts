@@ -1644,8 +1644,29 @@ describe('Debug-shaped ids coming back from the review backend', () => {
 });
 
 describe('getReviewApiErrorMessage', () => {
-  it('把 approver 节点负责人错误说成当前审核负责人', () => {
+  it('节点负责人不符时，节点叫法和负责人都取自后端消息', () => {
+    expect(getReviewApiErrorMessage(new Error('保存记录失败：当前用户 SH 不是 approver 节点负责人 PZ'), '保存失败'))
+      .toBe('当前节点（审核·批准）负责人是 PZ');
+    expect(getReviewApiErrorMessage(new Error('保存记录失败：当前用户 JH 不是 approver 节点负责人 SH'), '保存失败'))
+      .toBe('当前节点（审核·批准）负责人是 SH');
+    expect(getReviewApiErrorMessage(new Error('保存记录失败：当前用户 SJ 不是 checker 节点负责人 JH'), '保存失败'))
+      .toBe('当前节点（校对）负责人是 JH');
+    expect(getReviewApiErrorMessage(new Error('agree 权限不足：当前请求人 JH 不是 requester 节点负责人 SJ'), '保存失败'))
+      .toBe('当前节点（编制）负责人是 SJ');
+  });
+
+  it('消息里没带负责人时原样返回', () => {
     expect(getReviewApiErrorMessage(new Error('SH 不是 approver 节点负责人'), '保存失败'))
-      .toBe('当前节点（审核）负责人是 PZ');
+      .toBe('SH 不是 approver 节点负责人');
+  });
+
+  it('保存证据被拒时同样按后端给的负责人提示', () => {
+    expect(getReviewEvidenceSaveErrorMessage(new ReviewApiHttpError({
+      status: 403,
+      statusText: 'Forbidden',
+      message: '保存记录失败：当前用户 JH 不是 approver 节点负责人 SH',
+      errorMessage: '保存记录失败：当前用户 JH 不是 approver 节点负责人 SH',
+      responseBody: { error_message: '保存记录失败：当前用户 JH 不是 approver 节点负责人 SH' },
+    }), '保存失败')).toBe('当前节点（审核·批准）负责人是 SH');
   });
 });

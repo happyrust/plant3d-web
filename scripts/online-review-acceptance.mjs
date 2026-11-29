@@ -15,6 +15,7 @@
  *   P3D_BRAN      发起编校审注入的 BRAN，默认 24381_145018
  *   P3D_BRAN2     RESAVE 二次保存时加进去的第二个构件，默认 24384_24935
  *   OUT_DIR       截图 / 报告输出目录，默认 tmp/online-review-acceptance（已 gitignore）
+ *   P3D_BROWSER_CHANNEL  浏览器通道。缺省用 Playwright 自带的 Chromium；没装它的机器设成 chrome，用本机 Chrome（与 playwright.config.ts 一致）
  *
  * 每张单都是真建：TC1 / TC2 / RESAVE 各在模型中心留一张 approved 的单（包名 ACCEPT-<时间戳>-<用例>），可在 PMS 仿真页或 API 里查看 / 删除。
  * 做法与 2026-09-28 首次实跑结果见 docs/verification/online-3d-review-acceptance-2026-09-28/README.md。
@@ -33,11 +34,12 @@ const BASE = (process.env.P3D_BASE || 'http://123.57.182.243').replace(/\/$/, ''
 const PROJECT = process.env.P3D_PROJECT || 'AvevaMarineSample';
 const BRAN = process.env.P3D_BRAN || '24381_145018';
 const OUT = process.env.OUT_DIR || path.resolve('tmp/online-review-acceptance');
+const BROWSER_CHANNEL = (process.env.P3D_BROWSER_CHANNEL || '').trim();
 const WHICH = (process.argv[2] || 'all').toLowerCase();
 const STAMP = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '').replace('T', '-');
 
 if (WHICH === '--help' || WHICH === '-h' || !['all', 'tc1', 'tc2', 'resave', 'smoke'].includes(WHICH)) {
-  console.log('用法：node scripts/online-review-acceptance.mjs <all|tc1|tc2|resave|smoke>\n环境变量：P3D_BASE P3D_PROJECT P3D_BRAN P3D_BRAN2 OUT_DIR（见文件头注释）');
+  console.log('用法：node scripts/online-review-acceptance.mjs <all|tc1|tc2|resave|smoke>\n环境变量：P3D_BASE P3D_PROJECT P3D_BRAN P3D_BRAN2 OUT_DIR P3D_BROWSER_CHANNEL（见文件头注释）');
   process.exit(WHICH === '--help' || WHICH === '-h' ? 0 : 2);
 }
 
@@ -698,8 +700,9 @@ async function uiSjResave(formId, sjToken, tag, { extraRef, firstTaskId, expectR
     await shot(page, `${current.id}-${tag}-before-save`);
     await submitBtn.click({ timeout: 20_000 });
     if (expectRejected) {
-      const shown = await page.getByText(/单据已送审|不可修改/).first().waitFor({ state: 'visible', timeout: 30_000 }).then(() => true).catch(() => false);
-      const line = ((await bodyText(page)).match(/[^\n]*(单据已送审|不可修改)[^\n]*/) || [null])[0];
+      // 只认「不可修改」：发起面板常驻的黄条里也有「单据已送审」四个字，按它匹配会在后端原因没显示时也判通过
+      const shown = await page.getByText(/不可修改/).first().waitFor({ state: 'visible', timeout: 30_000 }).then(() => true).catch(() => false);
+      const line = ((await bodyText(page)).match(/[^\n]*不可修改[^\n]*/) || [null])[0];
       step('送审后再保存：页面显示后端 409 原文（单据已送审…不可修改），不被笼统文案盖掉', shown, { label, line });
       await shot(page, `${current.id}-${tag}-rejected`);
       return { label, line, createBodies };
@@ -792,6 +795,7 @@ async function main() {
   log(`tokens minted: ${Object.keys(tokens).join(',')}`);
   browser = await chromium.launch({
     headless: true,
+    ...(BROWSER_CHANNEL ? { channel: BROWSER_CHANNEL } : {}),
     // 直连：本机若开着系统代理（如 127.0.0.1:7890），模型中心 / PMS 走代理会超时
     args: ['--proxy-server=direct://', '--proxy-bypass-list=*', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--disable-dev-shm-usage'],
   });
