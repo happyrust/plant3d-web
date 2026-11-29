@@ -918,4 +918,83 @@ describe('RuleCheckPanel', () => {
     expect(roomDiag).toContain('房间语义 0 间命中');
     expect(roomDiag).toContain('常见设备后缀 SWG(12)');
   });
+
+  it('folds secondary exact-duplicate spatial rule results by default and shows relation badges (#419)', async () => {
+    runSpatialRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      rules_run: 2,
+      elapsed_ms: 10,
+      warnings: [],
+      results: [
+        {
+          id: 'layout-022',
+          issue: 192,
+          discipline: '布置',
+          title: '双金属温度计管座空间',
+          requirement: '>=L1+167mm',
+          unit: 'mm',
+          source_items: 5,
+          target_items: 50,
+          violation_total: 1,
+          truncated: false,
+          violations: [
+            {
+              source: { refno: '24381_100', noun: 'OLET' },
+              target: { refno: '24381_200', noun: 'WALL' },
+              measured_mm: 80,
+              threshold_mm: 267,
+              margin_mm: -187,
+              highlight_refnos: ['24381_100', '24381_200'],
+            },
+          ],
+        },
+        {
+          id: 'layout-023',
+          issue: 193,
+          discipline: '布置',
+          title: '压力式温度计管座空间',
+          requirement: '>=L1+167mm',
+          unit: 'mm',
+          source_items: 5,
+          target_items: 50,
+          violation_total: 1,
+          truncated: false,
+          violations: [
+            {
+              source: { refno: '24381_100', noun: 'OLET' },
+              target: { refno: '24381_200', noun: 'WALL' },
+              measured_mm: 80,
+              threshold_mm: 267,
+              margin_mm: -187,
+              highlight_refnos: ['24381_100', '24381_200'],
+            },
+          ],
+        },
+      ],
+    });
+    runRoomRuleCheckMock.mockResolvedValueOnce({ room_count: 0, rules_run: 0, elapsed_ms: 1, warnings: [], results: [] });
+    runAttrRuleCheckMock.mockResolvedValueOnce({ tree_state: 'ready', rules_run: 0, elapsed_ms: 1, warnings: [], results: [] });
+
+    app = createApp({ render: () => h(RuleCheckPanel) });
+    app.mount(host);
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
+    await flushUi();
+
+    // 默认折叠次要完全等价规则 layout-023，只显示 1 条有效违规；切分组视图可见「已合并 layout-023」
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-group-toggle-btn"]')!.click();
+    await flushUi();
+    expect(host.querySelectorAll('[data-testid="rule-check-violation-group"]').length).toBe(1);
+    expect(host.querySelector('[data-testid="rule-check-group-relation"]')?.textContent).toContain('已合并 layout-023');
+
+    // 在筛选面板取消勾选「折叠完全等价规则」后，两条规则各自独立展示
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-filter-toggle"]')!.click();
+    await flushUi();
+    const foldBox = host.querySelector<HTMLInputElement>('[data-testid="rule-check-fold-exact"]')!;
+    expect(foldBox.checked).toBe(true);
+    foldBox.click();
+    await flushUi();
+    expect(host.querySelectorAll('[data-testid="rule-check-violation-group"]').length).toBe(2);
+  });
 });
