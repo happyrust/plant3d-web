@@ -202,7 +202,16 @@ const settingsSummary = computed(() => {
     state.activeDiscipline === 'all' ? '全专业' : state.activeDiscipline,
   ];
   if (state.selectedRuleIds.length > 0) parts.push(`已选 ${state.selectedRuleIds.length} 条`);
-  if (showPreciseToggle.value && state.precise) parts.push('精确复核');
+  if (showPreciseToggle.value && state.precise) {
+    const status = summaryStats.value.precise?.status;
+    parts.push(
+      status === 'failed'
+        ? '精确复核（未生效）'
+        : status === 'partial'
+          ? '精确复核（部分精算）'
+          : '精确复核',
+    );
+  }
   if (showBranInput.value) {
     const bran = state.branRefno.trim();
     parts.push(state.branScope === 'all' ? 'BRAN 全项目' : bran ? `BRAN ${bran}` : 'BRAN 未填');
@@ -272,12 +281,16 @@ const truncatedByRule = computed(() => new Map(truncatedResults.value.map((r) =>
 const truncatedNotice = computed(() => {
   const list = truncatedResults.value;
   if (list.length === 0) return null;
+  const hasSpatial = list.some((r) => r.engine === 'spatial');
+  const tail = hasSpatial
+    ? '每条规则按最严重优先返回，未列出项已计入总数。'
+    : '收窄专业或选集后重跑可看全部。';
   if (list.length === 1) {
     const r = list[0]!;
-    return `${r.id} 共 ${r.violationTotal} 项，后端只返回前 ${r.violations.length} 项；收窄专业或选集后重跑可看全部。`;
+    return `${r.id} 共 ${r.violationTotal} 项，后端只返回前 ${r.violations.length} 项；${tail}`;
   }
   const missing = list.reduce((acc, r) => acc + Math.max(0, r.violationTotal - r.violations.length), 0);
-  return `${list.length} 条规则结果过多，共有 ${missing} 项没有列出；收窄专业或选集后重跑可看全部。`;
+  return `${list.length} 条规则结果过多，共有 ${missing} 项没有列出；${tail}`;
 });
 
 const trayFilterCount = computed(
@@ -706,7 +719,9 @@ function handleAppendScopeFromSelection() {
 function groupPreciseLabel(groupKey: string): string | null {
   const stats = preciseStatsByRule.value.get(groupKey);
   if (!stats) return null;
-  return `估算 ${stats.aabbFindings} → 精算剔除 ${stats.cleared}`;
+  const merged = stats.dedupMerged > 0 ? ` · 合并 ${stats.dedupMerged}` : '';
+  const capped = stats.capped > 0 ? ` · 超限未算 ${stats.capped}` : '';
+  return `估算 ${stats.aabbFindings} → 精算剔除 ${stats.cleared}${merged} → 保留 ${stats.kept}${capped}`;
 }
 
 /** 装载/可见/高亮指定构件集合，并将三维相机飞至联合包围盒。 */
@@ -1279,17 +1294,34 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
           <div v-if="preciseSummary"
             data-testid="rule-check-precise-summary"
             class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px]"
+            :class="preciseSummary.status === 'failed' ? 'rounded-md bg-amber-50 px-2 py-1 text-amber-900' : ''"
             :title="`可精算规则 ${preciseSummary.refinableRules} 条`">
-            <Sparkles class="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
-            <span class="font-semibold text-emerald-800">精确复核</span>
-            <span class="font-mono tabular-nums text-foreground/80">估算 {{ preciseSummary.aabbFindings }}</span>
-            <ArrowRight class="h-3 w-3 text-muted-foreground" aria-hidden="true" />
-            <span class="font-mono tabular-nums text-emerald-800">精算剔除 {{ preciseSummary.cleared }}</span>
-            <ArrowRight class="h-3 w-3 text-muted-foreground" aria-hidden="true" />
-            <span class="font-mono font-semibold tabular-nums">保留 {{ Math.max(0, preciseSummary.aabbFindings - preciseSummary.cleared) }}</span>
-            <span class="text-[11px]" :class="preciseSummary.unavailable > 0 ? 'text-amber-800' : 'text-muted-foreground'">
-              · 缺网格 {{ preciseSummary.unavailable }} 对{{ preciseSummary.unavailable > 0 ? '，保留估算' : '' }}
-            </span>
+            <template v-if="preciseSummary.status === 'failed'">
+              <TriangleAlert class="h-3.5 w-3.5 shrink-0 text-amber-700" aria-hidden="true" />
+              <span class="font-semibold text-amber-900">精确复核未生效</span>
+              <span class="text-[11px] text-amber-800">本次结果均为包围盒估算（候选对超上限或复核异常，详见运行提示）</span>
+            </template>
+            <template v-else>
+              <Sparkles class="h-3.5 w-3.5" :class="preciseSummary.status === 'partial' ? 'text-amber-700' : 'text-emerald-700'" aria-hidden="true" />
+              <span class="font-semibold" :class="preciseSummary.status === 'partial' ? 'text-amber-800' : 'text-emerald-800'">
+                {{ preciseSummary.status === 'partial' ? '精确复核（部分精算）' : '精确复核' }}
+              </span>
+              <span class="font-mono tabular-nums text-foreground/80">估算 {{ preciseSummary.aabbFindings }}</span>
+              <ArrowRight class="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+              <span class="font-mono tabular-nums text-emerald-800">精算剔除 {{ preciseSummary.cleared }}</span>
+              <template v-if="preciseSummary.dedupMerged > 0">
+                <span class="text-muted-foreground" aria-hidden="true">·</span>
+                <span class="font-mono tabular-nums text-foreground/80">合并 {{ preciseSummary.dedupMerged }}</span>
+              </template>
+              <ArrowRight class="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+              <span class="font-mono font-semibold tabular-nums">保留 {{ preciseSummary.kept }}</span>
+              <span v-if="preciseSummary.capped > 0" class="text-[11px] font-medium text-amber-800">
+                · 超限未算 {{ preciseSummary.capped }} 对，保留估算
+              </span>
+              <span class="text-[11px]" :class="preciseSummary.unavailable > 0 ? 'text-amber-800' : 'text-muted-foreground'">
+                · 缺网格 {{ preciseSummary.unavailable }} 对{{ preciseSummary.unavailable > 0 ? '，保留估算' : '' }}
+              </span>
+            </template>
           </div>
 
           <div v-if="branAllSummary" data-testid="rule-check-bran-all-summary" class="flex items-center gap-1.5 text-[12px]">

@@ -108,9 +108,19 @@ describe('ruleCheckApi', () => {
       query: { refno: '24381_145018', rules: 'INST-222' },
     });
 
+    await runBranRuleCheck('24381/145018', ['INST-222'], undefined, { respectScope: true });
+    expect(genModelV1FetchMock).toHaveBeenLastCalledWith('/api/v1/rule-check/bran/run', {
+      query: { refno: '24381_145018', rules: 'INST-222', respect_scope: '1' },
+    });
+
     await runBranRuleCheckAll(['INST-222']);
     expect(genModelV1FetchMock).toHaveBeenLastCalledWith('/api/v1/rule-check/bran/run-all', {
       query: { rules: 'INST-222' },
+    });
+
+    await runBranRuleCheckAll(['INST-222'], undefined, { respectScope: true });
+    expect(genModelV1FetchMock).toHaveBeenLastCalledWith('/api/v1/rule-check/bran/run-all', {
+      query: { rules: 'INST-222', respect_scope: '1' },
     });
 
     await runRoomRuleCheck(['ELEC-250']);
@@ -370,8 +380,74 @@ describe('ruleCheckApi', () => {
       candidates: 640,
       exact: 640,
       unavailable: 0,
+      capped: 0,
       cleared: 498,
+      dedupMerged: 0,
+      kept: 2,
     });
+  });
+
+  it('derives dedupMerged/kept closure and partial/failed preciseStatus when cap is hit or backend falls back', () => {
+    const partial = normalizeSpatialResponse({
+      tree_state: 'Ready',
+      precise: true,
+      precise_status: 'partial',
+      precise_pairs_total: 320_000,
+      precise_pairs_capped: 20_000,
+      rules_run: 1,
+      elapsed_ms: 90,
+      warnings: [],
+      results: [
+        {
+          id: 'layout-005',
+          issue: 185,
+          discipline: '布置',
+          title: '两管最小净距',
+          requirement: '≥50 mm',
+          unit: 'mm',
+          source_items: 9005,
+          target_items: 9005,
+          violation_total: 2905,
+          truncated: true,
+          precise: {
+            refinable: true,
+            aabb_findings: 9005,
+            candidates: 63728,
+            exact: 60000,
+            unavailable: 0,
+            capped: 3728,
+            cleared: 5220,
+            dedup_merged: 880,
+            kept: 2905,
+          },
+          violations: [],
+        },
+      ],
+    }, { precise: true });
+    expect(partial.preciseStatus).toBe('partial');
+    expect(partial.precisePairsCapped).toBe(20_000);
+    expect(partial.results[0]!.precise).toEqual({
+      refinable: true,
+      aabbFindings: 9005,
+      candidates: 63728,
+      exact: 60000,
+      unavailable: 0,
+      capped: 3728,
+      cleared: 5220,
+      dedupMerged: 880,
+      kept: 2905,
+    });
+
+    const fallback = normalizeSpatialResponse({
+      tree_state: 'Ready',
+      precise: false,
+      rules_run: 1,
+      elapsed_ms: 12,
+      warnings: ['精确复核候选超限，按 AABB 出结果'],
+      results: [],
+    }, { precise: true });
+    expect(fallback.precise).toBe(false);
+    expect(fallback.preciseStatus).toBe('failed');
   });
 
   it('normalizes project-wide BRAN results and keeps the branch of each violation', () => {

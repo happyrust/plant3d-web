@@ -768,4 +768,80 @@ describe('RuleCheckPanel', () => {
     await flushUi();
     expect(host.textContent).toContain('通过规则（0 违规）');
   });
+
+  it('shows exact kept and dedupMerged counts on partial precise runs and warns visibly when precise falls back', async () => {
+    runSpatialRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      precise: true,
+      precise_status: 'partial',
+      rules_run: 1,
+      elapsed_ms: 20,
+      warnings: ['候选超上限，部分精算'],
+      results: [
+        {
+          id: 'LAY-189',
+          issue: 189,
+          discipline: '布置',
+          title: '净距规则',
+          requirement: '>=500mm',
+          unit: 'mm',
+          source_items: 100,
+          target_items: 100,
+          violation_total: 12,
+          truncated: false,
+          precise: {
+            refinable: true,
+            aabb_findings: 30,
+            candidates: 40,
+            exact: 35,
+            unavailable: 0,
+            capped: 5,
+            cleared: 14,
+            dedup_merged: 4,
+            kept: 12,
+          },
+          violations: [],
+        },
+      ],
+    });
+
+    app = createApp({ render: () => h(RuleCheckPanel) });
+    app.mount(host);
+    await flushUi();
+
+    const preciseInput = host.querySelector<HTMLInputElement>('[data-testid="rule-check-precise-input"]')!;
+    preciseInput.checked = true;
+    preciseInput.dispatchEvent(new Event('change'));
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
+    await flushUi();
+
+    const summary = host.querySelector('[data-testid="rule-check-precise-summary"]')?.textContent ?? '';
+    expect(summary).toContain('精确复核（部分精算）');
+    expect(summary).toContain('估算 30');
+    expect(summary).toContain('精算剔除 14');
+    expect(summary).toContain('合并 4');
+    expect(summary).toContain('保留 12');
+    expect(summary).toContain('超限未算 5 对');
+    expect(host.querySelector('[data-testid="rule-check-settings-summary"]')?.textContent).toContain('精确复核（部分精算）');
+
+    // 再测后端整批退回（precise: false）时概览不静默隐藏，而是显式提示未生效
+    runSpatialRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      precise: false,
+      precise_status: 'failed',
+      rules_run: 1,
+      elapsed_ms: 8,
+      warnings: ['精确复核任务异常结束'],
+      results: [],
+    });
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-settings-summary"]')!.click();
+    await flushUi();
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="rule-check-precise-summary"]')?.textContent).toContain('精确复核未生效');
+    expect(host.querySelector('[data-testid="rule-check-settings-summary"]')?.textContent).toContain('精确复核（未生效）');
+  });
 });
