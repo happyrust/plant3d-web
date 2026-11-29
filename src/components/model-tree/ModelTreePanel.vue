@@ -23,12 +23,12 @@ import { rvmNodeBadge, useIncrementalRvmCheck } from '@/composables/useIncrement
 import { forgetLoadedNode, loadedNodeEntry, useLoadedNodeStatus } from '@/composables/useLoadedNodeStatus';
 import { useModelGeneration } from '@/composables/useModelGeneration';
 import { registerGetWorkTree } from '@/composables/useModelGetWork';
-import { setModelTreeInstance } from '@/composables/useModelTreeStore';
 import {
   MODEL_TREE_SOURCE_PRESETS,
   useModelTreeSourceStore,
   type ModelTreeDataSource,
 } from '@/composables/useModelTreeSourceStore';
+import { setModelTreeInstance } from '@/composables/useModelTreeStore';
 import { usePdmsOwnerTree, NOUN_TYPES } from '@/composables/usePdmsOwnerTree';
 import { openRoomInfo, useRoomInfo } from '@/composables/useRoomInfo';
 import { useRvmCheckStore } from '@/composables/useRvmCheckStore';
