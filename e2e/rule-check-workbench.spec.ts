@@ -75,6 +75,13 @@ type AppModuleWindow = Window & {
   __ruleCheckFlownTo?: number[] | null;
 };
 
+test.use({ video: 'off' });
+
+test.afterEach(async ({ page }) => {
+  await page.goto('about:blank').catch(() => {});
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+});
+
 async function openRuleCheckWorkbench(page: Page): Promise<string[]> {
   const pageErrors: string[] = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
@@ -92,19 +99,41 @@ async function openRuleCheckWorkbench(page: Page): Promise<string[]> {
     };
   });
 
-  // 屏蔽非规则接口的离线后端报错噪音，保证页面稳定进入主工作台
-  await page.route('**/api/v1/health**', (route) =>
-    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) }),
-  );
-  await page.route('**/api/v1/dbnums**', (route) =>
-    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ dbnums: [] }) }),
-  );
-  await page.route('**/api/users**', (route) =>
-    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) }),
-  );
-  await page.route('**/api/review/**', (route) =>
-    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tasks: [] }) }),
-  );
+  // 阻断工作台后台 WebSocket 连接与非规则校验 API 穿透到本机其它在线后端或挂死在离线代理上
+  await page.routeWebSocket(/\/(?:api|gm|ws)\b/, (ws) => {
+    ws.close();
+  });
+  // 仅匹配同源 /api/...、/gm/api/... 或直连 :8022，决不能匹配 Vite 源码路径 /src/api/*.ts！
+  await page.route(
+    (url) =>
+      url.pathname.startsWith('/api/')
+      || url.pathname.startsWith('/gm/api/')
+      || ((url.hostname === 'localhost' || url.hostname === '127.0.0.1') && url.port === '8022'),
+    (route) => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname.includes('/api/v1/rule-check/')) {
+        return route.fallback();
+      }
+      if (pathname.includes('/api/v1/health')) {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+      }
+      if (pathname.includes('/api/v1/dbnums')) {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ dbnums: [] }) });
+      }
+      if (pathname.includes('/api/review/')) {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tasks: [] }) });
+      }
+      if (
+        pathname.includes('/api/users')
+      || pathname.includes('/tree/')
+      || pathname.includes('/pbs/')
+      || pathname.includes('/roots')
+      || pathname.includes('/children')
+      ) {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) });
+      }
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({}) });
+    });
 
   await page.goto('/?output_project=AvevaMarineSample', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('[title="三维校审导航"]').first()).toBeVisible({ timeout: 30_000 });
@@ -371,12 +400,18 @@ test('全量运行四套引擎校验，验证徽标渲染、火灾分区着色�
       },
       requestRender: () => {},
       scene: {
+        objects: {},
+        models: {},
+        selectedObjectIds: [],
+        xrayedObjectIds: [],
+        visibleObjectIds: [],
         getLoadedRefnos: () => ['24381_10', '24381_20', '24381_500', '24381_501', '24381_999'],
         getSubtreeRefnos: (refnos: string[]) => refnos,
         ensureRefnos: () => {},
         setObjectsVisible: () => {},
         setObjectsSelected: () => {},
         setObjectsXRayed: () => {},
+        setAutoFocusTransparencyEnabled: () => {},
         getAABB: () => [0, 0, 0, 10, 10, 10],
       },
       cameraFlight: {
