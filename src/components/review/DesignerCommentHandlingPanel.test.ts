@@ -611,6 +611,72 @@ describe('DesignerCommentHandlingPanel', () => {
     mounted.unmount();
   });
 
+  it('嵌入页打开的单据不在退回列表里时，不自动切到别的退回单', async () => {
+    // 2026-11-29 线上：SJ 打开一张已批准的单再点「打开批注单」，名下另有退回单，面板被带到了第一张退回单上
+    returnedTasksRef.value = [createTask({ id: 'task-designer-other', formId: 'FORM-2002', title: 'BOX2 审核单' })];
+    currentTaskRef.value = createTask({
+      status: 'approved',
+      currentNode: 'pz',
+      returnReason: undefined,
+      workflowHistory: [],
+    });
+    sessionStorage.setItem('embed_landing_state', JSON.stringify({
+      target: 'designer',
+      formId: 'FORM-1001',
+      primaryPanelId: 'designerCommentHandling',
+      visiblePanelIds: ['designerCommentHandling'],
+    }));
+
+    const mounted = await mountPanel();
+
+    expect(setCurrentTaskMock).not.toHaveBeenCalled();
+    expect(currentTaskRef.value?.formId).toBe('FORM-1001');
+    expect(document.querySelector('[data-testid="designer-comment-annotation-list"]')).toBeTruthy();
+    expect(document.body.textContent).toContain('待处理批注');
+    expect(document.body.textContent).not.toContain('其他单据批注');
+
+    mounted.unmount();
+  });
+
+  it('嵌入页打开的单据在退回列表里、当前还没有任务时，选中的是这张单而不是列表第一张', async () => {
+    const first = createTask();
+    const embedded = createTask({ id: 'task-designer-2', formId: 'FORM-2002', title: 'BOX2 审核单' });
+    returnedTasksRef.value = [first, embedded];
+    currentTaskRef.value = null;
+    sessionStorage.setItem('embed_landing_state', JSON.stringify({
+      target: 'designer',
+      formId: 'FORM-2002',
+      primaryPanelId: 'designerCommentHandling',
+      visiblePanelIds: ['designerCommentHandling'],
+    }));
+
+    const mounted = await mountPanel();
+
+    expect(setCurrentTaskMock).toHaveBeenCalledTimes(1);
+    expect(setCurrentTaskMock).toHaveBeenLastCalledWith(embedded);
+
+    mounted.unmount();
+  });
+
+  it('不是嵌入入口时，当前任务不在退回列表里仍自动选中第一张退回单', async () => {
+    const returned = createTask();
+    returnedTasksRef.value = [returned];
+    currentTaskRef.value = createTask({
+      id: 'task-designer-approved',
+      formId: 'FORM-9009',
+      status: 'approved',
+      currentNode: 'pz',
+      returnReason: undefined,
+      workflowHistory: [],
+    });
+
+    const mounted = await mountPanel();
+
+    expect(setCurrentTaskMock).toHaveBeenLastCalledWith(returned);
+
+    mounted.unmount();
+  });
+
   it('单击批注后在当前表格行内展开完整处理卡', async () => {
     currentTaskRef.value = createTask();
 
