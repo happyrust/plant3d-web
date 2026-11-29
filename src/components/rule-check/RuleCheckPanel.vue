@@ -42,6 +42,7 @@ import type {
   RuleCheckEngine,
   UnifiedPreciseStats,
   UnifiedRuleCatalogRow,
+  UnifiedRuleRelation,
   UnifiedRuleViolation,
 } from '@/api/ruleCheckApi';
 
@@ -164,6 +165,7 @@ const resultAccuracyFilter = ref<RuleCheckResultAccuracyFilter>('all');
 const resultDisciplines = ref<string[]>([]);
 const onlyRuleKey = ref<string | null>(null);
 const copyOnly = ref(false);
+const foldExactDuplicates = ref(true);
 const resultKeyword = ref('');
 const groupByRule = ref(false);
 const collapsedGroups = ref<string[]>([]);
@@ -257,18 +259,59 @@ const preciseStatsByRule = computed(() => {
   return map;
 });
 
+const relationByRule = computed(() => {
+  const map = new Map<string, UnifiedRuleRelation>();
+  for (const c of state.catalog) {
+    if (c.relation) map.set(`${c.engine}:${c.id}`, c.relation);
+  }
+  for (const r of state.results) {
+    if (r.relation) map.set(`${r.engine}:${r.id}`, r.relation);
+  }
+  return map;
+});
+
+const resultRuleKeySet = computed(() => new Set(state.results.map((r) => `${r.engine}:${r.id}`)));
+
+const hasExactDuplicatePair = computed(() =>
+  state.results.some(
+    (r) => r.relation?.kind === 'exact'
+      && r.relation.isSecondary
+      && resultRuleKeySet.value.has(`${r.engine}:${r.relation.peerId}`),
+  ),
+);
+
+const foldedSecondaryRuleKeys = computed(() => {
+  const folded = new Set<string>();
+  if (!foldExactDuplicates.value) return folded;
+  for (const r of state.results) {
+    const key = `${r.engine}:${r.id}`;
+    if (onlyRuleKey.value === key) continue;
+    if (
+      r.relation?.kind === 'exact'
+      && r.relation.isSecondary
+      && resultRuleKeySet.value.has(`${r.engine}:${r.relation.peerId}`)
+    ) {
+      folded.add(key);
+    }
+  }
+  return folded;
+});
+
 const resultSeverityCounts = computed(() => countViolationsByResultSeverity(allViolations.value));
 
-const visibleViolations = computed(() =>
-  filterRuleViolations(allViolations.value, {
+const visibleViolations = computed(() => {
+  const source = foldedSecondaryRuleKeys.value.size > 0
+    ? allViolations.value.filter((v) => !foldedSecondaryRuleKeys.value.has(`${v.engine}:${v.ruleId}`))
+    : allViolations.value;
+  return filterRuleViolations(source, {
     severity: resultSeverityFilter.value,
     keyword: resultKeyword.value,
     accuracy: resultAccuracyFilter.value,
     disciplines: resultDisciplines.value,
     ruleKey: onlyRuleKey.value,
     copyOnly: copyOnly.value,
-  }),
-);
+  });
+});
 
 const groupedViolations = computed(() => groupViolationsByRule(visibleViolations.value));
 
@@ -1145,6 +1188,12 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
                     {{ RULE_CHECK_ENGINE_LABELS[row.engine] }}
                   </span>
                   <span class="font-mono text-[11px] text-muted-foreground">#{{ row.issue }}</span>
+                  <span v-if="row.relation"
+                    data-testid="rule-check-catalog-relation"
+                    :title="row.relation.note"
+                    class="rounded border border-slate-200 bg-slate-50 px-1 font-mono text-[10px] text-slate-700">
+                    {{ row.relation.kind === 'exact' ? `≡ ${row.relation.peerId}` : `≈ ${row.relation.peerId}` }}
+                  </span>
                   <span class="flex-1" />
                   <span v-if="hasRunOutcome"
                     data-testid="rule-check-catalog-result"
@@ -1505,6 +1554,10 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
                 <input v-model="copyOnly" type="checkbox" data-testid="rule-check-copy-only" class="rounded" />
                 只看 Copy-of 副本
               </label>
+              <label v-if="hasExactDuplicatePair" class="inline-flex items-center gap-1 text-[12px] text-foreground/80">
+                <input v-model="foldExactDuplicates" type="checkbox" data-testid="rule-check-fold-exact" class="rounded" />
+                折叠完全等价规则
+              </label>
               <label class="inline-flex items-center gap-1 text-[12px] text-foreground/80">
                 <input :checked="!onlyViolationsFilter"
                   type="checkbox"
@@ -1666,6 +1719,19 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
                   <template v-if="groupPreciseLabel(group.key)">
                     <span aria-hidden="true">·</span>
                     <span data-testid="rule-check-group-precise" class="font-mono tabular-nums text-emerald-800">{{ groupPreciseLabel(group.key) }}</span>
+                  </template>
+                  <template v-if="relationByRule.get(group.key)">
+                    <span aria-hidden="true">·</span>
+                    <span data-testid="rule-check-group-relation"
+                      :title="relationByRule.get(group.key)?.note"
+                      class="font-mono text-slate-700">
+                      {{
+                        relationByRule.get(group.key)?.kind === 'exact'
+                          && foldedSecondaryRuleKeys.has(`${group.engine}:${relationByRule.get(group.key)?.peerId}`)
+                          ? `已合并 ${relationByRule.get(group.key)?.peerId}`
+                          : `关联 ${relationByRule.get(group.key)?.peerId}`
+                      }}
+                    </span>
                   </template>
                   <template v-if="truncatedByRule.get(group.key)">
                     <span aria-hidden="true">·</span>

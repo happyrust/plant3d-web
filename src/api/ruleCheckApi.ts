@@ -27,6 +27,13 @@ export type RuleCheckPreciseStatus = 'full' | 'partial' | 'failed';
 // 后端原始契约类型（与 gen-model `src/fast_model/rule_check/*.rs` 逐字段对齐）
 // ---------------------------------------------------------------------------
 
+export interface SpatialRuleRelationJson {
+  kind: 'exact' | 'related' | string;
+  peer_id: string;
+  is_secondary?: boolean;
+  note: string;
+}
+
 export interface SpatialRuleCatalogRow {
   id: string;
   issue: number;
@@ -35,6 +42,8 @@ export interface SpatialRuleCatalogRow {
   requirement: string;
   threshold_mm: number;
   unit: string;
+  precise_refinable?: boolean;
+  relation?: SpatialRuleRelationJson;
 }
 
 export interface SpatialItemJson {
@@ -82,6 +91,7 @@ export interface SpatialRuleResultJson {
   violations: SpatialViolationJson[];
   truncated: boolean;
   precise?: SpatialPreciseStatsJson;
+  relation?: SpatialRuleRelationJson;
 }
 
 export interface SpatialRuleCheckResponse {
@@ -284,6 +294,13 @@ export interface AttrRuleCheckResponse {
 // 统一前端视图模型
 // ---------------------------------------------------------------------------
 
+export interface UnifiedRuleRelation {
+  kind: 'exact' | 'related';
+  peerId: string;
+  isSecondary: boolean;
+  note: string;
+}
+
 export interface UnifiedRuleCatalogRow {
   engine: RuleCheckEngine;
   id: string;
@@ -293,6 +310,7 @@ export interface UnifiedRuleCatalogRow {
   requirement: string;
   unit: string;
   thresholdMm?: number;
+  relation?: UnifiedRuleRelation;
 }
 
 export interface UnifiedRuleViolation {
@@ -354,6 +372,7 @@ export interface UnifiedRuleResult {
   warnings: string[];
   violations: UnifiedRuleViolation[];
   precise?: UnifiedPreciseStats;
+  relation?: UnifiedRuleRelation;
 }
 
 export interface UnifiedRoomDiagnostics {
@@ -544,6 +563,72 @@ export function runAttrRuleCheck(
   });
 }
 
+const FALLBACK_SPATIAL_RELATIONS: Record<string, UnifiedRuleRelation> = {
+  'layout-022': {
+    kind: 'exact',
+    peerId: 'layout-023',
+    isSecondary: false,
+    note: '与 layout-023 执行器口径完全等价（源表分列双金属/压力式温度计，模型均按 :YKSX=LT 与 L1+167 mm 判定）',
+  },
+  'layout-023': {
+    kind: 'exact',
+    peerId: 'layout-022',
+    isSecondary: true,
+    note: '与 layout-022 执行器口径完全等价（同批运行时面板默认合并至 layout-022）',
+  },
+  'layout-001': {
+    kind: 'related',
+    peerId: 'hyd-001-2',
+    isSecondary: false,
+    note: '对应水工 hyd-001-2（水工项另计隔热层外扩且按 >100 mm 严判；本条按 ≥100 mm 判）',
+  },
+  'hyd-001-2': {
+    kind: 'related',
+    peerId: 'layout-001',
+    isSecondary: false,
+    note: '对应布置 layout-001（本条计入隔热层外扩且按 >100 mm 严判；布置项按裸管 ≥100 mm 判）',
+  },
+  'layout-005': {
+    kind: 'related',
+    peerId: 'hyd-001-4',
+    isSecondary: false,
+    note: '对应水工 hyd-001-4 / hyd-001-5（水工拆裸管与保温管且按 >50 mm 严判；本条合并判定 ≥50 mm）',
+  },
+  'hyd-001-4': {
+    kind: 'related',
+    peerId: 'layout-005',
+    isSecondary: false,
+    note: '对应布置 layout-005（本条仅查裸管且按 >50 mm 严判，保温管归 hyd-001-5）',
+  },
+  'layout-002': {
+    kind: 'related',
+    peerId: 'hyd-001-3',
+    isSecondary: false,
+    note: '对应水工 hyd-001-3（水工项按 >50 mm 严判；本条按 ≥50 mm 判）',
+  },
+  'hyd-001-3': {
+    kind: 'related',
+    peerId: 'layout-002',
+    isSecondary: false,
+    note: '对应布置 layout-002（本条按 >50 mm 严判；布置项按 ≥50 mm 判）',
+  },
+};
+
+export function resolveSpatialRuleRelation(
+  id: string,
+  raw?: SpatialRuleRelationJson,
+): UnifiedRuleRelation | undefined {
+  if (raw) {
+    return {
+      kind: raw.kind === 'exact' ? 'exact' : 'related',
+      peerId: raw.peer_id,
+      isSecondary: raw.is_secondary === true,
+      note: raw.note,
+    };
+  }
+  return FALLBACK_SPATIAL_RELATIONS[id];
+}
+
 /** 并行加载四套规则引擎的全部内置规则目录（任一端点暂不可用时记录告警，不阻塞其余引擎）。 */
 export async function fetchAllRuleCatalogs(
   options?: GenModelV1RequestOptions,
@@ -569,6 +654,7 @@ export async function fetchAllRuleCatalogs(
         requirement: r.requirement,
         unit: r.unit,
         thresholdMm: r.threshold_mm,
+        relation: resolveSpatialRuleRelation(r.id, r.relation),
       });
     }
   } else {
@@ -702,6 +788,7 @@ export function normalizeSpatialResponse(
     truncated: r.truncated,
     warnings: [],
     precise: normalizePreciseStats(r.precise, r.violation_total),
+    relation: resolveSpatialRuleRelation(r.id, r.relation),
     violations: (r.violations ?? []).map((v, idx) => {
       const srcRef = v.highlight_refnos?.[0] ?? String(v.source.refno);
       const tgtRef = v.highlight_refnos?.[1] ?? String(v.target.refno);

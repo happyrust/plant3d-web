@@ -16,6 +16,7 @@ import {
   normalizeRoomResponse,
   normalizeRuleRefnoToken,
   normalizeSpatialResponse,
+  resolveSpatialRuleRelation,
   runAttrRuleCheck,
   runBranRuleCheck,
   runBranRuleCheckAll,
@@ -498,5 +499,18 @@ describe('ruleCheckApi', () => {
     expect(v.branchRefno).toBe('24381_145018');
     expect(v.highlightRefnos).toEqual(['24381_145031', '24381_145034']);
     expect(v.unit).toBe('mm');
+  });
+
+  it('resolves exact and cross-discipline related spatial rule relations (#419)', () => {
+    expect(resolveSpatialRuleRelation('layout-022')).toEqual({
+      kind: 'exact',
+      peerId: 'layout-023',
+      isSecondary: false,
+      note: expect.stringContaining('完全等价'),
+    });
+    expect(resolveSpatialRuleRelation('layout-023')?.isSecondary).toBe(true);
+    expect(resolveSpatialRuleRelation('layout-001')?.peerId).toBe('hyd-001-2');
+    expect(resolveSpatialRuleRelation('layout-004')).toBeUndefined();
+    expect(resolveSpatialRuleRelation('inst-013')).toBeUndefined();
   });
 });
