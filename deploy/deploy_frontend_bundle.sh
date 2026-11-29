@@ -81,6 +81,9 @@ if [[ -f package-lock.json ]]; then
 else
   npm install
 fi
+# public/vendor/ 不入库。校审附件预览用的 Zrimo 查看器按需从 /vendor/zrimo/ 取旧版 .doc 的转换 worker / wasm 和回退字体，
+# 缺了这个目录 .doc 附件打不开。文件由 zrimo:assets 拷进 public/vendor/zrimo；它挂在 prebuild 上，build-only 不会触发，所以单独跑。
+npm run zrimo:assets
 npm run build-only
 CURRENT_COMMIT="$(git rev-parse HEAD)"
 CURRENT_VERSION="$(node -p "require('./package.json').version")"
@@ -95,6 +98,10 @@ EOF
 
 [[ -d "$PROJECT_DIR/dist" ]] || {
   printf 'Build failed: dist directory does not exist\n' >&2
+  exit 1
+}
+[[ -d "$PROJECT_DIR/dist/vendor/zrimo/workers" ]] || {
+  printf 'Build failed: dist/vendor/zrimo is missing (npm run zrimo:assets did not populate public/vendor/zrimo)\n' >&2
   exit 1
 }
 
