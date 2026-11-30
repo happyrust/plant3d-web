@@ -755,11 +755,21 @@ function applyPolledReviewTask(task: {
   const current = currentTask.value;
   const taskId = task.id?.trim();
   if (!current || !taskId || current.id !== taskId) return;
+  const nextNode = task.currentNode ?? current.currentNode;
+  const nextStatus = task.status ?? current.status;
+  const nextReturnReason = task.returnReason !== undefined ? task.returnReason : current.returnReason;
+  if (
+    nextNode === current.currentNode
+    && nextStatus === current.status
+    && nextReturnReason === current.returnReason
+  ) {
+    return;
+  }
   currentTask.value = {
     ...current,
-    ...(task.currentNode ? { currentNode: task.currentNode } : {}),
-    ...(task.status ? { status: task.status } : {}),
-    ...(task.returnReason !== undefined ? { returnReason: task.returnReason } : {}),
+    currentNode: nextNode,
+    status: nextStatus,
+    returnReason: nextReturnReason,
   };
 }
 

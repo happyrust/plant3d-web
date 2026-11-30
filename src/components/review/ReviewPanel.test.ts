@@ -2554,4 +2554,67 @@ describe('ReviewPanel', () => {
       mounted.unmount();
     });
   });
+
+  it('同任务轮询仅节点或状态变化时不重新加载定位相机也不打断进行中测量，切单时正常定位 (#211)', async () => {
+    viewerWaitForReadyMock.mockResolvedValue(true);
+    currentTask.value = createTask({
+      id: 'task-poll-1',
+      formId: 'FORM-POLL-1',
+      currentNode: 'jd',
+      status: 'in_review',
+    });
+
+    const mounted = await mountReviewPanel();
+    await settlePanel();
+
+    expect(showModelByRefnosWithAckMock).toHaveBeenCalledTimes(1);
+    expect(showModelByRefnosWithAckMock).toHaveBeenCalledWith(expect.objectContaining({
+      refnos: ['V-01', 'P-02'],
+      flyTo: true,
+    }));
+
+    showModelByRefnosWithAckMock.mockClear();
+    loadWorkflowMock.mockClear();
+    toolStoreMock.importJSON.mockClear();
+    toolStoreMock.toolMode.value = 'measure-distance';
+
+    // 同任务、同构件，仅另一角色流转导致节点变化：更新流程条，但不动相机也不重放打断测量
+    currentTask.value = createTask({
+      id: 'task-poll-1',
+      formId: 'FORM-POLL-1',
+      currentNode: 'sh',
+      status: 'in_review',
+    });
+    await settlePanel();
+
+    expect(showModelByRefnosWithAckMock).not.toHaveBeenCalled();
+    expect(toolStoreMock.importJSON).not.toHaveBeenCalled();
+    expect(toolStoreMock.toolMode.value).toBe('measure-distance');
+    expect(loadWorkflowMock).toHaveBeenCalledWith('task-poll-1');
+
+    // 切到另一张单：仍正常加载并飞行定位到新单构件
+    currentTask.value = createTask({
+      id: 'task-poll-2',
+      formId: 'FORM-POLL-2',
+      currentNode: 'jd',
+      status: 'in_review',
+      components: [
+        {
+          id: '24381_999999',
+          refNo: '24381_999999',
+          name: 'BRAN-2',
+          type: 'BRAN',
+        },
+      ],
+    });
+    await settlePanel();
+
+    expect(showModelByRefnosWithAckMock).toHaveBeenCalledTimes(1);
+    expect(showModelByRefnosWithAckMock).toHaveBeenCalledWith(expect.objectContaining({
+      refnos: ['24381/999999'],
+      flyTo: true,
+    }));
+
+    mounted.unmount();
+  });
 });

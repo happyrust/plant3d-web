@@ -1050,19 +1050,28 @@ async function syncTaskToViewer(newTask: ReviewTask, seq: number): Promise<void>
 
 // 任务 UI 状态立即切换；依赖 Viewer 的加载/过滤在后台完成，不能用固定等待
 // 阻塞校审记录、流转按钮和附件等首屏内容。
-watch(currentTask, (newTask) => {
-  const viewerSyncSeq = ++taskViewerSyncSeq;
-  selectedTaskComponentRefno.value = null;
-  lastRestoredSceneKey.value = null;
+// 同任务且构件清单未变时（例如轮询收到节点/状态变化）只刷新流程与批注状态，
+// 不重飞相机也不强行重放确认记录，避免打断用户视角与进行中的测量（#211）。
+watch(currentTask, (newTask, oldTask) => {
+  const sameTask = Boolean(newTask && oldTask && newTask.id === oldTask.id);
+  const componentsChanged = collectTaskComponentRefnos(newTask ?? null).join('|')
+    !== collectTaskComponentRefnos(oldTask ?? null).join('|');
+  const needsViewerSync = !sameTask || componentsChanged;
 
-  if (newTask && newTask.components.length > 0) {
-    void syncTaskToViewer(newTask, viewerSyncSeq);
-  } else {
-    // 清除任务时清除过滤
-    clearModelFilter();
+  if (needsViewerSync) {
+    const viewerSyncSeq = ++taskViewerSyncSeq;
+    selectedTaskComponentRefno.value = null;
+    lastRestoredSceneKey.value = null;
+
+    if (newTask && newTask.components.length > 0) {
+      void syncTaskToViewer(newTask, viewerSyncSeq);
+    } else {
+      // 清除任务时清除过滤
+      clearModelFilter();
+    }
+
+    void restoreConfirmedRecordsIntoScene(true);
   }
-
-  void restoreConfirmedRecordsIntoScene(true);
 
   if (newTask) {
     showSubmitDialog.value = false;
