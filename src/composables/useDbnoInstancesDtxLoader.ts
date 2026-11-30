@@ -1521,11 +1521,44 @@ export function resolveDtxNounByRefno(dbno: number, refno: string): string | nul
 
 /** 遍历所有已加载的 dbno 缓存，查找 refno 对应的 noun 类型 */
 export function findNounByRefnoAcrossAllDbnos(refno: string): string | null {
+  const key = normalizeRefnoKey(String(refno ?? ''));
   for (const cache of cachesByDbno.values()) {
-    const noun = cache.refnoToNoun.get(refno);
+    const noun = cache.refnoToNoun.get(refno) ?? (key ? cache.refnoToNoun.get(key) : undefined);
     if (noun) return noun;
   }
   return null;
+}
+
+/** 遍历所有已加载的 dbno 缓存，查找 refno 对应的属主 noun 类型。 */
+export function findOwnerNounByRefnoAcrossAllDbnos(refno: string): string | null {
+  const key = normalizeRefnoKey(String(refno ?? ''));
+  for (const cache of cachesByDbno.values()) {
+    const ownerNoun = cache.refnoToOwnerNoun.get(refno) ?? (key ? cache.refnoToOwnerNoun.get(key) : undefined);
+    if (ownerNoun) return ownerNoun;
+  }
+  return null;
+}
+
+/** 列出所有已加载且至少有一个场景对象的 refno 中满足谓词的去重集合。 */
+export function listLoadedRefnosMatchingAcrossAllDbnos(
+  predicate: (meta: { refno: string; noun: string | null; ownerNoun: string | null }) => boolean,
+): string[] {
+  const matched: string[] = [];
+  const seen = new Set<string>();
+  for (const cache of cachesByDbno.values()) {
+    for (const [refno, ids] of cache.refnoToObjectIds.entries()) {
+      if (ids.length === 0) continue;
+      const key = normalizeRefnoKey(refno);
+      if (!key || seen.has(key)) continue;
+      const noun = cache.refnoToNoun.get(refno) ?? cache.refnoToNoun.get(key) ?? null;
+      const ownerNoun = cache.refnoToOwnerNoun.get(refno) ?? cache.refnoToOwnerNoun.get(key) ?? null;
+      if (predicate({ refno: key, noun, ownerNoun })) {
+        seen.add(key);
+        matched.push(key);
+      }
+    }
+  }
+  return matched;
 }
 
 export function findSpecValueByRefnoAcrossAllDbnos(refno: string): number | null {
