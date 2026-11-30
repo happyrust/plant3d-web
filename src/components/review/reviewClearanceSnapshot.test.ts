@@ -20,6 +20,12 @@ import { usePipeDistanceStore } from '@/composables/usePipeDistanceStore';
 import { useReviewStore } from '@/composables/useReviewStore';
 import { createSpatialComputeStore } from '@/composables/useSpatialCompute';
 
+vi.mock('@/composables/useUserStore', () => ({
+  useUserStore: () => ({
+    currentUser: { value: { id: 'reviewer-214', role: 'jd' } },
+  }),
+}));
+
 vi.mock('@/api/reviewApi', () => ({
   reviewTaskGetById: vi.fn(async () => ({ success: false })),
   reviewTaskGetHistory: vi.fn(async () => ({ success: true, records: [] })),
@@ -297,27 +303,21 @@ describe('reviewClearanceSnapshot (#214)', () => {
       // 5. 保留本机后保存确认记录：kept-local 提示卡应随之清空，不再残留「保存后才会更新云端」
       const { reviewRecordCreate } = await import('@/api/reviewApi');
       const localAfterUndo = captureReviewClearanceSnapshot(context, stores);
-      vi.mocked(reviewRecordCreate).mockResolvedValueOnce({
+      vi.mocked(reviewRecordCreate).mockImplementationOnce(async (payload) => ({
         success: true,
         record: {
+          ...payload,
           id: 'record-214-saved',
           taskId: context.taskId,
           formId: context.formId,
           recordRevision: 'rev-214-saved',
           currentNode: 'jd',
-          operatorId: 'anonymous',
+          operatorId: 'reviewer-214',
           confirmedAt: Date.now(),
-          type: 'batch',
-          annotations: [],
-          cloudAnnotations: [],
-          rectAnnotations: [],
-          obbAnnotations: [],
-          measurements: [],
-          note: '',
           modelContext: context,
           clearanceSnapshot: localAfterUndo,
         },
-      } as never);
+      }) as never);
       await review.addConfirmedRecord({
         type: 'batch',
         annotations: [],
