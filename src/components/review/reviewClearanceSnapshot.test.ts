@@ -290,8 +290,45 @@ describe('reviewClearanceSnapshot (#214)', () => {
       expect(review.restoreClearanceSnapshotBackup()).toBe(true);
       expect(review.clearanceSnapshotBackup.value).toBeNull();
       expect(review.clearanceSnapshotConflict.value).toBeNull();
+      expect(review.clearanceSnapshotKeptLocal.value).not.toBeNull();
       expect(branStore.scenarios.branNearestClearance.branGroups).toHaveLength(1);
       expect(branStore.scenarios.branNearestClearance.structureCategory).toBe('wall');
+
+      // 5. 保留本机后保存确认记录：kept-local 提示卡应随之清空，不再残留「保存后才会更新云端」
+      const { reviewRecordCreate } = await import('@/api/reviewApi');
+      const localAfterUndo = captureReviewClearanceSnapshot(context, stores);
+      vi.mocked(reviewRecordCreate).mockResolvedValueOnce({
+        success: true,
+        record: {
+          id: 'record-214-saved',
+          taskId: context.taskId,
+          formId: context.formId,
+          recordRevision: 'rev-214-saved',
+          currentNode: 'jd',
+          operatorId: 'anonymous',
+          confirmedAt: Date.now(),
+          type: 'batch',
+          annotations: [],
+          cloudAnnotations: [],
+          rectAnnotations: [],
+          obbAnnotations: [],
+          measurements: [],
+          note: '',
+          modelContext: context,
+          clearanceSnapshot: localAfterUndo,
+        },
+      } as never);
+      await review.addConfirmedRecord({
+        type: 'batch',
+        annotations: [],
+        cloudAnnotations: [],
+        rectAnnotations: [],
+        obbAnnotations: [],
+        measurements: [],
+        note: '',
+      });
+      expect(review.clearanceSnapshotKeptLocal.value).toBeNull();
+      expect(review.clearanceSnapshotConflict.value).toBeNull();
     } finally {
       offClearance();
       offContext();

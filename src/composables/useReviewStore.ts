@@ -519,16 +519,13 @@ async function addConfirmedRecord(
         nextRecords.push(newRecord);
       }
       confirmedRecords.value = nextRecords;
-      const savedClearanceKey = clearanceSnapshot ? reviewClearanceSnapshotKey(clearanceSnapshot) : null;
-      if (savedClearanceKey && isClearanceBindingCurrent(acceptedClearanceResolution)
-        && savedClearanceKey === reviewClearanceSnapshotKey(acceptedClearanceResolution?.conflict.local)) {
+      if (clearanceSnapshot && isClearanceBindingCurrent(acceptedClearanceResolution)) {
         acceptedClearanceResolution = null;
         keptLocalClearanceConflict.value = null;
         pendingClearanceBinding = null;
         pendingClearanceConflict.value = null;
       }
-      if (savedClearanceKey && isClearanceBindingCurrent(pendingClearanceBinding)
-        && savedClearanceKey === reviewClearanceSnapshotKey(pendingClearanceBinding?.conflict.local)) {
+      if (clearanceSnapshot && isClearanceBindingCurrent(pendingClearanceBinding)) {
         pendingClearanceBinding = null;
         pendingClearanceConflict.value = null;
       }
