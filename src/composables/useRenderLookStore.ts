@@ -41,22 +41,22 @@ export const RENDER_LOOK_EFFECT_TOGGLES: readonly RenderLookEffectToggle[] = Obj
   {
     key: 'hlr',
     label: '边线',
-    description: 'EnhancedEdges：按法线 / 深度差判边并去杂（HLRDeclutter），黑色轮廓线。',
+    description: '黑色轮廓边线',
   },
   {
     key: 'ao',
     label: '伪阴影',
-    description: 'PseudoShadows：HBAO 环境光遮蔽 + 深度感知模糊，接触面 / 管口发暗。',
+    description: '接触面环境阴影',
   },
   {
     key: 'gradient',
     label: '背景渐变',
-    description: 'BackgroundGradient：背景色在上 → 端色（白）在下的纵向渐变。',
+    description: '纵向渐变背景',
   },
   {
     key: 'aa',
     label: '抗锯齿',
-    description: 'antiAlias：颜色通道 4× MSAA，边线按 4 个采样点判边取平均。',
+    description: '4× 抗锯齿',
   },
 ]);
 

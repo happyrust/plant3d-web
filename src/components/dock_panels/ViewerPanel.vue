@@ -6528,7 +6528,7 @@ onUnmounted(() => {
           @click.stop="toggleToolbarSettings">
           <Settings class="h-[18px] w-[18px]" />
           <span v-if="!toolbarSettingsOpen"
-            class="pointer-events-none absolute left-full top-1/2 z-[960] ml-2 -translate-y-1/2 whitespace-nowrap rounded-md bg-foreground px-2 py-1 text-[11px] leading-none text-background opacity-0 shadow-md transition-opacity duration-100 group-hover:opacity-100">查看工具设置</span>
+            class="pointer-events-none absolute left-full top-1/2 z-[960] ml-2 -translate-y-1/2 whitespace-nowrap rounded-md bg-foreground px-2 py-1 text-[11px] leading-none text-background opacity-0 shadow-md transition-opacity duration-100 group-hover:opacity-100">视图设置</span>
         </button>
 
         <!-- 落位由 placeLeftSettingsPopup 决定：下方放得下 top-0，否则 bottom-0 向上翻；两头都放不下限高滚动（#81 收尾） -->
@@ -6544,7 +6544,7 @@ onUnmounted(() => {
           data-testid="left-settings-popup"
           @pointerdown.stop
           @wheel.stop>
-          <div class="text-sm font-medium">查看工具设置</div>
+          <div class="text-sm font-medium">视图设置</div>
 
           <div class="mt-3 space-y-3">
             <!-- 背景切换 -->
@@ -6635,7 +6635,7 @@ onUnmounted(() => {
                   class="rounded-md border px-2 py-1 text-xs transition-colors hover:bg-muted"
                   :class="globalEdgeEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
                   @click.stop="onGlobalEdgeEnabledChange(!globalEdgeEnabled)">
-                  {{ globalEdgeEnabled ? '已开启' : '已关闭' }}
+                  {{ globalEdgeEnabled ? '开' : '关' }}
                 </button>
               </div>
               <div class="flex items-center justify-between">
@@ -6649,21 +6649,18 @@ onUnmounted(() => {
                 class="w-full"
                 :disabled="!globalEdgeEnabled"
                 @input="onGlobalEdgeThresholdInput(globalEdgeThresholdAngle)" />
-              <div class="text-[11px] text-muted-foreground">
-                角度越小，边线越密；建议 15~25。
-              </div>
             </div>
 
-            <!-- E3D 外观（SGL 复刻） -->
+            <!-- E3D 外观 -->
             <div class="space-y-1">
               <div class="flex items-center justify-between">
-                <label class="text-xs text-muted-foreground">E3D 外观（SGL 复刻）</label>
+                <label class="text-xs text-muted-foreground">E3D 外观</label>
                 <button type="button"
                   class="rounded-md border px-2 py-1 text-xs transition-colors hover:bg-muted"
                   :class="sglLookEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
                   data-testid="viewer-sgl-look-toggle"
                   @click.stop="onSglLookEnabledChange(!sglLookEnabled)">
-                  {{ sglLookEnabled ? '已开启' : '已关闭' }}
+                  {{ sglLookEnabled ? '开' : '关' }}
                 </button>
               </div>
               <div class="grid grid-cols-2 gap-1.5">
@@ -6703,15 +6700,10 @@ onUnmounted(() => {
                   class="h-8 rounded-md border px-2 text-xs transition-colors hover:bg-muted"
                   :class="sglLookAaEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
                   :disabled="!sglLookEnabled"
-                  title="出厂 4× MSAA：颜色通道多重采样，边线按 4 个采样点判边取平均"
+                  title="4× 抗锯齿"
                   @click.stop="onSglLookAaChange(!sglLookAaEnabled)">
                   抗锯齿 {{ sglLookAaEnabled ? '开' : '关' }}
                 </button>
-              </div>
-              <div class="text-[11px] text-muted-foreground">
-                {{ SGL_LOOK_PRESETS[sglLookPreset].description }}
-                反射采 sglDx11 内嵌的环境立方体贴图；边线 / 伪阴影 / 4× 抗锯齿是 sglDx11 同款后处理；选中按 E3D 染色（CE yellow、其余 white，无描边）；版本分屏时暂不套用。
-                完整说明见「设置 → 渲染模式」。
               </div>
             </div>
 
@@ -6722,7 +6714,7 @@ onUnmounted(() => {
                   class="rounded-md border px-2 py-1 text-xs transition-colors hover:bg-muted"
                   :class="focusTransparencyEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
                   @click.stop="onFocusTransparencyEnabledChange(!focusTransparencyEnabled)">
-                  {{ focusTransparencyEnabled ? '已开启' : '已关闭' }}
+                  {{ focusTransparencyEnabled ? '开' : '关' }}
                 </button>
               </div>
               <div class="flex items-center justify-between">
@@ -6736,9 +6728,6 @@ onUnmounted(() => {
                 class="w-full"
                 :disabled="!focusTransparencyEnabled"
                 @input="onFocusDimOpacityInput(focusDimOpacityPercent)" />
-              <div class="text-[11px] text-muted-foreground">
-                数值越低，未选中对象越透明；建议 15~35。
-              </div>
             </div>
 
             <div class="space-y-1.5 border-t border-border/60 pt-2" data-testid="viewer-civil-translucency-settings">
@@ -6749,7 +6738,7 @@ onUnmounted(() => {
                   :class="civilGlobalTranslucentEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
                   data-testid="viewer-civil-global-translucent-toggle"
                   @click.stop="onCivilGlobalTranslucentChange(!civilGlobalTranslucentEnabled)">
-                  {{ civilGlobalTranslucentEnabled ? '已开启' : '已关闭' }}
+                  {{ civilGlobalTranslucentEnabled ? '开' : '关' }}
                 </button>
               </div>
               <div class="flex items-center justify-between">
@@ -6759,7 +6748,7 @@ onUnmounted(() => {
                   :class="civilSelectedTranslucentEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
                   data-testid="viewer-civil-selected-translucent-toggle"
                   @click.stop="onCivilSelectedTranslucentChange(!civilSelectedTranslucentEnabled)">
-                  {{ civilSelectedTranslucentEnabled ? '已开启' : '已关闭' }}
+                  {{ civilSelectedTranslucentEnabled ? '开' : '关' }}
                 </button>
               </div>
               <div class="flex items-center justify-between">
@@ -6775,14 +6764,7 @@ onUnmounted(() => {
                 :disabled="!civilGlobalTranslucentEnabled && !civilSelectedTranslucentEnabled"
                 @input="onCivilTranslucentOpacityInput(($event.target as HTMLInputElement).value)" />
               <div class="text-[11px] text-muted-foreground">
-                作用于 PANE / FLOOR / WALL / STWALL / GWALL 等土建构件；半透明时可直接点选内部构件。
-              </div>
-            </div>
-
-            <div class="space-y-1">
-              <label class="text-xs text-muted-foreground">空间查询</label>
-              <div class="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-                查询条件、结果显隐和自动加载行为已统一移动到 Viewer 右侧“空间查询”面板中。
+                PANE / FLOOR / WALL 等，支持穿透点选
               </div>
             </div>
           </div>

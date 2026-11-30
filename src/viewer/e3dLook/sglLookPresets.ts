@@ -54,8 +54,7 @@ export const SGL_LOOK_PRESETS: Readonly<Record<SglLookPresetId, Readonly<SglLook
   'e3d31-factory': Object.freeze({
     id: 'e3d31-factory' as const,
     label: '出厂 E3D 3.1',
-    description:
-      'PML gphviewopt 出厂视图：边线 / 伪阴影 / 渐变 / 4× 抗锯齿全开，光照 0.7·颜色 + 0.8·环境立方体反射（无漫反射、无高光），背景 grey→白渐变，元素一色 lightgrey。',
+    description: '边线、伪阴影、渐变背景与抗锯齿全开',
     light: SGL_E3D31_VIEW_DEFAULT_LIGHT,
     hlr: true,
     ao: true,
@@ -68,8 +67,7 @@ export const SGL_LOOK_PRESETS: Readonly<Record<SglLookPresetId, Readonly<SglLook
   'sgl-machine': Object.freeze({
     id: 'sgl-machine' as const,
     label: '本机真机',
-    description:
-      '本机修补启动的 E3D 3.1（未跑 PML 视图默认）：边线 / 伪阴影 / 渐变 / 抗锯齿全关，SGL C++ 默认光照 0.5/0.8 Blinn-Phong + 0.35 反射，背景纯灰 #828282，元素一色 lightgrey。',
+    description: '关闭全部后处理，纯灰背景',
     light: SGL_DEFAULT_LIGHT,
     hlr: false,
     ao: false,
