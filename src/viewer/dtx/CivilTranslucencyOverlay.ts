@@ -310,7 +310,17 @@ export class CivilTranslucencyOverlay {
     }
 
     const slice = dtxLayer.getGeometryRawSlice(geoHash);
-    if (!slice || slice.positions.length < 9 || slice.indices.length < 3) return null;
+    if (!slice || slice.positions.length < 9 || slice.positions.length % 3 !== 0 || slice.indices.length < 3) {
+      return null;
+    }
+    const vertexCount = slice.positions.length / 3;
+    for (let i = 0; i < slice.positions.length; i++) {
+      if (!Number.isFinite(slice.positions[i])) return null;
+    }
+    for (let i = 0; i < slice.indices.length; i++) {
+      const idx = slice.indices[i]!;
+      if (!Number.isFinite(idx) || idx < 0 || idx >= vertexCount) return null;
+    }
 
     const fillGeo = new BufferGeometry();
     fillGeo.setAttribute('position', new BufferAttribute(slice.positions.slice(), 3));

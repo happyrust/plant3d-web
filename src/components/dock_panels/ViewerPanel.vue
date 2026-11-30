@@ -1913,8 +1913,8 @@ watch(displayThemeStore.currentTheme, async (theme) => {
   const layer = dtxLayerRef.value;
   if (!layer || activeDbno === null) return;
   const config = await loadModelDisplayConfig();
-  applyMaterialConfigToLoadedDtx(layer, activeDbno, config, theme);
-  compatViewerRef.value?.scene.reapplyTransparencyState();
+  const result = applyMaterialConfigToLoadedDtx(layer, activeDbno, config, theme);
+  compatViewerRef.value?.scene.reapplyTransparencyState({ objectIds: result.updatedObjectIds });
   requestRender();
 });
 
@@ -2780,14 +2780,28 @@ function attachPicking() {
       return;
     }
 
+    const primaryIsCivilTranslucent =
+      !splitReady && !!hit && compat.scene.isCivilTranslucentObject(hit.objectId);
+    const resolvedObjectId = !hit
+      ? null
+      : (splitReady
+        ? hit.objectId
+        : resolvePickThroughCivilHit({
+          primaryHit: hit,
+          isCivilTranslucentObject: (objectId) => compat.scene.isCivilTranslucentObject(objectId),
+          queryRayHits: () => sel.pickPoints(pos),
+        }));
+
     // 版本对比：先问 A / B 隔离图层。它们不在主图层的 picking mesh 里，GPU 拾取看不见；命中且比主图层的命中更近
     // （主图层里目标单元已隐藏，剩下的只会是环境模型）就选它、属性面板钉到那一版。单视口问当前显示那一侧，分屏问指针落的那一格。
     if (viewerForPick && modelUnitCompareState.value?.status === 'ready') {
       const raycaster = splitRay ? splitRay.raycaster : canvasRay(pos, canvas, viewerForPick.camera);
       const comparePick = pickModelUnitCompareObject(raycaster, splitRay ? splitRay.side : modelUnitCompareState.value.activeSide);
       if (comparePick) {
-        const primaryDistance = hit
-          ? dtxLayerRef.value?.raycastObject(hit.objectId, raycaster.ray.origin, raycaster.ray.direction)?.distance ?? Infinity
+        const compareBlockedOnlyByTranslucentCivil =
+          primaryIsCivilTranslucent && hit && resolvedObjectId === hit.objectId;
+        const primaryDistance = resolvedObjectId && !compareBlockedOnlyByTranslucentCivil
+          ? dtxLayerRef.value?.raycastObject(resolvedObjectId, raycaster.ray.origin, raycaster.ray.direction)?.distance ?? Infinity
           : Infinity;
         if (comparePick.distance <= primaryDistance) {
           const prev = compat.scene.selectedObjectIds;
@@ -2812,13 +2826,6 @@ function attachPicking() {
       return;
     }
 
-    const resolvedObjectId = splitReady
-      ? hit.objectId
-      : resolvePickThroughCivilHit({
-        primaryHit: hit,
-        isCivilTranslucentObject: (objectId) => compat.scene.isCivilTranslucentObject(objectId),
-        queryRayHits: () => sel.pickPoints(pos),
-      });
     const refno = resolvedObjectId ? parseRefnoFromObjectId(resolvedObjectId) : null;
     if (!refno) return;
 
@@ -2829,14 +2836,16 @@ function attachPicking() {
       compat.scene.ensureRefnos([refno]);
       compat.scene.setObjectsSelected([refno], !wasSelected);
     } else {
-      // 普通点击：单选（清空之前的选中）
       const prev = compat.scene.selectedObjectIds;
-      if (prev.length > 0) {
-        compat.scene.setObjectsSelected(prev, false);
+      const toDeselect = prev.filter((id) => id !== refno);
+      if (toDeselect.length > 0) {
+        compat.scene.setObjectsSelected(toDeselect, false);
       }
       selectionStore.setSelectedRefno(refno);
       compat.scene.ensureRefnos([refno]);
-      compat.scene.setObjectsSelected([refno], true);
+      if (!prev.includes(refno)) {
+        compat.scene.setObjectsSelected([refno], true);
+      }
     }
     requestRender();
   };
@@ -3567,6 +3576,8 @@ function renderFrameImmediate() {
   // resize 改了 aspect/projectionMatrix，只同步投影基线，避免下一次静止出帧误判为拖动（#102）
   syncDragProjectionBaseline(dtxViewer);
 
+  const splitCompareReady = isModelUnitSplitCompareReady();
+  compatViewerRef.value?.scene.setCivilTranslucencyOverlayVisible(!splitCompareReady);
   cadGridRef.value?.update(dtxViewer.controls.target);
   ensureLayerAttached();
   dtxLayer.update(dtxViewer.camera);
@@ -3580,8 +3591,6 @@ function renderFrameImmediate() {
   // 更新动态 pivot 控制器
   pivotControllerRef.value?.update();
 
-  const splitCompareReady = isModelUnitSplitCompareReady();
-  compatViewerRef.value?.scene.setCivilTranslucencyOverlayVisible(!splitCompareReady);
   compatViewerRef.value?.scene.syncCivilTranslucencyOnVisibilityChange();
   syncGlobalEdgeOverlay();
 
@@ -3813,6 +3822,8 @@ function renderFrame() {
     // 这一帧不画：不留出帧记录，下一帧按当前档位继续判断
     if (!needsRender && !cameraChanged && !continuousRender && !qualityRestored) return;
 
+    const splitCompareReady = isModelUnitSplitCompareReady();
+    compatViewerRef.value?.scene.setCivilTranslucencyOverlayVisible(!splitCompareReady);
     // CAD Grid（跟随 target 进行 snapping，模拟“无限地面网格”）
     cadGridRef.value?.update(dtxViewer.controls.target);
 
@@ -3827,8 +3838,6 @@ function renderFrame() {
       dimensionSystem?.notifyViewerChanged();
     }
 
-    const splitCompareReady = isModelUnitSplitCompareReady();
-    compatViewerRef.value?.scene.setCivilTranslucencyOverlayVisible(!splitCompareReady);
     compatViewerRef.value?.scene.syncCivilTranslucencyOnVisibilityChange();
     syncGlobalEdgeOverlay();
 
@@ -4382,12 +4391,32 @@ onMounted(async () => {
         return target;
       },
       resolveHoverPoint: (mousePos) => {
-        const primaryHit = selectionController.pickPoint(mousePos);
+        const rawPrimaryHit = selectionController.pickPoint(mousePos);
+        const compat = compatViewerRef.value;
+        const isCivilTranslucentObject = (objectId: string) =>
+          Boolean(compat?.scene.isCivilTranslucentObject(objectId));
+        let primaryHit = rawPrimaryHit;
+        let primaryOnlyTranslucentCivil = false;
+        if (rawPrimaryHit && isCivilTranslucentObject(rawPrimaryHit.objectId)) {
+          const rayHits = selectionController.pickPoints(mousePos);
+          const resolvedId = resolvePickThroughCivilHit({
+            primaryHit: rawPrimaryHit,
+            isCivilTranslucentObject,
+            queryRayHits: () => rayHits,
+          });
+          if (resolvedId && resolvedId !== rawPrimaryHit.objectId) {
+            primaryHit = rayHits.find((item) => item.objectId === resolvedId) ?? rawPrimaryHit;
+          } else {
+            primaryOnlyTranslucentCivil = true;
+          }
+        }
+
         const compareState = modelUnitCompareState.value;
         if (compareState?.status === 'ready' && !isModelUnitSplitCompareReady()) {
           const raycaster = canvasRay(mousePos, canvas, dtxViewer.camera);
           const comparePick = pickModelUnitCompareObject(raycaster, compareState.activeSide);
-          if (comparePick && (!primaryHit || comparePick.distance <= primaryHit.distance)) {
+          const primaryDistance = primaryHit && !primaryOnlyTranslucentCivil ? primaryHit.distance : Infinity;
+          if (comparePick && comparePick.distance <= primaryDistance) {
             return raycaster.ray.origin
               .clone()
               .addScaledVector(raycaster.ray.direction, comparePick.distance);

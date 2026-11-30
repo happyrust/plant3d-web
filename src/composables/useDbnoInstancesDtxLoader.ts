@@ -1630,13 +1630,14 @@ export function applyMaterialConfigToLoadedDtx(
   dbno: number,
   config: ModelDisplayConfig,
   theme: DisplayTheme = 'default',
-): { updatedObjects: number } {
+): { updatedObjects: number; updatedObjectIds: string[] } {
   const cache = cachesByDbno.get(dbno);
-  if (!cache) return { updatedObjects: 0 };
+  if (!cache) return { updatedObjects: 0, updatedObjectIds: [] };
 
   const hiddenNouns = buildHiddenNounSet(config);
   const hiddenRefnos = buildHiddenRefnoSet(config);
   let updatedObjects = 0;
+  const updatedObjectIds: string[] = [];
 
   for (const [refno, objectIds] of cache.refnoToObjectIds.entries()) {
     const refnoKey = normalizeRefnoKey(refno);
@@ -1662,10 +1663,11 @@ export function applyMaterialConfigToLoadedDtx(
         opacity: resolved.opacity,
       });
       updatedObjects++;
+      updatedObjectIds.push(objectId);
     }
   }
 
-  return { updatedObjects };
+  return { updatedObjects, updatedObjectIds };
 }
 
 function normalizeAabbProxy(aabb: DtxAabbProxyEntry['aabb']): { min: [number, number, number]; max: [number, number, number] } | null {

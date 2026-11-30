@@ -143,6 +143,7 @@ export class DtxCompatScene {
   private _civilConfig: CivilTranslucencyConfig = { ...DEFAULT_CIVIL_TRANSLUCENCY_CONFIG };
   private _civilActiveRolesByObjectId = new Map<string, CivilTranslucentRole>();
   private _civilOverlay: CivilTranslucencyOverlay | null = null;
+  private _civilOverlayVisible = true;
   private _civilOverlayRevision = 0;
   private _lastSyncedVisibilityRevision = -1;
   private _lastSyncedGlobalMatrix = new Float64Array(16);
@@ -589,11 +590,29 @@ export class DtxCompatScene {
   /**
    * 主题重刷等直接改写材质调色板后调用：清掉缓存的基线不透明度，按当前状态重新落盘全部透明度覆盖与土建玻璃壳体。
    */
-  reapplyTransparencyState(): void {
-    this._baseOpacityByObjectId.clear();
-    this._appliedOpacityByObjectId.clear();
+  reapplyTransparencyState(options?: { objectIds?: Iterable<string> }): void {
     if (!this._hasXRayedObjects() && this._measurementXrayKeepRefnos && this._measurementXrayKeepRefnos.size > 0) {
       this._focusKeepRefnos = new Set(this._measurementXrayKeepRefnos);
+    }
+
+    if (options?.objectIds) {
+      const scopedIds = Array.from(options.objectIds);
+      for (const objectId of scopedIds) {
+        this._baseOpacityByObjectId.delete(objectId);
+        this._appliedOpacityByObjectId.delete(objectId);
+      }
+      this._reconcileTransparencies({ objectIds: scopedIds });
+      this._onDirty?.();
+      return;
+    }
+
+    for (const objectId of Array.from(this._baseOpacityByObjectId.keys())) {
+      const current = this._dtxLayer.getObjectOpacity(objectId);
+      const applied = this._appliedOpacityByObjectId.get(objectId);
+      if (current === null || applied === undefined || Math.abs(current - applied) > 1e-6) {
+        this._baseOpacityByObjectId.delete(objectId);
+        this._appliedOpacityByObjectId.delete(objectId);
+      }
     }
     this._reconcileTransparencies({ full: true });
     this._onDirty?.();
@@ -629,7 +648,11 @@ export class DtxCompatScene {
   }
 
   setCivilTranslucencyOverlayVisible(visible: boolean): void {
+    if (this._civilOverlayVisible === visible) return;
+    this._civilOverlayVisible = visible;
     this._civilOverlay?.setVisible(visible);
+    this._reconcileTransparencies({ objectIds: [] });
+    this._onDirty?.();
   }
 
   isCivilTranslucentObject(objectId: string): boolean {
@@ -782,6 +805,9 @@ export class DtxCompatScene {
   }
 
   private _computeDesiredCivilRoles(): Map<string, CivilTranslucentRole> {
+    if (!this._civilOverlayVisible || (!this._civilConfig.globalEnabled && !this._civilConfig.selectedEnabled)) {
+      return new Map();
+    }
     const selectedForCivil: string[] = [];
     const selectedSet = new Set<string>();
     for (const rawSelected of this.selectedObjectIds) {

@@ -4,12 +4,12 @@
  */
 import { Vector3 } from 'three';
 
-import { resolvePickThroughCivilHit } from '@/viewer/dtx/civilTranslucency';
-
 import { getCanvasPos, parseRefnoFromDtxObjectId } from '../geometry';
 
 import type { DtxToolsContext } from '../context';
 import type { PickRefnoRayHit } from '../pickCandidates';
+
+import { resolvePickThroughCivilHit } from '@/viewer/dtx/civilTranslucency';
 
 export function createSurfacePicker(ctx: DtxToolsContext) {
   function pickSurfacePoint(canvas: HTMLCanvasElement, e: PointerEvent): { entityId: string; worldPos: Vector3; objectId: string } | null {

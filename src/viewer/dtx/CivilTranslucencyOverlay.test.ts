@@ -114,4 +114,32 @@ describe('CivilTranslucencyOverlay', () => {
     overlay.dispose();
     expect(removeSpy).toHaveBeenCalledWith(overlay.rootGroup);
   });
+
+  it('skips invalid geometry slices with non-finite positions or out-of-bounds indices', () => {
+    const scene = new Scene();
+    const layer = new DTXLayer({ maxVertices: 128, maxIndices: 256, maxObjects: 8 });
+    layer.addGeometry('bad_geo', new BoxGeometry(1, 1, 1));
+    layer.addObject('o:100_9:0', 'bad_geo', new Matrix4());
+
+    vi.spyOn(layer, 'getGeometryRawSlice').mockReturnValueOnce({
+      positions: new Float32Array([0, 0, 0, Number.NaN, 1, 0, 0, 1, 1]),
+      indices: new Uint32Array([0, 1, 2]),
+    });
+
+    const overlay = new CivilTranslucencyOverlay();
+    overlay.attach(scene, layer.getGlobalModelMatrix());
+    const desired = new Map<string, CivilTranslucentRole>([['o:100_9:0', 'selected']]);
+
+    expect(() => overlay.sync(layer, desired)).not.toThrow();
+    expect(overlay.getSnapshot().activeCount).toBe(0);
+
+    vi.spyOn(layer, 'getGeometryRawSlice').mockReturnValueOnce({
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+      indices: new Uint32Array([0, 1, 99]),
+    });
+    expect(() => overlay.sync(layer, desired)).not.toThrow();
+    expect(overlay.getSnapshot().activeCount).toBe(0);
+
+    overlay.dispose();
+  });
 });

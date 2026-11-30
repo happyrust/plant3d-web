@@ -569,5 +569,55 @@ describe('DtxCompatScene', () => {
       expect(getOpacitySpy).toHaveBeenCalledTimes(1);
       expect(getOpacitySpy).toHaveBeenCalledWith('o:100_4:0');
     });
+
+    it('restores DTX opacities while suspended by split compare and re-applies glass overlay on exit', () => {
+      const { threeScene, layer, scene } = setupCivilLayer();
+      scene.setCivilTranslucencyConfig({ globalEnabled: true });
+      const overlayRoot = threeScene.getObjectByName('CivilTranslucencyOverlayRoot');
+
+      expect(layer.getObjectOpacity('o:100_1:0')).toBe(0);
+      expect(layer.getObjectOpacity('o:100_2:0')).toBe(0);
+      expect(overlayRoot?.children).toHaveLength(6);
+
+      scene.setCivilTranslucencyOverlayVisible(false);
+      expect(overlayRoot?.visible).toBe(false);
+      expect(layer.getObjectOpacity('o:100_1:0')).toBeCloseTo(0.45, 5);
+      expect(layer.getObjectOpacity('o:100_2:0')).toBeCloseTo(1, 5);
+      expect(scene.isCivilTranslucentObject('o:100_2:0')).toBe(false);
+
+      scene.setCivilTranslucencyOverlayVisible(true);
+      expect(overlayRoot?.visible).toBe(true);
+      expect(layer.getObjectOpacity('o:100_1:0')).toBe(0);
+      expect(layer.getObjectOpacity('o:100_2:0')).toBe(0);
+      expect(scene.isCivilTranslucentObject('o:100_2:0')).toBe(true);
+    });
+
+    it('preserves untouched civil object baseOpacity on scoped and unscoped reapplyTransparencyState', () => {
+      const { layer, scene } = setupCivilLayer();
+      scene.setObjectsSelected(['100_1', '100_2'], true);
+      expect(layer.getObjectOpacity('o:100_1:0')).toBe(0);
+      expect(layer.getObjectOpacity('o:100_2:0')).toBe(0);
+
+      // Theme change updates 100_1 to 0.8 while leaving 100_2 untouched at DTX applied 0
+      layer.setObjectMaterial('o:100_1:0', { opacity: 0.8 });
+      scene.reapplyTransparencyState({ objectIds: ['o:100_1:0'] });
+      expect(layer.getObjectOpacity('o:100_1:0')).toBe(0);
+
+      scene.reapplyTransparencyState();
+      scene.setObjectsSelected(['100_1', '100_2'], false);
+      expect(layer.getObjectOpacity('o:100_1:0')).toBeCloseTo(0.8, 5);
+      expect(layer.getObjectOpacity('o:100_2:0')).toBeCloseTo(1, 5);
+    });
+
+    it('skips subtree traversal when both civil translucency toggles are disabled', () => {
+      const { scene } = setupCivilLayer();
+      scene.setCivilTranslucencyConfig({ globalEnabled: false, selectedEnabled: false });
+      const subtreeSpy = vi.spyOn(scene, 'getSubtreeRefnos');
+      subtreeSpy.mockClear();
+
+      scene.setObjectsSelected(['100_2'], true);
+      expect(subtreeSpy).not.toHaveBeenCalled();
+      expect(scene.getCivilTranslucencySnapshot().activeObjectCount).toBe(0);
+    });
   });
 });
