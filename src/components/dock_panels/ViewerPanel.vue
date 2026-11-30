@@ -9,6 +9,7 @@ import {
   EyeOff,
   Focus,
   House,
+  Layers,
   Ruler,
   ScanEye,
   Search,
@@ -207,6 +208,13 @@ import {
 import { beginCameraIntent, isCameraIntentCurrent, supersedeCameraIntents } from '@/viewer/camera/cameraIntent';
 import { computeSceneClipPlanes } from '@/viewer/camera/clipPlanes';
 import { flyToScope } from '@/viewer/camera/focusScope';
+import {
+  CIVIL_TRANSLUCENCY_STORAGE_KEYS,
+  clampCivilTranslucentOpacityPercent,
+  DEFAULT_CIVIL_TRANSLUCENCY_CONFIG,
+  parseCivilTranslucencyConfig,
+  resolvePickThroughCivilHit,
+} from '@/viewer/dtx/civilTranslucency';
 import { CadGrid } from '@/viewer/dtx/dtxCadGrid';
 import { DtxCompatViewer } from '@/viewer/dtx/DtxCompatViewer';
 import { loadDtxPrimitiveDemo } from '@/viewer/dtx/dtxPrimitiveDemo';
@@ -380,16 +388,22 @@ function syncGlobalEdgeOverlay(force = false): void {
   if (!dtxLayer || !overlay) return;
 
   const revision = dtxLayer.visibilityRevision;
+  const civilRevision = compatViewerRef.value?.scene.civilTranslucencyRevision ?? 0;
   if (!globalEdgeEnabled.value) {
     overlay.clear();
     lastGlobalEdgeRevision = revision;
+    lastGlobalEdgeCivilRevision = civilRevision;
     return;
   }
 
-  if (!force && revision === lastGlobalEdgeRevision) return;
+  if (!force && revision === lastGlobalEdgeRevision && civilRevision === lastGlobalEdgeCivilRevision) return;
   lastGlobalEdgeRevision = revision;
+  lastGlobalEdgeCivilRevision = civilRevision;
 
-  const objectIds = dtxLayer.getVisibleObjectIds();
+  const compatScene = compatViewerRef.value?.scene;
+  const objectIds = compatScene
+    ? dtxLayer.getVisibleObjectIds().filter((id) => !compatScene.isCivilTranslucentObject(id))
+    : dtxLayer.getVisibleObjectIds();
   overlay.setHighlightedObjects(objectIds);
 }
 
@@ -625,6 +639,36 @@ function onFocusDimOpacityInput(value: number | string): void {
   compatViewerRef.value?.scene.setFocusDimOpacity(next / 100);
   safeLsSet('dtx_focus_opacity', String(next));
   requestRender();
+}
+
+function applyCivilTranslucencyConfigToScene(): void {
+  compatViewerRef.value?.scene.setCivilTranslucencyConfig({
+    globalEnabled: civilGlobalTranslucentEnabled.value,
+    selectedEnabled: civilSelectedTranslucentEnabled.value,
+    opacity: civilTranslucentOpacityPercent.value / 100,
+  });
+  syncGlobalEdgeOverlay(true);
+  requestRender();
+}
+
+function onCivilGlobalTranslucentChange(enabled: boolean): void {
+  civilGlobalTranslucentEnabled.value = enabled;
+  safeLsSet(CIVIL_TRANSLUCENCY_STORAGE_KEYS.globalEnabled, enabled ? '1' : '0');
+  applyCivilTranslucencyConfigToScene();
+}
+
+function onCivilSelectedTranslucentChange(enabled: boolean): void {
+  civilSelectedTranslucentEnabled.value = enabled;
+  safeLsSet(CIVIL_TRANSLUCENCY_STORAGE_KEYS.selectedEnabled, enabled ? '1' : '0');
+  applyCivilTranslucencyConfigToScene();
+}
+
+function onCivilTranslucentOpacityInput(value: number | string): void {
+  const next = clampCivilTranslucentOpacityPercent(Number(value));
+  if (next === civilTranslucentOpacityPercent.value) return;
+  civilTranslucentOpacityPercent.value = next;
+  safeLsSet(CIVIL_TRANSLUCENCY_STORAGE_KEYS.opacity, String(next));
+  applyCivilTranslucencyConfigToScene();
 }
 
 type DtxTileLodUiConfig = {
@@ -1276,10 +1320,14 @@ const globalEdgeThresholdAngle = ref(20);
 const globalEdgeColor = ref(0x4b5563);
 const focusTransparencyEnabled = ref(false);
 const focusDimOpacityPercent = ref(20);
+const civilGlobalTranslucentEnabled = ref(DEFAULT_CIVIL_TRANSLUCENCY_CONFIG.globalEnabled);
+const civilSelectedTranslucentEnabled = ref(DEFAULT_CIVIL_TRANSLUCENCY_CONFIG.selectedEnabled);
+const civilTranslucentOpacityPercent = ref(Math.round(DEFAULT_CIVIL_TRANSLUCENCY_CONFIG.opacity * 100));
 
 let attachedToScene = false;
 let shaderPrecompiled = false;
 let lastGlobalEdgeRevision = -1;
+let lastGlobalEdgeCivilRevision = -1;
 let continuousRender = false;
 // 交互降画质（E3D 外观管线按实测帧耗时逐级关效果 + 拖动中裁小构件）：
 // ?dtx_drag_downgrade=0 或同名 localStorage 项整体关闭；预算 / 倍数 / 起步档 / 样本口径见
@@ -1866,7 +1914,7 @@ watch(displayThemeStore.currentTheme, async (theme) => {
   if (!layer || activeDbno === null) return;
   const config = await loadModelDisplayConfig();
   applyMaterialConfigToLoadedDtx(layer, activeDbno, config, theme);
-  compatViewerRef.value?.scene.reapplyFocusTransparency();
+  compatViewerRef.value?.scene.reapplyTransparencyState();
   requestRender();
 });
 
@@ -2764,7 +2812,14 @@ function attachPicking() {
       return;
     }
 
-    const refno = parseRefnoFromObjectId(hit.objectId);
+    const resolvedObjectId = splitReady
+      ? hit.objectId
+      : resolvePickThroughCivilHit({
+        primaryHit: hit,
+        isCivilTranslucentObject: (objectId) => compat.scene.isCivilTranslucentObject(objectId),
+        queryRayHits: () => sel.pickPoints(pos),
+      });
+    const refno = resolvedObjectId ? parseRefnoFromObjectId(resolvedObjectId) : null;
     if (!refno) return;
 
     if (additive) {
@@ -3516,13 +3571,15 @@ function renderFrameImmediate() {
   // 更新动态 pivot 控制器
   pivotControllerRef.value?.update();
 
+  const splitCompareReady = isModelUnitSplitCompareReady();
+  compatViewerRef.value?.scene.setCivilTranslucencyOverlayVisible(!splitCompareReady);
+  compatViewerRef.value?.scene.syncCivilTranslucencyOnVisibilityChange();
   syncGlobalEdgeOverlay();
 
   const annotationSystem = annotationSystemRef.value;
   annotationSystem?.update(dtxViewer.camera);
 
   // 与 renderFrame 同序：工具层几何先按本帧相机 / 新尺寸重建，再渲染，标签与线条首帧就不错位
-  const splitCompareReady = isModelUnitSplitCompareReady();
   if (!splitCompareReady) {
     dtxViewer.camera.updateMatrixWorld();
     toolsRef.value?.updateOverlayPositions();
@@ -3761,12 +3818,14 @@ function renderFrame() {
       dimensionSystem?.notifyViewerChanged();
     }
 
+    const splitCompareReady = isModelUnitSplitCompareReady();
+    compatViewerRef.value?.scene.setCivilTranslucencyOverlayVisible(!splitCompareReady);
+    compatViewerRef.value?.scene.syncCivilTranslucencyOnVisibilityChange();
     syncGlobalEdgeOverlay();
 
     const annotationSystem = annotationSystemRef.value;
     annotationSystem?.update(dtxViewer.camera);
 
-    const splitCompareReady = isModelUnitSplitCompareReady();
     if (!splitCompareReady) {
       // 工具层几何（云线轮廓 / 引线 / 盒边）要在本帧渲染**之前**按本帧相机重建：
       // 云线轮廓是贴在 ndcZ = 0（离相机约一个 near 距离）的 billboard 折线，若先渲染再更新，
@@ -4014,6 +4073,10 @@ onMounted(async () => {
   globalEdgeThresholdAngle.value = 20;
   focusTransparencyEnabled.value = false;
   focusDimOpacityPercent.value = 20;
+  civilGlobalTranslucentEnabled.value = DEFAULT_CIVIL_TRANSLUCENCY_CONFIG.globalEnabled;
+  civilSelectedTranslucentEnabled.value = DEFAULT_CIVIL_TRANSLUCENCY_CONFIG.selectedEnabled;
+  civilTranslucentOpacityPercent.value = Math.round(DEFAULT_CIVIL_TRANSLUCENCY_CONFIG.opacity * 100);
+  lastGlobalEdgeCivilRevision = -1;
   let globalEdgeUserSet = false;
   // E3D 外观状态在 renderLookStore（模块级，跨面板重挂保留），这里只重读一次落盘值，URL 覆盖在下面
   renderLookStore.hydrateFromStorage();
@@ -4091,6 +4154,13 @@ onMounted(async () => {
         Number(focusOpacityRaw),
       );
     }
+
+    const civilConfig = parseCivilTranslucencyConfig({ query: q, storage: localStorage });
+    civilGlobalTranslucentEnabled.value = civilConfig.globalEnabled;
+    civilSelectedTranslucentEnabled.value = civilConfig.selectedEnabled;
+    civilTranslucentOpacityPercent.value = clampCivilTranslucentOpacityPercent(
+      Math.round(civilConfig.opacity * 100),
+    );
 
     // E3D 外观：落盘值 store 已经读了；URL 只覆盖本次：?dtx_look=sgl|pbr，预设 dtx_look_preset=factory|machine，
     // 子开关 dtx_look_hlr / dtx_look_ao / dtx_look_gradient / dtx_look_aa（'0' 关；缺省随预设）
@@ -4358,6 +4428,14 @@ onMounted(async () => {
     dtxLayer,
     selection: selectionController,
     requestRender,
+  });
+  selectionController.setOutlineFilter(
+    (objectId) => !compat.scene.isCivilTranslucentObject(objectId),
+  );
+  compat.scene.setCivilTranslucencyConfig({
+    globalEnabled: civilGlobalTranslucentEnabled.value,
+    selectedEnabled: civilSelectedTranslucentEnabled.value,
+    opacity: civilTranslucentOpacityPercent.value / 100,
   });
   compat.scene.setAutoFocusTransparencyEnabled(focusTransparencyEnabled.value, {
     dimOpacity: focusDimOpacityPercent.value / 100,
@@ -6008,6 +6086,7 @@ onUnmounted(() => {
   try {
     clearanceXraySync.stop();
     compatViewerRef.value?.scene.setAutoFocusTransparencyEnabled(false);
+    compatViewerRef.value?.scene.dispose();
   } catch {
     // ignore
   }
@@ -6289,6 +6368,16 @@ onUnmounted(() => {
         @click.stop="onFocusTransparencyEnabledChange(!focusTransparencyEnabled)">
         <Aperture class="h-[18px] w-[18px]" />
         <span class="pointer-events-none absolute left-full top-1/2 z-[960] ml-2 -translate-y-1/2 whitespace-nowrap rounded-md bg-foreground px-2 py-1 text-[11px] leading-none text-background opacity-0 shadow-md transition-opacity duration-100 group-hover:opacity-100">{{ focusTransparencyEnabled ? '关闭选中聚焦半透明' : '开启选中聚焦半透明' }}</span>
+      </button>
+      <button type="button"
+        class="group relative inline-flex h-9 w-9 items-center justify-center rounded-lg transition-colors"
+        :class="civilGlobalTranslucentEnabled
+          ? 'bg-primary/10 text-primary hover:bg-primary/15'
+          : 'text-muted-foreground hover:bg-muted hover:text-foreground'"
+        data-testid="toolbar-civil-global-translucent"
+        @click.stop="onCivilGlobalTranslucentChange(!civilGlobalTranslucentEnabled)">
+        <Layers class="h-[18px] w-[18px]" />
+        <span class="pointer-events-none absolute left-full top-1/2 z-[960] ml-2 -translate-y-1/2 whitespace-nowrap rounded-md bg-foreground px-2 py-1 text-[11px] leading-none text-background opacity-0 shadow-md transition-opacity duration-100 group-hover:opacity-100">{{ civilGlobalTranslucentEnabled ? '关闭全局土建半透明' : '开启全局土建半透明' }}</span>
       </button>
 
       <div class="mx-1.5 my-1 h-px bg-border/70" />
@@ -6606,6 +6695,45 @@ onUnmounted(() => {
                 @input="onFocusDimOpacityInput(focusDimOpacityPercent)" />
               <div class="text-[11px] text-muted-foreground">
                 数值越低，未选中对象越透明；建议 15~35。
+              </div>
+            </div>
+
+            <!-- 土建半透明透视 -->
+            <div class="space-y-1.5 border-t border-border/60 pt-2" data-testid="viewer-civil-translucency-settings">
+              <div class="flex items-center justify-between">
+                <label class="text-xs text-muted-foreground">全局土建半透明</label>
+                <button type="button"
+                  class="rounded-md border px-2 py-1 text-xs transition-colors hover:bg-muted"
+                  :class="civilGlobalTranslucentEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
+                  data-testid="viewer-civil-global-translucent-toggle"
+                  @click.stop="onCivilGlobalTranslucentChange(!civilGlobalTranslucentEnabled)">
+                  {{ civilGlobalTranslucentEnabled ? '已开启' : '已关闭' }}
+                </button>
+              </div>
+              <div class="flex items-center justify-between">
+                <label class="text-xs text-muted-foreground">选中土建半透明</label>
+                <button type="button"
+                  class="rounded-md border px-2 py-1 text-xs transition-colors hover:bg-muted"
+                  :class="civilSelectedTranslucentEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
+                  data-testid="viewer-civil-selected-translucent-toggle"
+                  @click.stop="onCivilSelectedTranslucentChange(!civilSelectedTranslucentEnabled)">
+                  {{ civilSelectedTranslucentEnabled ? '已开启' : '已关闭' }}
+                </button>
+              </div>
+              <div class="flex items-center justify-between">
+                <label class="text-xs text-muted-foreground">土建不透明度</label>
+                <span class="text-xs tabular-nums text-foreground">{{ civilTranslucentOpacityPercent }}%</span>
+              </div>
+              <input v-model.number="civilTranslucentOpacityPercent"
+                type="range"
+                min="5"
+                max="70"
+                class="w-full"
+                data-testid="viewer-civil-translucent-opacity-slider"
+                :disabled="!civilGlobalTranslucentEnabled && !civilSelectedTranslucentEnabled"
+                @input="onCivilTranslucentOpacityInput(civilTranslucentOpacityPercent)" />
+              <div class="text-[11px] text-muted-foreground">
+                作用于 PANE / FLOOR / WALL / STWALL / GWALL 等土建构件；半透明时可直接点选内部构件。
               </div>
             </div>
 
