@@ -279,6 +279,45 @@ describe('createConfirmedRecordsRestorer', () => {
     expect(JSON.parse(importJSON.mock.calls[0]![0]).annotations.map((item: { id: string }) => item.id)).toEqual(['annotation-b']);
   });
 
+  it('草稿挡住版本切换的提示不被后台刷新冲掉，草稿处理掉或切换成功后才消失', async () => {
+    const a = { ...modelContext, dbnum: 1 }, b = { ...modelContext, dbnum: 2 };
+    const records = [createRecord({ id: 'a', modelContext: a, annotations: [{ id: 'annotation-a' }] }), createRecord({ id: 'b', modelContext: b, annotations: [{ id: 'annotation-b' }] })]
+      .map(record => ({ ...record, type: 'batch' as const, note: '' }));
+    const confirmedOnly = JSON.stringify({ version: 7, annotations: [{ id: 'annotation-a' }] });
+    const withDraft = JSON.stringify({ version: 7, annotations: [{ id: 'annotation-a' }, { id: 'draft' }] });
+    let local = withDraft;
+    const importJSON = vi.fn();
+    const restorer = createConfirmedRecordsRestorer({ currentTaskId: () => 'task-1', currentFormId: () => 'form-1', confirmedRecords: () => records,
+      toolStore: { clearAll: vi.fn(), exportJSON: () => local, importJSON }, layeredDrafts: () => true,
+      waitForViewerReady: async () => true, getViewerTools: () => ({ syncFromStore: vi.fn() }), ensureModelContext: vi.fn(async () => {}) });
+    const groupA = restorer.modelVersionGroups.value.find(group => group.records[0]?.id === 'a')!;
+    const groupB = restorer.modelVersionGroups.value.find(group => group.records[0]?.id === 'b')!;
+
+    await restorer.selectModelVersionGroup(groupB.key);
+    expect(restorer.restoreError.value).toContain('未确认');
+    await restorer.restoreConfirmedRecordsIntoScene();
+    await restorer.restoreConfirmedRecordsIntoScene();
+    expect(restorer.restoreError.value).toContain('未确认');
+    local = confirmedOnly;
+    await restorer.restoreConfirmedRecordsIntoScene();
+    expect(restorer.restoreError.value).not.toContain('未确认');
+
+    await restorer.selectModelVersionGroup(groupA.key);
+    expect(restorer.restoreError.value).toBeNull();
+    local = withDraft;
+    await restorer.selectModelVersionGroup(groupB.key);
+    expect(restorer.restoreError.value).toContain('未确认');
+    await restorer.restoreConfirmedRecordsIntoScene();
+    await restorer.restoreConfirmedRecordsIntoScene();
+    expect(restorer.restoreError.value).toContain('未确认');
+    local = confirmedOnly;
+    await restorer.restoreConfirmedRecordsIntoScene();
+    expect(restorer.restoreError.value).toBeNull();
+    await restorer.selectModelVersionGroup(groupB.key);
+    expect(restorer.restoreError.value).toBeNull();
+    expect(JSON.parse(importJSON.mock.calls.at(-1)![0]).annotations.map((item: { id: string }) => item.id)).toEqual(['annotation-b']);
+  });
+
   it('混合模型版本或混合无版本旧记录时拒绝整批回放，但前序节点同模型可回放', async () => {
     const ensure = vi.fn(async () => {});
     const fixture = contextRestorer(ref([createRecord({ modelContext }), createRecord({ id: 'record-2' })]), ensure);

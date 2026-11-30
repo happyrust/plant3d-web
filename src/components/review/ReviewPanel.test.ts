@@ -2554,4 +2554,63 @@ describe('ReviewPanel', () => {
       mounted.unmount();
     });
   });
+
+  it('历史流转里校对、审核节点的 approve 显示「同意」，批准节点的才显示「批准」', async () => {
+    currentTask.value = createTask({ currentNode: 'pz' });
+    workflowResponseState.value = {
+      success: true,
+      currentNode: 'pz',
+      currentNodeName: '批准',
+      history: [
+        { node: 'jd', action: 'approve', operatorId: 'checker-1', operatorName: '校核人', timestamp: 1710000000000 },
+        { node: 'sh', action: 'approve', operatorId: 'approver-1', operatorName: '审核人', timestamp: 1710000100000 },
+        { node: 'pz', action: 'approve', operatorId: 'approver-2', operatorName: '批准人', timestamp: 1710000200000 },
+      ],
+    };
+
+    const mounted = await mountReviewPanel();
+    await settlePanel();
+
+    const zone = document.querySelector('[data-testid="review-workbench-workflow-history-zone"]');
+    expect(zone).not.toBeNull();
+    const text = (zone?.textContent ?? '').replace(/\s+/g, '');
+    expect(text.match(/动作：同意/g) ?? []).toHaveLength(2);
+    expect(text.match(/动作：批准/g) ?? []).toHaveLength(1);
+
+    mounted.unmount();
+  });
+
+  it('已批准的单据只读：批注工具和「确认当前数据」置灰，按钮和 Ribbon 命令都不再保存', async () => {
+    currentTask.value = createTask({ status: 'approved', currentNode: 'pz' });
+    toolStoreMock.annotations.value = [{ id: 'anno-approved', formId: 'FORM-001', title: '批准后新画的批注' }];
+    toolStoreMock.annotationCount.value = 1;
+
+    const mounted = await mountReviewPanel();
+    await settlePanel();
+
+    const toolButtons = Array.from(document.querySelectorAll<HTMLButtonElement>(
+      'button[data-testid^="reviewer-direct-launch-"], [data-testid="reviewer-direct-launch-measurement-zone"] > button',
+    ));
+    expect(toolButtons.length).toBeGreaterThan(0);
+    for (const button of toolButtons) {
+      expect(button.disabled).toBe(true);
+    }
+    toolStoreMock.setToolMode.mockClear();
+    toolButtons[0]?.click();
+    await settlePanel();
+    expect(toolStoreMock.setToolMode).not.toHaveBeenCalled();
+
+    const confirmButton = document.querySelector<HTMLButtonElement>('button[data-command="review.confirm"]');
+    expect(confirmButton).not.toBeNull();
+    expect(confirmButton?.disabled).toBe(true);
+    expect(confirmButton?.textContent).toContain('已批准');
+
+    addConfirmedRecordMock.mockClear();
+    confirmButton?.click();
+    reviewPanelCommandHandler?.('review.confirm');
+    await settlePanel();
+    expect(addConfirmedRecordMock).not.toHaveBeenCalled();
+
+    mounted.unmount();
+  });
 });

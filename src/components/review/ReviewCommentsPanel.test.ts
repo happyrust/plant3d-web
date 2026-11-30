@@ -143,4 +143,31 @@ describe('ReviewCommentsPanel', () => {
 
     mounted.unmount();
   });
+
+  it('删除评论先要确认：点取消不发删除请求，点确定才删', async () => {
+    const { reviewCommentDelete } = await import('@/api/reviewApi');
+    const deleteMock = vi.mocked(reviewCommentDelete);
+    deleteMock.mockClear();
+    const confirmMock = vi.fn(() => true).mockReturnValueOnce(false);
+    vi.stubGlobal('confirm', confirmMock);
+
+    const mounted = await mountPanel();
+    await flushUi();
+    const deleteButton = mounted.host.querySelector<HTMLButtonElement>('button[title="删除"]');
+    expect(deleteButton).not.toBeNull();
+
+    deleteButton?.click();
+    await flushUi();
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(deleteMock).not.toHaveBeenCalled();
+    expect(mounted.host.textContent).toContain('三栏初始评论');
+
+    deleteButton?.click();
+    await flushUi();
+    expect(confirmMock).toHaveBeenCalledTimes(2);
+    expect(deleteMock).toHaveBeenCalledTimes(1);
+
+    vi.unstubAllGlobals();
+    mounted.unmount();
+  });
 });
