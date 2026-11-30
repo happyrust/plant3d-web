@@ -966,7 +966,7 @@ describe('reviewPanelActions', () => {
     expect(hasReviewConfirmPayloadData(buildUnsavedReviewConfirmPayload(synced, baseline))).toBe(false);
     expect(hasReviewConfirmPayloadData(buildUnsavedReviewConfirmPayload(handled, baseline))).toBe(false);
 
-    // 真正新增一条批注后仍能检测出未确认修改
+    // 真正新增一条批注或删除一条已确认批注后，均仍能检测出未确认修改（锁定 #215 安全不变量）
     const withNewCloud = buildReviewConfirmSnapshotPayload({
       cloudAnnotations: [
         cloudAfterSync,
@@ -975,6 +975,12 @@ describe('reviewPanelActions', () => {
     });
     expect(hasUnsavedReviewEvidenceChanges(withNewCloud, baseline)).toBe(true);
     expect(buildUnsavedReviewEvidencePayload(withNewCloud, baseline).cloudAnnotations).toHaveLength(1);
+
+    const withDeletedCloud = buildReviewConfirmSnapshotPayload({
+      cloudAnnotations: [],
+    });
+    expect(hasUnsavedReviewEvidenceChanges(withDeletedCloud, baseline)).toBe(true);
+    expect(buildReviewEvidenceSnapshotKey(withDeletedCloud)).not.toBe(buildReviewEvidenceSnapshotKey(baseline));
   });
 
   it('基线带版本 1 的空尺寸文档、当前为本地版本 0 空尺寸文档或未绑定时，判为没有差异 (#212)', () => {
