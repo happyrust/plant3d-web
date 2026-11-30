@@ -15,11 +15,13 @@ import {
   finalizeTaskDecisionSafely,
   getAvailableReturnNodes,
   getDefaultReturnTargetNode,
+  getReviewConfirmRestoreBlockReason,
   getSubmitActionLabel,
   getWorkflowSubmitBridgeAction,
   hasReviewConfirmPayloadData,
   hasReviewEvidenceData,
   hasSubmitBlockingReviewConfirmPayloadData,
+  hasUnsavedReviewEvidenceChanges,
   mapWorkflowHistoryToTaskDetailItems,
   runReviewSubmitPreflight,
   submitTaskToNextNodeSafely,
@@ -907,5 +909,159 @@ describe('reviewPanelActions', () => {
       allowed: false,
       message: '存在未通过批注，应先驳回或重新处理',
     });
+  });
+
+  it('getReviewConfirmRestoreBlockReason 在回放失败或净距比较未决时阻止保存 (#215)', () => {
+    const emptyDraft = buildReviewConfirmSnapshotPayload({
+      annotations: [],
+      cloudAnnotations: [],
+      rectAnnotations: [],
+      obbAnnotations: [],
+      measurements: [],
+    });
+    const confirmedWithOne = buildReviewConfirmSnapshotPayload({
+      annotations: [],
+      cloudAnnotations: [{ id: 'cloud-1', title: '未处理批注' }],
+      rectAnnotations: [],
+      obbAnnotations: [],
+      measurements: [],
+    });
+
+    expect(getReviewConfirmRestoreBlockReason({
+      restoreError: '本机净距结果与云端不同',
+      hasUnresolvedClearanceConflict: false,
+      currentDraft: emptyDraft,
+      confirmedSnapshot: confirmedWithOne,
+    })).toContain('少于已确认记录');
+
+    expect(getReviewConfirmRestoreBlockReason({
+      restoreError: '模型版本恢复失败',
+      hasUnresolvedClearanceConflict: false,
+      currentDraft: confirmedWithOne,
+      confirmedSnapshot: confirmedWithOne,
+    })).toContain('回放尚未完成');
+
+    expect(getReviewConfirmRestoreBlockReason({
+      restoreError: null,
+      hasUnresolvedClearanceConflict: true,
+      currentDraft: confirmedWithOne,
+      confirmedSnapshot: confirmedWithOne,
+    })).toContain('净距比较尚未处理');
+
+    expect(getReviewConfirmRestoreBlockReason({
+      restoreError: null,
+      hasUnresolvedClearanceConflict: false,
+      currentDraft: confirmedWithOne,
+      confirmedSnapshot: confirmedWithOne,
+    })).toBeNull();
+  });
+
+  it('同期补全 reviewState 8 个同步字段或处理状态演进时，confirm 与 evidence 均判为无差异 (#212)', () => {
+    const cloudBaselineItem = {
+      id: 'cloud-212-1',
+      authorId: 'JH',
+      title: '云线批注',
+      description: '直管段复核',
+      anchorWorldPos: [1, 2, 3],
+      objectIds: ['24381_145018'],
+      refnos: ['24381_145018'],
+      visible: true,
+      createdAt: 1792152747665,
+      reviewState: {
+        resolutionStatus: 'open',
+        decisionStatus: 'pending',
+        history: [],
+      },
+    };
+    const cloudAfterSync = {
+      ...cloudBaselineItem,
+      formId: 'FORM-212',
+      taskId: 'task-212',
+      reviewState: {
+        formId: 'FORM-212',
+        taskId: 'task-212',
+        workflowNode: 'jd',
+        reviewRound: 1,
+        resolutionStatus: 'open',
+        decisionStatus: 'pending',
+        updatedAt: 0,
+        updatedById: 'JH',
+        updatedByName: '校对甲',
+        updatedByRole: 'proofreader',
+        history: [],
+      },
+    };
+    const cloudAfterHandled = {
+      ...cloudAfterSync,
+      reviewState: {
+        ...cloudAfterSync.reviewState,
+        resolutionStatus: 'fixed',
+        decisionStatus: 'agreed',
+        history: [{ action: 'fixed', resolutionStatus: 'fixed', decisionStatus: 'pending' }],
+      },
+    };
+
+    const baseline = buildReviewConfirmSnapshotPayload({ cloudAnnotations: [cloudBaselineItem] });
+    const synced = buildReviewConfirmSnapshotPayload({ cloudAnnotations: [cloudAfterSync] });
+    const handled = buildReviewConfirmSnapshotPayload({ cloudAnnotations: [cloudAfterHandled] });
+
+    expect(buildReviewConfirmSnapshotKey(synced)).toBe(buildReviewConfirmSnapshotKey(baseline));
+    expect(buildReviewConfirmSnapshotKey(handled)).toBe(buildReviewConfirmSnapshotKey(baseline));
+    expect(hasUnsavedReviewEvidenceChanges(synced, baseline)).toBe(false);
+    expect(hasUnsavedReviewEvidenceChanges(handled, baseline)).toBe(false);
+    expect(hasReviewConfirmPayloadData(buildUnsavedReviewConfirmPayload(synced, baseline))).toBe(false);
+    expect(hasReviewConfirmPayloadData(buildUnsavedReviewConfirmPayload(handled, baseline))).toBe(false);
+
+    // 真正新增一条批注或删除一条已确认批注后，均仍能检测出未确认修改（锁定 #215 安全不变量）
+    const withNewCloud = buildReviewConfirmSnapshotPayload({
+      cloudAnnotations: [
+        cloudAfterSync,
+        { ...cloudBaselineItem, id: 'cloud-212-2', title: '新画云线' },
+      ],
+    });
+    expect(hasUnsavedReviewEvidenceChanges(withNewCloud, baseline)).toBe(true);
+    expect(buildUnsavedReviewEvidencePayload(withNewCloud, baseline).cloudAnnotations).toHaveLength(1);
+
+    const withDeletedCloud = buildReviewConfirmSnapshotPayload({
+      cloudAnnotations: [],
+    });
+    expect(hasUnsavedReviewEvidenceChanges(withDeletedCloud, baseline)).toBe(true);
+    expect(buildReviewEvidenceSnapshotKey(withDeletedCloud)).not.toBe(buildReviewEvidenceSnapshotKey(baseline));
+  });
+
+  it('基线带版本 1 的空尺寸文档、当前为本地版本 0 空尺寸文档或未绑定时，判为没有差异 (#212)', () => {
+    const cloud = {
+      id: 'cloud-212-dim',
+      title: '云线批注',
+      description: '已确认',
+      visible: true,
+      createdAt: 1792152747665,
+    };
+    const baseline = buildReviewConfirmSnapshotPayload({
+      cloudAnnotations: [cloud],
+      dimensionDocument: {
+        schemaVersion: 2 as const,
+        documentId: 'dimension-document:form:FORM-212',
+        records: [],
+      },
+      dimensionDocumentVersion: 1,
+    });
+    const currentLocalEmpty = buildReviewConfirmSnapshotPayload({
+      cloudAnnotations: [{ ...cloud, formId: 'FORM-212', taskId: 'task-212' }],
+      dimensionDocument: {
+        schemaVersion: 2 as const,
+        documentId: 'dimension-document:local:project=AMS|db=__all__',
+        records: [],
+      },
+      dimensionDocumentVersion: 0,
+    });
+    const currentUnbound = buildReviewConfirmSnapshotPayload({
+      cloudAnnotations: [{ ...cloud, formId: 'FORM-212', taskId: 'task-212' }],
+    });
+
+    expect(hasUnsavedReviewEvidenceChanges(currentLocalEmpty, baseline)).toBe(false);
+    expect(hasUnsavedReviewEvidenceChanges(currentUnbound, baseline)).toBe(false);
+    expect(hasReviewConfirmPayloadData(buildUnsavedReviewConfirmPayload(currentLocalEmpty, baseline))).toBe(false);
+    expect(hasReviewEvidenceData(buildUnsavedReviewEvidencePayload(currentLocalEmpty, baseline))).toBe(false);
   });
 });

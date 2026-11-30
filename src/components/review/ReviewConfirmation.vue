@@ -6,6 +6,7 @@ import { AlertCircle, CheckCircle, MessageSquare, RotateCw, Ruler, X } from 'luc
 import { readPersistedEmbedModeParams } from './embedRoleLanding';
 import {
   confirmCurrentDataSafely,
+  getReviewConfirmRestoreBlockReason,
   resolveReviewEvidenceSaveErrorMessage,
 } from './reviewPanelActions';
 import { resolvePassiveWorkflowMode } from './workflowMode';
@@ -65,6 +66,7 @@ const hasPendingData = computed(() => {
 
 const {
   currentDraftConfirmPayload,
+  confirmedSnapshotPayload,
   hasPendingConfirmation,
   buildConfirmRecord,
 } = useReviewConfirmSession({
@@ -76,6 +78,12 @@ const {
 });
 const pendingMeasurementCount = computed(() => currentDraftConfirmPayload.value.measurements.length);
 const hasUnsavedPendingData = hasPendingConfirmation;
+const confirmRestoreBlockReason = computed(() => getReviewConfirmRestoreBlockReason({
+  restoreError: reviewStore.confirmedRecordsRestoreError?.value ?? null,
+  hasUnresolvedClearanceConflict: Boolean(reviewStore.clearanceSnapshotConflict?.value),
+  currentDraft: currentDraftConfirmPayload.value,
+  confirmedSnapshot: confirmedSnapshotPayload.value,
+}));
 
 const canCreateReviewEvidence = computed(() => {
   const embedParams = readPersistedEmbedModeParams();
@@ -100,7 +108,12 @@ const isVisible = computed(() => {
 });
 
 async function confirmCurrentData() {
-  if (!canCreateReviewEvidence.value || confirmSaving.value || !hasUnsavedPendingData.value) return;
+  if (
+    !canCreateReviewEvidence.value
+    || confirmSaving.value
+    || !hasUnsavedPendingData.value
+    || confirmRestoreBlockReason.value
+  ) return;
 
   confirmSaving.value = true;
   confirmError.value = null;
@@ -229,16 +242,24 @@ function resolveDimensionConflict(action: 'replay' | 'discard') {
         </div>
       </div>
 
+      <div v-if="confirmRestoreBlockReason"
+        data-testid="review-confirmation-restore-blocked"
+        class="mt-3 rounded-xl border border-amber-400/40 bg-amber-400/10 p-2.5 text-xs leading-5 text-amber-100">
+        {{ confirmRestoreBlockReason }}
+      </div>
+
       <!-- 操作按钮 -->
       <div class="mt-3 flex gap-2">
         <button type="button"
           class="flex h-10 flex-1 items-center justify-center gap-1 rounded-xl bg-success text-xs font-semibold text-white hover:bg-success disabled:cursor-not-allowed disabled:opacity-50"
-          :disabled="!hasUnsavedPendingData || confirmSaving"
-          :title="confirmSaving
-            ? '正在保存，请稍候…'
-            : hasUnsavedPendingData
-              ? '保存本次新增的批注与测量证据'
-              : '当前没有需要保存的新增证据'"
+          :disabled="!hasUnsavedPendingData || confirmSaving || Boolean(confirmRestoreBlockReason)"
+          :title="confirmRestoreBlockReason
+            ? confirmRestoreBlockReason
+            : confirmSaving
+              ? '正在保存，请稍候…'
+              : hasUnsavedPendingData
+                ? '保存本次新增的批注与测量证据'
+                : '当前没有需要保存的新增证据'"
           @click="confirmCurrentData">
           <CheckCircle class="h-3.5 w-3.5" />
           {{ confirmSaving ? '保存中...' : hasUnsavedPendingData ? '确认完成' : '已保存' }}
@@ -266,7 +287,7 @@ function resolveDimensionConflict(action: 'replay' | 'discard') {
           <div class="leading-5">{{ confirmError }}</div>
           <button type="button"
             class="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-white/10 px-2 py-1 font-medium text-white transition-colors hover:bg-white/15 disabled:cursor-not-allowed disabled:opacity-50"
-            :disabled="confirmSaving || !hasUnsavedPendingData"
+            :disabled="confirmSaving || !hasUnsavedPendingData || Boolean(confirmRestoreBlockReason)"
             @click="confirmCurrentData">
             <RotateCw class="h-3 w-3" :class="confirmSaving ? 'animate-spin' : ''" />
             {{ confirmSaving ? '重试中...' : '重试' }}

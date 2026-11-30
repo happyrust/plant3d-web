@@ -139,6 +139,18 @@ function getSelectedReviewModelGroup(): string | null {
 function selectReviewModelGroup(key: string | null): void {
   selectedReviewModelGroup.value = { scope: reviewModelGroupScope(), key };
 }
+const confirmedRecordsRestoreErrorState = ref<{ scope: string; message: string } | null>(null);
+const confirmedRecordsRestoreError = computed(() => (
+  confirmedRecordsRestoreErrorState.value?.scope === reviewModelGroupScope()
+    ? confirmedRecordsRestoreErrorState.value.message
+    : null
+));
+function setConfirmedRecordsRestoreError(message: string | null): void {
+  const trimmed = typeof message === 'string' ? message.trim() : '';
+  confirmedRecordsRestoreErrorState.value = trimmed
+    ? { scope: reviewModelGroupScope(), message: trimmed }
+    : null;
+}
 let taskActivationEpoch = 0;
 let recordsLoadSequence = 0;
 const loading = ref(false);
@@ -275,6 +287,7 @@ export type DimensionReviewConflict = Readonly<{
   preview: ReplayPendingCommandsResult;
 }>;
 const dimensionDocumentConflict = ref<DimensionReviewConflict | null>(null);
+const dimensionSessionRevision = ref(0);
 
 function bindDimensionDocumentSession(
   session: DimensionDocumentSession | null,
@@ -285,11 +298,13 @@ function bindDimensionDocumentSession(
   dimensionDocumentConflict.value = null;
   dimensionDocumentDirty.value = session?.dirty ?? false;
   dimensionDocumentRecordCount.value = session?.state.records.length ?? 0;
+  dimensionSessionRevision.value += 1;
   if (session) {
     activeDimensionDocumentUnsubscribe = session.subscribe((state) => {
       if (activeDimensionDocumentSession !== session) return;
       dimensionDocumentDirty.value = session.dirty;
       dimensionDocumentRecordCount.value = state.records.length;
+      dimensionSessionRevision.value += 1;
     });
   }
   return () => {
@@ -300,6 +315,7 @@ function bindDimensionDocumentSession(
       dimensionDocumentDirty.value = false;
       dimensionDocumentRecordCount.value = 0;
       dimensionDocumentConflict.value = null;
+      dimensionSessionRevision.value += 1;
     }
   };
 }
@@ -311,6 +327,7 @@ function clearBoundDimensionDocumentSession(): void {
   dimensionDocumentDirty.value = false;
   dimensionDocumentRecordCount.value = 0;
   dimensionDocumentConflict.value = null;
+  dimensionSessionRevision.value += 1;
 }
 
 function getBoundDimensionConfirmPayload(): Readonly<{
@@ -319,6 +336,7 @@ function getBoundDimensionConfirmPayload(): Readonly<{
   dimensionDocument?: SnapshotDimensionDocument;
   dimensionDocumentVersion?: number;
 }> {
+  void dimensionSessionRevision.value;
   const state = activeDimensionDocumentSession?.state;
   let modelContext: ReviewModelContext | undefined;
   let clearanceSnapshot: ReviewClearanceSnapshot | undefined;
@@ -519,10 +537,13 @@ async function addConfirmedRecord(
         nextRecords.push(newRecord);
       }
       confirmedRecords.value = nextRecords;
-      if (clearanceSnapshot && isClearanceBindingCurrent(acceptedClearanceResolution)
-        && reviewClearanceSnapshotKey(clearanceSnapshot) === reviewClearanceSnapshotKey(acceptedClearanceResolution?.conflict.local)) {
+      if (clearanceSnapshot && isClearanceBindingCurrent(acceptedClearanceResolution)) {
         acceptedClearanceResolution = null;
         keptLocalClearanceConflict.value = null;
+        pendingClearanceBinding = null;
+        pendingClearanceConflict.value = null;
+      }
+      if (clearanceSnapshot && isClearanceBindingCurrent(pendingClearanceBinding)) {
         pendingClearanceBinding = null;
         pendingClearanceConflict.value = null;
       }
@@ -755,11 +776,21 @@ function applyPolledReviewTask(task: {
   const current = currentTask.value;
   const taskId = task.id?.trim();
   if (!current || !taskId || current.id !== taskId) return;
+  const nextNode = task.currentNode ?? current.currentNode;
+  const nextStatus = task.status ?? current.status;
+  const nextReturnReason = task.returnReason !== undefined ? task.returnReason : current.returnReason;
+  if (
+    nextNode === current.currentNode
+    && nextStatus === current.status
+    && nextReturnReason === current.returnReason
+  ) {
+    return;
+  }
   currentTask.value = {
     ...current,
-    ...(task.currentNode ? { currentNode: task.currentNode } : {}),
-    ...(task.status ? { status: task.status } : {}),
-    ...(task.returnReason !== undefined ? { returnReason: task.returnReason } : {}),
+    currentNode: nextNode,
+    status: nextStatus,
+    returnReason: nextReturnReason,
   };
 }
 
@@ -990,6 +1021,12 @@ async function flushPendingConfirmForExternalAction(
   const targetFormId = formId.trim();
   if (!taskFormId || taskFormId !== targetFormId) {
     return { ok: false, error: 'form_id_mismatch' };
+  }
+  if (confirmedRecordsRestoreError.value || clearanceSnapshotConflict.value) {
+    return {
+      ok: false,
+      error: confirmedRecordsRestoreError.value || '净距比较尚未处理，请先在页面中选择保留本机或恢复云端后再流转',
+    };
   }
 
   const toolStore = useToolStore();
@@ -1391,6 +1428,8 @@ export function useReviewStore() {
     bindModelContextProvider,
     getSelectedReviewModelGroup,
     selectReviewModelGroup,
+    confirmedRecordsRestoreError,
+    setConfirmedRecordsRestoreError,
     bindClearanceSnapshotProvider,
     prepareBoundClearanceRestore,
     clearanceSnapshotConflict,
