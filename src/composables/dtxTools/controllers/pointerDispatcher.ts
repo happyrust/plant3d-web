@@ -164,12 +164,15 @@ export function createPointerDispatcher(ctx: DtxToolsContext, deps: PointerDispa
         const isSelected = viewer.scene.selectedObjectIds.includes(refno);
         viewer.scene.setObjectsSelected([refno], !isSelected);
       } else {
-        // 单选：清除之前的选择，选中当前对象
+        // 单选：清除之前的选择，选中当前对象（避免重复卸载/重建同一选中的土建半透明壳体）
         const prev = viewer.scene.selectedObjectIds;
-        if (prev.length > 0) {
-          viewer.scene.setObjectsSelected(prev, false);
+        const toDeselect = prev.filter((id) => id !== refno);
+        if (toDeselect.length > 0) {
+          viewer.scene.setObjectsSelected(toDeselect, false);
         }
-        viewer.scene.setObjectsSelected([refno], true);
+        if (!prev.includes(refno)) {
+          viewer.scene.setObjectsSelected([refno], true);
+        }
       }
       return;
     }

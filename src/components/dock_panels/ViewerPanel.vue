@@ -3364,8 +3364,17 @@ function openSceneObjectContextMenu(ev: MouseEvent, canvas: HTMLCanvasElement, c
   const sel = selectionControllerRef.value;
   if (!sel) return;
   const rect = canvas.getBoundingClientRect();
-  const hit = sel.pick(new Vector2(ev.clientX - rect.left, ev.clientY - rect.top));
-  const refno = hit ? parseRefnoFromObjectId(hit.objectId) : null;
+  const pos = new Vector2(ev.clientX - rect.left, ev.clientY - rect.top);
+  const hit = sel.pick(pos);
+  const compat = compatViewerRef.value;
+  const resolvedObjectId = hit
+    ? resolvePickThroughCivilHit({
+      primaryHit: hit,
+      isCivilTranslucentObject: (objectId) => Boolean(compat?.scene.isCivilTranslucentObject(objectId)),
+      queryRayHits: () => sel.pickPoints(pos),
+    })
+    : null;
+  const refno = resolvedObjectId ? parseRefnoFromObjectId(resolvedObjectId) : null;
   // 没命中构件：不拦事件，让批注等其它 contextmenu 订阅者照常处理
   if (!refno) return;
   ev.preventDefault();
@@ -6724,14 +6733,14 @@ onUnmounted(() => {
                 <label class="text-xs text-muted-foreground">土建不透明度</label>
                 <span class="text-xs tabular-nums text-foreground">{{ civilTranslucentOpacityPercent }}%</span>
               </div>
-              <input v-model.number="civilTranslucentOpacityPercent"
+              <input :value="civilTranslucentOpacityPercent"
                 type="range"
                 min="5"
                 max="70"
                 class="w-full"
                 data-testid="viewer-civil-translucent-opacity-slider"
                 :disabled="!civilGlobalTranslucentEnabled && !civilSelectedTranslucentEnabled"
-                @input="onCivilTranslucentOpacityInput(civilTranslucentOpacityPercent)" />
+                @input="onCivilTranslucentOpacityInput(($event.target as HTMLInputElement).value)" />
               <div class="text-[11px] text-muted-foreground">
                 作用于 PANE / FLOOR / WALL / STWALL / GWALL 等土建构件；半透明时可直接点选内部构件。
               </div>
