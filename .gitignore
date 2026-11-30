@@ -136,6 +136,7 @@ scripts/*
 !scripts/mbd-live-sweep.mjs
 !scripts/mbd-sweep-compare.mjs
 !scripts/mbd-closeup-unrendered-audit.mjs
+!scripts/vite/
 
 # Local live-gate evidence (contains generated macros, logs, and root snapshots).
 output/gen-model-v1-frozen-source-live/

@@ -7,6 +7,8 @@ import { defineConfig, loadEnv } from 'vite';
 
 import vuetify from 'vite-plugin-vuetify';
 
+import { versionJsonPlugin } from './scripts/vite/versionJsonPlugin';
+
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 
 function readPkgVersion(): string {
@@ -86,13 +88,15 @@ export default defineConfig(({ mode }) => {
   );
   // 真实 UTC 时刻（带 Z）：src/utils/versionInfo.ts 显示时才转北京时间，这里不要预先拨快 8 小时
   const frontendBuildIso = new Date().toISOString();
+  const appVersion = readPkgVersion();
+  const gitCommit = resolveGitFullCommit();
   const basePath = normalizeBasePath(env.VITE_BASE_PATH);
 
   return {
     base: basePath,
     define: {
-      __FRONTEND_APP_VERSION__: JSON.stringify(readPkgVersion()),
-      __FRONTEND_GIT_COMMIT__: JSON.stringify(resolveGitFullCommit()),
+      __FRONTEND_APP_VERSION__: JSON.stringify(appVersion),
+      __FRONTEND_GIT_COMMIT__: JSON.stringify(gitCommit),
       __FRONTEND_BUILD_ISO__: JSON.stringify(frontendBuildIso),
     },
     plugins: [
@@ -102,6 +106,7 @@ export default defineConfig(({ mode }) => {
       vuetify({
         autoImport: true,
       }),
+      versionJsonPlugin({ version: appVersion, commit: gitCommit, buildDate: frontendBuildIso }),
     ],
     server: {
       host: true,
