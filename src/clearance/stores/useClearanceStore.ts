@@ -162,7 +162,8 @@ export function useClearanceStore() {
     const data = JSON.parse(JSON.stringify(value));
     if (!data || !Array.isArray(data.records) || !Array.isArray(data.hiddenIds)
       || !data.hiddenIds.every((id: unknown) => typeof id === 'string')
-      || (data.activeId !== null && typeof data.activeId !== 'string') || typeof data.showAnnotations !== 'boolean') {
+      || (data.activeId !== null && data.activeId !== undefined && typeof data.activeId !== 'string')
+      || typeof data.showAnnotations !== 'boolean') {
       throw new Error('净距结果格式无效');
     }
     const loaded: ClearanceRecord[] = data.records.map((record: Parameters<typeof createClearanceRecord>[0]) => createClearanceRecord(record));
@@ -171,7 +172,7 @@ export function useClearanceStore() {
     const stale = loaded.map(record => withClearanceStatus(record, 'stale'));
     const ids = new Set(stale.map(record => record.id));
     const hidden = new Set<string>(data.hiddenIds.filter((id: string) => ids.has(id)));
-    const selected = ids.has(data.activeId) ? data.activeId : null;
+    const selected = typeof data.activeId === 'string' && ids.has(data.activeId) ? data.activeId : null;
     return () => {
       restoring = true;
       recordEpoch += 1;
