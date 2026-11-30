@@ -287,6 +287,7 @@ export type DimensionReviewConflict = Readonly<{
   preview: ReplayPendingCommandsResult;
 }>;
 const dimensionDocumentConflict = ref<DimensionReviewConflict | null>(null);
+const dimensionSessionRevision = ref(0);
 
 function bindDimensionDocumentSession(
   session: DimensionDocumentSession | null,
@@ -297,11 +298,13 @@ function bindDimensionDocumentSession(
   dimensionDocumentConflict.value = null;
   dimensionDocumentDirty.value = session?.dirty ?? false;
   dimensionDocumentRecordCount.value = session?.state.records.length ?? 0;
+  dimensionSessionRevision.value += 1;
   if (session) {
     activeDimensionDocumentUnsubscribe = session.subscribe((state) => {
       if (activeDimensionDocumentSession !== session) return;
       dimensionDocumentDirty.value = session.dirty;
       dimensionDocumentRecordCount.value = state.records.length;
+      dimensionSessionRevision.value += 1;
     });
   }
   return () => {
@@ -312,6 +315,7 @@ function bindDimensionDocumentSession(
       dimensionDocumentDirty.value = false;
       dimensionDocumentRecordCount.value = 0;
       dimensionDocumentConflict.value = null;
+      dimensionSessionRevision.value += 1;
     }
   };
 }
@@ -323,6 +327,7 @@ function clearBoundDimensionDocumentSession(): void {
   dimensionDocumentDirty.value = false;
   dimensionDocumentRecordCount.value = 0;
   dimensionDocumentConflict.value = null;
+  dimensionSessionRevision.value += 1;
 }
 
 function getBoundDimensionConfirmPayload(): Readonly<{
@@ -331,6 +336,7 @@ function getBoundDimensionConfirmPayload(): Readonly<{
   dimensionDocument?: SnapshotDimensionDocument;
   dimensionDocumentVersion?: number;
 }> {
+  void dimensionSessionRevision.value;
   const state = activeDimensionDocumentSession?.state;
   let modelContext: ReviewModelContext | undefined;
   let clearanceSnapshot: ReviewClearanceSnapshot | undefined;

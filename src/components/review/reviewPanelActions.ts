@@ -354,10 +354,17 @@ function normalizeSnapshotForComparison(value: unknown): unknown {
  * - `formId` / `taskId`：记录里的条目没带归属时，回放会按记录补上（`reviewRecordReplay` 的 `injectContextIntoItems`）；
  * - `comments`：评论走自己的接口，进场景时还会补一个空数组；
  * - `visible`：显隐是视图状态，测量从本机容器水合回来一律先隐藏（`hideRestoredMeasurements`）；
+ * - `reviewState`：批注处理状态由独立接口 `/api/review/annotation-states` 维护，回放/轮询同步会补上归属与更新人等 8 个字段，设计/校对处理后也会变化，不属于确认记录证据（#212）；
  * - 测量的 `source`：经典测量回放后被标成 `replay`。
  * 值为 null 的键按没有这个键算：回放会把缺省的 provenance 字段补成 null。
  */
-const ANNOTATION_NON_EVIDENCE_FIELDS: ReadonlySet<string> = new Set(['formId', 'taskId', 'comments', 'visible']);
+const ANNOTATION_NON_EVIDENCE_FIELDS: ReadonlySet<string> = new Set([
+  'formId',
+  'taskId',
+  'comments',
+  'visible',
+  'reviewState',
+]);
 const MEASUREMENT_NON_EVIDENCE_FIELDS: ReadonlySet<string> = new Set(['formId', 'taskId', 'visible', 'source']);
 
 function omitNullEntries(value: unknown): unknown {
@@ -486,6 +493,32 @@ function diffSnapshotCollection(
   });
 }
 
+function hasNoDimensionRecords(
+  payload: Pick<ReviewConfirmSnapshotPayload, 'dimensionDocument'>,
+): boolean {
+  const document = payload.dimensionDocument;
+  if (!document) return true;
+  const records = (document as { records?: unknown }).records;
+  return Array.isArray(records) && records.length === 0;
+}
+
+/**
+ * 判断两份快照的尺寸文档是否有实质差异：
+ * - 基线已经落过一份空尺寸文档（records 为空，例如老后端 0.1.44 顺带落的版本 1 空文档）且当前也是空尺寸文档（本地版本 0 或未绑定）时，
+ *   两侧均无任何尺寸记录，判为无差异（#212）；
+ * - 其余情形按 `normalizeDimensionDocumentForComparison` 严格比对，保留「已落版删光尺寸后与无基线有差异」的契约。
+ */
+function hasDimensionDocumentDifference(
+  current: Pick<ReviewConfirmSnapshotPayload, 'dimensionDocument' | 'dimensionDocumentVersion'>,
+  baseline: Pick<ReviewConfirmSnapshotPayload, 'dimensionDocument' | 'dimensionDocumentVersion'>,
+): boolean {
+  if (baseline.dimensionDocument && hasNoDimensionRecords(baseline) && hasNoDimensionRecords(current)) {
+    return false;
+  }
+  return JSON.stringify(normalizeDimensionDocumentForComparison(current) ?? null)
+    !== JSON.stringify(normalizeDimensionDocumentForComparison(baseline) ?? null);
+}
+
 export function buildUnsavedReviewConfirmPayload(
   current: ReviewConfirmSnapshotPayload,
   baseline: ReviewConfirmSnapshotPayload
@@ -506,8 +539,7 @@ export function buildUnsavedReviewConfirmPayload(
     // diffSnapshotCollection 保持逐项原样透传（只做 id/内容比对），因此返回值就是 measurements 的子集，
     // 这里补回元素类型即可，不改运行路径。
     measurements: diffSnapshotCollection(current.measurements, baseline.measurements, MEASUREMENT_NON_EVIDENCE_FIELDS) as ReviewSnapshotMeasurementPayload[],
-    ...(JSON.stringify(normalizeDimensionDocumentForComparison(current) ?? null)
-      !== JSON.stringify(normalizeDimensionDocumentForComparison(baseline) ?? null)
+    ...(hasDimensionDocumentDifference(current, baseline)
       ? {
         dimensionDocument: current.dimensionDocument,
         dimensionDocumentVersion: current.dimensionDocumentVersion,
@@ -552,6 +584,28 @@ export function buildReviewEvidenceSnapshotPayload(
 export function buildReviewEvidenceSnapshotKey(payload: ReviewConfirmSnapshotPayload): string {
   const evidence = buildReviewEvidenceSnapshotPayload(payload);
   return buildReviewConfirmSnapshotKey({ ...evidence, modelContext: undefined });
+}
+
+/**
+ * 比较当前草稿与已确认基线是否存在未确认的用户证据差异（状态条与确认按钮共用同一语义）。
+ * 当基线已存空尺寸文档且当前也是空尺寸文档（如本地版本 0 / 未绑定）时，视为无尺寸差异（#212）。
+ */
+export function hasUnsavedReviewEvidenceChanges(
+  current: ReviewConfirmSnapshotPayload,
+  baseline: ReviewConfirmSnapshotPayload,
+): boolean {
+  const ignoreBothEmptyDimension = Boolean(
+    baseline.dimensionDocument
+    && hasNoDimensionRecords(baseline)
+    && hasNoDimensionRecords(current)
+  );
+  const comparableCurrent = ignoreBothEmptyDimension
+    ? { ...current, dimensionDocument: undefined, dimensionDocumentVersion: undefined }
+    : current;
+  const comparableBaseline = ignoreBothEmptyDimension
+    ? { ...baseline, dimensionDocument: undefined, dimensionDocumentVersion: undefined }
+    : baseline;
+  return buildReviewEvidenceSnapshotKey(comparableCurrent) !== buildReviewEvidenceSnapshotKey(comparableBaseline);
 }
 
 export function buildUnsavedReviewEvidencePayload(
