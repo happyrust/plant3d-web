@@ -5,7 +5,7 @@
 | 上报日期 | 2026-10-10 |
 | 严重度 | P2（不丢数据、不阻断流转；但设计侧「批注处理」面板的退回来源 / 退回时间 / 退回单排序全部拿不到精确值，只能靠前端兜底标「约」） |
 | 影响范围 | `GET /api/review/tasks`、`GET /api/review/tasks/{id}` 返回的 `workflowHistory`；前端一切从任务对象上读流转历史的地方：`reviewTaskFilters.ts`（退回节点 / 退回时间 / 排序 / 退回判定）、`DesignerCommentHandlingPanel.vue` 顶栏、`DesignerTaskSwitcher.vue` 下拉行、`useAnnotationDraftScopeSync.ts`（已被迫改口径） |
-| 修复状态 | ⏳ 待拍板。前端已于 2026-10-10（设计侧批注处理面板计划 P1.2）兜底：缺 return 步时「退回自」显示「—」、退回时间回退 `updatedAt` 并标「约」。**根因在 gen-model 后端，未修。** |
+| 修复状态 | 🔧 后端修复在 gen-model [PR #477](https://github.com/happyrust/gen-model/pull/477)，待合并到 `refactor`，之后随 `publish` 上服务器。前端归一（计划 T5）已在 `165c3d46` 合入。验收记录与截图：`docs/verification/2026-10-10-review-task-workflow-history/`。 |
 | 责任文件 | gen-model：`src/web_service/review/tasks.rs`（`create_task` / `list_tasks` / `get_task` / `return_to_node` / `apply_internal_workflow_mutation_transaction`）、`src/web_service/review/platform/workflow_sync.rs`（`apply_workflow_mutation_transaction`）、`src/web_service/review/common.rs`（`TaskRow::to_review_task`、`query_review_task_page`）；plant3d-web：`src/api/reviewApi.ts`（`normalizeReviewTask`）、`src/components/review/reviewTaskFilters.ts` |
 | 跟踪 | [happyrust/plant3d-web #86](https://github.com/happyrust/plant3d-web/issues/86) |
 
@@ -147,3 +147,5 @@ FROM review_tasks …
 
 - 2026-10-10：前端兜底随设计侧批注处理面板 P1（`3d262a64`）落地；本记录建立，等后端拍板 A / B。
 - GitHub issue：[happyrust/plant3d-web #86](https://github.com/happyrust/plant3d-web/issues/86)（labels: bug, ready-for-human）。
+- 2026-10-10：计划 `docs/plans/2026-10-10-review-task-workflow-history-fix-plan.md` 评审通过，取方案 A1（读接口按本页 `task_id` 一次 `IN` 查询合进任务对象），§7 五项按推荐；前端归一 T5 在 `165c3d46` 合入。
+- 2026-12-01：后端 T1–T4 提了 gen-model PR #477。先提交失败用例 `c4836b9c8`、`0d0cd611e`，修复 `c2963d84d`，文档 `755297bfd`，`ce42df190` 把排序口径的钉子跟着查询挪到 `common.rs`。本机两套 rocksdb 实例上对拍修复前后：详情 / 列表从 `[]` 变成与 `/workflow` 逐条相等，一页 100 张单的列表请求从 2 条 query 变成 3 条，面板顶栏从「退回自 — · 约 …」变成「退回自 校对（JH） · 精确时间」，切换器按真实退回时间排序。记录和截图见 `docs/verification/2026-10-10-review-task-workflow-history/`。#477 合并后关 #86。
