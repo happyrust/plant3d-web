@@ -139,6 +139,18 @@ function getSelectedReviewModelGroup(): string | null {
 function selectReviewModelGroup(key: string | null): void {
   selectedReviewModelGroup.value = { scope: reviewModelGroupScope(), key };
 }
+const confirmedRecordsRestoreErrorState = ref<{ scope: string; message: string } | null>(null);
+const confirmedRecordsRestoreError = computed(() => (
+  confirmedRecordsRestoreErrorState.value?.scope === reviewModelGroupScope()
+    ? confirmedRecordsRestoreErrorState.value.message
+    : null
+));
+function setConfirmedRecordsRestoreError(message: string | null): void {
+  const trimmed = typeof message === 'string' ? message.trim() : '';
+  confirmedRecordsRestoreErrorState.value = trimmed
+    ? { scope: reviewModelGroupScope(), message: trimmed }
+    : null;
+}
 let taskActivationEpoch = 0;
 let recordsLoadSequence = 0;
 const loading = ref(false);
@@ -991,6 +1003,12 @@ async function flushPendingConfirmForExternalAction(
   if (!taskFormId || taskFormId !== targetFormId) {
     return { ok: false, error: 'form_id_mismatch' };
   }
+  if (confirmedRecordsRestoreError.value || clearanceSnapshotConflict.value) {
+    return {
+      ok: false,
+      error: confirmedRecordsRestoreError.value || '净距比较尚未处理，请先在页面中选择保留本机或恢复云端后再流转',
+    };
+  }
 
   const toolStore = useToolStore();
   const activeDimensionState = activeDimensionDocumentSession?.state;
@@ -1391,6 +1409,8 @@ export function useReviewStore() {
     bindModelContextProvider,
     getSelectedReviewModelGroup,
     selectReviewModelGroup,
+    confirmedRecordsRestoreError,
+    setConfirmedRecordsRestoreError,
     bindClearanceSnapshotProvider,
     prepareBoundClearanceRestore,
     clearanceSnapshotConflict,

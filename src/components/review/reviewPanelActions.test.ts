@@ -15,6 +15,7 @@ import {
   finalizeTaskDecisionSafely,
   getAvailableReturnNodes,
   getDefaultReturnTargetNode,
+  getReviewConfirmRestoreBlockReason,
   getSubmitActionLabel,
   getWorkflowSubmitBridgeAction,
   hasReviewConfirmPayloadData,
@@ -907,5 +908,50 @@ describe('reviewPanelActions', () => {
       allowed: false,
       message: '存在未通过批注，应先驳回或重新处理',
     });
+  });
+
+  it('getReviewConfirmRestoreBlockReason 在回放失败或净距比较未决时阻止保存 (#215)', () => {
+    const emptyDraft = buildReviewConfirmSnapshotPayload({
+      annotations: [],
+      cloudAnnotations: [],
+      rectAnnotations: [],
+      obbAnnotations: [],
+      measurements: [],
+    });
+    const confirmedWithOne = buildReviewConfirmSnapshotPayload({
+      annotations: [],
+      cloudAnnotations: [{ id: 'cloud-1', title: '未处理批注' }],
+      rectAnnotations: [],
+      obbAnnotations: [],
+      measurements: [],
+    });
+
+    expect(getReviewConfirmRestoreBlockReason({
+      restoreError: '本机净距结果与云端不同',
+      hasUnresolvedClearanceConflict: false,
+      currentDraft: emptyDraft,
+      confirmedSnapshot: confirmedWithOne,
+    })).toContain('少于已确认记录');
+
+    expect(getReviewConfirmRestoreBlockReason({
+      restoreError: '模型版本恢复失败',
+      hasUnresolvedClearanceConflict: false,
+      currentDraft: confirmedWithOne,
+      confirmedSnapshot: confirmedWithOne,
+    })).toContain('回放尚未完成');
+
+    expect(getReviewConfirmRestoreBlockReason({
+      restoreError: null,
+      hasUnresolvedClearanceConflict: true,
+      currentDraft: confirmedWithOne,
+      confirmedSnapshot: confirmedWithOne,
+    })).toContain('净距比较尚未处理');
+
+    expect(getReviewConfirmRestoreBlockReason({
+      restoreError: null,
+      hasUnresolvedClearanceConflict: false,
+      currentDraft: confirmedWithOne,
+      confirmedSnapshot: confirmedWithOne,
+    })).toBeNull();
   });
 });
