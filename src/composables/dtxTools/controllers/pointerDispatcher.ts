@@ -31,15 +31,14 @@ export function createPointerDispatcher(ctx: DtxToolsContext, deps: PointerDispa
 
   // click-based tools
   const clickTracker = ref<{ down: { x: number; y: number } | null; moved: boolean }>({ down: null, moved: false });
-  const boxSelectState = ref<{ active: boolean; startX: number; startY: number; endX: number; endY: number } | null>(null);
 
   function onCanvasPointerDown(canvas: HTMLCanvasElement, e: PointerEvent) {
     if (!ctx.ready.value) return;
     if (e.button !== 0) return;
-    clickTracker.value = { down: { x: e.clientX, y: e.clientY }, moved: false };
-
     const mode = ctx.store.toolMode.value;
-    if (ctx.suppressStoreOverlays && mode !== 'none' && mode !== 'pick_refno' && mode !== 'pick_refno_box' && mode !== 'pick_query_center') return;
+    if (mode === 'none') return;
+    clickTracker.value = { down: { x: e.clientX, y: e.clientY }, moved: false };
+    if (ctx.suppressStoreOverlays && mode !== 'pick_refno' && mode !== 'pick_refno_box' && mode !== 'pick_query_center') return;
     if (mode === 'annotation_obb' || mode === 'pick_refno_box') {
       cloudFlow.beginMarquee(canvas, e, mode);
       return;
@@ -64,7 +63,7 @@ export function createPointerDispatcher(ctx: DtxToolsContext, deps: PointerDispa
     }
 
     const mode = ctx.store.toolMode.value;
-    if (ctx.suppressStoreOverlays && mode !== 'none' && mode !== 'pick_refno' && mode !== 'pick_refno_box' && mode !== 'pick_query_center') return;
+    if (ctx.suppressStoreOverlays && mode !== 'pick_refno' && mode !== 'pick_refno_box' && mode !== 'pick_query_center') return;
     if (mode === 'annotation_cloud' || mode === 'annotation_obb' || mode === 'pick_refno_box') {
       cloudFlow.moveMarquee(canvas, e, mode);
       return;
@@ -136,45 +135,10 @@ export function createPointerDispatcher(ctx: DtxToolsContext, deps: PointerDispa
     }
     clickTracker.value = { down: null, moved: false };
 
-    if (mode === 'none') {
-      // 普通模式下的点击选择，支持 Shift 多选
-      const hit = picker.pickSurfacePoint(canvas, e);
-      if (!hit) {
-        // 点击空白处，清除选择（除非按住 Shift）
-        if (!e.shiftKey) {
-          const viewer = ctx.compatViewerRef.value;
-          if (viewer) {
-            const prev = viewer.scene.selectedObjectIds;
-            if (prev.length > 0) {
-              viewer.scene.setObjectsSelected(prev, false);
-            }
-          }
-        }
-        return;
-      }
-
-      const refno = hit.entityId;
-      const viewer = ctx.compatViewerRef.value;
-      if (!viewer) return;
-
-      viewer.scene.ensureRefnos([refno]);
-
-      if (e.shiftKey) {
-        // Shift 多选：切换选中状态
-        const isSelected = viewer.scene.selectedObjectIds.includes(refno);
-        viewer.scene.setObjectsSelected([refno], !isSelected);
-      } else {
-        const prev = viewer.scene.selectedObjectIds;
-        const toDeselect = prev.filter((id) => id !== refno);
-        if (toDeselect.length > 0) {
-          viewer.scene.setObjectsSelected(toDeselect, false);
-        }
-        if (!prev.includes(refno)) {
-          viewer.scene.setObjectsSelected([refno], true);
-        }
-      }
-      return;
-    }
+    // Ordinary mode === 'none' selection is owned exclusively by ViewerPanel's attachPicking.
+    // Re-selecting here on the same pointerup event immediately picks through a civil element
+    // that attachPicking just made translucent.
+    if (mode === 'none') return;
 
     if (mode === 'pick_query_center') {
       const hit = picker.pickSurfacePoint(canvas, e);

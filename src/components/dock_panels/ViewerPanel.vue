@@ -2727,14 +2727,6 @@ function attachPicking() {
     // 工具模式开启时，交由 tools（版本对比分屏进入时已把工具模式收成 none）
     if (!splitReady && store.toolMode.value && store.toolMode.value !== 'none') return;
 
-    // Shift+拖拽：框选由 useDtxTools 处理，这里不做 click picking
-    if (e.shiftKey) {
-      clickState.down = null;
-      clickState.moved = false;
-      clickState.pointerId = null;
-      return;
-    }
-
     const down = clickState.down;
     const moved = clickState.moved;
     clickState.down = null;
@@ -2757,8 +2749,8 @@ function attachPicking() {
     if (splitReady && !splitRay) return;
     const hit = splitRay ? sel.pick(splitRay.pos, splitRay.viewport) : sel.pick(pos);
 
-    // Ctrl/Cmd 键：追加/切换选中模式
-    const additive = e.ctrlKey || e.metaKey;
+    // Ctrl/Cmd/Shift+click toggles additive selection in mode === 'none'
+    const additive = e.ctrlKey || e.metaKey || e.shiftKey;
 
     // Demo：DTX 基本体（不走 refno 选中逻辑，直接按 objectId 选中）
     if (demoMode === 'primitives') {
