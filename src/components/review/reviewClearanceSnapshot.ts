@@ -25,14 +25,70 @@ export class ReviewClearanceConflictError extends Error {
   }
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * 判断一条 BRAN 候选来源是否等于未精算候选的隐式缺省值（`centerline-to-aabb` / `approximate-bounds`）。
+ * 刚算完的未精算候选在 `candidateProvenance` 里省略该键，经 `prepareSnapshotRestore` 恢复一遍后会被补齐；
+ * 归一化时忽略这种隐式缺省条目，保留精算或带版本信息的条目，避免同一份结果恢复后与云端误判冲突（#214）。
+ */
+function isDefaultBranServerProvenance(entry: unknown): boolean {
+  if (!isPlainObject(entry)) return false;
+  const entries = Object.entries(entry).filter(
+    ([key, value]) => value !== null && value !== undefined && (key !== 'status' || value === 'failed'),
+  );
+  return entries.length === 2
+    && entries.some(([key, value]) => key === 'method' && value === 'centerline-to-aabb')
+    && entries.some(([key, value]) => key === 'accuracyClass' && value === 'approximate-bounds');
+}
+
+function normalizeClearanceSectionEntry(
+  entry: unknown,
+  section: 'root' | 'component' | 'pipe' | 'bran' | 'nested',
+): unknown {
+  if (Array.isArray(entry)) {
+    return entry
+      .filter((item) => typeof item !== 'string' || !item.startsWith('已恢复本机结果，'))
+      .map((item) => normalizeClearanceSectionEntry(item, 'nested'));
+  }
+  if (!isPlainObject(entry)) return entry;
+
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(entry).sort((a, b) => a.localeCompare(b))) {
+    const item = entry[key];
+    if (item === null || item === undefined) continue;
+    if (key === 'status' && item !== 'failed') continue;
+    if (section === 'root' && key === 'modelContext' && isReviewModelContext(item)) {
+      out[key] = reviewModelVersionKey(item);
+      continue;
+    }
+    if (section === 'component' && key === 'activeId') continue;
+    if (section === 'pipe' && key === 'activeIndex') continue;
+    if (section === 'bran' && key === 'drawnCandidateKeys') continue;
+    if (section === 'bran' && key === 'candidateProvenance' && isPlainObject(item)) {
+      const normalizedProv: Record<string, unknown> = {};
+      for (const provKey of Object.keys(item).sort((a, b) => a.localeCompare(b))) {
+        const provItem = item[provKey];
+        if (provItem === null || provItem === undefined || isDefaultBranServerProvenance(provItem)) {
+          continue;
+        }
+        normalizedProv[provKey] = normalizeClearanceSectionEntry(provItem, 'nested');
+      }
+      out[key] = normalizedProv;
+      continue;
+    }
+    const nextSection = section === 'root' && (key === 'component' || key === 'pipe' || key === 'bran')
+      ? key
+      : 'nested';
+    out[key] = normalizeClearanceSectionEntry(item, nextSection);
+  }
+  return out;
+}
+
 export function reviewClearanceSnapshotKey(value: ReviewClearanceSnapshot | undefined): string {
-  const normalize = (entry: unknown): unknown => {
-    if (Array.isArray(entry)) return entry.filter(item => typeof item !== 'string' || !item.startsWith('已恢复本机结果，')).map(normalize);
-    if (!entry || typeof entry !== 'object') return entry;
-    return Object.fromEntries(Object.entries(entry).filter(([key, item]) => key !== 'status' || item === 'failed')
-      .sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, normalize(item)]));
-  };
-  return JSON.stringify(normalize(value ?? null));
+  return JSON.stringify(normalizeClearanceSectionEntry(value ?? null, 'root'));
 }
 
 export function hasReviewClearanceResults(value: ReviewClearanceSnapshot): boolean {

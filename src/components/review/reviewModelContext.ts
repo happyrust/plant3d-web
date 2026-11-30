@@ -24,9 +24,9 @@ export function isReviewModelContext(value: unknown): value is ReviewModelContex
   const positive = (number: unknown) => typeof number === 'number' && Number.isSafeInteger(number) && number > 0;
   const refno = (text: unknown) => typeof text === 'string' && /^\d+[_/]\d+$/.test(text);
   if (context.schemaVersion !== 1 || !['project', 'taskId', 'formId'].every(key => typeof context[key as keyof ReviewModelContext] === 'string' && String(context[key as keyof ReviewModelContext]).trim())
-    || !['sj', 'jd', 'sh', 'pz'].includes(context.node) || (context.dbnum !== null && !positive(context.dbnum))) return false;
+    || !['sj', 'jd', 'sh', 'pz'].includes(context.node) || (context.dbnum !== null && context.dbnum !== undefined && !positive(context.dbnum))) return false;
   const comparison = context.comparison;
-  if (comparison === null) return true;
+  if (comparison === null || comparison === undefined) return true;
   return !!comparison && typeof comparison === 'object' && positive(comparison.dbnum) && refno(comparison.refno)
     && positive(comparison.a) && positive(comparison.b) && comparison.a < comparison.b
     && ['single', 'split'].includes(comparison.viewMode) && ['before', 'after'].includes(comparison.activeSide)
@@ -38,7 +38,7 @@ export function isReviewModelContext(value: unknown): value is ReviewModelContex
 /** JSON 对象字段顺序不参与版本上下文是否相同的判断。 */
 export function reviewModelContextKey(context: ReviewModelContext): string {
   const comparison = context.comparison;
-  return JSON.stringify([context.schemaVersion, context.project, context.dbnum, context.taskId, context.formId, context.node,
+  return JSON.stringify([context.schemaVersion, context.project, context.dbnum ?? null, context.taskId, context.formId, context.node,
     comparison ? [comparison.dbnum, comparison.refno.replace(/\//g, '_'), comparison.a, comparison.b,
       comparison.units.map(unit => [unit.refno.replace(/\//g, '_'), unit.a, unit.b]).sort(),
       comparison.viewMode, comparison.activeSide, comparison.diffOnly] : null]);
