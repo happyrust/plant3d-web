@@ -703,6 +703,45 @@ type ConfirmCurrentDataOptions<TPayload> = {
   resetNote: () => void;
 };
 
+export function countReviewConfirmEvidenceItems(
+  payload: Pick<
+    ReviewConfirmSnapshotPayload,
+    'annotations' | 'cloudAnnotations' | 'rectAnnotations' | 'obbAnnotations' | 'measurements'
+  >,
+): number {
+  return (
+    payload.annotations.length
+    + payload.cloudAnnotations.length
+    + payload.rectAnnotations.length
+    + payload.obbAnnotations.length
+    + payload.measurements.length
+  );
+}
+
+/**
+ * 确认记录回放中断或净距比较未决时禁止直接保存，防止用不完整或空白画布覆盖已确认记录。
+ */
+export function getReviewConfirmRestoreBlockReason(params: {
+  restoreError?: string | null;
+  hasUnresolvedClearanceConflict?: boolean;
+  currentDraft: ReviewConfirmSnapshotPayload;
+  confirmedSnapshot: ReviewConfirmSnapshotPayload;
+}): string | null {
+  const errorText = typeof params.restoreError === 'string' ? params.restoreError.trim() : '';
+  if (errorText) {
+    const currentCount = countReviewConfirmEvidenceItems(params.currentDraft);
+    const confirmedCount = countReviewConfirmEvidenceItems(params.confirmedSnapshot);
+    if (currentCount < confirmedCount) {
+      return '确认记录回放中断且当前条目少于已确认记录，已暂停保存以防覆盖；请先处理提示或重试回放';
+    }
+    return '确认记录回放尚未完成，请先处理回放提示或重试回放后再保存';
+  }
+  if (params.hasUnresolvedClearanceConflict) {
+    return '净距比较尚未处理，请先选择「保留本机结果」或「备份本机并恢复云端」后再保存';
+  }
+  return null;
+}
+
 export async function confirmCurrentDataSafely<TPayload>(
   options: ConfirmCurrentDataOptions<TPayload>
 ): Promise<boolean> {

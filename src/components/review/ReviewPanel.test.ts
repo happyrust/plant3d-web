@@ -12,7 +12,13 @@ const reviewError = { value: null as string | null };
 const confirmedRecordCount = { value: 0 };
 const totalConfirmedAnnotations = { value: 0 };
 const totalConfirmedMeasurements = { value: 0 };
-const sortedConfirmedRecords = { value: [] as never[] };
+const sortedConfirmedRecords = ref<never[]>([]);
+const confirmedRecordsRestoreError = ref<string | null>(null);
+const clearanceSnapshotConflict = ref<Record<string, unknown> | null>(null);
+const setConfirmedRecordsRestoreErrorMock = vi.fn((message: string | null) => {
+  confirmedRecordsRestoreError.value = message;
+});
+const prepareBoundClearanceRestoreMock = vi.fn(() => () => {});
 
 const workflowResponseState = {
   value: {
@@ -95,6 +101,10 @@ vi.mock('@/composables/useReviewStore', () => ({
     totalConfirmedAnnotations,
     totalConfirmedMeasurements,
     sortedConfirmedRecords,
+    confirmedRecordsRestoreError,
+    setConfirmedRecordsRestoreError: setConfirmedRecordsRestoreErrorMock,
+    clearanceSnapshotConflict,
+    prepareBoundClearanceRestore: (...args: unknown[]) => (prepareBoundClearanceRestoreMock as (...a: unknown[]) => () => void)(...args),
     toggleReviewMode: vi.fn(),
     clearCurrentTask: clearCurrentTaskMock,
     addConfirmedRecord: (...args: unknown[]) => addConfirmedRecordMock(...args),
@@ -163,6 +173,10 @@ vi.mock('@/api/reviewApi', () => ({
 }));
 
 const viewerWaitForReadyMock = vi.hoisted(() => vi.fn(async () => false));
+const viewerToolsMock = vi.hoisted(() => ({ value: null as { syncFromStore: () => void } | null }));
+const ensureReviewModelContextMock = vi.hoisted(() => ({
+  value: null as ((context: unknown, shouldApply: () => boolean) => Promise<void>) | null,
+}));
 const showModelByRefnosWithAckMock = vi.hoisted(() =>
   vi.fn(async (): Promise<ShowModelByRefnosResult> => ({ ok: [], fail: [], error: null })),
 );
@@ -170,7 +184,8 @@ const showModelByRefnosWithAckMock = vi.hoisted(() =>
 vi.mock('@/composables/useViewerContext', () => ({
   useViewerContext: () => ({
     viewerRef: { value: null },
-    tools: { value: null },
+    tools: viewerToolsMock,
+    ensureReviewModelContext: ensureReviewModelContextMock,
   }),
   waitForViewerReady: (...args: any[]) => (viewerWaitForReadyMock as any)(...args),
   showModelByRefnosWithAck: (...args: any[]) => (showModelByRefnosWithAckMock as any)(...args),
@@ -433,6 +448,16 @@ describe('ReviewPanel', () => {
     totalConfirmedAnnotations.value = 0;
     totalConfirmedMeasurements.value = 0;
     sortedConfirmedRecords.value = [];
+    confirmedRecordsRestoreError.value = null;
+    clearanceSnapshotConflict.value = null;
+    setConfirmedRecordsRestoreErrorMock.mockClear();
+    prepareBoundClearanceRestoreMock.mockReset();
+    prepareBoundClearanceRestoreMock.mockImplementation(() => () => {});
+    viewerWaitForReadyMock.mockReset();
+    viewerWaitForReadyMock.mockResolvedValue(false);
+    viewerToolsMock.value = null;
+    ensureReviewModelContextMock.value = null;
+    toolStoreMock.clearAll.mockReset();
     workflowResponseState.value = {
       success: true,
       currentNode: 'jd',
@@ -2553,5 +2578,95 @@ describe('ReviewPanel', () => {
 
       mounted.unmount();
     });
+  });
+
+  it('确认后回放在 prepareClearanceRestore 抛错时，不清空 toolStore 批注且同步阻止二次覆盖保存 (#215)', async () => {
+    const modelContext = {
+      schemaVersion: 1 as const,
+      project: 'AvevaMarineSample',
+      dbnum: 7997,
+      taskId: 'task-1',
+      formId: 'FORM-001',
+      node: 'jd',
+      comparison: null,
+    };
+    const clearanceSnapshot = {
+      schemaVersion: 1 as const,
+      modelContext,
+      coordinateSpaces: {
+        component: 'design-world-m' as const,
+        pipe: 'e3d-world-mm' as const,
+        bran: 'e3d-world-mm' as const,
+      },
+      component: { records: [{ id: 'c-1' }] },
+      pipe: { results: [] },
+      bran: { branGroups: [] },
+    };
+    const cloudAnnotation = {
+      id: 'cloud-215',
+      formId: 'FORM-001',
+      title: '未处理云线批注',
+      refnos: ['24381_145018'],
+    };
+
+    toolStoreMock.cloudAnnotations.value = [cloudAnnotation];
+    toolStoreMock.cloudAnnotationCount.value = 1;
+    toolStoreMock.clearAll.mockImplementation(() => {
+      toolStoreMock.annotations.value = [];
+      toolStoreMock.cloudAnnotations.value = [];
+      toolStoreMock.annotationCount.value = 0;
+      toolStoreMock.cloudAnnotationCount.value = 0;
+    });
+    // 挂载阶段三维暂未就绪，保持本机待确认云线批注；点击确认后三维就绪，回放走到 prepareClearanceRestore 并抛错
+    viewerWaitForReadyMock.mockResolvedValue(false);
+    viewerToolsMock.value = { syncFromStore: vi.fn() };
+    ensureReviewModelContextMock.value = vi.fn(async () => {});
+    prepareBoundClearanceRestoreMock.mockImplementation(() => {
+      throw new Error('本机净距结果与云端不同，已保留本机草稿；请选择保留本机或备份后恢复云端');
+    });
+    addConfirmedRecordMock.mockImplementationOnce(async () => {
+      sortedConfirmedRecords.value = [
+        {
+          id: 'record-215',
+          taskId: 'task-1',
+          formId: 'FORM-001',
+          confirmedAt: Date.now(),
+          recordRevision: 'rev-215',
+          annotations: [],
+          cloudAnnotations: [cloudAnnotation],
+          rectAnnotations: [],
+          obbAnnotations: [],
+          measurements: [],
+          modelContext,
+          clearanceSnapshot,
+        } as never,
+      ];
+      return 'record-215';
+    });
+
+    const mounted = await mountReviewPanel();
+    await settlePanel();
+
+    const confirmButton = Array.from(document.querySelectorAll('button')).find((button) => (
+      button.textContent?.includes('确认当前数据')
+    )) as HTMLButtonElement | undefined;
+    expect(confirmButton).toBeTruthy();
+    expect(confirmButton?.disabled).toBe(false);
+    expect(toolStoreMock.cloudAnnotations.value).toHaveLength(1);
+
+    viewerWaitForReadyMock.mockResolvedValue(true);
+    confirmButton!.click();
+    await settlePanel();
+
+    expect(addConfirmedRecordMock).toHaveBeenCalledTimes(1);
+    expect(prepareBoundClearanceRestoreMock).toHaveBeenCalled();
+    expect(toolStoreMock.clearAll).not.toHaveBeenCalled();
+    expect(toolStoreMock.cloudAnnotations.value).toHaveLength(1);
+    expect(toolStoreMock.cloudAnnotationCount.value).toBe(1);
+    expect(confirmedRecordsRestoreError.value).toContain('本机净距结果与云端不同');
+    expect(document.body.textContent).toContain('本机净距结果与云端不同');
+    expect(confirmButton!.disabled).toBe(true);
+
+    mounted.unmount();
   });
 });

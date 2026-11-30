@@ -596,4 +596,40 @@ describe('useReviewStore - confirm without OBB', () => {
       .toEqual(['text-confirmed', 'text-new']);
     expect(sent.note).toBe('PMS workflow_pre_action 自动保存');
   });
+
+  it('回放未完成（confirmedRecordsRestoreError 非空）时拒绝 PMS 自动保存，避免覆盖已确认批注 (#215)', async () => {
+    const review = useReviewStore();
+    await review.setCurrentTask({
+      id: 'flush-blocked-task',
+      formId: 'FORM-FLUSH-BLOCKED',
+      title: 'Flush blocked',
+      description: '',
+      modelName: 'Fixture',
+      status: 'in_review',
+      priority: 'medium',
+      requesterId: 'designer',
+      requesterName: 'Designer',
+      checkerId: 'reviewer-1',
+      checkerName: 'Reviewer',
+      reviewerId: 'reviewer-1',
+      reviewerName: 'Reviewer',
+      approverId: 'approver',
+      approverName: 'Approver',
+      components: [],
+      createdAt: 1,
+      updatedAt: 1,
+      currentNode: 'jd',
+    });
+    review.setConfirmedRecordsRestoreError('本机净距结果与云端不同');
+    vi.mocked(reviewRecordCreate).mockClear();
+
+    try {
+      const result = await review.flushPendingConfirmForExternalAction('FORM-FLUSH-BLOCKED');
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain('本机净距结果与云端不同');
+      expect(reviewRecordCreate).not.toHaveBeenCalled();
+    } finally {
+      review.setConfirmedRecordsRestoreError(null);
+    }
+  });
 });

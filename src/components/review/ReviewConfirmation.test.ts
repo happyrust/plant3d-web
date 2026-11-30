@@ -15,6 +15,8 @@ const reviewStoreMock = {
   dimensionDocumentDirty: { value: false },
   dimensionDocumentRecordCount: { value: 0 },
   dimensionDocumentConflict: { value: null as Record<string, unknown> | null },
+  confirmedRecordsRestoreError: ref<string | null>(null),
+  clearanceSnapshotConflict: ref<Record<string, unknown> | null>(null),
   getBoundDimensionConfirmPayload: vi.fn(() => ({})),
   resolveDimensionDocumentConflict: vi.fn(() => true),
   addConfirmedRecord: (...args: unknown[]) => addConfirmedRecordMock(...args),
@@ -60,6 +62,8 @@ describe('ReviewConfirmation', () => {
     reviewStoreMock.dimensionDocumentDirty.value = false;
     reviewStoreMock.dimensionDocumentRecordCount.value = 0;
     reviewStoreMock.dimensionDocumentConflict.value = null;
+    reviewStoreMock.confirmedRecordsRestoreError.value = null;
+    reviewStoreMock.clearanceSnapshotConflict.value = null;
     reviewStoreMock.getBoundDimensionConfirmPayload.mockReset();
     reviewStoreMock.getBoundDimensionConfirmPayload.mockReturnValue({});
     reviewStoreMock.resolveDimensionDocumentConflict.mockReset();
@@ -356,5 +360,65 @@ describe('ReviewConfirmation', () => {
     await mountComponent();
 
     expect(document.querySelector('[data-testid="review-confirmation"]')).toBeNull();
+  });
+
+  it('restoreError 不为空且当前内容比已确认快照少条目时禁用确认完成，阻止保存空记录 (#215)', async () => {
+    reviewStoreMock.sortedConfirmedRecords.value = [
+      {
+        id: 'record-confirmed-1',
+        taskId: 'task-1',
+        confirmedAt: 1,
+        annotations: [],
+        cloudAnnotations: [{ id: 'cloud-1', title: '已确认云线批注', refnos: ['24381_145018'] }],
+        rectAnnotations: [],
+        obbAnnotations: [],
+        measurements: [],
+      },
+    ];
+    reviewStoreMock.confirmedRecordsRestoreError.value = '本机净距结果与云端不同，已保留本机草稿；请选择保留本机或备份后恢复云端';
+    // 模拟回放中断后内存里是空的，比已确认快照少 1 条，但有净距差异驱动浮窗亮起
+    const context = {
+      schemaVersion: 1,
+      project: 'P',
+      dbnum: 7997,
+      taskId: 'task-1',
+      formId: 'FORM-1',
+      node: 'jd',
+      comparison: null,
+    };
+    reviewStoreMock.getBoundDimensionConfirmPayload.mockReturnValue({
+      modelContext: context,
+      clearanceSnapshot: {
+        schemaVersion: 1,
+        modelContext: context,
+        coordinateSpaces: { component: 'design-world-m', pipe: 'e3d-world-mm', bran: 'e3d-world-mm' },
+        component: { records: [{ id: 'c1' }] },
+        pipe: { results: [] },
+        bran: { branGroups: [] },
+      },
+    });
+
+    await mountComponent();
+
+    const confirmButton = Array.from(document.querySelectorAll('button'))
+      .find((button) => button.textContent?.includes('确认完成')) as HTMLButtonElement;
+    expect(confirmButton).toBeTruthy();
+    expect(confirmButton.disabled).toBe(true);
+    expect(document.querySelector('[data-testid="review-confirmation-restore-blocked"]')?.textContent)
+      .toContain('已暂停保存');
+
+    confirmButton.click();
+    await nextTick();
+    expect(addConfirmedRecordMock).not.toHaveBeenCalled();
+
+    // 净距比较卡未决时同样禁止保存；解决后才恢复可用
+    reviewStoreMock.confirmedRecordsRestoreError.value = null;
+    reviewStoreMock.clearanceSnapshotConflict.value = { local: {}, cloud: {} };
+    await nextTick();
+    expect(confirmButton.disabled).toBe(true);
+
+    reviewStoreMock.clearanceSnapshotConflict.value = null;
+    await nextTick();
+    expect(confirmButton.disabled).toBe(false);
   });
 });
