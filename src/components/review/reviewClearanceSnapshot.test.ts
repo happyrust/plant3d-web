@@ -157,7 +157,18 @@ describe('reviewClearanceSnapshot (#214)', () => {
       );
       expect(reviewClearanceSnapshotKey(afterCloudRestore)).toBe(reviewClearanceSnapshotKey(savedCloud));
 
-      // 3. 真正改成只查墙并重算：两份快照必须判为不同
+      // 3. 候选不变、仅将其中一条来源从缺省升级为 exact-surface 精算：两份快照必须判为不同
+      const refinedKey = 'WALL:17496_105912';
+      branStore.scenarios.branNearestClearance.candidateProvenance[refinedKey] = {
+        method: 'surface-to-surface',
+        accuracyClass: 'exact-surface',
+        status: 'current',
+        modelVersion: { sourceSesno: 10, targetSesno: 12 },
+      };
+      const afterRefine = captureReviewClearanceSnapshot(context, stores);
+      expect(reviewClearanceSnapshotKey(afterRefine)).not.toBe(reviewClearanceSnapshotKey(savedCloud));
+
+      // 4. 真正改成只查墙并重算：两份快照必须判为不同
       vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => branNearestResponse(['WALL'])));
       branStore.scenarios.branNearestClearance.structureCategory = 'wall';
       await branStore.submitScenario('branNearestClearance');
@@ -201,6 +212,18 @@ describe('reviewClearanceSnapshot (#214)', () => {
       componentStore.setActive(null);
       const afterRestore = captureReviewClearanceSnapshot(context, stores);
       expect(reviewClearanceSnapshotKey(afterRestore)).toBe(reviewClearanceSnapshotKey(cloudWithoutNulls));
+
+      // 在不同时间点对同一几何重新检测周边净距（computedAt / activeId 均变化，距离和来源不变）：仍判为相同（对应 D10 实测 27 处差异）
+      const laterService = createClearanceService({
+        fetchSurfaceClearance: vi.fn(async () => elboToCurvedWallResponse()),
+        now: () => new Date('2026-11-30T04:59:44.072Z'),
+      });
+      await componentStore.compute(
+        { sourceRefno: '24384_22582', targetRefno: '17496_105912' },
+        { service: laterService },
+      );
+      const afterRecomputeLater = captureReviewClearanceSnapshot(context, stores);
+      expect(reviewClearanceSnapshotKey(afterRecomputeLater)).toBe(reviewClearanceSnapshotKey(cloudWithoutNulls));
     } finally {
       branStore.dispose();
     }

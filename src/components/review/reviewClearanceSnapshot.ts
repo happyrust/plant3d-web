@@ -46,12 +46,13 @@ function isDefaultBranServerProvenance(entry: unknown): boolean {
 
 function normalizeClearanceSectionEntry(
   entry: unknown,
-  section: 'root' | 'component' | 'pipe' | 'bran' | 'nested',
+  section: 'root' | 'component' | 'component-record' | 'pipe' | 'bran' | 'nested',
 ): unknown {
   if (Array.isArray(entry)) {
+    const itemSection = section === 'component-record' ? 'component-record' : 'nested';
     return entry
       .filter((item) => typeof item !== 'string' || !item.startsWith('已恢复本机结果，'))
-      .map((item) => normalizeClearanceSectionEntry(item, 'nested'));
+      .map((item) => normalizeClearanceSectionEntry(item, itemSection));
   }
   if (!isPlainObject(entry)) return entry;
 
@@ -65,6 +66,7 @@ function normalizeClearanceSectionEntry(
       continue;
     }
     if (section === 'component' && key === 'activeId') continue;
+    if (section === 'component-record' && (key === 'computedAt' || key === 'createdAt')) continue;
     if (section === 'pipe' && key === 'activeIndex') continue;
     if (section === 'bran' && key === 'drawnCandidateKeys') continue;
     if (section === 'bran' && key === 'candidateProvenance' && isPlainObject(item)) {
@@ -81,7 +83,9 @@ function normalizeClearanceSectionEntry(
     }
     const nextSection = section === 'root' && (key === 'component' || key === 'pipe' || key === 'bran')
       ? key
-      : 'nested';
+      : section === 'component' && key === 'records'
+        ? 'component-record'
+        : 'nested';
     out[key] = normalizeClearanceSectionEntry(item, nextSection);
   }
   return out;
