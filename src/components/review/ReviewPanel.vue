@@ -273,6 +273,8 @@ const isExternalFormFocused = computed(() => (
   && !!activeReviewFormId.value
 ));
 const canCreateReviewEvidence = computed(() => !isExternalSjFormFocused.value);
+// 已批准是终态：服务端不再接受这张单的批注和确认记录，入口在界面上直接置灰。
+const isCurrentTaskApproved = computed(() => currentTask.value?.status === 'approved');
 const currentTaskStatusLabel = computed(() => {
   if (!currentTask.value) return '-';
   return getTaskStatusDisplayName(currentTask.value.status).label;
@@ -684,7 +686,8 @@ const submitTargetNode = computed<WorkflowNode>(() => {
   }
 });
 
-function getWorkflowActionLabel(action: string): string {
+/** 各节点同意流转在后端都记作 approve，只有批准节点上的那一步和单据的已批准状态才是「批准」。 */
+function getWorkflowActionLabel(action: string, node?: string): string {
   switch (action) {
     case 'submit':
     case 'submitted':
@@ -693,6 +696,7 @@ function getWorkflowActionLabel(action: string): string {
     case 'returned':
       return '驳回';
     case 'approve':
+      return node === 'pz' ? '批准' : '同意';
     case 'approved':
       return '批准';
     case 'reject':
@@ -1230,7 +1234,7 @@ const confirmSaving = ref(false);
 const confirmError = ref<string | null>(null);
 
 async function confirmCurrentData() {
-  if (confirmSaving.value || !hasUnsavedPendingData.value) return;
+  if (isCurrentTaskApproved.value || confirmSaving.value || !hasUnsavedPendingData.value) return;
 
   confirmSaving.value = true;
   confirmError.value = null;
@@ -1281,6 +1285,7 @@ function exportData() {
 
 /** 再点一次关闭，与浮动工具条的模式按钮保持同一套切换语义 */
 function toggleAnnotationMode(mode: 'annotation' | 'annotation_cloud' | 'annotation_rect') {
+  if (isCurrentTaskApproved.value && toolStore.toolMode.value !== mode) return;
   toolStore.setToolMode(toolStore.toolMode.value === mode ? 'none' : mode);
 }
 
@@ -1987,21 +1992,24 @@ function handleAnnotationQueueCompleted() {
           <button v-for="action in reviewerDirectLaunchActions"
             :key="action.id"
             type="button"
-            class="h-7 rounded-md border px-2.5 text-xs font-medium"
+            class="h-7 rounded-md border px-2.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
             :class="toolStore.toolMode.value === action.mode
               ? 'border-primary bg-primary/10 text-primary'
               : 'border-input bg-background text-slate-700 hover:bg-muted'"
             :data-testid="`reviewer-direct-launch-${action.id}`"
+            :disabled="isCurrentTaskApproved && toolStore.toolMode.value !== action.mode"
             :aria-pressed="toolStore.toolMode.value === action.mode"
             :aria-label="action.label"
-            :title="toolStore.toolMode.value === action.mode ? `${action.label}（已启用，点击退出）` : action.label"
+            :title="toolStore.toolMode.value === action.mode ? `${action.label}（已启用，点击退出）`
+              : isCurrentTaskApproved ? '单据已批准，只读' : action.label"
             @click="action.onClick">
             {{ isDock ? action.shortLabel : action.label }}
           </button>
           <div class="relative" data-testid="reviewer-direct-launch-measurement-zone">
             <button type="button"
-              class="h-7 rounded-md border border-input bg-background px-2.5 text-xs font-medium text-slate-700 hover:bg-muted"
-              title="创建测量"
+              class="h-7 rounded-md border border-input bg-background px-2.5 text-xs font-medium text-slate-700 hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="isCurrentTaskApproved"
+              :title="isCurrentTaskApproved ? '单据已批准，只读' : '创建测量'"
               @click="showMeasurementMenu = !showMeasurementMenu">
               <Plus class="mr-0.5 inline h-3 w-3" />测量
             </button>
@@ -2040,10 +2048,11 @@ function handleAnnotationQueueCompleted() {
           <button type="button"
             data-command="review.confirm"
             class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 text-xs text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
-            :disabled="!hasUnsavedPendingData || confirmSaving"
+            :disabled="isCurrentTaskApproved || !hasUnsavedPendingData || confirmSaving"
             @click="confirmCurrentData">
             <CheckCircle class="h-3.5 w-3.5" />
-            {{ confirmSaving ? '保存中...' : hasUnsavedPendingData ? '确认当前数据' : '已保存' }}
+            {{ isCurrentTaskApproved ? '已批准，只读'
+              : confirmSaving ? '保存中...' : hasUnsavedPendingData ? '确认当前数据' : '已保存' }}
           </button>
         </template>
         <button v-if="canCreateReviewEvidence" type="button"
@@ -2286,7 +2295,7 @@ function handleAnnotationQueueCompleted() {
             <div class="flex items-start justify-between gap-3">
               <div>
                 <div class="font-medium text-foreground">{{ getWorkflowNodeLabel(step) }}</div>
-                <div class="mt-1 text-muted-foreground">动作：{{ getWorkflowActionLabel(step.action) }}</div>
+                <div class="mt-1 text-muted-foreground">动作：{{ getWorkflowActionLabel(step.action, step.node) }}</div>
               </div>
               <span class="text-right text-muted-foreground">{{ formatDateTime(step.timestamp) }}</span>
             </div>

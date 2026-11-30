@@ -28,11 +28,12 @@ function formatDateTime(timestamp: number): string {
   });
 }
 
-function getActionLabel(action: string): string {
+/** 各节点同意流转在后端都记作 approve，只有批准节点上的那一步才是「批准」。 */
+function getActionLabel(action: string, node: string): string {
   switch (action) {
     case 'submit': return '提交';
     case 'return': return '驳回';
-    case 'approve': return '批准';
+    case 'approve': return node === 'pz' ? '批准' : '同意';
     case 'reject': return '拒绝';
     default: return action;
   }
@@ -91,7 +92,7 @@ function getActionIcon(action: string) {
             <component :is="getActionIcon(step.action)" class="h-3 w-3" :class="getActionColor(step.action).text" />
             <span class="rounded px-1.5 py-0.5 text-xs font-medium"
               :class="[getActionColor(step.action).bg, getActionColor(step.action).text]">
-              {{ WORKFLOW_NODE_NAMES[(step.node || 'sj') as WorkflowNode] }} · {{ getActionLabel(step.action) }}
+              {{ WORKFLOW_NODE_NAMES[(step.node || 'sj') as WorkflowNode] }} · {{ getActionLabel(step.action, step.node) }}
             </span>
           </div>
           <div class="mt-1 flex items-center gap-2 text-xs text-muted-foreground">

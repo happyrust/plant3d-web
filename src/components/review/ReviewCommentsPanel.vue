@@ -218,6 +218,7 @@ function cancelEditComment() {
 
 async function deleteComment(commentId: string) {
   if (!props.annotationType || !props.annotationId) return;
+  if (!window.confirm('确认删除这条评论？删除后不可恢复。')) return;
 
   const ctx = commentContext.value;
   try {

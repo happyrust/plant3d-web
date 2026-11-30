@@ -110,6 +110,8 @@ export function createConfirmedRecordsRestorer(options: ConfirmedRecordsRestoreO
   const restoring = ref(false);
   let requestSequence = 0;
   const localSelection = ref<{ scope: string; key: string | null } | null>(null);
+  // 草稿挡住版本切换的提示要留到草稿处理掉或切换成功为止，后台定时重跑恢复不能把它冲掉。
+  const switchBlock = ref<{ scope: string; message: string } | null>(null);
   const scopeKey = () => JSON.stringify([options.currentTaskId(), options.currentFormId?.() ?? null]);
 
   function isLayeredDraftsActive(): boolean {
@@ -157,13 +159,29 @@ export function createConfirmedRecordsRestorer(options: ConfirmedRecordsRestoreO
     }
     return JSON.stringify(local);
   }
+  function pendingSwitchBlock(): string | null {
+    const block = switchBlock.value;
+    if (!block || block.scope !== scopeKey()) return null;
+    if (modelVersionGroups.value.length > 1) {
+      try { readGroupedLocalPayload(); }
+      catch { return block.message; }
+    }
+    switchBlock.value = null;
+    return null;
+  }
   async function selectModelVersionGroup(key: string | null) {
     const group = modelVersionGroups.value.find(item => item.key === key);
     if (key && (!group || group.disabled)) return;
     if (modelVersionGroups.value.length > 1 && key !== activeModelGroup.value?.key) {
       try { readGroupedLocalPayload(); }
-      catch (error) { restoreError.value = error instanceof Error ? error.message : '无法核对本机草稿'; return; }
+      catch (error) {
+        const message = error instanceof Error ? error.message : '无法核对本机草稿';
+        switchBlock.value = { scope: scopeKey(), message };
+        restoreError.value = message;
+        return;
+      }
     }
+    switchBlock.value = null;
     requestSequence += 1;
     if (options.onSelectModelGroup) options.onSelectModelGroup(key);
     else localSelection.value = { scope: scopeKey(), key };
@@ -180,7 +198,7 @@ export function createConfirmedRecordsRestorer(options: ConfirmedRecordsRestoreO
     const restoreKey = JSON.stringify([sourceKey, activeModelGroup.value?.key ?? null, buildSceneKey(taskId, formId, records)]);
     if (!force && lastRestoredSceneKey.value === restoreKey) {
       restoring.value = false;
-      restoreError.value = null;
+      restoreError.value = pendingSwitchBlock();
       return;
     }
     const shouldApply = () => request === requestSequence
@@ -189,10 +207,10 @@ export function createConfirmedRecordsRestorer(options: ConfirmedRecordsRestoreO
       && selectedModelGroupKey.value === selection
       && buildSceneKey(taskId, formId, currentTaskRecords.value) === sourceKey;
     restoring.value = true;
-    restoreError.value = null;
+    restoreError.value = pendingSwitchBlock();
     try {
       if (currentTaskRecords.value.length > 0 && !activeModelGroup.value)
-        throw new Error('确认记录包含不同模型版本或缺少版本信息，请选择一个版本分别查看');
+        throw new Error(restoreError.value ?? '确认记录包含不同模型版本或缺少版本信息，请选择一个版本分别查看');
       if (activeModelGroup.value?.disabled) throw new Error('确认记录的模型版本上下文无效，或旧记录无法归属模型版本，请核对后重试');
       const layered = isLayeredDraftsActive();
       let localPayload = layered ? readLocalPayload(options.toolStore) : null;
