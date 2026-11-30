@@ -20,6 +20,8 @@ export type ViewerContext = {
   annotationSystem: ShallowRef<UseAnnotationThreeReturn | null>;
   dimensionSystem: ShallowRef<DimensionSystem | null>;
   ensureReviewModelContext?: ShallowRef<((context: ReviewModelContext, shouldApply: () => boolean) => Promise<void>) | null>;
+  /** 三维里正显示历史版本对比（A / B 投影，含装载中和装载失败）。由 ViewerPanel 写入。 */
+  modelUnitCompareActive: ShallowRef<boolean>;
 };
 
 const globalViewerContext: ViewerContext = {
@@ -33,6 +35,7 @@ const globalViewerContext: ViewerContext = {
   annotationSystem: shallowRef(null),
   dimensionSystem: shallowRef(null),
   ensureReviewModelContext: shallowRef(null),
+  modelUnitCompareActive: shallowRef(false),
 };
 
 export function useViewerContext(): ViewerContext {

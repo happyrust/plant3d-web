@@ -896,6 +896,11 @@ const splitCompareRay = modelUnitCompare.splitRay;
 const pickModelUnitCompareObject = modelUnitCompare.pickObject;
 const selectModelUnitCompareObject = modelUnitCompare.selectObject;
 const handleModelUnitVersionCompare = modelUnitCompare.handleEvent;
+// 对比时主图层拾取选不中 A / B 投影，批注等面板按这个标志拦下只认当前模型的拾取。
+watch(() => modelUnitCompareState.value !== null, (active) => {
+  viewerContext.modelUnitCompareActive.value = active;
+}, { immediate: true, flush: 'sync' });
+onUnmounted(() => { viewerContext.modelUnitCompareActive.value = false; });
 
 /**
  * 拖动浏览的接口交接（spec `model-version-timeline-scrub`，tasks.md 15.4）：
