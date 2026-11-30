@@ -6707,7 +6707,6 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <!-- 土建半透明透视 -->
             <div class="space-y-1.5 border-t border-border/60 pt-2" data-testid="viewer-civil-translucency-settings">
               <div class="flex items-center justify-between">
                 <label class="text-xs text-muted-foreground">全局土建半透明</label>

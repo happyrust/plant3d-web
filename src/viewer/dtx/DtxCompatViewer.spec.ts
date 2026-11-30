@@ -373,10 +373,10 @@ describe('DtxCompatScene', () => {
       const threeScene = new Scene();
       const layer = new DTXLayer({ maxVertices: 512, maxIndices: 1024, maxObjects: 16 });
       layer.addGeometry('box', new BoxGeometry(1, 1, 1));
-      layer.addObject('o:100_1:0', 'box', new Matrix4()); // PANE (base opacity 0.45)
-      layer.addObject('o:100_2:0', 'box', new Matrix4().makeTranslation(2, 0, 0)); // WALL (base opacity 1.0)
-      layer.addObject('o:100_3:0', 'box', new Matrix4().makeTranslation(4, 0, 0)); // FLOOR (base opacity 1.0)
-      layer.addObject('o:100_4:0', 'box', new Matrix4().makeTranslation(6, 0, 0)); // VALV (non-civil)
+      layer.addObject('o:100_1:0', 'box', new Matrix4());
+      layer.addObject('o:100_2:0', 'box', new Matrix4().makeTranslation(2, 0, 0));
+      layer.addObject('o:100_3:0', 'box', new Matrix4().makeTranslation(4, 0, 0));
+      layer.addObject('o:100_4:0', 'box', new Matrix4().makeTranslation(6, 0, 0));
       layer.setObjectMaterial('o:100_1:0', { opacity: 0.45 });
 
       const nouns: Record<string, string> = {
@@ -477,7 +477,6 @@ describe('DtxCompatScene', () => {
       expect(layer.getObjectOpacity('o:100_2:0')).toBe(0);
       expect(layer.getObjectOpacity('o:100_4:0')).toBeCloseTo(0.25, 2);
 
-      // Explicit X-Ray yields to civil overlay for selected wall, then restoring X-Ray returns focus dim on non-selected
       scene.setObjectsXRayed(['100_4'], true);
       expect(layer.getObjectOpacity('o:100_2:0')).toBe(0);
       expect(layer.getObjectOpacity('o:100_4:0')).toBeCloseTo(0.2, 2);
@@ -485,13 +484,11 @@ describe('DtxCompatScene', () => {
       expect(layer.getObjectOpacity('o:100_2:0')).toBe(0);
       expect(layer.getObjectOpacity('o:100_4:0')).toBeCloseTo(0.25, 2);
 
-      // Measurement X-Ray keeps civil wall in glass overlay while dimming unrelated items
       scene.setMeasurementXrayKeepRefnos(['100_4'], { dimOpacity: 0.15 });
       expect(layer.getObjectOpacity('o:100_2:0')).toBe(0);
       expect(layer.getObjectOpacity('o:100_3:0')).toBeCloseTo(0.15, 2);
       expect(layer.getObjectOpacity('o:100_4:0')).toBeCloseTo(1, 5);
 
-      // Theme change updates base opacity of PANE to 1.0, then reapplyTransparencyState restores cleanly
       scene.clearMeasurementXray();
       scene.setAutoFocusTransparencyEnabled(false);
       layer.setObjectMaterial('o:100_1:0', { opacity: 1.0 });
@@ -515,7 +512,6 @@ describe('DtxCompatScene', () => {
       expect(scene.getCivilTranslucencySnapshot().activeObjectCount).toBe(0);
       expect(threeScene.getObjectByName('CivilTranslucencyOverlayRoot')?.children).toHaveLength(0);
 
-      // Un-hiding restored 100_3 only (100_2 remains hidden by compat visible=false when set via setObjectsVisible)
       layer.setObjectVisible('o:100_3:0', true);
       expect(scene.syncCivilTranslucencyOnVisibilityChange()).toBe(true);
       expect(scene.isCivilTranslucentObject('o:100_3:0')).toBe(true);
@@ -542,7 +538,6 @@ describe('DtxCompatScene', () => {
       expect(compatScene.isCivilTranslucentObject('o:100_6:0')).toBe(true);
       expect(layer.getObjectOpacity('o:100_6:0')).toBe(0);
 
-      // Subtree case: selecting civil container 100_10 whose child 100_11 holds geometry
       layer.addObject('o:100_11:0', 'box', new Matrix4().makeTranslation(12, 0, 0));
       nouns['100_10'] = 'WALL';
       resolveDtxRefnosByUnitRefnoMock.mockImplementation((_db: number, unit: string) => (

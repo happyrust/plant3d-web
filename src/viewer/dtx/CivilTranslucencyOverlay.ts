@@ -22,9 +22,7 @@ import type { DTXLayer } from '@/utils/three/dtx/DTXLayer';
 
 const EDGE_THRESHOLD_ANGLE = 20;
 const GLOBAL_OPACITY_RATIO = 0.78;
-const NOOP_RAYCAST = (): void => {
-  /* non-pickable translucent shell */
-};
+const NOOP_RAYCAST = (): void => {};
 
 type CachedGeoBundle = {
   fillGeo: BufferGeometry;

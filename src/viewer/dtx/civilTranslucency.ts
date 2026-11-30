@@ -102,7 +102,6 @@ function readSetting(
       return qVal;
     }
   } catch {
-    // ignore query access errors
   }
   try {
     return storage?.getItem(key) ?? null;
