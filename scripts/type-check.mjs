@@ -54,9 +54,11 @@ function runVueTsc() {
     console.error(`type-check: 找不到 ${path.relative(repoRoot, vueTscBin)}，先 npm install`);
     process.exit(1);
   }
+  const hasHeapLimit = /(?:^|\s)--max-old-space-size(?:=|\s)/.test(process.env.NODE_OPTIONS ?? '');
+  const nodeArgs = hasHeapLimit ? [] : ['--max-old-space-size=4096'];
   const result = spawnSync(
     process.execPath,
-    [vueTscBin, '--build', '--force', '--pretty', 'false'],
+    [...nodeArgs, vueTscBin, '--build', '--force', '--pretty', 'false'],
     {
       cwd: repoRoot,
       encoding: 'utf8',
