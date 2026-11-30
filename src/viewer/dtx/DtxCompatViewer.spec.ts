@@ -552,5 +552,27 @@ describe('DtxCompatScene', () => {
       expect(scene.isCivilTranslucentObject('o:100_11:0')).toBe(true);
       expect(layer.getObjectOpacity('o:100_11:0')).toBe(0);
     });
+
+    it('clear() restores tracked opacities and clears civil overlay even when globalEnabled is true', () => {
+      const { threeScene, layer, scene } = setupCivilLayer();
+      scene.setCivilTranslucencyConfig({ globalEnabled: true });
+      expect(scene.getCivilTranslucencySnapshot().activeObjectCount).toBe(3);
+
+      scene.clear();
+      expect(scene.getCivilTranslucencySnapshot().activeObjectCount).toBe(0);
+      expect(threeScene.getObjectByName('CivilTranslucencyOverlayRoot')?.children).toHaveLength(0);
+      expect(layer.getObjectOpacity('o:100_1:0')).toBeCloseTo(0.45, 5);
+      expect(layer.getObjectOpacity('o:100_2:0')).toBeCloseTo(1, 5);
+    });
+
+    it('selecting a non-civil item does not scan unrelated loaded objects', () => {
+      const { layer, scene } = setupCivilLayer();
+      const getOpacitySpy = vi.spyOn(layer, 'getObjectOpacity');
+      getOpacitySpy.mockClear();
+
+      scene.setObjectsSelected(['100_4'], true);
+      expect(getOpacitySpy).toHaveBeenCalledTimes(1);
+      expect(getOpacitySpy).toHaveBeenCalledWith('o:100_4:0');
+    });
   });
 });
