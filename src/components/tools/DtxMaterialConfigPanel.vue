@@ -215,6 +215,7 @@ async function applyToScene() {
   saveLocalMaterialConfig({ nounConfigs: materialConfigs.value, instanceConfigs: instanceConfigs.value, themes: themeConfigs.value });
   const { currentTheme } = useDisplayThemeStore();
   const result = applyMaterialConfigToLoadedDtx(dtxLayer, dbno, config, currentTheme.value);
+  viewer?.scene?.reapplyTransparencyState?.({ objectIds: result.updatedObjectIds });
   setStatus(`applied (${result.updatedObjects})`);
 }
 
