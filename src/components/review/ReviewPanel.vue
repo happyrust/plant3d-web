@@ -2150,10 +2150,7 @@ function handleAnnotationQueueCompleted() {
         :task-key="currentTask?.id ?? activeReviewFormId"
         :subtitle="currentTask?.title ?? null"
         :measurements="toolStore.measurements.value"
-        :xeokit-measurements="[
-          ...toolStore.xeokitDistanceMeasurements.value,
-          ...toolStore.xeokitAngleMeasurements.value,
-        ]"
+        :xeokit-measurements="toolStore.allXeokitMeasurements.value"
         :can-edit-item="canEditWorkspaceItem"
         :resolve-action-task-id="resolveAnnotationActionTaskId"
         :saving-severity-keys="savingSeverityKeys"

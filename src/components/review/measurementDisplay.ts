@@ -7,6 +7,8 @@ export type MeasurementDisplayRecord = {
   origin?: MeasurementDisplayPoint | null;
   corner?: MeasurementDisplayPoint | null;
   target?: MeasurementDisplayPoint | null;
+  /** 点标高只有一个测点，没有起点和终点 */
+  point?: MeasurementDisplayPoint | null;
 };
 
 export function normalizeMeasurementEntityId(raw: unknown): string {
@@ -43,6 +45,9 @@ export function formatMeasurementPath(record: MeasurementDisplayRecord): string 
   if (record.kind === 'angle') {
     const corner = formatMeasurementEntityId(record.corner?.entityId);
     return `起点 ${origin} -> 拐点 ${corner} -> 终点 ${target}`;
+  }
+  if (record.kind === 'elevation_point') {
+    return `测点 ${formatMeasurementEntityId(record.point?.entityId)}`;
   }
   return `起点 ${origin} -> 终点 ${target}`;
 }

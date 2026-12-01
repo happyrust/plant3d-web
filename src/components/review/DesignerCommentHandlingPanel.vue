@@ -932,10 +932,7 @@ onMounted(() => {
               :task-key="currentTask?.id ?? activeReviewFormId"
               :subtitle="currentTask?.title ?? `单据 ${activeReviewFormId || '—'}`"
               :measurements="toolStore.measurements.value"
-              :xeokit-measurements="[
-                ...toolStore.xeokitDistanceMeasurements.value,
-                ...toolStore.xeokitAngleMeasurements.value,
-              ]"
+              :xeokit-measurements="toolStore.allXeokitMeasurements.value"
               :can-edit-item="canEditWorkspaceItem"
               :allow-review-actions="!!currentTask"
               :saving-severity-keys="savingSeverityKeys"

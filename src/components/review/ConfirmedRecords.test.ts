@@ -77,6 +77,7 @@ vi.mock('@/composables/useToolStore', () => ({
     xeokitAngleMeasurements: { value: [] },
     xeokitElevationPointMeasurements: { value: [] },
     xeokitElevationDeltaMeasurements: { value: [] },
+    allXeokitMeasurements: { value: [] },
     clearAll: vi.fn(),
     toolMode: { value: 'none' },
     setToolMode: vi.fn(),
