@@ -117,15 +117,17 @@
 
 真实 PMS 链路和「还没有入图的功能」里的各项没有跑过。
 
-2026-12-01，前端提交 `9419b8a3`，Windows，本机 Chrome 156。补测轮 `20261201-093803-5575`，联调后端 0.1.56。验收基线的后端是 0.1.57，换版后要用同样的命令重跑。证据在跑这一轮的那台机器的 `tmp/verify-plant3d-web/20261201-093803-5575/evidence/` 下，不入库，表里是每条用例最后一次运行的目录。
+2026-12-01，主干 `e6d25fc8`（0.2.13），Windows，本机 Chrome 156。补测轮 `20261201-110603-a5a3`，联调后端 0.1.56。验收基线的后端是 0.1.57，换版后要用同样的命令重跑。证据在跑这一轮的那台机器的 `tmp/verify-plant3d-web/20261201-110603-a5a3/evidence/` 下，不入库。
 
 | 配方 | 结果 | 证据目录 |
 |---|---|---|
-| `drive supplement attachments` | 5 项全部 VERIFIED | `18-supplement-attachments` |
-| `drive supplement annotations` | 13 项里 11 项 VERIFIED，B6、B12 为 NOT VERIFIED；B13 这次通过，但 7 次运行里有 5 次不通过 | `27-supplement-annotations`，B13 不通过的一次在 `26-supplement-annotations` |
-| `drive supplement comments` | 5 项里 4 项 VERIFIED，C4 为 NOT VERIFIED | `20-supplement-comments` |
-| `drive supplement approver` | 3 项全部 VERIFIED | `21-supplement-approver` |
-| `drive supplement softdelete` | 2 项全部 VERIFIED | `22-supplement-softdelete` |
-| `drive supplement cloud` | 5 项全部 VERIFIED | `23-supplement-cloud` |
+| `drive supplement attachments` | 5 项全部 VERIFIED | `12-supplement-attachments` |
+| `drive supplement annotations` | 13 项里 11 项 VERIFIED，B6、B12 为 NOT VERIFIED | `13-supplement-annotations` |
+| `drive supplement comments` | 5 项里 4 项 VERIFIED，C4 为 NOT VERIFIED | `14-supplement-comments` |
+| `drive supplement approver` | 3 项全部 VERIFIED | `15-supplement-approver` |
+| `drive supplement softdelete` | 2 项全部 VERIFIED | `16-supplement-softdelete` |
+| `drive supplement cloud` | 5 项全部 VERIFIED | `17-supplement-cloud` |
 
-三处不通过都是产品的问题，现象写在对应功能文件的 Gotchas 里：点标高和高差证据不出现在批注详情的「测量证据」里；设置的错误类型在同一个会话里会变回「未设置」；重开后编辑评论，页面不显示新内容。另外打开校审页时有 7 个网格文件和 `model-display.config.json` 的请求返回 404，模型照常显示，原因没有查。
+不通过的三项是两个产品问题，现象写在对应功能文件的 Gotchas 里：点标高和高差证据不出现在批注详情的「测量证据」里（#228）；重开后编辑评论，页面不显示新内容（#229）。另外打开校审页时有 7 个网格文件和 `model-display.config.json` 的请求返回 404，模型照常显示，原因没有查。
+
+同一天早些时候在一个早于 #211 的本地检出上也跑过一轮。那一轮里 B13 在 7 次运行中有 5 次不通过，原因写在批注那个功能文件的 Gotchas 里；主干上 3 次运行 B13 都通过。
