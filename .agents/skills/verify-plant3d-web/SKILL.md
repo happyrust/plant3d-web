@@ -160,7 +160,7 @@ node .agents/skills/verify-plant3d-web/scripts/verify.mjs drive supplement attac
 
 有 NOT VERIFIED 或用例中断时退出码为 1。准备数据（建单、送审、推到某个节点）走接口，被验证的操作在页面上做。这些用例一条一条跑，并行没有试过。
 
-写新用例之前想先摸清页面，可以把环境变量 `SUPP_PROBE_FILE` 指向一个默认导出异步函数的脚本，用例名写 `probe`。函数收到的参数里有建单、打开身份、在模型上点选等辅助函数。
+写新用例之前想先摸清页面，可以把环境变量 `SUPP_PROBE_FILE` 指向一个默认导出异步函数的脚本，用例名写 `probe`。函数收到的参数里有建单、打开身份、在模型上点选等辅助函数。探路脚本不用建单的辅助函数、自己调接口建单时，要把任务编号放进参数里的 `result.created`，`cleanup` 靠它删单。
 
 ### 自己写驱动步骤时
 

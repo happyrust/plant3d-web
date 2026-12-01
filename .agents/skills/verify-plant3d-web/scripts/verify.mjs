@@ -580,6 +580,17 @@ async function driveAcceptance(run, which, options, journey = 'acceptance') {
   const code = await new Promise((resolve) => child.on('close', resolve));
   log.end();
 
+  // 编号没打到输出里的单也要能清：补测旅程把自己建的单记在 result.json 的 created 里（探路脚本自己建单时常常不打日志）
+  try {
+    const recorded = JSON.parse(fs.readFileSync(path.join(evidence, 'result.json'), 'utf8')).created ?? [];
+    for (const item of recorded) {
+      const key = item.taskId ?? item.formId;
+      if (key && !created.has(key)) created.set(key, item.taskId ? { taskId: item.taskId } : { formId: item.formId });
+    }
+  } catch {
+    // acceptance 旅程不写 result.json，只用输出里记到的
+  }
+
   const fresh = loadRun({ run: run.runId });
   for (const entry of created.values()) {
     const key = entry.taskId ?? entry.formId;
