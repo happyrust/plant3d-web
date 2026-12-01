@@ -208,6 +208,7 @@ const toolStoreMock = vi.hoisted(() => ({
   activeObbAnnotationId: { value: null },
   xeokitDistanceMeasurements: { value: [] },
   xeokitAngleMeasurements: { value: [] },
+  allXeokitMeasurements: { value: [] },
   addAnnotation: vi.fn(),
   addMeasurement: vi.fn(),
   clearAll: vi.fn(),
