@@ -137,7 +137,7 @@ node .agents/skills/verify-plant3d-web/scripts/verify.mjs drive acceptance resav
 node .agents/skills/verify-plant3d-web/scripts/verify.mjs drive supplement attachments --allow-writes
 ```
 
-补测用例覆盖《功能测试报告》里三维校审和校审增强还没执行的验证点。脚本是 `.agents/skills/verify-plant3d-web/scripts/supplement.mjs`。
+补测用例覆盖《功能测试报告》里三维校审、校审增强和管间净距还没执行的验证点。脚本是 `.agents/skills/verify-plant3d-web/scripts/supplement.mjs`。
 
 | 用例 | 验证什么 | 功能文件 | 本机耗时 |
 |---|---|---|---|
@@ -147,6 +147,9 @@ node .agents/skills/verify-plant3d-web/scripts/verify.mjs drive supplement attac
 | `cloud` | 云线重拍、自动截图失败与补拍、未关联元素的历史批注 | [features/cloud-screenshot-and-unbound.md](features/cloud-screenshot-and-unbound.md) | 约 1.5 分钟 |
 | `approver` | 批准节点的确认 | [features/approver-confirm-and-soft-delete.md](features/approver-confirm-and-soft-delete.md) | 约 1 分钟 |
 | `softdelete` | 软删接口 | 同上 | 约 30 秒 |
+| `pipedistance` | 管间净距的去重、周边查找接口、显隐、随记录保存与重开 | [features/pipe-distance-dedupe-and-persistence.md](features/pipe-distance-dedupe-and-persistence.md) | 约 1.5 分钟 |
+| `walldistance` | 「构件→墙净距」的结果随记录保存 | [features/component-to-wall-clearance.md](features/component-to-wall-clearance.md) | 约 1 分钟 |
+| `clearancebackup` | 本机净距与云端不一致时的处置，下载本机备份，备份空间不足 | [features/clearance-conflict-and-local-backup.md](features/clearance-conflict-and-local-backup.md) | 约 1.5 分钟 |
 
 每个验证点给出三种结论之一：
 
