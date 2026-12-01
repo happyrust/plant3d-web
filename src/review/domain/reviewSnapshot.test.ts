@@ -255,4 +255,23 @@ describe('lowerSnapshotComment', () => {
     expect(lowered.content).toBe(original.content);
     expect(lowered.createdAt).toBe(original.createdAt);
   });
+
+  it('编辑时间随评论往返：编辑过的带着 updatedAt，没编辑过的不出现这个字段', () => {
+    const original: AnnotationComment = {
+      id: 'c-4',
+      annotationId: 'a-4',
+      annotationType: 'text',
+      authorId: 'u-2',
+      authorName: 'Bob',
+      authorRole: UserRole.DESIGNER,
+      content: 'edited',
+      createdAt: 1_700_000_004,
+    };
+
+    const edited = lowerSnapshotComment(liftAnnotationComment({ ...original, updatedAt: 1_700_000_009 }, { annotationType: 'text' }));
+    expect(edited.updatedAt).toBe(1_700_000_009);
+
+    const untouched = lowerSnapshotComment(liftAnnotationComment(original, { annotationType: 'text' }));
+    expect('updatedAt' in untouched).toBe(false);
+  });
 });

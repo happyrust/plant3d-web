@@ -164,7 +164,8 @@ function computeIndexFingerprint(index: CommentThreadIndex): string {
     const thread = index.byKey.get(key)!;
     parts.push(key);
     for (const entry of thread.entries) {
-      parts.push(`${entry.commentId}@${entry.createdAt}#${entry.threadOrder}`);
+      // 内容和编辑时间也计入：编辑评论不改编号、创建时间和顺序，不计入就会被当成没有变化而丢掉
+      parts.push(`${entry.commentId}@${entry.createdAt}#${entry.threadOrder}~${entry.updatedAt ?? ''}~${entry.content}`);
     }
   }
   return parts.join('|');

@@ -49,6 +49,8 @@ export type SnapshotComment = {
   content: string;
   replyToId?: string;
   createdAt: number;
+  /** 最近一次编辑的时间。没编辑过就没有这个字段。 */
+  updatedAt?: number;
   annotationKey?: string;
   taskId?: string;
   formId?: string;
@@ -175,6 +177,7 @@ export function liftAnnotationComment(
     formId: context.formId,
     workflowNode: context.workflowNode,
     reviewRound: context.reviewRound,
+    ...(raw.updatedAt !== undefined ? { updatedAt: raw.updatedAt } : {}),
   };
 }
 
@@ -194,5 +197,6 @@ export function lowerSnapshotComment(snapshot: SnapshotComment): AnnotationComme
     content: snapshot.content,
     replyToId: snapshot.replyToId,
     createdAt: snapshot.createdAt,
+    ...(snapshot.updatedAt !== undefined ? { updatedAt: snapshot.updatedAt } : {}),
   };
 }
