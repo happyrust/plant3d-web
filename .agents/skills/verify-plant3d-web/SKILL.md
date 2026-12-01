@@ -131,6 +131,33 @@ node .agents/skills/verify-plant3d-web/scripts/verify.mjs drive acceptance resav
 
 每条用例在后端真建一张单，包名是 `ACCEPT-<时间戳>-<用例>`。没有 `--allow-writes` 时命令拒绝执行。建出来的单据编号记在本轮的 `run.json` 里，`cleanup` 按编号删除。
 
+### 写入：补测用例
+
+```
+node .agents/skills/verify-plant3d-web/scripts/verify.mjs drive supplement attachments --allow-writes
+```
+
+补测用例覆盖《功能测试报告》里三维校审和校审增强还没执行的验证点。脚本是 `.agents/skills/verify-plant3d-web/scripts/supplement.mjs`。
+
+| 用例 | 验证什么 | 功能文件 | 本机耗时 |
+|---|---|---|---|
+| `attachments` | 其余附件类型，10 个文件和 50 MB 的上限 | [features/attachment-types-and-limits.md](features/attachment-types-and-limits.md) | 约 1 分钟 |
+| `annotations` | 文字、矩形批注，点标高、高差、角度证据，表格筛选与导出 CSV | [features/annotation-kinds-and-evidence.md](features/annotation-kinds-and-evidence.md) | 约 1.5 分钟 |
+| `comments` | 评论回复、重开后编辑和删除，清空确认记录 | [features/comments-and-record-clear.md](features/comments-and-record-clear.md) | 约 1.5 分钟 |
+| `cloud` | 云线重拍、自动截图失败与补拍、未关联元素的历史批注 | [features/cloud-screenshot-and-unbound.md](features/cloud-screenshot-and-unbound.md) | 约 1.5 分钟 |
+| `approver` | 批准节点的确认 | [features/approver-confirm-and-soft-delete.md](features/approver-confirm-and-soft-delete.md) | 约 1 分钟 |
+| `softdelete` | 软删接口 | 同上 | 约 30 秒 |
+
+每个验证点给出三种结论之一：
+
+- VERIFIED：走了用户的路，并有第二个视角的读回。
+- NOT VERIFIED：走了用户的路，结果与预期不符。先怀疑观察方法，排除之后才算产品的问题。
+- INCONCLUSIVE：没能走到。不算通过。
+
+有 NOT VERIFIED 或用例中断时退出码为 1。准备数据（建单、送审、推到某个节点）走接口，被验证的操作在页面上做。这些用例一条一条跑，并行没有试过。
+
+写新用例之前想先摸清页面，可以把环境变量 `SUPP_PROBE_FILE` 指向一个默认导出异步函数的脚本，用例名写 `probe`。函数收到的参数里有建单、打开身份、在模型上点选等辅助函数。
+
 ### 自己写驱动步骤时
 
 功能文件没覆盖到的操作，用 Playwright 对着本轮的 `baseUrl` 写。做法照 `scripts/online-review-acceptance.mjs`：
@@ -148,6 +175,7 @@ node .agents/skills/verify-plant3d-web/scripts/verify.mjs drive acceptance resav
 |---|---|
 | `drive landing` | `result.json`（各项检查、前后两次后端快照、页面文字与 `data-testid`、非 GET 请求清单）、`api.json`（全部接口调用）、`01-landing.png`。点过批注单时还有 `02-sheet.png`，点过 Ribbon 按钮时还有 `02-panel.png` |
 | `drive acceptance` | 脚本自己的 `<时间戳>-report.json`（逐步结果）、每一步的截图、`stdout.log` |
+| `drive supplement` | `result.json`（每个验证点的结论和明细、后端版本、建过的单）、逐步截图、`stdout.log`，以及用例自己的文件，如导出的 CSV |
 
 一份证明要满足：
 
@@ -156,7 +184,7 @@ node .agents/skills/verify-plant3d-web/scripts/verify.mjs drive acceptance resav
 - 写入要有第二个视角的读回。`workflow/sync` 的 `query`、`/api/review/annotation-states`、流转历史都算。验收脚本每一步都这样读回。
 - 报告时写明 `runId`、功能编号、用的是哪个入口。没走到的入口写「未验证」和原因，不要用别的入口的结果代替。
 
-这套证据不证明三维拾取。验收脚本用页面上的自动化钩子添加构件、批注和测量草稿，没有在模型上点选。钩子只在 URL 带 `automation_review=1`，或者 `localStorage` 里有 `plant3d_automation_review=1` 时存在。「确认当前数据」经钩子调用的是按钮背后的同一个函数，所以保存和流转是真的。
+`drive landing` 和 `drive acceptance` 的证据不证明三维拾取。验收脚本用页面上的自动化钩子添加构件、批注和测量草稿，没有在模型上点选。`drive supplement` 的 annotations、comments、approver、cloud 四条用例是在模型上真实点选的：脚本只算点哪里，点击是真实的鼠标事件，命中哪个构件由应用自己的拾取决定。钩子只在 URL 带 `automation_review=1`，或者 `localStorage` 里有 `plant3d_automation_review=1` 时存在。「确认当前数据」经钩子调用的是按钮背后的同一个函数，所以保存和流转是真的。
 
 ## Cleanup
 
@@ -188,6 +216,7 @@ node .agents/skills/verify-plant3d-web/scripts/verify.mjs status
 | `.agents/skills/verify-plant3d-web/scripts/serve.mjs` | 由 `launch` 拉起，不要手工运行 | 提供构建产物，转发 `/api` 和 `/files/`，并回答 `/__verify/instance` |
 | `.agents/skills/verify-plant3d-web/scripts/check-map.mjs` | `node .agents/skills/verify-plant3d-web/scripts/check-map.mjs` | 改过本技能的文档后运行。检查索引、功能文件的格式、文档里的路径和命令是否还成立 |
 | `scripts/online-review-acceptance.mjs` | 由 `drive acceptance` 调用。单独运行见文件头注释 | 整条校审流程的驱动与断言 |
+| `.agents/skills/verify-plant3d-web/scripts/supplement.mjs` | 由 `drive supplement` 调用，不要单独运行 | 补测用例的驱动与结论 |
 
 ## Gotchas
 

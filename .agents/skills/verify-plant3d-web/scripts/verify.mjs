@@ -29,6 +29,7 @@ const REPO = path.resolve(SCRIPT_DIR, '../../../..');
 const RUNS = path.join(REPO, 'tmp', 'verify-plant3d-web');
 const SERVE = path.join(SCRIPT_DIR, 'serve.mjs');
 const ACCEPTANCE = path.join(REPO, 'scripts', 'online-review-acceptance.mjs');
+const SUPPLEMENT = path.join(SCRIPT_DIR, 'supplement.mjs');
 const DEFAULT_BACKEND = 'http://127.0.0.1:8022';
 const PORT_RANGE = [4180, 4199];
 const ROLES = { SJ: 'sj', JH: 'jd', SH: 'sh', PZ: 'pz' };
@@ -546,13 +547,16 @@ async function driveLanding(run, options) {
 
 // ---------------------------------------------------------------------------
 // drive acceptance：整条写入旅程，复用仓库里的 scripts/online-review-acceptance.mjs
+// drive supplement：功能测试报告里未执行验证点的补测旅程，脚本是同目录的 supplement.mjs
 // ---------------------------------------------------------------------------
-async function driveAcceptance(run, which, options) {
-  if (!['tc1', 'tc2', 'resave'].includes(which)) fail('drive acceptance 后面跟 tc1、tc2 或 resave');
+async function driveAcceptance(run, which, options, journey = 'acceptance') {
+  const script = journey === 'supplement' ? SUPPLEMENT : ACCEPTANCE;
+  if (journey === 'acceptance' && !['tc1', 'tc2', 'resave'].includes(which)) fail('drive acceptance 后面跟 tc1、tc2 或 resave');
+  if (journey === 'supplement' && !/^[a-z][a-z0-9-]*$/.test(which ?? '')) fail('drive supplement 后面跟用例名，用例见 features/ 下各功能文件');
   if (!options['allow-writes']) {
-    fail(`acceptance ${which} 会在后端 ${run.backend} 上真建校审单。确认可以写再加 --allow-writes；服务器未经负责人同意不要写。`);
+    fail(`${journey} ${which} 会在后端 ${run.backend} 上真建校审单。确认可以写再加 --allow-writes；服务器未经负责人同意不要写。`);
   }
-  const evidence = nextEvidenceDir(run, `acceptance-${which}`);
+  const evidence = nextEvidenceDir(run, `${journey}-${which}`);
   const env = {
     ...process.env,
     P3D_BASE: run.baseUrl,
@@ -561,7 +565,7 @@ async function driveAcceptance(run, which, options) {
     OUT_DIR: evidence,
   };
   const log = fs.createWriteStream(path.join(evidence, 'stdout.log'));
-  const child = spawn(process.execPath, [ACCEPTANCE, which], { cwd: REPO, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [script, which], { cwd: REPO, env, stdio: ['ignore', 'pipe', 'pipe'] });
   const created = new Map();
   const remember = (chunk) => {
     const text = chunk.toString();
@@ -579,7 +583,7 @@ async function driveAcceptance(run, which, options) {
   const fresh = loadRun({ run: run.runId });
   for (const entry of created.values()) {
     const key = entry.taskId ?? entry.formId;
-    if (!fresh.created.some((item) => (item.taskId ?? item.formId) === key)) fresh.created.push({ ...entry, journey: `acceptance ${which}` });
+    if (!fresh.created.some((item) => (item.taskId ?? item.formId) === key)) fresh.created.push({ ...entry, journey: `${journey} ${which}` });
   }
   saveRun(fresh);
   console.log(JSON.stringify({ ok: code === 0, exitCode: code, created: Array.from(created.keys()), evidence: path.relative(REPO, evidence) }, null, 2));
@@ -593,7 +597,8 @@ async function drive(positional, options) {
   const [journey, which] = positional;
   if (journey === 'landing') return driveLanding(run, options);
   if (journey === 'acceptance') return driveAcceptance(run, which, options);
-  return fail('drive 后面跟 landing 或 acceptance');
+  if (journey === 'supplement') return driveAcceptance(run, which, options, 'supplement');
+  return fail('drive 后面跟 landing、acceptance 或 supplement');
 }
 
 // ---------------------------------------------------------------------------
@@ -666,6 +671,7 @@ const HELP = `verify-plant3d-web
         [--expect-testid <id>]… [--expect-text <文字>]… [--reject-text <文字>]… [--expect-rows <n>]
         [--poll-ms <毫秒> --expect-polls <n>] [--bad-token]
   drive acceptance <tc1|tc2|resave> --allow-writes   整条写入旅程（会建单，cleanup 时删除）
+  drive supplement <用例> --allow-writes            报告里未执行验证点的补测旅程（会建单，cleanup 时删除）
   cleanup [--run <id>] [--keep-forms]         删除本轮建的单、停掉本轮的站点、删构建产物；证据保留
   status  [--run <id>]
 
