@@ -143,7 +143,7 @@
 | 配方 | 结果 | 证据目录 |
 |---|---|---|
 | `drive supplement pipedistance` | 10 项全部 VERIFIED | `11-supplement-pipedistance` |
-| `drive supplement walldistance` | 3 项全部 VERIFIED | `12-supplement-walldistance` |
+| `drive supplement walldistance` | 3 项全部 VERIFIED，连跑 3 遍都是 | `17-supplement-walldistance` |
 | `drive supplement clearancebackup` | 7 项里 6 项 VERIFIED，K6 为 NOT VERIFIED | `13-supplement-clearancebackup` |
 
 K6 是产品的问题（#234）：备份空间不足时页面显示的是浏览器的英文报错。另有三处记在功能文件的 Gotchas 里，没有判为问题：「管道距离」的「点击选」点到管件时没有反应；重开后恢复的净距一律标成「模型已变更，结果已过期」；确认后周边检测的分组卡片不再显示。

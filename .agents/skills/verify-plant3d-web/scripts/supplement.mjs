@@ -1342,34 +1342,38 @@ async function caseWallDistance() {
     const picking = () => page.evaluate(() => ({ mode: window.__viewerToolStore?.toolMode?.value ?? null, picked: window.__viewerToolStore?.pickedRefnos?.value ?? [] }));
 
     // H1 选中弯头，点命令，点墙，回车
-    const pickSource = await clickModel(page, ELBOW);
+    // 打开时相机对着哪个构件不固定，弯头又只有几十毫米，在三维里直接点它不稳：从「任务详情」的模型清单里点它，页面选中并飞到它
+    const zone = page.locator('[data-testid="review-workbench-context-zone"]').first();
+    await zone.locator('button', { hasText: '任务详情' }).first().click({ timeout: 8000 });
+    await zone.locator('div.cursor-pointer', { hasText: ELBOW }).first().click({ timeout: 8000 });
+    await page.waitForTimeout(4000);
+    const selected = await page.evaluate(() => Array.from(window.__xeokitViewer?.scene?.selectedObjectIds ?? []));
     await page.locator('[data-ribbon-tab="measurement"]').first().click({ timeout: 10_000 });
     await page.locator('[data-command="clearance.componentToWall"]').first().click({ timeout: 10_000 });
     const prompt = ((await page.getByText(/请点选一堵墙/).first().textContent({ timeout: 8000 }).catch(() => null)) || '').replace(/\s+/g, ' ').trim();
-    // 墙是一道弧形墙，整面墙的包围盒中心是空的：按到弯头的距离给墙板排序，从最近的开始点，直到应用拾取到墙
-    const panels = await page.evaluate(({ ELBOW, WALL }) => {
-      const scene = window.__xeokitViewer.scene;
-      const e = scene.getAABB([ELBOW]);
-      if (!e) return [];
-      const center = [0, 1, 2].map((i) => (e[i] + e[i + 3]) / 2);
-      const [db, no] = WALL.split('_');
-      const out = [];
-      for (const id of Array.from(scene.objectIds || [])) {
-        const [d, n] = id.split('_');
-        if (d !== db || Number(n) <= Number(no) || Number(n) > Number(no) + 200) continue;
-        const b = scene.getAABB([id]);
-        if (!b) continue;
-        out.push({ id, gap: Math.hypot(...[0, 1, 2].map((i) => Math.max(0, b[i] - center[i], center[i] - b[i + 3]))) });
-      }
-      return out.sort((x, y) => x.gap - y.gap).slice(0, 6).map((x) => x.id);
-    }, { ELBOW, WALL });
+    // 墙离弯头不到 0.3 m，飞到弯头之后墙面就在它周围：绕着弯头在画面上试几个点，直到应用拾取到墙
+    const center = await modelPoint(page, ELBOW);
+    const area = await page.evaluate(() => {
+      const dtx = window.__dtxViewer;
+      const canvas = dtx?.canvas ?? dtx?.renderer?.domElement ?? document.querySelector('canvas');
+      const r = canvas.getBoundingClientRect();
+      return { left: r.left + 90, right: r.right - 90, top: r.top + 70, bottom: r.bottom - 150 };
+    });
     let wallClick = null;
     let afterPick = await picking();
-    for (const id of panels) {
-      const c = await clickModel(page, id);
+    for (const [dx, dy] of [[0, 150], [-170, 90], [170, 90], [-230, 0], [230, 0], [0, -150], [-170, -130], [170, -130], [0, 260], [-320, 160], [320, 160]]) {
+      const x = Math.round((center.x ?? (area.left + area.right) / 2) + dx);
+      const y = Math.round((center.y ?? (area.top + area.bottom) / 2) + dy);
+      if (x < area.left || x > area.right || y < area.top || y > area.bottom) continue;
+      await page.mouse.move(x, y);
+      await page.waitForTimeout(300);
+      await page.mouse.down();
+      await page.waitForTimeout(80);
+      await page.mouse.up();
+      await page.waitForTimeout(700);
       afterPick = await picking();
-      if (c.clicked && afterPick.picked.length > 0) {
-        wallClick = { panel: id, x: c.x, y: c.y };
+      if (afterPick.picked.length > 0) {
+        wallClick = { x, y, offsetFromElbow: [dx, dy] };
         break;
       }
     }
@@ -1380,9 +1384,9 @@ async function caseWallDistance() {
     await page.waitForTimeout(1500);
     await shot(page, 'wall-result');
     const call = spatial.filter((c) => /surface-clearance/.test(c.path)).at(-1) ?? null;
-    check('H1', '功能区「构件→墙净距」：选中弯头后点命令，提示点选一堵墙；在墙上点一下并回车，提示外表面净距 269.5 mm，页面发出的净距请求返回 269.55 mm',
-      pickSource.clicked && /请点选一堵墙/.test(prompt) && !!wallClick && afterPick.picked.join('|') === WALL && /外表面净距 269\.5 mm/.test(toastText) && call?.status === 200 && near(call.distanceMm, EXPECT_MM, 0.5),
-      { prompt, wallClick, picked: afterPick.picked, toast: toastText, request: call });
+    check('H1', '功能区「构件→墙净距」：在任务详情的模型清单里点弯头把它选中，点命令，提示点选一堵墙；在墙上点一下并回车，提示外表面净距 269.5 mm，页面发出的净距请求返回 269.55 mm',
+      selected.join('|') === ELBOW && prompt.includes(`源构件 ${ELBOW}`) && /请点选一堵墙/.test(prompt) && !!wallClick && afterPick.picked.join('|') === WALL && /外表面净距 269\.5 mm/.test(toastText) && call?.status === 200 && near(call.distanceMm, EXPECT_MM, 0.5),
+      { selected, prompt, wallClick, picked: afterPick.picked, toast: toastText, request: call });
 
     // H2 随记录保存
     const posted = await confirmEvidence(page);
