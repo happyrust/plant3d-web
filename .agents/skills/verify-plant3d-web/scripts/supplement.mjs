@@ -1080,6 +1080,108 @@ async function caseCloud() {
 }
 
 // ---------------------------------------------------------------------------
+// 用例 bindinglost（2.6.1）：云线关联的元素在模型里找不到时的提示，点「定位」不误选
+// ---------------------------------------------------------------------------
+async function caseBindingLost() {
+  // 模型里没有的两个编号，用来代替「上一轮还在、这一轮已经不在模型里」的元素
+  const GHOSTS = ['24381_999998', '24381_999999'];
+  const { formId, tokens } = await prepareSubmittedForm('bindinglost');
+  let realId = null;
+  let lostId = null;
+  let realRefnos = [];
+  const s = await openReviewer(formId, tokens.JH, 'JH-binding');
+  try {
+    const { page } = s;
+    // 准备：照人的走法画一条云线作对照；再由脚本复制它，把关联的元素换成模型里没有的编号。
+    // 界面只能关联模型里有的元素，这一条造不出来；被验证的是重开后查看它时的显示。
+    await drawCloud(page, ['valve', 'tube'], 'valve');
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline && screenshotPosts(s).length < 1) await page.waitForTimeout(300);
+    await page.waitForTimeout(1500);
+    const real = (await toolState(page)).cloud[0] ?? null;
+    realId = real?.id ?? null;
+    realRefnos = real?.refnos ?? [];
+    lostId = await page.evaluate(({ realId, GHOSTS }) => {
+      const store = window.__viewerToolStore;
+      const base = store.cloudAnnotations.value.find((c) => c.id === realId);
+      if (!base || (base.refnos ?? []).length < 2) return null;
+      let json = JSON.stringify({ ...base, screenshot: undefined, comments: undefined });
+      base.refnos.forEach((refno, i) => {
+        json = json.split(refno).join(GHOSTS[i]).split(refno.replace('_', '/')).join(GHOSTS[i].replace('_', '/'));
+      });
+      const copy = JSON.parse(json);
+      copy.id = `cloud-lost-${Date.now()}`;
+      copy.title = '关联元素已不在模型里的云线';
+      copy.createdAt = Date.now();
+      store.addCloudAnnotation(copy);
+      return copy.id;
+    }, { realId, GHOSTS });
+    await page.waitForTimeout(800);
+    const posted = await confirmEvidence(page);
+    result.notes.push({ realCloud: realId, lostCloud: lostId, confirm: posted?.status ?? null });
+    if (!realId || !lostId || posted?.status !== 200) {
+      check('M1', '关联的元素在模型里找不到时给出提示', 'INCONCLUSIVE', { reason: '没能备出两条云线并确认', realId, lostId, confirm: posted?.status ?? null });
+      return;
+    }
+  } finally {
+    await closeRole(s);
+  }
+
+  // 换一个浏览器会话重新打开
+  const s2 = await openReviewer(formId, tokens.JH, 'JH-binding-reopen');
+  try {
+    const { page } = s2;
+    const selection = () => page.evaluate(() => Array.from(window.__xeokitViewer?.scene?.selectedObjectIds ?? []).sort());
+    const camera = () => page.evaluate(() => window.__dtxViewer.camera.position.toArray().map((n) => Math.round(n * 1000) / 1000));
+    const badge = async (id) => {
+      const el = page.locator(`[data-testid="annotation-table-binding-badge-${id}"]`).first();
+      if (!(await el.count())) return null;
+      return { label: ((await el.textContent().catch(() => '')) || '').trim(), title: await el.getAttribute('title').catch(() => null) };
+    };
+    const cardText = async (card) => ((await card.innerText().catch(() => '')) || '').replace(/\s+/g, ' ');
+
+    // M1、M2 关联失效的那一条：展开详情，点「定位到模型」
+    const lostCard = await openDetailOf(page, lostId);
+    await page.waitForTimeout(1200);
+    const textBefore = await cardText(lostCard);
+    const selBefore = await selection();
+    const camBefore = await camera();
+    await lostCard.locator('[data-testid="annotation-detail-locate"]').first().click({ timeout: 8000 });
+    const until = Date.now() + 20_000;
+    let textAfter = await cardText(lostCard);
+    while (Date.now() < until && !/元素不存在/.test(textAfter)) {
+      await page.waitForTimeout(500);
+      textAfter = await cardText(lostCard);
+    }
+    await page.waitForTimeout(1500);
+    const selAfter = await selection();
+    const camAfter = await camera();
+    const lostBadge = await badge(lostId);
+    await shot(page, 'binding-lost');
+    check('M1', '关联失效的提示：云线关联的 2 个元素在模型里找不到。重开后展开详情点「定位到模型」，关联元素标出「元素不存在」，标题旁写明可用 0 个；批注表格这一行出现「绑定构件已缺失」，说明是模型中未找到该构件',
+      /元素不存在/.test(textAfter) && /可用 0\/\d/.test(textAfter) && GHOSTS.every((g) => textAfter.includes(g)) && lostBadge?.label === '绑定构件已缺失' && /模型中未找到该构件/.test(lostBadge?.title ?? ''),
+      { before: (textBefore.match(/关联元素[^拍]{0,120}/) || [''])[0], after: (textAfter.match(/关联元素[^拍]{0,160}/) || [''])[0], badge: lostBadge });
+    check('M2', '不误定位：点「定位到模型」前后，选中的构件和相机位置都没有变',
+      selAfter.join('|') === selBefore.join('|') && camAfter.join(',') === camBefore.join(','),
+      { selectedBefore: selBefore.length, selectedAfter: selAfter.length, sameSelection: selAfter.join('|') === selBefore.join('|'), cameraBefore: camBefore, cameraAfter: camAfter });
+
+    // M3 对照：关联正常的那一条，点「定位到模型」会选中它关联的元素，表格没有失效角标
+    const realCard = await openDetailOf(page, realId);
+    await realCard.locator('[data-testid="annotation-detail-locate"]').first().click({ timeout: 8000 });
+    await page.waitForTimeout(4000);
+    const selReal = await selection();
+    const realText = await cardText(realCard);
+    const realBadge = await badge(realId);
+    await shot(page, 'binding-ok');
+    check('M3', '对照：关联正常的云线点「定位到模型」，选中的构件换成它关联的元素，详情里没有「元素不存在」，表格这一行没有失效角标',
+      realRefnos.length === 2 && realRefnos.every((r) => selReal.includes(r)) && !/元素不存在/.test(realText) && realBadge === null,
+      { bound: realRefnos, selectedIncludesBound: realRefnos.map((r) => selReal.includes(r)), selectedCount: selReal.length, badge: realBadge });
+  } finally {
+    await closeRole(s2);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 净距用例的公共步骤（2.5.2 管间净距；2.6.4 净距随记录保存、本机备份）
 // ---------------------------------------------------------------------------
 /** 样例工程里外表面相距约 0.8 m 的两根管道，以及各自能被点中的管件（阀门、弯头） */
@@ -1572,6 +1674,7 @@ const CASES = {
   approver: caseApprover,
   softdelete: caseSoftDelete,
   cloud: caseCloud,
+  bindinglost: caseBindingLost,
   pipedistance: casePipeDistance,
   walldistance: caseWallDistance,
   clearancebackup: caseClearanceBackup,

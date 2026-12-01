@@ -147,6 +147,7 @@ node .agents/skills/verify-plant3d-web/scripts/verify.mjs drive supplement attac
 | `cloud` | 云线重拍、自动截图失败与补拍、未关联元素的历史批注 | [features/cloud-screenshot-and-unbound.md](features/cloud-screenshot-and-unbound.md) | 约 1.5 分钟 |
 | `approver` | 批准节点的确认 | [features/approver-confirm-and-soft-delete.md](features/approver-confirm-and-soft-delete.md) | 约 1 分钟 |
 | `softdelete` | 软删接口 | 同上 | 约 30 秒 |
+| `bindinglost` | 云线关联的元素在模型里找不到时的提示，点「定位到模型」不误选 | [features/binding-lost-hint.md](features/binding-lost-hint.md) | 约 1 分钟 |
 | `pipedistance` | 管间净距的去重、周边查找接口、显隐、随记录保存与重开 | [features/pipe-distance-dedupe-and-persistence.md](features/pipe-distance-dedupe-and-persistence.md) | 约 1.5 分钟 |
 | `walldistance` | 「构件→墙净距」的结果随记录保存 | [features/component-to-wall-clearance.md](features/component-to-wall-clearance.md) | 约 1 分钟 |
 | `clearancebackup` | 本机净距与云端不一致时的处置，下载本机备份，备份空间不足 | [features/clearance-conflict-and-local-backup.md](features/clearance-conflict-and-local-backup.md) | 约 1.5 分钟 |
