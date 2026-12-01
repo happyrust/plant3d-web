@@ -997,4 +997,49 @@ describe('RuleCheckPanel', () => {
     await flushUi();
     expect(host.querySelectorAll('[data-testid="rule-check-violation-group"]').length).toBe(2);
   });
+
+  it('resets catalogOnlyHit when clearing results so catalog rules reappear', async () => {
+    runSpatialRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      rules_run: 1,
+      elapsed_ms: 5,
+      warnings: [],
+      results: [],
+    });
+    runRoomRuleCheckMock.mockResolvedValueOnce({ room_count: 0, rules_run: 0, elapsed_ms: 1, warnings: [], results: [] });
+    runAttrRuleCheckMock.mockResolvedValueOnce({ tree_state: 'ready', rules_run: 0, elapsed_ms: 1, warnings: [], results: [] });
+
+    app = createApp({ render: () => h(RuleCheckPanel) });
+    app.mount(host);
+    await flushUi();
+
+    expect(host.querySelectorAll('[data-testid="rule-check-catalog-section"]').length).toBeGreaterThan(0);
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-catalog-tab"]')!.click();
+    await flushUi();
+
+    const onlyHitBtn = host.querySelector<HTMLButtonElement>('[data-testid="rule-check-catalog-only-hit"]')!;
+    onlyHitBtn.click();
+    await flushUi();
+    expect(onlyHitBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(host.querySelectorAll('[data-testid="rule-check-catalog-section"]').length).toBe(0);
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-results-tab"]')!.click();
+    await flushUi();
+
+    const clearBtn = host.querySelector<HTMLButtonElement>('[data-testid="rule-check-clear-results-btn"]')!;
+    clearBtn.click();
+    await flushUi();
+    clearBtn.click();
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-catalog-tab"]')!.click();
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="rule-check-catalog-only-hit"]')).toBeNull();
+    expect(host.querySelectorAll('[data-testid="rule-check-catalog-section"]').length).toBeGreaterThan(0);
+  });
 });

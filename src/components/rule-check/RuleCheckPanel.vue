@@ -429,7 +429,7 @@ const failedEngines = computed(() => new Set(failedRuns.value.map((r) => r.engin
 const hasRunOutcome = computed(() => hasEngineRuns.value || state.results.length > 0);
 
 const catalogRows = computed(() =>
-  catalogOnlyHit.value
+  hasRunOutcome.value && catalogOnlyHit.value
     ? filteredCatalog.value.filter((row) => ['hit', 'failed'].includes(ruleOutcome(row).kind))
     : filteredCatalog.value,
 );
@@ -680,6 +680,7 @@ function clearAllFilters() {
 }
 
 function resetResultView() {
+  catalogOnlyHit.value = false;
   clearAllFilters();
   collapsedGroups.value = [];
   expandedKey.value = null;

@@ -99,8 +99,25 @@ function createInitialState() {
 
 const state = reactive(createInitialState());
 const activeController = shallowRef<AbortController | null>(null);
+const controllerInFlight = new WeakMap<AbortController, number>();
 let lastPlans: EngineRunPlan[] = [];
 let planWarnings: string[] = [];
+
+function acquireController(controller: AbortController) {
+  controllerInFlight.set(controller, (controllerInFlight.get(controller) ?? 0) + 1);
+}
+
+function releaseController(controller: AbortController, updateElapsed = false) {
+  const remaining = Math.max(0, (controllerInFlight.get(controller) ?? 1) - 1);
+  controllerInFlight.set(controller, remaining);
+  if (remaining === 0 && activeController.value === controller) {
+    activeController.value = null;
+    state.running = false;
+    if (updateElapsed) {
+      state.runElapsedMs = Date.now() - (state.runStartedAt ?? Date.now());
+    }
+  }
+}
 
 export function resetRuleCheckStore() {
   activeController.value?.abort();
@@ -481,6 +498,7 @@ export function useRuleCheck() {
     }
     const controller = new AbortController();
     activeController.value = controller;
+    acquireController(controller);
     state.running = true;
     state.runError = null;
     state.runWarnings = [];
@@ -527,11 +545,7 @@ export function useRuleCheck() {
         state.runError = errorMessage(err);
       }
     } finally {
-      if (activeController.value === controller) {
-        activeController.value = null;
-        state.running = false;
-        state.runElapsedMs = Date.now() - (state.runStartedAt ?? Date.now());
-      }
+      releaseController(controller, true);
     }
   }
 
@@ -543,22 +557,25 @@ export function useRuleCheck() {
 
     const current = activeController.value;
     if (state.running && current) {
-      await executePlan(plan, { ...options, signal: options?.signal ?? current.signal }, current.signal);
+      acquireController(current);
+      try {
+        await executePlan(plan, { ...options, signal: options?.signal ?? current.signal }, current.signal);
+      } finally {
+        releaseController(current);
+      }
       return;
     }
 
     const controller = new AbortController();
     activeController.value = controller;
+    acquireController(controller);
     state.running = true;
     state.runError = null;
     try {
       await executePlan(plan, { ...options, signal: options?.signal ?? controller.signal }, controller.signal);
       state.lastRunAt = Date.now();
     } finally {
-      if (activeController.value === controller) {
-        activeController.value = null;
-        state.running = false;
-      }
+      releaseController(controller);
     }
   }
 

@@ -487,4 +487,41 @@ describe('useRuleCheck', () => {
     expect(store.state.batches.map((b) => b.engine)).toEqual(['spatial', 'rooms']);
     expect(store.state.results.map((r) => r.id)).toEqual(['HYD-001']);
   });
+
+  it('keeps state.running true until concurrent retryEngine requests all finish', async () => {
+    let resolveSpatialRetry!: (v: any) => void;
+    let resolveAttrsRetry!: (v: any) => void;
+
+    runSpatialRuleCheckMock.mockResolvedValueOnce({ elapsed_ms: 1, results: [] });
+    runRoomRuleCheckMock.mockResolvedValueOnce({ elapsed_ms: 1, results: [] });
+    runAttrRuleCheckMock.mockResolvedValueOnce({ elapsed_ms: 1, results: [] });
+
+    const store = useRuleCheck();
+    await store.loadCatalogs();
+    await store.runChecks();
+    expect(store.state.running).toBe(false);
+
+    runSpatialRuleCheckMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveSpatialRetry = resolve;
+      }),
+    );
+    runAttrRuleCheckMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveAttrsRetry = resolve;
+      }),
+    );
+
+    const firstRetry = store.retryEngine('spatial');
+    const secondRetry = store.retryEngine('attrs');
+    expect(store.state.running).toBe(true);
+
+    resolveSpatialRetry({ elapsed_ms: 1, results: [] });
+    await firstRetry;
+    expect(store.state.running).toBe(true);
+
+    resolveAttrsRetry({ elapsed_ms: 1, results: [] });
+    await secondRetry;
+    expect(store.state.running).toBe(false);
+  });
 });
