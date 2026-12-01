@@ -5,9 +5,13 @@ import { expect, test, type Page } from '@playwright/test';
 
 import {
   normalizeSpatialResponse,
+  type AttrRuleCheckResponse,
   type BranRunAllResponse,
+  type RoomRuleCheckResponse,
   type SpatialRuleCheckResponse,
 } from '../src/api/ruleCheckApi';
+
+import type { RuleCheckExportPayload } from '../src/utils/ruleCheckExport';
 
 /**
  * 三维规范校验工作台真机联调端到端验收（happyrust/plant3d-web#207 + happyrust/gen-model#410）。
@@ -230,6 +234,85 @@ test.describe('AvevaMarineSample 真机联调端到端验收 (#207)', () => {
     await expect(page.getByTestId('rule-check-violation-details')).toContainText('BRAN ');
 
     await saveScreenshotIfConfigured(page, '03-live-ams-bran-run-all.png');
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('房间语义引擎跑真机全量房间，展示诊断信息并支持 JSON 导出', async ({ page }) => {
+    test.setTimeout(120_000);
+    const pageErrors = await openLiveRuleCheckWorkbench(page);
+
+    const settings = page.getByTestId('rule-check-settings');
+    await settings.getByRole('button', { name: /房间语义/ }).click();
+
+    const roomsRespPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/v1/rule-check/rooms/run') && res.status() === 200,
+      { timeout: 90_000 },
+    );
+    await page.getByTestId('rule-check-run-btn').click();
+    const roomsResp = await roomsRespPromise;
+    const roomsRun = (await roomsResp.json()) as RoomRuleCheckResponse;
+
+    await expect(page.getByTestId('rule-check-overview')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('rule-check-progress')).toHaveCount(0, { timeout: 30_000 });
+    expect(roomsRun.rules_run).toBe(21);
+    expect(roomsRun.diagnostics?.rooms_total ?? roomsRun.room_count).toBeGreaterThan(0);
+
+    const totalRoomViolations = roomsRun.results.reduce((sum, r) => sum + r.violation_total, 0);
+    if (totalRoomViolations === 0) {
+      await expect(page.getByTestId('rule-check-room-diagnostics')).toBeVisible({ timeout: 15_000 });
+    } else {
+      expect(await page.getByTestId('rule-check-violation-row').count()).toBeGreaterThan(0);
+    }
+
+    const [jsonDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('rule-check-export-json-btn').click(),
+    ]);
+    const jsonPath = await jsonDownload.path();
+    expect(jsonPath).toBeTruthy();
+    const exported = JSON.parse(await fs.readFile(jsonPath!, 'utf-8')) as RuleCheckExportPayload;
+    expect(exported.batches.some((b) => b.engine === 'rooms')).toBe(true);
+    if (roomsRun.diagnostics) {
+      expect(exported.summary.roomDiagnostics?.roomsTotal).toBe(roomsRun.diagnostics.rooms_total);
+    }
+
+    await saveScreenshotIfConfigured(page, '04-live-ams-rooms.png');
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('属性与火灾分区引擎跑真机全量校验并支持 JSON 导出', async ({ page }) => {
+    test.setTimeout(150_000);
+    const pageErrors = await openLiveRuleCheckWorkbench(page);
+
+    const settings = page.getByTestId('rule-check-settings');
+    await settings.getByRole('button', { name: /属性/ }).click();
+
+    const attrsRespPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/v1/rule-check/attrs/run') && res.status() === 200,
+      { timeout: 120_000 },
+    );
+    await page.getByTestId('rule-check-run-btn').click();
+    const attrsResp = await attrsRespPromise;
+    const attrsRun = (await attrsResp.json()) as AttrRuleCheckResponse;
+
+    await expect(page.getByTestId('rule-check-overview')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('rule-check-progress')).toHaveCount(0, { timeout: 30_000 });
+    expect(attrsRun.rules_run).toBe(21);
+    const attrTotal = attrsRun.results.reduce((sum, r) => sum + r.violation_total, 0);
+    expect(attrTotal).toBeGreaterThan(0);
+    expect(await page.getByTestId('rule-check-violation-row').count()).toBeGreaterThan(0);
+
+    const [jsonDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('rule-check-export-json-btn').click(),
+    ]);
+    const jsonPath = await jsonDownload.path();
+    expect(jsonPath).toBeTruthy();
+    const exported = JSON.parse(await fs.readFile(jsonPath!, 'utf-8')) as RuleCheckExportPayload;
+    expect(exported.batches.some((b) => b.engine === 'attrs')).toBe(true);
+    expect(exported.summary.totalReported).toBeGreaterThan(0);
+
+    await saveScreenshotIfConfigured(page, '05-live-ams-attrs.png');
     expect(pageErrors).toEqual([]);
   });
 });
