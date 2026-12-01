@@ -7,7 +7,7 @@
 - 已执行 `node .agents/skills/verify-plant3d-web/scripts/verify.mjs launch`，并且 `doctor` 退出码为 0。
 - 后端是联调后端 `http://127.0.0.1:8022`，或者服务器 `http://123.57.182.243`。服务器只读。
 - 项目是 `AvevaMarineSample`。四个身份是 `SJ`（编制，角色 `sj`）、`JH`（校对，`jd`）、`SH`（审核，`sh`）、`PZ`（批准，`pz`）。
-- 测试构件是 BRAN `24381_145018`。
+- 测试构件是 BRAN `24381_145018`。三条净距用例用别的构件，写在各自的功能文件里。
 - 联调后端的校审库可能是空的。只读配方需要一张现成的单。先跑一条写入用例，它建的单在 `cleanup` 之前都可以用。服务器上有历史测试单，用 `forms` 列出。
 - 不要驱动不是本轮启动的站点。
 
@@ -54,6 +54,10 @@
 - [评论往复与清空确认记录](./comments-and-record-clear.md) 覆盖评论回复，重开后的编辑和删除，清空本人在当前节点的确认记录。
 - [云线截图与未关联元素的历史批注](./cloud-screenshot-and-unbound.md) 覆盖在模型上点选画云线、重拍、自动截图失败与补拍，以及设计人员查看未关联元素的历史批注。
 - [批准节点确认与单据软删](./approver-confirm-and-soft-delete.md) 覆盖批准人员在批准节点加批注并确认，以及软删接口。
+- [关联的元素在模型里找不到时的提示](./binding-lost-hint.md) 覆盖关联元素找不到时详情和表格的提示，以及点「定位到模型」不误选。
+- [管间净距的去重、显隐与随记录保存](./pipe-distance-dedupe-and-persistence.md) 覆盖「管道距离」面板的管对检测和周边检测，反向、多次、跨次去重，周边查找接口，隐藏，确认后换会话重开。
+- [「构件→墙净距」的结果随记录保存](./component-to-wall-clearance.md) 覆盖选中构件再点墙得到外表面净距，确认后换会话重开。
+- [本机净距与云端不一致、本机备份](./clearance-conflict-and-local-backup.md) 覆盖不一致时的对照表、备份本机并恢复云端、下载本机备份、撤销、备份空间不足、保留本机。
 
 ## 各层自动化在哪
 
@@ -72,7 +76,8 @@
 这些功能有现成的脚本或用例，但还没有按上面的格式写成功能文件，也没有在本技能下驱动过。
 
 - Word、PDF 预览：`scripts/verify-review-word-preview.mjs`、`scripts/verify-pms-simulator-doc-preview.mjs`。附件的类型与上限已经入图，预览还没有。
-- 「构件→墙净距」和管间净距的结果随确认记录保存，以及「下载本机备份」。要先加载墙和第二根管道的模型，还没有做。
+- 「空间计算 → 中心线净距」的候选随确认记录保存。报告里 11 月 30 日在服务器上执行过，没有写成配方。
+- 管间净距的「3 组典型管道与 ISO」「专业 10 mm 对照」和外径缺失时的提示。要真实样例和专业人员。
 - 服务重启后的数据保留。本技能不重启后端，要在能重启的环境里另做。
 - 仿 PMS 调试页 `pms-review-simulator.html`：`scripts/pms-simulator-bootstrap.ts`。
 - 内部流程模式下的任务列表与提交、驳回按钮。前端构建缺省是外部流程模式，这些入口在页面上不出现。
@@ -133,3 +138,14 @@
 把这两个问题的修复（#231、#232）在本地合到主干上之后，六条用例 33 项全部 VERIFIED，轮次 `20261201-121203-75e8`。
 
 同一天还在 r13 发布包的前端源码 `9419b8a3`（分支 `cursor/r13-frontend-source-a3de`，不含 #211）上跑过，轮次 `20261201-093803-5575`：33 项里 29 项 VERIFIED。除上面三项外，B13 在 7 次运行中有 5 次不通过，原因写在批注那个功能文件的 Gotchas 里；主干上 3 次运行 B13 都通过。把 `ad221181` 和两个修复的提交挑到 `9419b8a3` 上之后，六条用例 33 项全部 VERIFIED，轮次 `20261201-122618-6fa6`。
+
+2026-12-01，主干 `cda7bf4f`（含上面两个修复），Windows，本机 Chrome 156。补测轮 `20261201-130029-a967`，联调后端 0.1.56。后加的四条用例：
+
+| 配方 | 结果 | 证据目录 |
+|---|---|---|
+| `drive supplement pipedistance` | 10 项全部 VERIFIED | `11-supplement-pipedistance` |
+| `drive supplement walldistance` | 3 项全部 VERIFIED，连跑 3 遍都是 | `17-supplement-walldistance` |
+| `drive supplement clearancebackup` | 7 项里 6 项 VERIFIED，K6 为 NOT VERIFIED | `13-supplement-clearancebackup` |
+| `drive supplement bindinglost` | 3 项全部 VERIFIED | `19-supplement-bindinglost` |
+
+K6 是产品的问题（#234）：备份空间不足时页面显示的是浏览器的英文报错。另有三处记在功能文件的 Gotchas 里，没有判为问题：「管道距离」的「点击选」点到管件时没有反应；重开后恢复的净距一律标成「模型已变更，结果已过期」；确认后周边检测的分组卡片不再显示。

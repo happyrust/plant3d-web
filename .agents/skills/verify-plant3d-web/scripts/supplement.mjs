@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 补测旅程：《功能测试报告》里三维校审与校审增强尚未执行的验证点。
+ * 补测旅程：《功能测试报告》里三维校审、校审增强与管间净距尚未执行的验证点。
  * 由 verify.mjs 的 `drive supplement <用例> --allow-writes` 调用，不要单独对着服务器运行。
  *
  * 每个验证点给出三种结论之一：
@@ -182,8 +182,11 @@ async function openInitiatePanel(page) {
   return waitAny(page, [panel], 30_000);
 }
 
-/** 用接口备一张已送审到校对节点的单。只是准备数据，不是被验证的路径；发起与送审的用户路径由 acceptance 用例覆盖。 */
-async function prepareSubmittedForm(label) {
+/**
+ * 用接口备一张已送审到校对节点的单。只是准备数据，不是被验证的路径；发起与送审的用户路径由 acceptance 用例覆盖。
+ * components 缺省是测试管道分支；净距用例要两根管道或弯头加墙，自己传。
+ */
+async function prepareSubmittedForm(label, components = [{ id: BRAN, name: `BRAN ${BRAN}`, refNo: BRAN, type: 'BRAN' }]) {
   const tokens = {};
   for (const who of Object.values(ROLES)) tokens[who.id] = await mint(who);
   const formId = await embedUrlForm(tokens.SJ);
@@ -194,7 +197,7 @@ async function prepareSubmittedForm(label) {
     modelName: title,
     formId,
     priority: 'medium',
-    components: [{ id: BRAN, name: `BRAN ${BRAN}`, refNo: BRAN, type: 'BRAN' }],
+    components,
   }, tokens.SJ);
   const taskId = created.json?.task?.id;
   if (!taskId) throw new Error(`创建任务失败: ${created.status} ${JSON.stringify(created.json).slice(0, 300)}`);
@@ -239,15 +242,17 @@ async function modelPoint(page, refno, offset = [0.5, 0.5, 0.5]) {
   }, { ref: refno, off: offset });
 }
 
-/** 在构件上真实点一下（移动、按下、抬起） */
-async function clickModel(page, refno, offset) {
+/** 在构件上真实点一下（移动、按下、抬起）；ctrl 为真时按住 Ctrl 点，用来多选 */
+async function clickModel(page, refno, offset, { ctrl = false } = {}) {
   const pt = await modelPoint(page, refno, offset);
   if (pt.error || !pt.inView) return { ...pt, clicked: false };
+  if (ctrl) await page.keyboard.down('Control');
   await page.mouse.move(pt.x, pt.y);
   await page.waitForTimeout(400);
   await page.mouse.down();
   await page.waitForTimeout(80);
   await page.mouse.up();
+  if (ctrl) await page.keyboard.up('Control');
   await page.waitForTimeout(900);
   return { ...pt, clicked: true };
 }
@@ -1074,12 +1079,592 @@ async function caseCloud() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 用例 bindinglost（2.6.1）：云线关联的元素在模型里找不到时的提示，点「定位」不误选
+// ---------------------------------------------------------------------------
+async function caseBindingLost() {
+  // 模型里没有的两个编号，用来代替「上一轮还在、这一轮已经不在模型里」的元素
+  const GHOSTS = ['24381_999998', '24381_999999'];
+  const { formId, tokens } = await prepareSubmittedForm('bindinglost');
+  let realId = null;
+  let lostId = null;
+  let realRefnos = [];
+  const s = await openReviewer(formId, tokens.JH, 'JH-binding');
+  try {
+    const { page } = s;
+    // 准备：照人的走法画一条云线作对照；再由脚本复制它，把关联的元素换成模型里没有的编号。
+    // 界面只能关联模型里有的元素，这一条造不出来；被验证的是重开后查看它时的显示。
+    await drawCloud(page, ['valve', 'tube'], 'valve');
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline && screenshotPosts(s).length < 1) await page.waitForTimeout(300);
+    await page.waitForTimeout(1500);
+    const real = (await toolState(page)).cloud[0] ?? null;
+    realId = real?.id ?? null;
+    realRefnos = real?.refnos ?? [];
+    lostId = await page.evaluate(({ realId, GHOSTS }) => {
+      const store = window.__viewerToolStore;
+      const base = store.cloudAnnotations.value.find((c) => c.id === realId);
+      if (!base || (base.refnos ?? []).length < 2) return null;
+      let json = JSON.stringify({ ...base, screenshot: undefined, comments: undefined });
+      base.refnos.forEach((refno, i) => {
+        json = json.split(refno).join(GHOSTS[i]).split(refno.replace('_', '/')).join(GHOSTS[i].replace('_', '/'));
+      });
+      const copy = JSON.parse(json);
+      copy.id = `cloud-lost-${Date.now()}`;
+      copy.title = '关联元素已不在模型里的云线';
+      copy.createdAt = Date.now();
+      store.addCloudAnnotation(copy);
+      return copy.id;
+    }, { realId, GHOSTS });
+    await page.waitForTimeout(800);
+    const posted = await confirmEvidence(page);
+    result.notes.push({ realCloud: realId, lostCloud: lostId, confirm: posted?.status ?? null });
+    if (!realId || !lostId || posted?.status !== 200) {
+      check('M1', '关联的元素在模型里找不到时给出提示', 'INCONCLUSIVE', { reason: '没能备出两条云线并确认', realId, lostId, confirm: posted?.status ?? null });
+      return;
+    }
+  } finally {
+    await closeRole(s);
+  }
+
+  // 换一个浏览器会话重新打开
+  const s2 = await openReviewer(formId, tokens.JH, 'JH-binding-reopen');
+  try {
+    const { page } = s2;
+    const selection = () => page.evaluate(() => Array.from(window.__xeokitViewer?.scene?.selectedObjectIds ?? []).sort());
+    const camera = () => page.evaluate(() => window.__dtxViewer.camera.position.toArray().map((n) => Math.round(n * 1000) / 1000));
+    const badge = async (id) => {
+      const el = page.locator(`[data-testid="annotation-table-binding-badge-${id}"]`).first();
+      if (!(await el.count())) return null;
+      return { label: ((await el.textContent().catch(() => '')) || '').trim(), title: await el.getAttribute('title').catch(() => null) };
+    };
+    const cardText = async (card) => ((await card.innerText().catch(() => '')) || '').replace(/\s+/g, ' ');
+
+    // M1、M2 关联失效的那一条：展开详情，点「定位到模型」
+    const lostCard = await openDetailOf(page, lostId);
+    await page.waitForTimeout(1200);
+    const textBefore = await cardText(lostCard);
+    const selBefore = await selection();
+    const camBefore = await camera();
+    await lostCard.locator('[data-testid="annotation-detail-locate"]').first().click({ timeout: 8000 });
+    const until = Date.now() + 20_000;
+    let textAfter = await cardText(lostCard);
+    while (Date.now() < until && !/元素不存在/.test(textAfter)) {
+      await page.waitForTimeout(500);
+      textAfter = await cardText(lostCard);
+    }
+    await page.waitForTimeout(1500);
+    const selAfter = await selection();
+    const camAfter = await camera();
+    const lostBadge = await badge(lostId);
+    await shot(page, 'binding-lost');
+    check('M1', '关联失效的提示：云线关联的 2 个元素在模型里找不到。重开后展开详情点「定位到模型」，关联元素标出「元素不存在」，标题旁写明可用 0 个；批注表格这一行出现「绑定构件已缺失」，说明是模型中未找到该构件',
+      /元素不存在/.test(textAfter) && /可用 0\/\d/.test(textAfter) && GHOSTS.every((g) => textAfter.includes(g)) && lostBadge?.label === '绑定构件已缺失' && /模型中未找到该构件/.test(lostBadge?.title ?? ''),
+      { before: (textBefore.match(/关联元素[^拍]{0,120}/) || [''])[0], after: (textAfter.match(/关联元素[^拍]{0,160}/) || [''])[0], badge: lostBadge });
+    check('M2', '不误定位：点「定位到模型」前后，选中的构件和相机位置都没有变',
+      selAfter.join('|') === selBefore.join('|') && camAfter.join(',') === camBefore.join(','),
+      { selectedBefore: selBefore.length, selectedAfter: selAfter.length, sameSelection: selAfter.join('|') === selBefore.join('|'), cameraBefore: camBefore, cameraAfter: camAfter });
+
+    // M3 对照：关联正常的那一条，点「定位到模型」会选中它关联的元素，表格没有失效角标
+    const realCard = await openDetailOf(page, realId);
+    await realCard.locator('[data-testid="annotation-detail-locate"]').first().click({ timeout: 8000 });
+    await page.waitForTimeout(4000);
+    const selReal = await selection();
+    const realText = await cardText(realCard);
+    const realBadge = await badge(realId);
+    await shot(page, 'binding-ok');
+    check('M3', '对照：关联正常的云线点「定位到模型」，选中的构件换成它关联的元素，详情里没有「元素不存在」，表格这一行没有失效角标',
+      realRefnos.length === 2 && realRefnos.every((r) => selReal.includes(r)) && !/元素不存在/.test(realText) && realBadge === null,
+      { bound: realRefnos, selectedIncludesBound: realRefnos.map((r) => selReal.includes(r)), selectedCount: selReal.length, badge: realBadge });
+  } finally {
+    await closeRole(s2);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 净距用例的公共步骤（2.5.2 管间净距；2.6.4 净距随记录保存、本机备份）
+// ---------------------------------------------------------------------------
+/** 样例工程里外表面相距约 0.8 m 的两根管道，以及各自能被点中的管件（阀门、弯头） */
+const PIPES = {
+  a: { bran: '24381_145946', parts: ['24381_145954'] },
+  b: { bran: '24381_145264', parts: ['24381_145272', '24381_145267', '24381_145265'] },
+};
+const branComponent = (refno) => ({ id: refno, name: `BRAN ${refno}`, refNo: refno, type: 'BRAN' });
+const near = (value, expected, tolerance = 1) => typeof value === 'number' && Math.abs(value - expected) <= tolerance;
+const nearList = (values, expected, tolerance = 1) => values.length === expected.length && values.every((v, i) => near(v, expected[i], tolerance));
+const sameSet = (a, b) => a.length === b.length && [...a].sort().join('|') === [...b].sort().join('|');
+
+/** 在一根管道的管件上点一下：候选里第一个在画面里的算数。点到的是管件，面板按它所属的管道带入。 */
+async function clickPipe(page, pipe, options) {
+  for (const part of pipe.parts) {
+    const c = await clickModel(page, part, undefined, options);
+    if (c.clicked) return { part, x: c.x, y: c.y, clicked: true };
+  }
+  return { clicked: false };
+}
+
+/** 记下页面发出的空间接口请求：路径、状态、耗时；净距接口另记返回的距离 */
+function watchSpatialCalls(page) {
+  const calls = [];
+  page.on('requestfinished', async (req) => {
+    const u = req.url();
+    if (!/\/api\/v1\/spatial\//.test(u)) return;
+    const resp = await req.response().catch(() => null);
+    const entry = { path: u.replace(BASE, '').split('?')[0], query: decodeURIComponent(u.split('?')[1] || ''), status: resp?.status() ?? null, ms: Math.round(req.timing().responseEnd), distanceMm: null };
+    calls.push(entry);
+    if (/surface-clearance/.test(u) && resp) {
+      const json = await resp.json().catch(() => null);
+      entry.distanceMm = json?.result?.distance_mm ?? null;
+    }
+  });
+  return calls;
+}
+
+/** 「管道距离」面板的本机状态。只读：页面上的文字是一个视角，这里是另一个。 */
+const pipePanelState = (page) => page.evaluate(() => {
+  const hook = window.__plant3dPipeDistanceE2E;
+  if (!hook) return null;
+  const x = hook.getSnapshot();
+  const brief = (r) => ({ id: r.id, a: r.inputs?.sourceRefno ?? null, b: r.inputs?.targetRefno ?? null, mm: r.snapshot?.distanceM != null ? Math.round(r.snapshot.distanceM * 10000) / 10 : null });
+  return { selected: x.selectedBranRefnos, error: x.detectError, notice: x.detectNotice, results: x.results.map(brief), visible: x.visibleResults.length };
+});
+const sortedMm = (results) => results.map((r) => r.mm).sort((x, y) => x - y);
+
+/** 面板标题「检测结果 (n)」或「(n / m)」里的数字，和结果区的文字 */
+async function pipePanelText(page) {
+  const body = await bodyText(page);
+  const at = body.search(/检测结果\s*\(/);
+  const text = at >= 0 ? body.slice(at, at + 700).replace(/\s+/g, ' ') : '';
+  const m = text.match(/检测结果\s*\(\s*(\d+)\s*(?:\/\s*(\d+)\s*)?\)/);
+  return { visible: m ? Number(m[1]) : null, listed: m ? Number(m[2] ?? m[1]) : null, text };
+}
+
+async function waitPipeDetect(page) {
+  await page.waitForTimeout(700);
+  const deadline = Date.now() + 240_000;
+  while (Date.now() < deadline) {
+    if (!(await page.getByText('检测中...').first().isVisible().catch(() => false))) break;
+    await page.waitForTimeout(400);
+  }
+  await page.waitForTimeout(1500);
+}
+
+/** 照人的走法从功能区「测量 → 管道距离」打开面板；三维里已选中的管道会被带入 */
+async function openPipeDrawer(page) {
+  await page.locator('[data-ribbon-tab="measurement"]').first().click({ timeout: 10_000 });
+  await page.locator('[data-command="panel.pipeDistance"]').first().click({ timeout: 10_000 });
+  await waitPipeDetect(page);
+}
+
+async function setPipeMaxDistance(page, mm) {
+  const input = page.locator('[data-testid="pipe-distance-max-distance"]').first();
+  await input.fill(String(mm));
+  await input.press('Tab');
+}
+
+/** 点面板上的一个检测按钮，等检测结束，返回面板状态 */
+async function detectPipes(page, buttonText) {
+  await page.locator('button', { hasText: buttonText }).first().click({ timeout: 8000 });
+  await waitPipeDetect(page);
+  return pipePanelState(page);
+}
+
+/** 把一根管道从面板的已选列表里去掉（点它标签上的叉） */
+async function removePipeChip(page, bran) {
+  await page.locator('span.font-mono', { hasText: bran }).locator('button').first().click({ timeout: 8000 });
+  await page.waitForTimeout(400);
+}
+
+/** 确认记录里的净距快照：三类各有几条，构件净距一类的距离（mm）、两端和隐藏的编号 */
+function clearanceOf(record) {
+  const cs = record?.clearanceSnapshot ?? null;
+  if (!cs) return null;
+  const records = cs.component?.records ?? [];
+  return {
+    component: records.length,
+    componentMm: records.map((r) => (r.snapshot?.distanceM != null ? Math.round(r.snapshot.distanceM * 10000) / 10 : null)).sort((x, y) => x - y),
+    componentKinds: Array.from(new Set(records.map((r) => r.kind ?? null))),
+    pairs: records.map((r) => [r.inputs?.sourceRefno ?? null, r.inputs?.targetRefno ?? null]),
+    hiddenIds: [...(cs.component?.hiddenIds ?? []), ...(cs.pipe?.hiddenIds ?? [])],
+    pipe: (cs.pipe?.results ?? []).length,
+    bran: (cs.bran?.branGroups ?? []).reduce((n, g) => n + (g.candidates?.length ?? 0), 0),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 用例 pipedistance（2.5.2、2.6.4）：管间净距的去重、周边查找接口、显隐、随记录保存与重开
+// ---------------------------------------------------------------------------
+async function casePipeDistance() {
+  const A = PIPES.a.bran;
+  const B = PIPES.b.bran;
+  // 报告 2.5.2 在 r11 上量到的值：两根之间 802 mm；第一根周边 2000 mm 内 802、993、1046、1433 mm
+  const PAIR_MM = 801.8;
+  const NEARBY_MM = [801.8, 992.6, 1046.5, 1433.5];
+  const isPair = (r) => sameSet([r.a, r.b], [A, B]);
+  const { formId, taskId, tokens } = await prepareSubmittedForm('pipedistance', [branComponent(A), branComponent(B)]);
+  let hiddenId = null;
+  const s = await openReviewer(formId, tokens.JH, 'JH-pipes');
+  try {
+    const { page } = s;
+    const spatial = watchSpatialCalls(page);
+
+    // G1 所有管对：三维里先点第一根的阀门，再按住 Ctrl 点第二根的弯头，打开面板
+    const pickA = await clickPipe(page, PIPES.a);
+    const pickB = await clickPipe(page, PIPES.b, { ctrl: true });
+    await openPipeDrawer(page);
+    await setPipeMaxDistance(page, 1000);
+    let st = await detectPipes(page, '重新检测');
+    let panel = await pipePanelText(page);
+    const first = st?.results[0] ?? null;
+    await shot(page, 'pipes-pair');
+    check('G1', '所有管对：在三维里选中两根管道的管件，打开「管道距离」带入 2 根；最大距离 1000 mm 时出 1 条，外表面净距 802 mm',
+      pickA.clicked && pickB.clicked && !!st && sameSet(st.selected, [A, B]) && st.results.length === 1 && isPair(first) && near(first.mm, PAIR_MM) && panel.visible === 1 && /802\s*mm/.test(panel.text),
+      { clicks: [pickA, pickB], selected: st?.selected ?? null, results: st?.results ?? null, panel: panel.text.slice(0, 160), surfaceRequests: spatial.filter((c) => /surface-clearance/.test(c.path)).map((c) => `${c.status} ${c.distanceMm}`) });
+
+    // G2 多次生成
+    const repeats = [];
+    for (let i = 0; i < 2; i += 1) repeats.push((await detectPipes(page, '重新检测'))?.results ?? []);
+    check('G2', '多次生成：同样的选择再检测两次，还是那 1 条记录，没有多出来',
+      !!first && repeats.every((list) => list.length === 1 && list[0].id === first.id && near(list[0].mm, PAIR_MM)),
+      { firstId: first?.id ?? null, repeats: repeats.map((list) => list.map((r) => `${r.id} ${r.mm}`)), header: (await pipePanelText(page)).visible });
+
+    // G3 反向管对
+    const revB = await clickPipe(page, PIPES.b);
+    const revA = await clickPipe(page, PIPES.a, { ctrl: true });
+    st = await detectPipes(page, '当前选中并检测');
+    check('G3', '反向管对：先选第二根再选第一根，「当前选中并检测」带入的顺序反过来，结果还是同一条记录',
+      revA.clicked && revB.clicked && !!st && st.selected.join('|') === [B, A].join('|') && st.results.length === 1 && st.results[0].id === first?.id && near(st.results[0].mm, PAIR_MM),
+      { selected: st?.selected ?? null, results: st?.results ?? null });
+
+    // G4 单根周边：去掉第二根，只留第一根
+    await removePipeChip(page, B);
+    await setPipeMaxDistance(page, 2000);
+    st = await detectPipes(page, '检测这根管道的周边净距');
+    panel = await pipePanelText(page);
+    const group = ((await page.locator('[data-testid="pipe-distance-nearby-group"]').first().innerText().catch(() => '')) || '').replace(/\s+/g, ' ');
+    const nearbyCall = spatial.filter((c) => /nearby\/branches/.test(c.path)).at(-1) ?? null;
+    await shot(page, 'pipes-nearby');
+    check('G4', '单根周边：只留第一根，最大距离 2000 mm，「检测这根管道的周边净距」找到 4 根，净距 802、993、1046、1433 mm；页面发出的周边查找请求返回 200',
+      !!st && st.selected.join('|') === A && nearList(sortedMm(st.results), NEARBY_MM) && panel.visible === 4 && /4 根在 2000 mm 内/.test(group) && nearbyCall?.status === 200,
+      { selected: st?.selected ?? null, mm: st ? sortedMm(st.results) : null, group: group.slice(0, 60), notice: st?.notice ?? null, nearbyRequest: nearbyCall });
+
+    // G5 跨次去重
+    check('G5', '跨次去重：做过管对检测再做周边检测，这两根管道之间仍只有 1 条结果',
+      !!st && st.results.length === 4 && st.results.filter(isPair).length === 1,
+      { total: st?.results.length ?? null, betweenTheTwo: st?.results.filter(isPair) ?? null });
+
+    // G6 周边查找接口：直接请求，记状态、候选数和耗时
+    const sweep = [];
+    for (const radius of [500, 2000, 5000, 10000]) {
+      const ms = [];
+      let ok = true;
+      let counts = null;
+      for (let i = 0; i < 5; i += 1) {
+        const t0 = performance.now();
+        const r = await api('GET', `/api/v1/spatial/nearby/branches?refno=${A.replace('_', '/')}&radius=${radius}&page=1&per_page=1000`);
+        ms.push(Math.round(performance.now() - t0));
+        if (r.status !== 200) ok = false;
+        counts = { returned: r.json?.returned_count ?? null, total: r.json?.total_count ?? null, hasMore: r.json?.has_more ?? null };
+      }
+      sweep.push({ radius, ok, ms, medianMs: [...ms].sort((x, y) => x - y)[2], ...counts });
+    }
+    check('G6', '周边查找接口（GET /api/v1/spatial/nearby/branches）在样例工程上：半径 500、2000、5000、10000 mm 各请求 5 次都返回 200，2000 mm 返回的候选不少于面板出结果的 4 根。耗时只记录，报告和验收计划都没有给门槛',
+      sweep.every((x) => x.ok) && (sweep.find((x) => x.radius === 2000)?.returned ?? 0) >= 4,
+      { sweep });
+
+    // G7 显隐：隐藏最远的那一条
+    const farthest = st?.results.find((r) => near(r.mm, NEARBY_MM[3])) ?? null;
+    hiddenId = farthest?.id ?? null;
+    const other = farthest ? (farthest.a === A ? farthest.b : farthest.a) : null;
+    if (other) {
+      const row = page.locator('div.group', { hasText: other }).first();
+      await row.hover().catch(() => {});
+      await row.locator('button[title="隐藏该条标注"]').first().click({ timeout: 8000 }).catch(() => {});
+      await page.waitForTimeout(800);
+    }
+    panel = await pipePanelText(page);
+    const hiddenNote = /已隐藏 1 条/.test(await bodyText(page));
+    await shot(page, 'pipes-hidden');
+    check('G7', '显隐：隐藏最远的那一条后，标题变成「检测结果 (3 / 4)」，并提示已隐藏 1 条',
+      !!other && panel.visible === 3 && panel.listed === 4 && hiddenNote,
+      { hidden: other, header: `${panel.visible} / ${panel.listed}`, hiddenNote });
+
+    // G8 随记录保存
+    const posted = await confirmEvidence(page);
+    const back = await recordsByTask(taskId, tokens.JH);
+    fs.writeFileSync(path.join(OUT, 'records-by-task.json'), `${JSON.stringify(back.raw, null, 2)}\n`);
+    const saved = clearanceOf(back.raw?.[0]);
+    check('G8', '随记录保存：确认后 POST /api/review/records 返回 200；按任务读回的确认记录净距快照里有这 4 条，含两根管道之间的 802 mm，隐藏的那一条也记着',
+      posted?.status === 200 && back.count === 1 && !!saved && nearList(saved.componentMm, NEARBY_MM) && saved.pairs.filter((p) => sameSet(p, [A, B])).length === 1 && saved.hiddenIds.length === 1 && saved.hiddenIds[0] === hiddenId,
+      { post: posted?.status ?? null, records: back.count, snapshot: saved, hiddenId });
+  } finally {
+    await closeRole(s);
+  }
+
+  // G9、G10 换一个浏览器会话重新打开
+  const s2 = await openReviewer(formId, tokens.JH, 'JH-pipes-reopen');
+  try {
+    const { page } = s2;
+    const conflict = await page.locator('[data-testid="review-clearance-conflict"]').count();
+    await openPipeDrawer(page);
+    let st = await pipePanelState(page);
+    let panel = await pipePanelText(page);
+    const hiddenNote = /已隐藏 1 条/.test(await bodyText(page));
+    await shot(page, 'pipes-reopened');
+    check('G9', '重开一致：换浏览器会话重开，「管道距离」面板恢复这 4 条，隐藏的仍是那 1 条，没有出现本机与云端不一致的提示',
+      !!st && nearList(sortedMm(st.results), NEARBY_MM) && panel.listed === 4 && panel.visible === 3 && hiddenNote && conflict === 0,
+      { mm: st ? sortedMm(st.results) : null, header: `${panel.visible} / ${panel.listed}`, hiddenNote, conflictNotice: conflict, rows: panel.text.slice(0, 260) });
+
+    st = await detectPipes(page, '检测这根管道的周边净距');
+    panel = await pipePanelText(page);
+    check('G10', '重开后再检测：在恢复出来的结果上再做一次周边检测，还是 4 条，两根管道之间仍只有 1 条',
+      !!st && nearList(sortedMm(st.results), NEARBY_MM) && st.results.filter(isPair).length === 1 && panel.listed === 4,
+      { selected: st?.selected ?? null, mm: st ? sortedMm(st.results) : null, header: `${panel.visible} / ${panel.listed}` });
+  } finally {
+    await closeRole(s2);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 用例 walldistance（2.6.4）：功能区「构件→墙净距」的结果随记录保存
+// ---------------------------------------------------------------------------
+async function caseWallDistance() {
+  // 报告 2.5.1 步骤 1 的那一对：弯头到弧形墙外表面 269.5 mm，接口返回 269.55 mm
+  const ELBOW = '24384_22582';
+  const WALL = '24381_1776';
+  const EXPECT_MM = 269.55;
+  const { formId, taskId, tokens } = await prepareSubmittedForm('walldistance', [
+    { id: ELBOW, name: `ELBO ${ELBOW}`, refNo: ELBOW, type: 'ELBO' },
+    { id: WALL, name: `WALL ${WALL}`, refNo: WALL, type: 'WALL' },
+  ]);
+  const s = await openReviewer(formId, tokens.JH, 'JH-wall');
+  try {
+    const { page } = s;
+    const spatial = watchSpatialCalls(page);
+    const picking = () => page.evaluate(() => ({ mode: window.__viewerToolStore?.toolMode?.value ?? null, picked: window.__viewerToolStore?.pickedRefnos?.value ?? [] }));
+
+    // H1 选中弯头，点命令，点墙，回车
+    // 打开时相机对着哪个构件不固定，弯头又只有几十毫米，在三维里直接点它不稳：从「任务详情」的模型清单里点它，页面选中并飞到它
+    const zone = page.locator('[data-testid="review-workbench-context-zone"]').first();
+    await zone.locator('button', { hasText: '任务详情' }).first().click({ timeout: 8000 });
+    await zone.locator('div.cursor-pointer', { hasText: ELBOW }).first().click({ timeout: 8000 });
+    await page.waitForTimeout(4000);
+    const selected = await page.evaluate(() => Array.from(window.__xeokitViewer?.scene?.selectedObjectIds ?? []));
+    await page.locator('[data-ribbon-tab="measurement"]').first().click({ timeout: 10_000 });
+    await page.locator('[data-command="clearance.componentToWall"]').first().click({ timeout: 10_000 });
+    const prompt = ((await page.getByText(/请点选一堵墙/).first().textContent({ timeout: 8000 }).catch(() => null)) || '').replace(/\s+/g, ' ').trim();
+    // 墙离弯头不到 0.3 m，飞到弯头之后墙面就在它周围：绕着弯头在画面上试几个点，直到应用拾取到墙
+    const center = await modelPoint(page, ELBOW);
+    const area = await page.evaluate(() => {
+      const dtx = window.__dtxViewer;
+      const canvas = dtx?.canvas ?? dtx?.renderer?.domElement ?? document.querySelector('canvas');
+      const r = canvas.getBoundingClientRect();
+      return { left: r.left + 90, right: r.right - 90, top: r.top + 70, bottom: r.bottom - 150 };
+    });
+    let wallClick = null;
+    let afterPick = await picking();
+    for (const [dx, dy] of [[0, 150], [-170, 90], [170, 90], [-230, 0], [230, 0], [0, -150], [-170, -130], [170, -130], [0, 260], [-320, 160], [320, 160]]) {
+      const x = Math.round((center.x ?? (area.left + area.right) / 2) + dx);
+      const y = Math.round((center.y ?? (area.top + area.bottom) / 2) + dy);
+      if (x < area.left || x > area.right || y < area.top || y > area.bottom) continue;
+      await page.mouse.move(x, y);
+      await page.waitForTimeout(300);
+      await page.mouse.down();
+      await page.waitForTimeout(80);
+      await page.mouse.up();
+      await page.waitForTimeout(700);
+      afterPick = await picking();
+      if (afterPick.picked.length > 0) {
+        wallClick = { x, y, offsetFromElbow: [dx, dy] };
+        break;
+      }
+    }
+    await shot(page, 'wall-picked');
+    const toast = page.getByText(/外表面净距\s*[\d.]+\s*mm/).first();
+    await page.keyboard.press('Enter');
+    const toastText = ((await toast.textContent({ timeout: 20_000 }).catch(() => null)) || '').replace(/\s+/g, ' ').trim();
+    await page.waitForTimeout(1500);
+    await shot(page, 'wall-result');
+    const call = spatial.filter((c) => /surface-clearance/.test(c.path)).at(-1) ?? null;
+    check('H1', '功能区「构件→墙净距」：在任务详情的模型清单里点弯头把它选中，点命令，提示点选一堵墙；在墙上点一下并回车，提示外表面净距 269.5 mm，页面发出的净距请求返回 269.55 mm',
+      selected.join('|') === ELBOW && prompt.includes(`源构件 ${ELBOW}`) && /请点选一堵墙/.test(prompt) && !!wallClick && afterPick.picked.join('|') === WALL && /外表面净距 269\.5 mm/.test(toastText) && call?.status === 200 && near(call.distanceMm, EXPECT_MM, 0.5),
+      { selected, prompt, wallClick, picked: afterPick.picked, toast: toastText, request: call });
+
+    // H2 随记录保存
+    const posted = await confirmEvidence(page);
+    const back = await recordsByTask(taskId, tokens.JH);
+    fs.writeFileSync(path.join(OUT, 'records-by-task.json'), `${JSON.stringify(back.raw, null, 2)}\n`);
+    const saved = clearanceOf(back.raw?.[0]);
+    check('H2', '随记录保存：确认后 POST /api/review/records 返回 200；按任务读回的确认记录净距快照里有这 1 条「构件→墙」净距，269.5 mm，两端是弯头和墙',
+      posted?.status === 200 && back.count === 1 && !!saved && saved.component === 1 && near(saved.componentMm[0], EXPECT_MM, 0.5) && saved.componentKinds.join('|') === 'component-to-wall' && sameSet(saved.pairs[0], [ELBOW, WALL]),
+      { post: posted?.status ?? null, records: back.count, snapshot: saved });
+  } finally {
+    await closeRole(s);
+  }
+
+  // H3 换一个浏览器会话重新打开
+  const s2 = await openReviewer(formId, tokens.JH, 'JH-wall-reopen');
+  try {
+    const { page } = s2;
+    await page.locator('[data-ribbon-tab="space_calc"]').first().click({ timeout: 10_000 });
+    await page.locator('[data-command="panel.spatialQuery"]').first().click({ timeout: 10_000 });
+    await page.getByText('已保存的构件净距').first().waitFor({ state: 'visible', timeout: 20_000 }).catch(() => {});
+    const body = await bodyText(page);
+    const at = body.indexOf('已保存的构件净距');
+    const savedText = at >= 0 ? body.slice(at, at + 200).replace(/\s+/g, ' ') : '';
+    await shot(page, 'wall-reopened');
+    check('H3', '重开恢复：换浏览器会话重开，功能区「空间计算 → 空间查询」面板的「已保存的构件净距」里列出弯头到墙这一条，270 mm',
+      savedText.includes(`${ELBOW} → ${WALL}`) && /270 mm/.test(savedText) && (await page.locator('[data-testid="review-clearance-conflict"]').count()) === 0,
+      { saved: savedText });
+  } finally {
+    await closeRole(s2);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 用例 clearancebackup（2.6.4）：本机净距与云端不一致时的处置，下载本机备份，备份空间不足
+// ---------------------------------------------------------------------------
+async function caseClearanceBackup() {
+  const A = PIPES.a.bran;
+  const B = PIPES.b.bran;
+  const CLOUD_MM = [801.8];
+  const LOCAL_MM = [801.8, 992.6, 1046.5, 1433.5];
+  const { formId, taskId, tokens } = await prepareSubmittedForm('clearancebackup', [branComponent(A), branComponent(B)]);
+  const s = await openReviewer(formId, tokens.JH, 'JH-backup', { acceptDownloads: true });
+  try {
+    const { page } = s;
+    const box = '[data-testid="review-clearance-conflict"]';
+    const notice = async () => ((await page.locator(box).first().innerText().catch(() => '')) || '').replace(/\s+/g, ' ').trim();
+    const noticeButton = (text) => page.locator(`${box} button`, { hasText: text }).first();
+    const panelMm = async () => {
+      const st = await pipePanelState(page);
+      return st ? sortedMm(st.results) : null;
+    };
+
+    // 准备：确认 1 条管对结果（云端 1 条），再把本机改成周边 4 条，不确认
+    await clickPipe(page, PIPES.a);
+    await clickPipe(page, PIPES.b, { ctrl: true });
+    await openPipeDrawer(page);
+    await setPipeMaxDistance(page, 1000);
+    await detectPipes(page, '重新检测');
+    const posted = await confirmEvidence(page);
+    const cloudMm = await panelMm();
+    await removePipeChip(page, B);
+    await setPipeMaxDistance(page, 2000);
+    await detectPipes(page, '检测这根管道的周边净距');
+    const localMm = await panelMm();
+    if (posted?.status !== 200 || !nearList(cloudMm ?? [], CLOUD_MM) || !nearList(localMm ?? [], LOCAL_MM)) {
+      check('K1', '本机净距与云端不一致时给出提示', 'INCONCLUSIVE', { reason: '没能备出「云端 1 条、本机 4 条」的状态', post: posted?.status ?? null, cloudMm, localMm });
+      return;
+    }
+
+    // K1 同一个浏览器会话里刷新：本机结果还在这个浏览器里，和云端的确认记录不一样
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: 90_000 });
+    await waitAny(page, ['[data-testid="reviewer-landing-workspace"]', '[data-testid="review-workbench-workflow-zone"]'], 90_000);
+    await waitStable(page, 'JH-backup-reload');
+    await page.locator(box).first().waitFor({ state: 'visible', timeout: 30_000 }).catch(() => {});
+    await openPipeDrawer(page);
+    let text = await notice();
+    await shot(page, 'backup-conflict');
+    check('K1', '本机与云端不一致：确认 1 条后把本机改成 4 条不确认，在同一个浏览器会话里刷新，提示「本机净距结果与云端不同，本机结果已保留」，表里构件净距一行是本机 4 条、云端 1 条，面板里本机的 4 条还在',
+      /本机净距结果与云端不同，本机结果已保留/.test(text) && /构件净距 4 \/ [\d.]+ mm 1 \/ [\d.]+ mm/.test(text) && nearList((await panelMm()) ?? [], LOCAL_MM),
+      { notice: text.slice(0, 220), panelMm: await panelMm() });
+
+    // K2 备份本机并恢复云端
+    await noticeButton('备份本机并恢复云端').click({ timeout: 8000 });
+    await noticeButton('下载本机备份').waitFor({ state: 'visible', timeout: 20_000 }).catch(() => {});
+    text = await notice();
+    const afterCloud = await panelMm();
+    const backupEntries = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('plant3d-review-clearance-conflict-backup-v1:')).length);
+    await shot(page, 'backup-use-cloud');
+    check('K2', '备份本机并恢复云端：面板回到云端的 1 条，提示「本次恢复前的本机结果已备份」，并给出「撤销本次云端恢复」和「下载本机备份」',
+      nearList(afterCloud ?? [], CLOUD_MM) && /本次恢复前的本机结果已备份/.test(text) && /撤销本次云端恢复/.test(text) && /下载本机备份/.test(text) && backupEntries === 1,
+      { panelMm: afterCloud, notice: text, backupEntriesInBrowserStorage: backupEntries });
+
+    // K3 下载本机备份
+    const [download] = await Promise.all([
+      page.waitForEvent('download', { timeout: 20_000 }).catch(() => null),
+      noticeButton('下载本机备份').click({ timeout: 8000 }).catch(() => {}),
+    ]);
+    let backup = null;
+    if (download) {
+      const fp = path.join(OUT, download.suggestedFilename());
+      await download.saveAs(fp);
+      backup = { file: download.suggestedFilename(), ...clearanceOf({ clearanceSnapshot: JSON.parse(fs.readFileSync(fp, 'utf8')) }) };
+    }
+    check('K3', '下载本机备份：下载到「校审净距本机备份.json」，里面是恢复之前本机的 4 条',
+      !!backup && backup.file === '校审净距本机备份.json' && nearList(backup.componentMm ?? [], LOCAL_MM),
+      { backup });
+
+    // K4 撤销本次云端恢复
+    await noticeButton('撤销本次云端恢复').click({ timeout: 8000 });
+    await page.getByText('已选择保留本机净距结果').first().waitFor({ state: 'visible', timeout: 20_000 }).catch(() => {});
+    text = await notice();
+    const afterUndo = await panelMm();
+    check('K4', '撤销本次云端恢复：面板回到本机的 4 条，提示「已选择保留本机净距结果，保存后才会更新云端」',
+      nearList(afterUndo ?? [], LOCAL_MM) && /已选择保留本机净距结果，保存后才会更新云端/.test(text),
+      { panelMm: afterUndo, notice: text });
+
+    // K5、K6 备份空间不足。界面上造不出这个状态，由脚本把这个浏览器会话的本机存储填满；点按钮是用户的路。
+    await noticeButton('重新比较').click({ timeout: 8000 });
+    await noticeButton('备份本机并恢复云端').waitFor({ state: 'visible', timeout: 20_000 }).catch(() => {});
+    const filled = await page.evaluate(() => {
+      let fillers = 0;
+      let size = 1024 * 1024;
+      while (size >= 16) {
+        try {
+          localStorage.setItem(`supp-filler-${fillers}`, 'x'.repeat(size));
+          fillers += 1;
+        } catch {
+          size = Math.floor(size / 2);
+        }
+      }
+      let full = false;
+      try {
+        localStorage.setItem('supp-filler-probe', 'y'.repeat(2048));
+        localStorage.removeItem('supp-filler-probe');
+      } catch {
+        full = true;
+      }
+      return { fillers, full };
+    });
+    await noticeButton('备份本机并恢复云端').click({ timeout: 8000 });
+    await page.waitForTimeout(4000);
+    text = await notice();
+    const afterFull = await panelMm();
+    const shown = ((await bodyText(page)).match(/[^\n]*重试回放/) || [''])[0].replace(/\s+/g, ' ').trim();
+    await shot(page, 'backup-storage-full');
+    await page.evaluate(() => {
+      for (const k of Object.keys(localStorage)) if (k.startsWith('supp-filler-')) localStorage.removeItem(k);
+    });
+    check('K5', '备份空间不足（脚本把这个浏览器会话的本机存储填满）：再点「备份本机并恢复云端」，本机的 4 条不变，云端没有被套用，不一致的提示还在',
+      filled.full && nearList(afterFull ?? [], LOCAL_MM) && /本机净距结果与云端不同，本机结果已保留/.test(text),
+      { filled, panelMm: afterFull, notice: text.slice(0, 60) });
+    check('K6', '备份空间不足时页面的说明：用中文说明是本机存储空间不足、备份没有成功，不把浏览器的英文报错和内部存储键直接给人看',
+      /空间不足/.test(shown) && !/Failed to execute|plant3d-review-clearance-conflict-backup/.test(shown),
+      { shown: shown.slice(0, 260) });
+
+    // K7 保留本机结果后确认
+    await noticeButton('保留本机结果').click({ timeout: 8000 });
+    await page.getByText('已选择保留本机净距结果').first().waitFor({ state: 'visible', timeout: 20_000 }).catch(() => {});
+    const posted2 = await confirmEvidence(page);
+    const back = await recordsByTask(taskId, tokens.JH);
+    fs.writeFileSync(path.join(OUT, 'records-by-task.json'), `${JSON.stringify(back.raw, null, 2)}\n`);
+    const saved = clearanceOf(back.raw?.[0]);
+    check('K7', '保留本机结果后确认：POST /api/review/records 返回 200，按任务读回的确认记录净距快照更新成本机的 4 条',
+      posted2?.status === 200 && back.count === 1 && !!saved && nearList(saved.componentMm, LOCAL_MM),
+      { post: posted2?.status ?? null, records: back.count, snapshot: saved });
+  } finally {
+    await closeRole(s);
+  }
+}
+
 /** 探路：运行 SUPP_PROBE_FILE 指向的文件（默认导出一个接收 ctx 的异步函数），用来在写正式用例之前摸清页面 */
 async function caseProbe() {
   const file = process.env.SUPP_PROBE_FILE;
   if (!file) throw new Error('probe 需要环境变量 SUPP_PROBE_FILE');
   const mod = await import(pathToFileURL(path.resolve(file)).href);
-  await mod.default({ BASE, PROJECT, BRAN, OUT, ROLES, SPOTS, result, log, check, api, mint, sync, snap, embedUrlForm, prepareSubmittedForm, openRole, openReviewer, closeRole, apiCalls, shot, shotJpeg, bodyText, waitAny, waitStable, modelPoint, clickModel, clickSpot, armAndPick, backToReviewTab, toolState, confirmEvidence, recordsByTask, detailCardText, rowCount, fixture });
+  await mod.default({ BASE, PROJECT, BRAN, OUT, ROLES, SPOTS, result, log, check, api, mint, sync, snap, embedUrlForm, prepareSubmittedForm, openRole, openReviewer, closeRole, apiCalls, shot, shotJpeg, bodyText, waitAny, waitStable, modelPoint, clickModel, clickSpot, armAndPick, backToReviewTab, toolState, confirmEvidence, recordsByTask, detailCardText, rowCount, fixture, PIPES, clickPipe, watchSpatialCalls, pipePanelState, pipePanelText, openPipeDrawer, setPipeMaxDistance, detectPipes, removePipeChip, clearanceOf });
 }
 
 const CASES = {
@@ -1089,6 +1674,10 @@ const CASES = {
   approver: caseApprover,
   softdelete: caseSoftDelete,
   cloud: caseCloud,
+  bindinglost: caseBindingLost,
+  pipedistance: casePipeDistance,
+  walldistance: caseWallDistance,
+  clearancebackup: caseClearanceBackup,
   probe: caseProbe,
 };
 
