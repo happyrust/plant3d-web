@@ -122,6 +122,33 @@ export function captureReviewClearanceSnapshot(modelContext: ReviewModelContext,
   return snapshot;
 }
 
+function isStorageQuotaError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const { name, code } = error as { name?: unknown; code?: unknown };
+  // Chrome / Safari 报 QuotaExceededError（code 22），Firefox 报 NS_ERROR_DOM_QUOTA_REACHED（code 1014）
+  return name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED' || code === 22 || code === 1014;
+}
+
+/**
+ * 恢复云端之前，把整份本机净距快照写进浏览器本机存储。
+ * 写不进去时抛出的说明会原样显示在页面上，所以不带浏览器的报错原文和存储键；调用方据此不改变场景和结果。
+ */
+export function saveReviewClearanceConflictBackup(
+  getStorage: () => Pick<Storage, 'setItem'>,
+  scopeKey: string,
+  snapshot: ReviewClearanceSnapshot,
+  now: () => Date = () => new Date(),
+): void {
+  try {
+    getStorage().setItem(`plant3d-review-clearance-conflict-backup-v1:${scopeKey}`,
+      JSON.stringify({ schemaVersion: 1, snapshot, savedAt: now().toISOString() }));
+  } catch (error) {
+    throw new Error(isStorageQuotaError(error)
+      ? '浏览器本机存储空间不足，本机净距结果没有备份成功，已保持本机结果不变。请清理浏览器存储后重试，或选择「保留本机结果」。'
+      : '浏览器本机存储不可用，本机净距结果没有备份成功，已保持本机结果不变。可以选择「保留本机结果」。');
+  }
+}
+
 export function prepareReviewClearanceRestore(value: unknown, context: ReviewModelContext, stores: ReviewClearanceStores): () => void {
   const snapshot = normalizeReviewClearanceSnapshot(value);
   if (!snapshot || reviewModelVersionKey(snapshot.modelContext) !== reviewModelVersionKey(context))

@@ -61,7 +61,7 @@ import ModelGenerationDialog from '@/components/model-generation/ModelGeneration
 import PipeDistanceDrawer from '@/components/pipe-distance/PipeDistanceDrawer.vue';
 import ProjectSettingsDialog from '@/components/project/ProjectSettingsDialog.vue';
 import RedeployDialog from '@/components/project/RedeployDialog.vue';
-import { captureReviewClearanceSnapshot, hasReviewClearanceResults, prepareReviewClearanceRestore, ReviewClearanceConflictError, reviewClearanceSnapshotKey } from '@/components/review/reviewClearanceSnapshot';
+import { captureReviewClearanceSnapshot, hasReviewClearanceResults, prepareReviewClearanceRestore, ReviewClearanceConflictError, reviewClearanceSnapshotKey, saveReviewClearanceConflictBackup } from '@/components/review/reviewClearanceSnapshot';
 import ReviewConfirmation from '@/components/review/ReviewConfirmation.vue';
 import { reviewModelContextKey, reviewModelVersionKey, type ReviewModelContext } from '@/components/review/reviewModelContext';
 import { loadReviewModelComparison, type LoadedReviewModelComparison } from '@/components/review/reviewModelContextRestore';
@@ -1021,9 +1021,7 @@ const offReviewClearance = reviewStore.bindClearanceSnapshotProvider({
       if (resolution.action === 'keep-local') return () => {};
       if (resolution.backup !== false) {
         // 回放开始前保存整份本机快照；备份失败则不改变场景或结果。
-        const storage = window.localStorage;
-        storage.setItem(`plant3d-review-clearance-conflict-backup-v1:${clearanceStorageContext.value.key}`,
-          JSON.stringify({ schemaVersion: 1, snapshot: local, savedAt: new Date().toISOString() }));
+        saveReviewClearanceConflictBackup(() => window.localStorage, clearanceStorageContext.value.key, local);
       }
       return applyCloud;
     }
