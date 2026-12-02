@@ -1,5 +1,10 @@
+import { hasViolationDisplayMetrics, resolveRuleViolationUnit } from './ruleCheckResultView';
+
 import type {
   RuleCheckEngine,
+  UnifiedBranRunAllSummary,
+  UnifiedPreciseSummary,
+  UnifiedRoomDiagnostics,
   UnifiedRuleCheckBatchResult,
   UnifiedRuleResult,
   UnifiedRuleViolation,
@@ -26,6 +31,9 @@ export type RuleCheckExportSummary = {
   semiAuto: number;
   firezones: number;
   totalElapsedMs: number;
+  precise?: UnifiedPreciseSummary | null;
+  branAll?: UnifiedBranRunAllSummary | null;
+  roomDiagnostics?: (UnifiedRoomDiagnostics & { roomsCheckedTotal?: number }) | null;
 }
 
 export type RuleCheckExportPayload = {
@@ -59,11 +67,16 @@ const CSV_HEADERS = [
   '有柱口径',
   '来源构件',
   '目标构件',
-  '实测值(mm)',
-  '阈值(mm)',
-  '裕度(mm)',
+  '实测值',
+  '阈值',
+  '裕度',
+  '单位',
   '涉事高亮refno',
   '详情',
+  '口径',
+  '网格外表面距(mm)',
+  '所在BRAN',
+  '复制副本',
 ] as const;
 
 function formatNumber(n?: number): string {
@@ -77,11 +90,19 @@ function formatHighlightColor(color?: UnifiedRuleViolation['highlightColor']): s
   return '';
 }
 
+function formatAccuracy(accuracy?: UnifiedRuleViolation['accuracy']): string {
+  if (accuracy === 'exact') return '网格精算';
+  if (accuracy === 'aabb') return '包围盒估算';
+  return '';
+}
+
 /** 构造带 UTF-8 BOM 的 RFC 4180 CSV 字符串（确保中文在 Excel 直接打开不乱码）。 */
 export function buildRuleCheckCsv(violations: UnifiedRuleViolation[]): string {
   const lines: string[] = [CSV_HEADERS.map(escapeCsvCell).join(',')];
 
   for (const v of violations) {
+    const showMetrics = hasViolationDisplayMetrics(v)
+      || (v.measuredMm === undefined && (v.thresholdMm !== undefined || v.marginMm !== undefined));
     const row = [
       ENGINE_ZH_LABEL[v.engine] ?? v.engine,
       v.ruleId,
@@ -95,11 +116,16 @@ export function buildRuleCheckCsv(violations: UnifiedRuleViolation[]): string {
       v.hasColumn ? '是' : '',
       v.sourceLabel,
       v.targetLabel,
-      formatNumber(v.measuredMm),
-      formatNumber(v.thresholdMm),
-      formatNumber(v.marginMm),
+      showMetrics ? formatNumber(v.measuredMm) : '',
+      showMetrics ? formatNumber(v.thresholdMm) : '',
+      showMetrics ? formatNumber(v.marginMm) : '',
+      showMetrics ? resolveRuleViolationUnit(v) : '',
       v.highlightRefnos.join(';'),
       v.detail,
+      formatAccuracy(v.accuracy),
+      formatNumber(v.exactSurfaceMm),
+      v.branchRefno ?? '',
+      v.copyNamed ? '是' : '',
     ];
     lines.push(row.map(escapeCsvCell).join(','));
   }
@@ -119,9 +145,20 @@ export function buildRuleCheckJson(payload: RuleCheckExportPayload): string {
       treeState: b.treeState,
       branchRefno: b.branchRefno,
       roomCount: b.roomCount,
+      roomDiagnostics: b.roomDiagnostics,
+      scopeApplied: b.scopeApplied,
       rulesRun: b.rulesRun,
       elapsedMs: b.elapsedMs,
       warnings: b.warnings,
+      precise: b.precise,
+      preciseStatus: b.preciseStatus,
+      precisePairsTotal: b.precisePairsTotal,
+      precisePairsCapped: b.precisePairsCapped,
+      bransTotal: b.bransTotal,
+      bransChecked: b.bransChecked,
+      bransSkipped: b.bransSkipped,
+      bransMissingDb: b.bransMissingDb,
+      bransFailed: b.bransFailed,
     })),
     results: payload.results.map((r) => ({
       engine: r.engine,
@@ -134,8 +171,17 @@ export function buildRuleCheckJson(payload: RuleCheckExportPayload): string {
       violationTotal: r.violationTotal,
       truncated: r.truncated,
       warnings: r.warnings,
+      precise: r.precise,
+      relation: r.relation,
     })),
-    violations: payload.violations,
+    violations: payload.violations.map((v) => {
+      const showMetrics = hasViolationDisplayMetrics(v)
+        || (v.measuredMm === undefined && (v.thresholdMm !== undefined || v.marginMm !== undefined));
+      return {
+        ...v,
+        unit: showMetrics ? resolveRuleViolationUnit(v) : undefined,
+      };
+    }),
   };
   return `${JSON.stringify(doc, null, 2)}\n`;
 }
