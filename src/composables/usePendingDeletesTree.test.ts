@@ -254,6 +254,38 @@ describe('usePendingDeletesTree', () => {
     expect(records).toHaveBeenLastCalledWith({ zoneRefno: '24381_5' }, { start: 0, limit: PENDING_DELETES_PAGE_SIZE }, { superseded: false });
     expect(store.flatRows.value.filter((r) => r.kind === 'unit').map((r) => r.label)).toEqual(['/U-32', '/U-33']);
   });
+
+  it('reload 进行中切换筛选：不抛弃树回包、不卡死 loading，新树落定后按新筛选拉单元', async () => {
+    let resolveReloadTree: ((value: DeliveryDeleteTree) => void) | null = null;
+    let treeCall = 0;
+    const tree = vi.fn(() => {
+      treeCall += 1;
+      if (treeCall === 1) return Promise.resolve(TREE);
+      return new Promise<DeliveryDeleteTree>((resolve) => { resolveReloadTree = resolve; });
+    });
+    const records = vi.fn(async (_scope: DeliveryDeleteScope, _page: { start: number; limit: number }, filter: { superseded?: boolean }) => {
+      if (filter.superseded === true) return page([record(31, { superseded: true, supersededBy: '24381_931' })], 1);
+      return page([record(31), record(32)], 2);
+    });
+    const source: DeliveryDeleteSource = { tree, records };
+    const store = usePendingDeletesTree({ source: () => source });
+    await store.loadTree();
+    store.toggleExpand(siteNodeId('24381_2'));
+    store.toggleExpand(zoneNodeId('24381_5'));
+    await flush();
+
+    const reloadPromise = store.reload();
+    store.setSupersededFilter('superseded');
+    expect(store.status.value.status).toBe('loading');
+
+    resolveReloadTree!(TREE);
+    await reloadPromise;
+    await flush();
+
+    expect(store.status.value.status).toBe('ready');
+    expect(records).toHaveBeenLastCalledWith({ zoneRefno: '24381_5' }, { start: 0, limit: PENDING_DELETES_PAGE_SIZE }, { superseded: true });
+    expect(store.flatRows.value.filter((r) => r.kind === 'unit').map((r) => r.label)).toEqual(['/U-31']);
+  });
 });
 
 describe('单元行的文案', () => {

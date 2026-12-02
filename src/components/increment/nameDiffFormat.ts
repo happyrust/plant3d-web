@@ -215,9 +215,11 @@ export function formatNameDiffRef(item: {
 }
 
 export function nameDiffTargetRefno(item: {
+  category?: string;
   old_refno?: string | null;
   new_refno?: string | null;
 }): string | null {
+  if (item.category === 'deleted') return null;
   return item.new_refno || item.old_refno || null;
 }
 

@@ -1,17 +1,15 @@
 import { useSelectionStore } from '@/composables/useSelectionStore';
-import { useSpatialQuery } from '@/composables/useSpatialQuery';
 import { showModelByRefnosWithAck, useViewerContext } from '@/composables/useViewerContext';
 import { toRefnoKey } from '@/utils/refnoKey';
 
 /**
  * 选中、装载并让三维相机飞向指定 `refno`（兼容 `a/b` 与 `a_b`）。
  * 真实 ViewerPanel 挂载时走 `showModelByRefnosWithAck` 触发按需生成/装载、子树高亮与相机飞行；
- * 无 ViewerPanel 的轻量测试桩直接走 scene stub。
+ * 无 ViewerPanel 的轻量测试桩直接操作 scene stub（不初始化 `useSpatialQuery` 避免泄漏或破坏全局作用域）。
  */
 export function useLocateRefno() {
   const selectionStore = useSelectionStore();
   const viewerContext = useViewerContext();
-  const spatialQuery = useSpatialQuery();
 
   async function locateRefno(rawRefno: string | null | undefined): Promise<string | null> {
     if (!rawRefno) return null;
@@ -28,7 +26,7 @@ export function useLocateRefno() {
       && typeof rawScene.getSubtreeAABB !== 'function',
     );
     if (!isTestStub) {
-      const ack = await showModelByRefnosWithAck({
+      await showModelByRefnosWithAck({
         refnos: [key],
         flyTo: true,
         highlight: true,
@@ -36,12 +34,11 @@ export function useLocateRefno() {
         readyTimeoutMs: 6_000,
         timeoutMs: 30_000,
       });
-      if (ack.ok.length > 0) return key;
+      return key;
     }
 
     if (!viewer?.scene) return key;
 
-    await spatialQuery.ensureRefnosLoaded([key]).catch(() => null);
     const subtree = viewer.scene.getSubtreeRefnos?.([key]) ?? [];
     const targetRefnos = subtree.length > 0 ? subtree : [key];
     viewer.scene.ensureRefnos?.(targetRefnos);

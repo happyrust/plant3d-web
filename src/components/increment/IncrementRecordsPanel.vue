@@ -260,7 +260,7 @@ const chipTone: Record<string, string> = {
               class="rounded px-2 py-0.5 font-medium transition-colors"
               :class="mode === 'batch' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
               data-testid="increment-mode-batch"
-              @click="mode = 'batch'">
+              @click="pendingNameBatch = null; mode = 'batch'">
               按批次
             </button>
             <button type="button"
@@ -269,7 +269,7 @@ const chipTone: Record<string, string> = {
               class="rounded px-2 py-0.5 font-medium transition-colors"
               :class="mode === 'name' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
               data-testid="increment-mode-name"
-              @click="mode = 'name'">
+              @click="pendingNameBatch = null; mode = 'name'">
               按名称
             </button>
           </div>

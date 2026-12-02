@@ -9,6 +9,7 @@ import {
   formatNameDiffRules,
   formatNameDiffSummary,
   formatNameDiffUnitCell,
+  nameDiffTargetRefno,
   parseManualNameDiffInput,
   sortNameDiffUnits,
 } from './nameDiffFormat';
@@ -162,5 +163,8 @@ describe('nameDiffFormat', () => {
     const filtered = filterNameDiffRowsLocally([row(), renumbered], { search: '8000/9', renumberedOnly: true });
     expect(filtered).toHaveLength(1);
     expect(filtered[0]!.name).toBe('/EQ-A');
+
+    expect(nameDiffTargetRefno({ category: 'modified', old_refno: '8000/1', new_refno: '8000/9' })).toBe('8000/9');
+    expect(nameDiffTargetRefno({ category: 'deleted', old_refno: '8000/1', new_refno: null })).toBeNull();
   });
 });

@@ -196,8 +196,9 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
   const errorById = ref<Map<string, string>>(new Map());
   const pages = ref<Map<string, GroupPage>>(new Map());
 
-  /** 每次取树或切筛选进一代：旧一代的树 / 单元回包到了就丢 */
-  let generation = 0;
+  /** 树取数代次与分组单元取数代次分离：切接替筛选只作废单元分页，不能打断正在进行的取树 */
+  let treeGeneration = 0;
+  let unitsGeneration = 0;
 
   function activeRecordFilter(): DeliveryDeleteFilter {
     if (supersededFilter.value === 'superseded') return { ...baseFilter, superseded: true };
@@ -220,14 +221,16 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
   /** 取树。`force` = 刷新：已展开的 SITE / ZONE / 未归属区域在新树里还在就保持展开，并重取它们的第一页单元。 */
   async function loadTree(force = false): Promise<void> {
     if (!force && (status.value.status === 'loading' || status.value.status === 'ready')) return;
-    const seq = ++generation;
+    const treeSeq = ++treeGeneration;
+    unitsGeneration += 1;
     const keepExpanded = new Set(expandedIds.value);
     status.value = { ...status.value, status: 'loading', reason: null };
     loadingIds.value = new Set();
     errorById.value = new Map();
     try {
       const tree = await source().tree(baseFilter);
-      if (seq !== generation) return;
+      if (treeSeq !== treeGeneration) return;
+      unitsGeneration += 1;
       const built = buildPendingDeleteNodes(tree);
       nodesById.value = built.nodes;
       rootIds.value = built.rootIds;
@@ -247,7 +250,7 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
         if (built.nodes[id]?.scope) void loadUnits(id, 0);
       }
     } catch (error) {
-      if (seq !== generation) return;
+      if (treeSeq !== treeGeneration) return;
       status.value = {
         status: 'error',
         reason: errorMessage(error),
@@ -313,26 +316,26 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
   async function loadUnits(groupId: string, start: number): Promise<void> {
     const group = nodesById.value[groupId];
     if (!group?.scope || loadingIds.value.has(groupId)) return;
-    const seq = generation;
+    const seq = unitsGeneration;
     setLoading(groupId, true);
     setError(groupId, null);
     try {
       const page = await source().records(group.scope, { start, limit: PENDING_DELETES_PAGE_SIZE }, activeRecordFilter());
-      if (seq !== generation) return;
+      if (seq !== unitsGeneration) return;
       applyPage(groupId, page, start);
     } catch (error) {
-      if (seq !== generation) return;
+      if (seq !== unitsGeneration) return;
       setError(groupId, errorMessage(error));
     } finally {
-      if (seq === generation) setLoading(groupId, false);
+      if (seq === unitsGeneration) setLoading(groupId, false);
     }
   }
 
-  /** 切换「全部 / 未接替 / 已被接替」口径：保留分组展开，作废旧分页，重取已展开分组的第一页单元。 */
+  /** 切换「全部 / 未接替 / 已被接替」口径：保留分组展开，仅作废旧单元分页；若树已就绪则重取已展开分组。 */
   function setSupersededFilter(nextMode: PendingDeletesSupersededFilter): void {
     if (supersededFilter.value === nextMode) return;
     supersededFilter.value = nextMode;
-    generation += 1;
+    unitsGeneration += 1;
     loadingIds.value = new Set();
     errorById.value = new Map();
     pages.value = new Map();
@@ -348,8 +351,10 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
     nodesById.value = cleared;
     if (selectedId.value && !cleared[selectedId.value]) selectedId.value = null;
 
-    for (const id of expandedIds.value) {
-      if (cleared[id]?.scope) void loadUnits(id, 0);
+    if (status.value.status === 'ready') {
+      for (const id of expandedIds.value) {
+        if (cleared[id]?.scope) void loadUnits(id, 0);
+      }
     }
   }
 
