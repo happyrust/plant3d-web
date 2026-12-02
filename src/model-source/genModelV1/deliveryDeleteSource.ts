@@ -45,6 +45,7 @@ export function deliveryDeleteTreeFromDto(resp: DatacenterDeleteTreeResponse): D
     unassigned: resp.unassigned,
     superseded: resp.superseded ?? 0,
     unassignedSuperseded: resp.unassigned_superseded ?? 0,
+    nouns: (resp.nouns ?? []).slice(),
     sites: resp.sites.map((site) => ({
       siteRefno: site.site_refno ? fromV1Refno(site.site_refno) : null,
       siteName: site.site_name || null,

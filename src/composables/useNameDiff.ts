@@ -8,11 +8,12 @@ import {
   type NameDiffReportDto,
 } from '@/api/genModelV1Api';
 import {
+  extractNameDiffNouns,
   filterNameDiffRowsLocally,
+  filterNameDiffUnitsLocally,
   NAME_DIFF_PAGE_SIZE,
   nameDiffRowKey,
   parseManualNameDiffInput,
-  sortNameDiffUnits,
   type NameDiffBatchOption,
   type NameDiffFilterCategory,
   type NameDiffQuerySpec,
@@ -42,6 +43,7 @@ export function useNameDiff(options: UseNameDiffOptions = {}) {
   const query = ref<NameDiffQuerySpec | null>(null);
   const pickedBatchKey = ref('');
   const category = ref<NameDiffFilterCategory>('');
+  const noun = ref('');
   const search = ref('');
   const renumberedOnly = ref(false);
   const cursors = ref<string[]>(['']);
@@ -117,6 +119,7 @@ export function useNameDiff(options: UseNameDiffOptions = {}) {
     query.value = nextQuery;
     pickedBatchKey.value = batchKey;
     category.value = '';
+    noun.value = '';
     search.value = '';
     renumberedOnly.value = false;
     cursors.value = [''];
@@ -169,14 +172,23 @@ export function useNameDiff(options: UseNameDiffOptions = {}) {
 
   const rawRows = computed(() => report.value?.rows ?? []);
 
+  const availableNouns = computed(() => extractNameDiffNouns(report.value));
+
   const visibleRows = computed(() =>
     filterNameDiffRowsLocally(rawRows.value, {
       search: search.value,
       renumberedOnly: renumberedOnly.value,
+      noun: noun.value,
     }),
   );
 
-  const unitSummary = computed(() => sortNameDiffUnits(report.value?.units ?? []));
+  const unitSummary = computed(() =>
+    filterNameDiffUnitsLocally(report.value?.units ?? [], {
+      search: search.value,
+      renumberedOnly: renumberedOnly.value,
+      noun: noun.value,
+    }),
+  );
 
   const pageNumber = computed(() => cursors.value.length);
   const canGoPrev = computed(() => cursors.value.length > 1 && !loading.value);
@@ -186,6 +198,7 @@ export function useNameDiff(options: UseNameDiffOptions = {}) {
     query,
     pickedBatchKey,
     category,
+    noun,
     search,
     renumberedOnly,
     cursors,
@@ -199,6 +212,7 @@ export function useNameDiff(options: UseNameDiffOptions = {}) {
     error,
     report,
     rawRows,
+    availableNouns,
     visibleRows,
     unitSummary,
     pageNumber,

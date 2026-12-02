@@ -215,9 +215,9 @@ defineExpose({ pickBatch: store.pickBatch });
     <div class="flex flex-1 flex-col px-3 py-1.5">
       <div v-if="!store.query.value" class="flex flex-1 flex-col items-center justify-center gap-2 text-center text-muted-foreground" data-testid="name-diff-idle">
         <GitCompareArrows class="h-7 w-7 opacity-60" />
-        <div class="text-xs font-medium text-foreground/80">按名称口径配对构件（不看参考号）</div>
+        <div class="text-xs font-medium text-foreground/80">按类型 + 名称（type + NAME）配对构件</div>
         <div class="max-w-md text-[11px]">
-          选择上方增量批次，或输入库号（如 <code class="font-mono">8000</code>）与两个会话号开始对比；只填库号则以上一次提资状态为基准。
+          同库同名不同类型互不混配；选择上方增量批次，或输入库号（如 <code class="font-mono">8000</code>）与两个会话号开始对比；只填库号则以上一次提资状态为基准。
         </div>
       </div>
 
@@ -277,6 +277,15 @@ defineExpose({ pickBatch: store.pickBatch });
             只看换号
           </label>
 
+          <select v-if="store.availableNouns.value.length > 0"
+            v-model="store.noun.value"
+            aria-label="按类型筛选"
+            data-testid="name-diff-noun-filter"
+            class="h-7 rounded border border-border bg-background px-1.5 text-[11px] text-foreground focus:border-primary focus:outline-none">
+            <option value="">全部类型</option>
+            <option v-for="n in store.availableNouns.value" :key="n" :value="n">{{ n }}</option>
+          </select>
+
           <div class="relative ml-auto min-w-[160px]">
             <Search class="pointer-events-none absolute left-2 top-1.5 h-3.5 w-3.5 text-muted-foreground" />
             <input v-model="store.search.value"
@@ -301,7 +310,13 @@ defineExpose({ pickBatch: store.pickBatch });
             class="flex w-full items-center gap-1.5 bg-muted/30 px-3 py-1.5 text-left text-[11px] font-medium text-foreground hover:bg-muted/50"
             @click="unitsExpanded = !unitsExpanded">
             <component :is="unitsExpanded ? ChevronDown : ChevronRight" class="h-3.5 w-3.5 text-muted-foreground" />
-            <span>交付单元汇总（共 {{ store.unitSummary.value.total }} 个 · 关注 {{ store.unitSummary.value.notable }} 个）</span>
+            <span>
+              交付单元汇总（共 {{
+                store.unitSummary.value.matched !== store.unitSummary.value.total
+                  ? `${store.unitSummary.value.matched} / ${store.unitSummary.value.total}`
+                  : store.unitSummary.value.total
+              }} 个 · 关注 {{ store.unitSummary.value.notable }} 个）
+            </span>
           </button>
           <div v-if="unitsExpanded" class="max-h-56 divide-y divide-border/60 overflow-y-auto">
             <div v-for="u in store.unitSummary.value.shown"
@@ -421,10 +436,10 @@ defineExpose({ pickBatch: store.pickBatch });
           </button>
           <div v-if="extrasExpanded" class="space-y-1 border-t border-border/60 px-3 py-2 text-foreground/80">
             <div v-for="(d, i) in extrasInfo.dups" :key="`dup-${i}`">
-              重名未配对：{{ d.name }}（{{ d.side }} 侧，{{ d.refnos.join(', ') }}）
+              重名未配对：{{ d.name }}<template v-if="d.noun"> [{{ d.noun }}]</template>（{{ d.side }} 侧，{{ d.refnos.join(', ') }}）
             </div>
             <div v-for="(e, i) in extrasInfo.elsewhere" :key="`else-${i}`">
-              他库同名：{{ e.name }}（库 {{ e.dbnum }} · {{ e.refno }}）
+              他库同名：{{ e.name }}<template v-if="e.noun"> [{{ e.noun }}]</template>（库 {{ e.dbnum }} · {{ e.refno }}）
             </div>
             <div v-for="(w, i) in extrasInfo.warnings" :key="`warn-${i}`" class="text-amber-800">
               {{ w }}

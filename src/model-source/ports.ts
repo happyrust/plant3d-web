@@ -767,12 +767,15 @@ export type DeliveryDeleteTree = {
   superseded: number;
   unassignedSuperseded: number;
   sites: DeliveryDeleteSite[];
+  nouns?: string[];
 };
 
 export type DeliveryDeleteFilter = {
   dbnum?: number;
   reason?: DeliveryDeleteReason;
   superseded?: boolean;
+  noun?: string;
+  q?: string;
 };
 
 /** 单元一级取哪一组：某个 ZONE（`a_b`），或「未归属区域」。 */

@@ -56,8 +56,8 @@ describe('PendingDeletesPanel', () => {
     locateRefnoSpy.mockClear();
   });
 
-  it('渲染已被接替计数与徽标，支持筛选与点击定位接替件', async () => {
-    const recordsSpy = vi.fn(async (_scope, _page, filter?: { superseded?: boolean }) => {
+  it('渲染已被接替计数与徽标，支持接替/类型/关键字整树筛选与清空归零态', async () => {
+    const recordsSpy = vi.fn(async (_scope, _page, filter?: { superseded?: boolean; noun?: string; q?: string }) => {
       const items = [
         {
           refno: '24381_31',
@@ -83,16 +83,31 @@ describe('PendingDeletesPanel', () => {
           superseded: false,
           supersededBy: null,
         },
-      ].filter((item) => filter?.superseded === undefined || item.superseded === filter.superseded);
+      ].filter((item) =>
+        (filter?.superseded === undefined || item.superseded === filter.superseded)
+        && (!filter?.noun || item.type === filter.noun)
+        && (!filter?.q || item.name.toLowerCase().includes(filter.q.toLowerCase())),
+      );
       return { items, total: items.length, start: 0, hasMore: false };
     });
 
-    const deliveryDeletes: DeliveryDeleteSource = {
-      tree: vi.fn(async () => ({
+    const treeSpy = vi.fn(async (filter?: { q?: string; noun?: string }) => {
+      if (filter?.q === 'NO-MATCH') {
+        return {
+          total: 0,
+          unassigned: 0,
+          superseded: 0,
+          unassignedSuperseded: 0,
+          nouns: ['BRAN', 'EQUI'],
+          sites: [],
+        };
+      }
+      return {
         total: 2,
         unassigned: 0,
         superseded: 1,
         unassignedSuperseded: 0,
+        nouns: ['BRAN', 'EQUI'],
         sites: [{
           siteRefno: '24381_2',
           siteName: '/1PTU-PIPE',
@@ -107,7 +122,11 @@ describe('PendingDeletesPanel', () => {
             supersededCount: 1,
           }],
         }],
-      })),
+      };
+    });
+
+    const deliveryDeletes: DeliveryDeleteSource = {
+      tree: treeSpy,
       records: recordsSpy,
     };
 
@@ -139,6 +158,26 @@ describe('PendingDeletesPanel', () => {
     await flushUi();
     expect(recordsSpy).toHaveBeenLastCalledWith({ zoneRefno: '24381_5' }, { start: 0, limit: 200 }, { superseded: false });
     expect(host.querySelectorAll('[data-testid="pending-deletes-superseded"]')).toHaveLength(0);
+
+    // 按类型 EQUI 过滤
+    const nounSelect = host.querySelector<HTMLSelectElement>('[data-testid="pending-deletes-noun-filter"]')!;
+    nounSelect.value = 'EQUI';
+    nounSelect.dispatchEvent(new Event('change'));
+    await flushUi();
+    expect(treeSpy).toHaveBeenLastCalledWith({ noun: 'EQUI' });
+
+    // 关键字输入无结果：筛选栏仍然可见且出现「清空筛选」按钮
+    const searchInput = host.querySelector<HTMLInputElement>('[data-testid="pending-deletes-search"]')!;
+    searchInput.value = 'NO-MATCH';
+    searchInput.dispatchEvent(new Event('input'));
+    searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await flushUi();
+    expect(host.querySelector('[data-testid="pending-deletes-toolbar"]')).not.toBeNull();
+    const clearAllBtn = host.querySelector<HTMLButtonElement>('[data-testid="pending-deletes-clear-filters"]')!;
+    expect(clearAllBtn).not.toBeNull();
+    clearAllBtn.click();
+    await flushUi();
+    expect(host.querySelectorAll('[data-testid="pending-deletes-row"]').length).toBeGreaterThan(0);
 
     app.unmount();
   });
