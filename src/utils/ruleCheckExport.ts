@@ -1,4 +1,4 @@
-import { resolveRuleViolationUnit } from './ruleCheckResultView';
+import { hasViolationDisplayMetrics, resolveRuleViolationUnit } from './ruleCheckResultView';
 
 import type {
   RuleCheckEngine,
@@ -101,7 +101,8 @@ export function buildRuleCheckCsv(violations: UnifiedRuleViolation[]): string {
   const lines: string[] = [CSV_HEADERS.map(escapeCsvCell).join(',')];
 
   for (const v of violations) {
-    const hasNumericMetric = v.measuredMm !== undefined || v.thresholdMm !== undefined || v.marginMm !== undefined;
+    const showMetrics = hasViolationDisplayMetrics(v)
+      || (v.measuredMm === undefined && (v.thresholdMm !== undefined || v.marginMm !== undefined));
     const row = [
       ENGINE_ZH_LABEL[v.engine] ?? v.engine,
       v.ruleId,
@@ -115,10 +116,10 @@ export function buildRuleCheckCsv(violations: UnifiedRuleViolation[]): string {
       v.hasColumn ? '是' : '',
       v.sourceLabel,
       v.targetLabel,
-      formatNumber(v.measuredMm),
-      formatNumber(v.thresholdMm),
-      formatNumber(v.marginMm),
-      hasNumericMetric ? resolveRuleViolationUnit(v) : '',
+      showMetrics ? formatNumber(v.measuredMm) : '',
+      showMetrics ? formatNumber(v.thresholdMm) : '',
+      showMetrics ? formatNumber(v.marginMm) : '',
+      showMetrics ? resolveRuleViolationUnit(v) : '',
       v.highlightRefnos.join(';'),
       v.detail,
       formatAccuracy(v.accuracy),
@@ -173,7 +174,14 @@ export function buildRuleCheckJson(payload: RuleCheckExportPayload): string {
       precise: r.precise,
       relation: r.relation,
     })),
-    violations: payload.violations,
+    violations: payload.violations.map((v) => {
+      const showMetrics = hasViolationDisplayMetrics(v)
+        || (v.measuredMm === undefined && (v.thresholdMm !== undefined || v.marginMm !== undefined));
+      return {
+        ...v,
+        unit: showMetrics ? resolveRuleViolationUnit(v) : undefined,
+      };
+    }),
   };
   return `${JSON.stringify(doc, null, 2)}\n`;
 }

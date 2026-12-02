@@ -67,10 +67,12 @@ describe('ruleCheckExport', () => {
     expect(lines[1]).toContain(',R101,是,');
     expect(lines[1]).toContain('1100.5,1500.0,-399.5,mm,24381_100;24381_101,"通道局部有柱, 实测不足"');
     expect(lines[2]).toContain('红(扩散性火灾)');
+    // Line 2 has no numeric metrics -> 实测值,阈值,裕度,单位 are all blank
+    expect(lines[2]).toContain('CTRAY 24381_500,-,,,,,24381_500');
   });
 
-  it('writes non-mm unit column values for doors, slopes, angles, and firezone counts', () => {
-    const csv = buildRuleCheckCsv([
+  it('writes non-mm unit column values for doors, slopes, angles, and firezone counts and blanks sentinel rows', () => {
+    const violations: UnifiedRuleViolation[] = [
       {
         key: 'u1',
         engine: 'rooms',
@@ -118,9 +120,9 @@ describe('ruleCheckExport', () => {
         requirement: '不自上而下',
         sourceLabel: 'INST 1',
         targetLabel: 'TUBE 1',
-        measuredMm: 85,
-        thresholdMm: 45,
-        marginMm: 40,
+        measuredMm: 90,
+        thresholdMm: 85,
+        marginMm: -5,
         unit: '项',
         severity: 'violation',
         highlightRefnos: [],
@@ -137,18 +139,45 @@ describe('ruleCheckExport', () => {
         sourceLabel: 'CTRAY 1',
         targetLabel: 'R201',
         measuredMm: 2,
-        thresholdMm: 1,
-        marginMm: 1,
         severity: 'violation',
         highlightRefnos: [],
         detail: '跨区触发',
       },
-    ]);
+      {
+        key: 'u5',
+        engine: 'rooms',
+        ruleId: 'elec-027',
+        issue: 268,
+        discipline: '电气',
+        title: '互斥安全序列电气设备',
+        requirement: '不混放',
+        sourceLabel: 'EQUI 1',
+        targetLabel: 'EQUI 2',
+        measuredMm: 0,
+        thresholdMm: 0,
+        marginMm: -1,
+        unit: 'mm',
+        severity: 'violation',
+        highlightRefnos: [],
+        detail: '混放互斥设备',
+      },
+    ];
+    const csv = buildRuleCheckCsv(violations);
     const lines = csv.slice(1).trim().split('\r\n');
     expect(lines[1]).toContain('1.0,2.0,-1.0,个,');
     expect(lines[2]).toContain('0.4,1.0,-0.6,%,');
-    expect(lines[3]).toContain('85.0,45.0,40.0,°,');
-    expect(lines[4]).toContain('2.0,1.0,1.0,项,');
+    expect(lines[3]).toContain('90.0,85.0,-5.0,°,');
+    expect(lines[4]).toContain('2.0,,,项,');
+    expect(lines[5]).toContain('EQUI 1,EQUI 2,,,,,,混放互斥设备');
+
+    const json = JSON.parse(buildRuleCheckJson({
+      summary: { rulesRun: 5, totalReported: 5, violations: 5, reminders: 0, semiAuto: 0, firezones: 0, totalElapsedMs: 5 },
+      warnings: [],
+      batches: [],
+      results: [],
+      violations,
+    }));
+    expect(json.violations.map((x: { unit?: string }) => x.unit ?? null)).toEqual(['个', '%', '°', '项', null]);
   });
 
   it('appends accuracy, exact surface distance and BRAN columns after the detail column', () => {

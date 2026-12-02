@@ -106,6 +106,21 @@ export function formatRuleCheckClock(ms: number): string {
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
+/** 区分有效数值违规与后端“无量化指标”占位（`measured=0, threshold=0, margin in {-1, 0}`）。 */
+export function hasViolationDisplayMetrics(
+  v: Pick<UnifiedRuleViolation, 'measuredMm' | 'thresholdMm' | 'marginMm'>,
+): boolean {
+  if (v.measuredMm === undefined || !Number.isFinite(v.measuredMm)) return false;
+  if (
+    v.measuredMm === 0
+    && (v.thresholdMm === undefined || v.thresholdMm === 0)
+    && (v.marginMm === undefined || v.marginMm === -1 || v.marginMm === 0)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /** 解析单条违规的展示单位；房间门数（`elec-031`/`032` 且阈值 `<=10`）、坡度、倾角及属性触发数覆盖后端默认 `mm`/`项`。 */
 export function resolveRuleViolationUnit(
   v: Pick<UnifiedRuleViolation, 'ruleId' | 'unit' | 'thresholdMm'>,
@@ -120,19 +135,35 @@ export function resolveRuleViolationUnit(
   return v.unit?.trim() || 'mm';
 }
 
-/** 实测与阈值差多少：低于下限写「差」，超过上限写「超」（`margin_mm` = 实测 − 阈值）。 */
-export function violationGapLabel(v: Pick<UnifiedRuleViolation, 'marginMm'>): string | null {
+/** 实测与阈值差多少：优先按 `measured - threshold` 判「差」或「超」，兼容不同后端引擎的 margin 符号口径。 */
+export function violationGapLabel(
+  v: Pick<UnifiedRuleViolation, 'measuredMm' | 'thresholdMm' | 'marginMm'>,
+): string | null {
+  if (!hasViolationDisplayMetrics(v)) {
+    if (v.measuredMm !== undefined || v.marginMm === undefined || !Number.isFinite(v.marginMm) || Math.abs(v.marginMm) < 0.05) {
+      return null;
+    }
+    const abs = Math.abs(v.marginMm).toFixed(1);
+    return v.marginMm < 0 ? `差 ${abs}` : `超 ${abs}`;
+  }
+  if (v.measuredMm !== undefined && v.thresholdMm !== undefined && Number.isFinite(v.thresholdMm)) {
+    const diff = v.measuredMm - v.thresholdMm;
+    if (Math.abs(diff) < 0.05) return null;
+    const abs = Math.abs(diff).toFixed(1);
+    return diff < 0 ? `差 ${abs}` : `超 ${abs}`;
+  }
   if (v.marginMm === undefined || !Number.isFinite(v.marginMm) || Math.abs(v.marginMm) < 0.05) return null;
   const abs = Math.abs(v.marginMm).toFixed(1);
   return v.marginMm < 0 ? `差 ${abs}` : `超 ${abs}`;
 }
 
-/** 下限类违规的实测 / 阈值比（0–1），用于行内比例条；其余情况不画。 */
+/** 下限类违规的实测 / 阈值比（0–1），用于行内比例条；仅当 `measured < threshold` 时画。 */
 export function violationGaugeRatio(
   v: Pick<UnifiedRuleViolation, 'measuredMm' | 'thresholdMm' | 'marginMm'>,
 ): number | null {
+  if (!hasViolationDisplayMetrics(v)) return null;
   if (v.measuredMm === undefined || v.thresholdMm === undefined || v.thresholdMm <= 0) return null;
-  if (v.marginMm === undefined || v.marginMm >= 0) return null;
+  if (v.measuredMm >= v.thresholdMm) return null;
   return Math.min(1, Math.max(0, v.measuredMm / v.thresholdMm));
 }
 

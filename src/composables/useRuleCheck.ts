@@ -273,18 +273,29 @@ export function useRuleCheck() {
       ? RULE_CHECK_ENGINE_ORDER
       : [state.activeEngine];
     const explicitSet = new Set(explicitEngines);
+    if (state.catalog.length === 0) {
+      return {
+        runnableCount: 0,
+        excludedSelectedCount: 0,
+        skippedBranCount: 0,
+      };
+    }
+    const willSkipBran = state.activeEngine === 'all' && state.branScope === 'single' && !state.branRefno.trim();
+    const isRunnable = (r: UnifiedRuleCatalogRow) => explicitSet.has(r.engine) && !(willSkipBran && r.engine === 'bran');
     if (state.selectedRuleIds.length > 0) {
       const selectedSet = new Set(state.selectedRuleIds);
       const selectedRows = state.catalog.filter((r) => selectedSet.has(r.id));
-      const runnableCount = selectedRows.filter((r) => explicitSet.has(r.engine)).length;
+      const runnableCount = selectedRows.filter(isRunnable).length;
       return {
         runnableCount,
-        excludedSelectedCount: selectedRows.length - runnableCount,
+        excludedSelectedCount: selectedRows.filter((r) => !explicitSet.has(r.engine)).length,
+        skippedBranCount: willSkipBran ? selectedRows.filter((r) => r.engine === 'bran').length : 0,
       };
     }
     return {
-      runnableCount: state.catalog.length === 0 ? 0 : filteredCatalog.value.length,
+      runnableCount: filteredCatalog.value.filter(isRunnable).length,
       excludedSelectedCount: 0,
+      skippedBranCount: willSkipBran ? filteredCatalog.value.filter((r) => r.engine === 'bran').length : 0,
     };
   });
 
@@ -470,6 +481,9 @@ export function useRuleCheck() {
       }
     }
     if (plans.length === 0) {
+      if (byEngine.bran.length > 0 && state.activeEngine === 'all' && state.branScope === 'single' && !state.branRefno.trim()) {
+        throw new Error('请先输入或从三维选择一条 BRAN 的 refno（如 24381_145018），或切换为「全项目」后再运行 BRAN 拓扑规则');
+      }
       throw new Error('当前筛选或勾选下没有可运行的规则，请调整引擎、专业或关键词');
     }
     return { plans, warnings };
@@ -537,10 +551,16 @@ export function useRuleCheck() {
     if (state.running) {
       activeController.value?.abort();
     }
-    onStart?.();
     const controller = new AbortController();
     activeController.value = controller;
     acquireController(controller);
+    try {
+      onStart?.();
+    } catch (err) {
+      releaseController(controller);
+      state.runError = errorMessage(err);
+      return false;
+    }
     state.running = true;
     state.runError = null;
     state.runWarnings = [...built.warnings];

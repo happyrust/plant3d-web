@@ -9,6 +9,7 @@ import {
   formatRuleCheckClock,
   formatRuleCheckDuration,
   groupViolationsByRule,
+  hasViolationDisplayMetrics,
   resolveRuleViolationUnit,
   ruleViolationKey,
   violationGapLabel,
@@ -29,7 +30,9 @@ function mk(partial: Partial<UnifiedRuleViolation>): UnifiedRuleViolation {
     sourceLabel: partial.sourceLabel ?? 'PIPE 24381_10',
     targetLabel: partial.targetLabel ?? 'WALL 24381_20',
     roomNum: partial.roomNum,
+    measuredMm: partial.measuredMm,
     thresholdMm: partial.thresholdMm,
+    marginMm: partial.marginMm,
     unit: partial.unit,
     severity: partial.severity ?? 'violation',
     highlightColor: partial.highlightColor,
@@ -143,5 +146,35 @@ describe('ruleCheckResultView', () => {
     expect(resolveRuleViolationUnit(mk({ engine: 'attrs', ruleId: 'elec-042' }))).toBe('项');
     expect(resolveRuleViolationUnit(mk({ engine: 'attrs', ruleId: 'elec-043' }))).toBe('项');
     expect(resolveRuleViolationUnit(mk({ engine: 'spatial', ruleId: 'hvac-001', unit: 'mm' }))).toBe('mm');
+  });
+
+  it('uses measured vs threshold for BRAN upper bounds and suppresses zero-metric sentinels', () => {
+    const branUpper = mk({
+      engine: 'bran',
+      ruleId: 'layout-029',
+      measuredMm: 90,
+      thresholdMm: 85,
+      marginMm: -5,
+    });
+    expect(violationGapLabel(branUpper)).toBe('超 5.0');
+    expect(violationGaugeRatio(branUpper)).toBeNull();
+
+    const roomSentinel = mk({
+      engine: 'rooms',
+      ruleId: 'elec-027',
+      measuredMm: 0,
+      thresholdMm: 0,
+      marginMm: -1,
+    });
+    const attrSentinel = mk({
+      engine: 'attrs',
+      ruleId: 'layout-020',
+      measuredMm: 0,
+      thresholdMm: 0,
+    });
+    expect(hasViolationDisplayMetrics(roomSentinel)).toBe(false);
+    expect(hasViolationDisplayMetrics(attrSentinel)).toBe(false);
+    expect(violationGapLabel(roomSentinel)).toBeNull();
+    expect(violationGaugeRatio(roomSentinel)).toBeNull();
   });
 });

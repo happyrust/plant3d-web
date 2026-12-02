@@ -5,7 +5,12 @@ import { ArrowLeftRight, Check, Copy, Crosshair, Funnel, ScanEye } from 'lucide-
 
 import type { UnifiedRuleViolation } from '@/api/ruleCheckApi';
 
-import { resolveRuleViolationUnit, violationGapLabel, violationGaugeRatio } from '@/utils/ruleCheckResultView';
+import {
+  hasViolationDisplayMetrics,
+  resolveRuleViolationUnit,
+  violationGapLabel,
+  violationGaugeRatio,
+} from '@/utils/ruleCheckResultView';
 
 const props = defineProps<{
   violation: UnifiedRuleViolation;
@@ -61,6 +66,7 @@ const accuracyBadge = computed(() => {
 });
 
 const displayUnit = computed(() => resolveRuleViolationUnit(v.value));
+const showMetrics = computed(() => hasViolationDisplayMetrics(v.value));
 
 function withUnit(n: number, unit = displayUnit.value): string {
   return `${n.toFixed(1)}${unit ? ` ${unit}` : ''}`;
@@ -174,7 +180,7 @@ onBeforeUnmount(() => {
         <span v-if="violation.branchRefno">BRAN {{ violation.branchRefno }}</span>
       </div>
 
-      <div v-if="violation.measuredMm !== undefined" class="flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-3.5 font-mono text-[11px] tabular-nums">
+      <div v-if="showMetrics && violation.measuredMm !== undefined" class="flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-3.5 font-mono text-[11px] tabular-nums">
         <span class="whitespace-nowrap" :class="gap ? 'font-semibold text-red-700' : 'text-foreground'">实测 {{ withUnit(violation.measuredMm) }}</span>
         <span v-if="violation.thresholdMm !== undefined" class="whitespace-nowrap text-foreground/70">/ 阈值 {{ withUnit(violation.thresholdMm) }}</span>
         <span v-if="gauge !== null"

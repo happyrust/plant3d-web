@@ -661,6 +661,19 @@ describe('useRuleCheck', () => {
     expect(store.effectiveRunPlan.value.runnableCount).toBe(1);
     expect(store.effectiveRunPlan.value.excludedSelectedCount).toBe(1);
 
+    // Selecting only BRAN under activeEngine=all with empty single refno excludes BRAN cleanly and gives actionable BRAN error
+    store.clearRuleSelection();
+    store.toggleRuleSelection('INST-222');
+    store.state.activeEngine = 'all';
+    store.state.branScope = 'single';
+    store.state.branRefno = '';
+    expect(store.effectiveRunPlan.value.runnableCount).toBe(0);
+    expect(store.effectiveRunPlan.value.skippedBranCount).toBe(1);
+    const branOnlyFail = await store.runChecks();
+    expect(branOnlyFail).toBe(false);
+    expect(store.state.runError).toContain('BRAN');
+    expect(store.state.results.map((r) => r.id)).toEqual(['HYD-001']);
+
     // Pre-run BRAN validation failure preserves prior batches/results
     store.clearRuleSelection();
     store.state.activeEngine = 'bran';

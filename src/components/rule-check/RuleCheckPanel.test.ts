@@ -1485,6 +1485,56 @@ describe('RuleCheckPanel', () => {
       { kind: 'unchecked', text: '未检查' },
       { kind: 'pass', text: '通过' },
     ]);
+
+    // ReadyEmpty must NOT trigger non-ready tree warning, and unchecked rules must not list under passed rules
+    runSpatialRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ReadyEmpty',
+      rules_run: 1,
+      elapsed_ms: 2,
+      warnings: [],
+      results: [
+        {
+          id: 'LAY-189',
+          issue: 189,
+          discipline: '布置',
+          title: '净距规则',
+          requirement: '>=500mm',
+          unit: 'mm',
+          source_items: 0,
+          target_items: 0,
+          violation_total: 0,
+          truncated: false,
+          violations: [],
+        },
+      ],
+    });
+    runAttrRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'Ready',
+      rules_run: 1,
+      elapsed_ms: 2,
+      warnings: [],
+      results: [
+        {
+          id: 'ELEC-282',
+          issue: 282,
+          discipline: '电气',
+          title: '火灾分区',
+          requirement: '红黄高亮',
+          checked_items: 1,
+          violation_total: 0,
+          truncated: false,
+          violations: [],
+        },
+      ],
+    });
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
+    await flushUi();
+    expect(host.querySelector('[data-testid="rule-check-tree-state-warning"]')).toBeNull();
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-view-non-violation-rules"]')!.click();
+    await flushUi();
+    const nonViolationBlock = host.querySelector('[data-testid="rule-check-non-violation-rules"]')?.textContent ?? '';
+    expect(nonViolationBlock).toContain('通过规则（0 违规）ELEC-282');
+    expect(nonViolationBlock).toContain('未检查规则（0 命中对象，不计入通过）LAY-189');
   });
 
   it('keeps top select-all scoped to visible catalog rows, reflects runnable count + excluded hint, shows keyword in summary, and reports run count in overview (P1-2)', async () => {
@@ -1672,12 +1722,12 @@ describe('RuleCheckPanel', () => {
               branch_refno: '24381_145018',
               source: { refno: '24381_303', noun: 'INST' },
               target: { refno: '24381_304', noun: 'TUBE' },
-              measured_mm: 85,
-              threshold_mm: 45,
-              margin_mm: 40,
+              measured_mm: 90,
+              threshold_mm: 85,
+              margin_mm: -5,
               severity: 'violation',
               highlight_refnos: ['24381_303'],
-              detail: '倾角 85°',
+              detail: '倾角 90°',
             },
           ],
         },
@@ -1685,7 +1735,7 @@ describe('RuleCheckPanel', () => {
     });
     runAttrRuleCheckMock.mockResolvedValueOnce({
       tree_state: 'ready',
-      rules_run: 1,
+      rules_run: 2,
       elapsed_ms: 2,
       warnings: [],
       results: [
@@ -1704,10 +1754,29 @@ describe('RuleCheckPanel', () => {
               source_noun: 'CTRAY',
               room_num: 'R201',
               measured_mm: 2,
-              threshold_mm: 1,
               highlight_color: 'red',
               highlight_refnos: ['24381_500'],
               detail: '触发 2 处',
+            },
+          ],
+        },
+        {
+          id: 'layout-020',
+          issue: 200,
+          discipline: '布置',
+          title: '人员通道净空被侵入',
+          requirement: '不允许侵入',
+          checked_items: 1,
+          violation_total: 1,
+          truncated: false,
+          violations: [
+            {
+              source_refno: '24381_600',
+              source_noun: 'ELBO',
+              measured_mm: 0,
+              threshold_mm: 0,
+              highlight_refnos: ['24381_600'],
+              detail: '通道被侵入',
             },
           ],
         },
@@ -1724,15 +1793,17 @@ describe('RuleCheckPanel', () => {
     await flushUi();
 
     const rows = Array.from(host.querySelectorAll('[data-testid="rule-check-violation-row"]'));
-    expect(rows).toHaveLength(4);
+    expect(rows).toHaveLength(5);
     expect(rows[0]!.textContent).toContain('实测 0.4 %');
     expect(rows[0]!.textContent).toContain('/ 阈值 1.0 %');
-    expect(rows[1]!.textContent).toContain('实测 85.0 °');
-    expect(rows[1]!.textContent).toContain('/ 阈值 45.0 °');
+    expect(rows[1]!.textContent).toContain('实测 90.0 °');
+    expect(rows[1]!.textContent).toContain('/ 阈值 85.0 °');
+    expect(rows[1]!.textContent).toContain('超 5.0');
     expect(rows[2]!.textContent).toContain('实测 1.0 个');
     expect(rows[2]!.textContent).toContain('/ 阈值 2.0 个');
     expect(rows[3]!.textContent).toContain('实测 2.0 项');
-    expect(rows[3]!.textContent).toContain('/ 阈值 1.0 项');
+    // Sentinel 0/0 metric on layout-020 suppresses misleading `0.0 mm`
+    expect(rows[4]!.textContent).not.toContain('0.0 mm');
 
     const blobs: Blob[] = [];
     const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj) => {
@@ -1747,10 +1818,46 @@ describe('RuleCheckPanel', () => {
     expect(csvText).toContain('实测值,阈值,裕度,单位');
     expect(csvText).toContain(',1.0,2.0,-1.0,个,');
     expect(csvText).toContain(',0.4,1.0,-0.6,%,');
-    expect(csvText).toContain(',85.0,45.0,40.0,°,');
+    expect(csvText).toContain(',90.0,85.0,-5.0,°,');
+    expect(csvText).toContain(',2.0,,,项,');
 
     createSpy.mockRestore();
     revokeSpy.mockRestore();
     clickSpy.mockRestore();
+  });
+
+  it('shows incomplete-summary instead of all-passed or empty-filter when an engine fails or cancels with 0 violations (F3)', async () => {
+    runSpatialRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      rules_run: 1,
+      elapsed_ms: 4,
+      warnings: [],
+      results: [
+        {
+          id: 'LAY-189',
+          issue: 189,
+          discipline: '布置',
+          title: '净距规则',
+          requirement: '>=500mm',
+          unit: 'mm',
+          source_items: 5,
+          target_items: 5,
+          violation_total: 0,
+          truncated: false,
+          violations: [],
+        },
+      ],
+    });
+    runAttrRuleCheckMock.mockRejectedValueOnce(new Error('HTTP 503 Service Unavailable'));
+
+    app = createApp({ render: () => h(RuleCheckPanel) });
+    app.mount(host);
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="rule-check-all-passed"]')).toBeNull();
+    expect(host.querySelector('[data-testid="rule-check-incomplete-summary"]')?.textContent).toContain('本次校验未全部完成');
   });
 });
