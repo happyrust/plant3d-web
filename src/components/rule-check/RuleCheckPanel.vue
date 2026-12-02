@@ -245,31 +245,6 @@ const roomZeroNotice = computed(() => {
   return `房间语义 0 间命中 · 共 ${diag.roomsTotal} 间（有物项 ${diag.roomsWithItems} 间、设备 ${diag.equipmentsInRooms} 台；识别柜 ${diag.cabinetsMatched} / 蓄电池 ${diag.batteriesMatched} / 配电室 ${diag.electricalRoomsMatched}${suffixTail}）`;
 });
 
-const resultAccuracyCounts = computed(() => countViolationsByAccuracy(allViolations.value));
-
-const resultDisciplineCounts = computed(() => countViolationsByDiscipline(allViolations.value));
-
-const hasCopyNamed = computed(() => allViolations.value.some((v) => v.copyNamed === true));
-
-const preciseStatsByRule = computed(() => {
-  const map = new Map<string, UnifiedPreciseStats>();
-  for (const r of state.results) {
-    if (r.precise?.refinable) map.set(`${r.engine}:${r.id}`, r.precise);
-  }
-  return map;
-});
-
-const relationByRule = computed(() => {
-  const map = new Map<string, UnifiedRuleRelation>();
-  for (const c of state.catalog) {
-    if (c.relation) map.set(`${c.engine}:${c.id}`, c.relation);
-  }
-  for (const r of state.results) {
-    if (r.relation) map.set(`${r.engine}:${r.id}`, r.relation);
-  }
-  return map;
-});
-
 const resultRuleKeySet = computed(() => new Set(state.results.map((r) => `${r.engine}:${r.id}`)));
 
 const hasExactDuplicatePair = computed(() =>
@@ -297,21 +272,80 @@ const foldedSecondaryRuleKeys = computed(() => {
   return folded;
 });
 
-const resultSeverityCounts = computed(() => countViolationsByResultSeverity(allViolations.value));
+const activeResults = computed(() =>
+  foldedSecondaryRuleKeys.value.size > 0
+    ? state.results.filter((r) => !foldedSecondaryRuleKeys.value.has(`${r.engine}:${r.id}`))
+    : state.results,
+);
 
-const visibleViolations = computed(() => {
-  const source = foldedSecondaryRuleKeys.value.size > 0
+const activeBaseViolations = computed(() =>
+  foldedSecondaryRuleKeys.value.size > 0
     ? allViolations.value.filter((v) => !foldedSecondaryRuleKeys.value.has(`${v.engine}:${v.ruleId}`))
-    : allViolations.value;
-  return filterRuleViolations(source, {
+    : allViolations.value,
+);
+
+const displayedSummaryStats = computed(() => {
+  let violations = 0;
+  let reminders = 0;
+  let semiAuto = 0;
+  let firezones = 0;
+  let totalReported = 0;
+  for (const r of activeResults.value) {
+    totalReported += r.violationTotal;
+    for (const v of r.violations) {
+      if (v.highlightColor) firezones += 1;
+      if (v.severity === 'reminder') reminders += 1;
+      else if (v.severity === 'semi_auto') semiAuto += 1;
+      else violations += 1;
+    }
+  }
+  return {
+    ...summaryStats.value,
+    totalReported,
+    violations,
+    reminders,
+    semiAuto,
+    firezones,
+  };
+});
+
+const resultAccuracyCounts = computed(() => countViolationsByAccuracy(activeBaseViolations.value));
+
+const resultDisciplineCounts = computed(() => countViolationsByDiscipline(activeBaseViolations.value));
+
+const hasCopyNamed = computed(() => activeBaseViolations.value.some((v) => v.copyNamed === true));
+
+const preciseStatsByRule = computed(() => {
+  const map = new Map<string, UnifiedPreciseStats>();
+  for (const r of state.results) {
+    if (r.precise?.refinable) map.set(`${r.engine}:${r.id}`, r.precise);
+  }
+  return map;
+});
+
+const relationByRule = computed(() => {
+  const map = new Map<string, UnifiedRuleRelation>();
+  for (const c of state.catalog) {
+    if (c.relation) map.set(`${c.engine}:${c.id}`, c.relation);
+  }
+  for (const r of state.results) {
+    if (r.relation) map.set(`${r.engine}:${r.id}`, r.relation);
+  }
+  return map;
+});
+
+const resultSeverityCounts = computed(() => countViolationsByResultSeverity(activeBaseViolations.value));
+
+const visibleViolations = computed(() =>
+  filterRuleViolations(activeBaseViolations.value, {
     severity: resultSeverityFilter.value,
     keyword: resultKeyword.value,
     accuracy: resultAccuracyFilter.value,
     disciplines: resultDisciplines.value,
     ruleKey: onlyRuleKey.value,
     copyOnly: copyOnly.value,
-  });
-});
+  }),
+);
 
 const groupedViolations = computed(() => groupViolationsByRule(visibleViolations.value));
 
@@ -492,6 +526,7 @@ watch(
 onBeforeUnmount(() => {
   if (clockTimer) clearInterval(clockTimer);
   if (clearArmTimer) clearTimeout(clearArmTimer);
+  clearOverlay();
 });
 
 watch(visibleViolations, () => {
@@ -717,8 +752,8 @@ function handleClearClick() {
 
 function isOverlaySegmentDisabled(key: OverlaySegmentKey): boolean {
   if (overlayState.applying) return true;
-  if (key === 'firezone') return summaryStats.value.firezones === 0;
-  if (key === 'all') return allViolations.value.length === 0;
+  if (key === 'firezone') return displayedSummaryStats.value.firezones === 0;
+  if (key === 'all') return activeBaseViolations.value.length === 0;
   return false;
 }
 
@@ -729,6 +764,15 @@ async function setOverlayMode(key: OverlaySegmentKey) {
   }
   if (overlayState.activeMode === key) return;
   await applyOverlay(visibleViolations.value, { mode: key, xrayOthers: overlayState.xrayOthers });
+}
+
+async function handleOverlayXrayChange() {
+  if (overlayState.activeMode === 'all' || overlayState.activeMode === 'firezone') {
+    await applyOverlay(visibleViolations.value, {
+      mode: overlayState.activeMode,
+      xrayOthers: overlayState.xrayOthers,
+    });
+  }
 }
 
 function handleExportCsv() {
@@ -746,12 +790,12 @@ function handleExportJson() {
     .map((r) => `${r.label} 执行失败：${r.error ?? ''}`);
   const json = buildRuleCheckJson({
     summary: {
-      ...summaryStats.value,
+      ...displayedSummaryStats.value,
       totalElapsedMs: state.totalElapsedMs,
     },
     warnings: [...state.catalogWarnings, ...state.runWarnings, ...failures],
     batches: state.batches,
-    results: state.results,
+    results: activeResults.value,
     violations: visibleViolations.value,
   });
   triggerTextDownload(
@@ -791,7 +835,7 @@ function groupPreciseLabel(groupKey: string): string | null {
 }
 
 /** 装载/可见/高亮指定构件集合，并将三维相机飞至联合包围盒。 */
-async function focusRefnos(rawRefnos: string[]) {
+async function focusRefnos(rawRefnos: string[], options?: { selectObjects?: boolean }) {
   const refnos = rawRefnos.filter(Boolean);
   if (refnos.length === 0) return;
 
@@ -802,7 +846,9 @@ async function focusRefnos(rawRefnos: string[]) {
   await spatialQuery.ensureRefnosLoaded(refnos).catch(() => null);
   viewer.scene.ensureRefnos(refnos);
   viewer.scene.setObjectsVisible(refnos, true);
-  viewer.scene.setObjectsSelected(refnos, true);
+  if (options?.selectObjects ?? true) {
+    viewer.scene.setObjectsSelected(refnos, true);
+  }
   const aabb = viewer.scene.getAABB(refnos) ?? viewer.scene.getAABB([refnos[0]!]) ?? null;
   if (aabb) {
     viewer.cameraFlight.flyTo({ aabb, fit: true, duration: 0.8 });
@@ -822,9 +868,10 @@ function handleSelectViolation(violation: UnifiedRuleViolation) {
 }
 
 async function handleIsolateViolation(violation: UnifiedRuleViolation) {
+  if (overlayState.applying) return;
   state.activeViolationKey = violation.key;
   await applyOverlay([violation], { mode: 'isolate', xrayOthers: true });
-  await focusRefnos(violation.highlightRefnos);
+  await focusRefnos(violation.highlightRefnos, { selectObjects: false });
 }
 
 function handleOnlyRule(violation: UnifiedRuleViolation) {
@@ -1046,8 +1093,8 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
         @click="activeTab = 'results'">
         校验结果
         <span class="rounded px-1 font-mono text-[11px]"
-          :class="summaryStats.totalReported > 0 ? 'bg-red-50 text-red-700' : 'bg-muted text-foreground/70'">
-          {{ summaryStats.totalReported }}
+          :class="displayedSummaryStats.totalReported > 0 ? 'bg-red-50 text-red-700' : 'bg-muted text-foreground/70'">
+          {{ displayedSummaryStats.totalReported }}
         </span>
       </button>
     </div>
@@ -1459,7 +1506,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
         </div>
 
         <!-- 结果工具条（吸顶）：搜索 + 筛选托盘 + 视图切换 + 三维着色 -->
-        <div v-if="allViolations.length > 0"
+        <div v-if="activeBaseViolations.length > 0"
           data-testid="rule-check-result-toolbar"
           class="sticky top-0 z-10 space-y-1.5 border-y border-border bg-background px-3 py-1.5">
           <div class="flex items-center gap-1.5">
@@ -1589,7 +1636,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
               <X class="h-3 w-3" aria-hidden="true" />
             </button>
             <span class="flex-1" />
-            <span data-testid="rule-check-result-filtered-count" class="shrink-0 font-mono text-[11px] tabular-nums text-primary">{{ visibleViolations.length }}/{{ allViolations.length }}</span>
+            <span data-testid="rule-check-result-filtered-count" class="shrink-0 font-mono text-[11px] tabular-nums text-primary">{{ visibleViolations.length }}/{{ activeBaseViolations.length }}</span>
           </div>
 
           <div class="flex flex-wrap items-center gap-1.5">
@@ -1609,11 +1656,15 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
                 :aria-pressed="overlaySegment === seg.key"
                 :title="seg.title"
                 @click="setOverlayMode(seg.key)">
-                {{ seg.label }}<span v-if="seg.key === 'firezone'" class="ml-0.5 font-mono tabular-nums">{{ summaryStats.firezones }}</span>
+                {{ seg.label }}<span v-if="seg.key === 'firezone'" class="ml-0.5 font-mono tabular-nums">{{ displayedSummaryStats.firezones }}</span>
               </button>
             </div>
             <label class="inline-flex items-center gap-1 text-[11px] text-foreground/70">
-              <input v-model="overlayState.xrayOthers" type="checkbox" class="rounded" />
+              <input v-model="overlayState.xrayOthers"
+                type="checkbox"
+                data-testid="rule-check-overlay-xray"
+                class="rounded"
+                @change="handleOverlayXrayChange" />
               透视其余
             </label>
             <span v-if="overlayState.activeMode === 'isolate'" class="text-[11px] font-medium text-primary">隔离显示中</span>
@@ -1750,6 +1801,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
                   :expanded="expandedKey === v.key"
                   :show-rule="false"
                   :precise-run="preciseSummary !== null"
+                  :overlay-applying="overlayState.applying"
                   @select="handleSelectViolation"
                   @focus="focusViolation"
                   @isolate="handleIsolateViolation"
@@ -1775,6 +1827,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
               :expanded="expandedKey === v.key"
               :show-rule="true"
               :precise-run="preciseSummary !== null"
+              :overlay-applying="overlayState.applying"
               @select="handleSelectViolation"
               @focus="focusViolation"
               @isolate="handleIsolateViolation"

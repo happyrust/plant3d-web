@@ -524,4 +524,57 @@ describe('useRuleCheck', () => {
     await secondRetry;
     expect(store.state.running).toBe(false);
   });
+
+  it('updates runStartedAt and runElapsedMs on standalone retryEngine and shared controller completion', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-02T00:00:00Z'));
+
+      let resolveAttrsFirst!: (v: any) => void;
+      runSpatialRuleCheckMock.mockResolvedValueOnce({ elapsed_ms: 1, results: [] });
+      runRoomRuleCheckMock.mockResolvedValueOnce({ elapsed_ms: 1, results: [] });
+      runAttrRuleCheckMock.mockReturnValueOnce(new Promise((resolve) => {
+        resolveAttrsFirst = resolve;
+      }));
+
+      const store = useRuleCheck();
+      await store.loadCatalogs();
+
+      // Overlap retryEngine on spatial while runChecks is still running attrs, then let retryEngine finish last
+      const runPromise = store.runChecks();
+      await vi.advanceTimersByTimeAsync(10);
+      let resolveSpatialRetry!: (v: any) => void;
+      runSpatialRuleCheckMock.mockReturnValueOnce(new Promise((resolve) => {
+        resolveSpatialRetry = resolve;
+      }));
+      const overlapRetry = store.retryEngine('spatial');
+      await vi.advanceTimersByTimeAsync(20);
+      resolveAttrsFirst({ elapsed_ms: 1, results: [] });
+      await runPromise;
+      expect(store.state.running).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(35);
+      resolveSpatialRetry({ elapsed_ms: 1, results: [] });
+      await overlapRetry;
+      expect(store.state.running).toBe(false);
+      expect(store.state.runElapsedMs).toBeGreaterThanOrEqual(65);
+
+      // Standalone retryEngine after idle must reset runStartedAt and update runElapsedMs
+      vi.setSystemTime(new Date('2026-12-02T00:01:00Z'));
+      let resolveStandalone!: (v: any) => void;
+      runRoomRuleCheckMock.mockReturnValueOnce(new Promise((resolve) => {
+        resolveStandalone = resolve;
+      }));
+      const standalone = store.retryEngine('rooms');
+      const expectedStart = Date.now();
+      expect(store.state.runStartedAt).toBe(expectedStart);
+      await vi.advanceTimersByTimeAsync(45);
+      resolveStandalone({ elapsed_ms: 1, results: [] });
+      await standalone;
+      expect(store.state.running).toBe(false);
+      expect(store.state.runElapsedMs).toBe(45);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

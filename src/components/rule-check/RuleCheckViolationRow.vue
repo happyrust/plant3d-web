@@ -15,6 +15,8 @@ const props = defineProps<{
   showRule: boolean;
   /** 本次开了精确复核：估算行要标出来。 */
   preciseRun: boolean;
+  /** 三维叠加正在异步装载中，避免重复隔离点击重入。 */
+  overlayApplying?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -253,7 +255,7 @@ onBeforeUnmount(() => {
             data-testid="rule-check-detail-isolate"
             class="inline-flex h-7 items-center gap-1 rounded border border-border bg-background px-2.5 text-[12px] hover:bg-muted disabled:opacity-50"
             title="只给这条违规的构件着色，其余透视"
-            :disabled="violation.highlightRefnos.length === 0"
+            :disabled="violation.highlightRefnos.length === 0 || overlayApplying"
             @click="emit('isolate', violation)">
             <ScanEye class="h-3.5 w-3.5" aria-hidden="true" />
             隔离显示

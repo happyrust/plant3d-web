@@ -48,7 +48,7 @@ vi.mock('@/composables/useSelectionStore', () => ({
 }));
 
 const spatialQueryStub = vi.hoisted(() => ({
-  ensureRefnosLoaded: vi.fn(async () => ({ ok: [], fail: [] })),
+  ensureRefnosLoaded: vi.fn(async () => ({ ok: [] as string[], fail: [] as string[] })),
 }));
 
 vi.mock('@/composables/useSpatialQuery', () => ({
@@ -58,7 +58,7 @@ vi.mock('@/composables/useSpatialQuery', () => ({
 import RuleCheckPanel from './RuleCheckPanel.vue';
 
 import { resetRuleCheckStore } from '@/composables/useRuleCheck';
-import { resetRuleCheckOverlayStore } from '@/composables/useRuleCheckOverlay';
+import { resetRuleCheckOverlayStore, useRuleCheckOverlay } from '@/composables/useRuleCheckOverlay';
 
 async function flushUi() {
   await Promise.resolve();
@@ -1041,5 +1041,301 @@ describe('RuleCheckPanel', () => {
 
     expect(host.querySelector('[data-testid="rule-check-catalog-only-hit"]')).toBeNull();
     expect(host.querySelectorAll('[data-testid="rule-check-catalog-section"]').length).toBeGreaterThan(0);
+  });
+
+  it('isolate does not select objects, preserves xrayOthers preference, disables while applying, and clears overlay on unmount', async () => {
+    const loadGate = deferred<{ ok: string[]; fail: string[] }>();
+    spatialQueryStub.ensureRefnosLoaded.mockImplementation(() => loadGate.promise);
+
+    const setObjectColor = vi.fn();
+    const resetObjectColor = vi.fn();
+    const setObjectsSelected = vi.fn();
+    const setObjectsXRayed = vi.fn();
+    viewerContextStub.viewerRef.value = {
+      __dtxLayer: {
+        getAllObjectIds: () => ['o:24381_10:0', 'o:24381_20:0', 'o:24381_500:0'],
+        setObjectColor,
+        resetObjectColor,
+      },
+      requestRender: vi.fn(),
+      scene: {
+        getLoadedRefnos: () => ['24381_10', '24381_20', '24381_500'],
+        ensureRefnos: vi.fn(),
+        setObjectsVisible: vi.fn(),
+        setObjectsSelected,
+        setObjectsXRayed,
+        getAABB: vi.fn(() => null),
+      },
+      cameraFlight: { flyTo: vi.fn() },
+    };
+
+    const overlay = useRuleCheckOverlay();
+    overlay.overlayState.xrayOthers = false;
+
+    app = createApp({ render: () => h(RuleCheckPanel) });
+    app.mount(host);
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
+    await flushUi();
+
+    host.querySelectorAll<HTMLElement>('[data-testid="rule-check-violation-row"]')[0]!.click();
+    await flushUi();
+
+    const isolateBtn = host.querySelector<HTMLButtonElement>('[data-testid="rule-check-detail-isolate"]')!;
+    isolateBtn.click();
+    await flushUi();
+
+    expect(isolateBtn.disabled).toBe(true);
+    // Re-entrant click while applying must be ignored
+    isolateBtn.click();
+    await flushUi();
+    expect(spatialQueryStub.ensureRefnosLoaded).toHaveBeenCalledTimes(1);
+
+    loadGate.resolve({ ok: ['24381_10', '24381_20'], fail: [] });
+    await flushUi();
+
+    expect(isolateBtn.disabled).toBe(false);
+    expect(setObjectsSelected).not.toHaveBeenCalled();
+    expect(overlay.overlayState.xrayOthers).toBe(false);
+    expect(setObjectsXRayed).toHaveBeenCalledWith(['24381_500'], true);
+
+    app.unmount();
+    app = null;
+    await flushUi();
+    expect(resetObjectColor).toHaveBeenCalledTimes(2);
+    expect(setObjectsXRayed).toHaveBeenCalledWith(['24381_500'], false);
+  });
+
+  it('aborts stale async applyOverlay when clearOverlay or a newer applyOverlay runs mid-flight', async () => {
+    const firstGate = deferred<{ ok: string[]; fail: string[] }>();
+    const secondGate = deferred<{ ok: string[]; fail: string[] }>();
+    spatialQueryStub.ensureRefnosLoaded
+      .mockImplementationOnce(() => firstGate.promise)
+      .mockImplementationOnce(() => secondGate.promise);
+
+    const setObjectColor = vi.fn();
+    viewerContextStub.viewerRef.value = {
+      __dtxLayer: {
+        getAllObjectIds: () => ['o:24381_10:0', 'o:24381_20:0'],
+        setObjectColor,
+        resetObjectColor: vi.fn(),
+      },
+      requestRender: vi.fn(),
+      scene: {
+        getLoadedRefnos: () => ['24381_10', '24381_20'],
+        ensureRefnos: vi.fn(),
+        setObjectsVisible: vi.fn(),
+        setObjectsSelected: vi.fn(),
+        setObjectsXRayed: vi.fn(),
+        getAABB: vi.fn(() => null),
+      },
+    };
+
+    const overlay = useRuleCheckOverlay();
+    const v1 = {
+      key: 'v1',
+      engine: 'spatial' as const,
+      ruleId: 'LAY-189',
+      issue: 189,
+      discipline: '布置',
+      ruleTitle: '净距规则',
+      title: '净距规则',
+      requirement: '>=500mm',
+      severity: 'violation' as const,
+      accuracy: 'aabb' as const,
+      sourceRefno: '24381_10',
+      sourceNoun: 'PIPE',
+      sourceLabel: 'PIPE 24381_10',
+      targetRefno: '24381_20',
+      targetNoun: 'WALL',
+      targetLabel: 'WALL 24381_20',
+      highlightRefnos: ['24381_10'],
+      detail: '240mm',
+      raw: {},
+    };
+
+    const pendingFirst = overlay.applyOverlay([v1], { mode: 'all', xrayOthers: false });
+    await flushUi();
+    overlay.clearOverlay();
+    expect(overlay.overlayState.applying).toBe(false);
+
+    firstGate.resolve({ ok: ['24381_10'], fail: [] });
+    const res1 = await pendingFirst;
+    expect(res1).toEqual({ paintedRefnos: 0, paintedObjects: 0 });
+    expect(setObjectColor).not.toHaveBeenCalled();
+
+    // Newer apply supersedes older apply before older load completes
+    const staleGate = deferred<{ ok: string[]; fail: string[] }>();
+    spatialQueryStub.ensureRefnosLoaded.mockReset()
+      .mockImplementationOnce(() => staleGate.promise)
+      .mockImplementationOnce(() => secondGate.promise);
+
+    const pStale = overlay.applyOverlay([v1], { mode: 'all', xrayOthers: false });
+    await flushUi();
+    const pNew = overlay.applyOverlay([{ ...v1, highlightRefnos: ['24381_20'] }], { mode: 'all', xrayOthers: false });
+    secondGate.resolve({ ok: ['24381_20'], fail: [] });
+    await pNew;
+    expect(setObjectColor).toHaveBeenCalledTimes(1);
+
+    staleGate.resolve({ ok: ['24381_10'], fail: [] });
+    const resStale = await pStale;
+    expect(resStale).toEqual({ paintedRefnos: 0, paintedObjects: 0 });
+    expect(setObjectColor).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-applies active all/firezone overlay when toggling xrayOthers checkbox', async () => {
+    const setObjectColor = vi.fn();
+    const setObjectsXRayed = vi.fn();
+    viewerContextStub.viewerRef.value = {
+      __dtxLayer: {
+        getAllObjectIds: () => ['o:24381_10:0', 'o:24381_20:0', 'o:24381_30:0', 'o:24381_500:0'],
+        setObjectColor,
+        resetObjectColor: vi.fn(),
+      },
+      requestRender: vi.fn(),
+      scene: {
+        getLoadedRefnos: () => ['24381_10', '24381_20', '24381_30', '24381_500'],
+        ensureRefnos: vi.fn(),
+        setObjectsVisible: vi.fn(),
+        setObjectsSelected: vi.fn(),
+        setObjectsXRayed,
+        getAABB: vi.fn(() => null),
+      },
+    };
+
+    app = createApp({ render: () => h(RuleCheckPanel) });
+    app.mount(host);
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-firezone-overlay-btn"]')!.click();
+    await flushUi();
+    expect(setObjectsXRayed).toHaveBeenCalledWith(['24381_10', '24381_20', '24381_30'], true);
+
+    setObjectsXRayed.mockClear();
+    const xrayBox = host.querySelector<HTMLInputElement>('[data-testid="rule-check-overlay-xray"]')!;
+    expect(xrayBox).not.toBeNull();
+    expect(xrayBox.checked).toBe(true);
+    xrayBox.click();
+    await flushUi();
+    expect(xrayBox.checked).toBe(false);
+    expect(setObjectsXRayed).toHaveBeenCalledWith(['24381_10', '24381_20', '24381_30'], false);
+    expect(setObjectsXRayed).not.toHaveBeenCalledWith(['24381_10', '24381_20', '24381_30'], true);
+
+    setObjectsXRayed.mockClear();
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-all-overlay-btn"]')!.click();
+    await flushUi();
+    xrayBox.click();
+    await flushUi();
+    expect(xrayBox.checked).toBe(true);
+    expect(setObjectsXRayed).toHaveBeenCalledWith(['24381_30'], true);
+  });
+
+  it('keeps tab badge, summary counts, and JSON export synchronized when folding exact duplicates', async () => {
+    runSpatialRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      rules_run: 2,
+      elapsed_ms: 10,
+      warnings: [],
+      results: [
+        {
+          id: 'layout-022',
+          issue: 192,
+          discipline: '布置',
+          title: '双金属温度计管座空间',
+          requirement: '>=L1+167mm',
+          unit: 'mm',
+          source_items: 5,
+          target_items: 50,
+          violation_total: 1,
+          truncated: false,
+          violations: [
+            {
+              source: { refno: '24381_100', noun: 'OLET' },
+              target: { refno: '24381_200', noun: 'WALL' },
+              measured_mm: 80,
+              threshold_mm: 267,
+              margin_mm: -187,
+              highlight_refnos: ['24381_100', '24381_200'],
+            },
+          ],
+        },
+        {
+          id: 'layout-023',
+          issue: 193,
+          discipline: '布置',
+          title: '压力式温度计管座空间',
+          requirement: '>=L1+167mm',
+          unit: 'mm',
+          source_items: 5,
+          target_items: 50,
+          violation_total: 1,
+          truncated: false,
+          violations: [
+            {
+              source: { refno: '24381_100', noun: 'OLET' },
+              target: { refno: '24381_200', noun: 'WALL' },
+              measured_mm: 80,
+              threshold_mm: 267,
+              margin_mm: -187,
+              highlight_refnos: ['24381_100', '24381_200'],
+            },
+          ],
+        },
+      ],
+    });
+    runRoomRuleCheckMock.mockResolvedValueOnce({ room_count: 0, rules_run: 0, elapsed_ms: 1, warnings: [], results: [] });
+    runAttrRuleCheckMock.mockResolvedValueOnce({ tree_state: 'ready', rules_run: 0, elapsed_ms: 1, warnings: [], results: [] });
+
+    app = createApp({ render: () => h(RuleCheckPanel) });
+    app.mount(host);
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="rule-check-results-tab"]')?.textContent).toContain('1');
+    expect(host.querySelector('[data-testid="rule-check-result-filter-violation"]')?.textContent).toContain('1');
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-result-filter-violation"]')!.click();
+    await flushUi();
+    expect(host.querySelector('[data-testid="rule-check-result-filtered-count"]')?.textContent?.trim()).toBe('1/1');
+
+    const blobs: Blob[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj) => {
+      blobs.push(obj as Blob);
+      return 'blob:mock';
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-export-json-btn"]')!.click();
+    const foldedJson = JSON.parse(await blobs[0]!.text());
+    expect(foldedJson.summary.totalReported).toBe(1);
+    expect(foldedJson.summary.violations).toBe(1);
+    expect(foldedJson.results).toHaveLength(1);
+    expect(foldedJson.violations).toHaveLength(1);
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-filter-toggle"]')!.click();
+    await flushUi();
+    host.querySelector<HTMLInputElement>('[data-testid="rule-check-fold-exact"]')!.click();
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="rule-check-results-tab"]')?.textContent).toContain('2');
+    expect(host.querySelector('[data-testid="rule-check-result-filter-violation"]')?.textContent).toContain('2');
+    expect(host.querySelector('[data-testid="rule-check-result-filtered-count"]')?.textContent?.trim()).toBe('2/2');
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-export-json-btn"]')!.click();
+    const unfoldedJson = JSON.parse(await blobs[1]!.text());
+    expect(unfoldedJson.summary.totalReported).toBe(2);
+    expect(unfoldedJson.summary.violations).toBe(2);
+    expect(unfoldedJson.results).toHaveLength(2);
+    expect(unfoldedJson.violations).toHaveLength(2);
+
+    createSpy.mockRestore();
+    revokeSpy.mockRestore();
+    clickSpy.mockRestore();
   });
 });

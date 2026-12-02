@@ -165,10 +165,12 @@ function createInitialOverlayState() {
 const overlayState = reactive(createInitialOverlayState());
 let paintedObjectIds: string[] = [];
 let dimmedRefnos: string[] = [];
+let applyGeneration = 0;
 
 export function resetRuleCheckOverlayStore() {
   paintedObjectIds = [];
   dimmedRefnos = [];
+  applyGeneration = 0;
   Object.assign(overlayState, createInitialOverlayState());
 }
 
@@ -176,7 +178,7 @@ export function useRuleCheckOverlay() {
   const viewerContext = useViewerContext();
   const spatialQuery = useSpatialQuery();
 
-  function clearOverlay(): void {
+  function resetOverlayVisuals(): void {
     const viewer = viewerContext.viewerRef.value as OverlayViewerLike | null;
     const layer = viewer?.__dtxLayer;
 
@@ -205,16 +207,25 @@ export function useRuleCheckOverlay() {
     viewer?.requestRender?.();
   }
 
+  function clearOverlay(): void {
+    applyGeneration += 1;
+    resetOverlayVisuals();
+    overlayState.applying = false;
+  }
+
   async function applyOverlay(
     violations: UnifiedRuleViolation[],
     options: { mode: RuleCheckOverlayMode; xrayOthers?: boolean },
   ): Promise<{ paintedRefnos: number; paintedObjects: number }> {
+    const gen = ++applyGeneration;
     const xrayOthers = options.xrayOthers ?? overlayState.xrayOthers;
-    overlayState.xrayOthers = xrayOthers;
+    if (options.mode !== 'isolate') {
+      overlayState.xrayOthers = xrayOthers;
+    }
     overlayState.applying = true;
 
     try {
-      clearOverlay();
+      resetOverlayVisuals();
 
       const plan = planRuleCheckColorAssignments(violations, options.mode);
       const targetRefnos = Array.from(plan.refnoCategory.keys());
@@ -233,6 +244,9 @@ export function useRuleCheckOverlay() {
       }
 
       await spatialQuery.ensureRefnosLoaded(targetRefnos).catch(() => null);
+      if (gen !== applyGeneration) {
+        return { paintedRefnos: 0, paintedObjects: 0 };
+      }
 
       // 展开单元子树（如 BRAN / EQUI / ZONE），继承父级规划颜色但不覆盖更高级别叶子颜色
       const expandedCategory = new Map<string, RuleCheckOverlayCategory>(plan.refnoCategory);
@@ -306,7 +320,9 @@ export function useRuleCheckOverlay() {
         paintedObjects: matchedObjects.length,
       };
     } finally {
-      overlayState.applying = false;
+      if (gen === applyGeneration) {
+        overlayState.applying = false;
+      }
     }
   }
 
