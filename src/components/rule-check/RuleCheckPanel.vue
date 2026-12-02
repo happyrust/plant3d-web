@@ -41,6 +41,7 @@ import RuleCheckViolationRow from './RuleCheckViolationRow.vue';
 import type {
   RuleCheckEngine,
   UnifiedPreciseStats,
+  UnifiedPreciseSummary,
   UnifiedRuleCatalogRow,
   UnifiedRuleRelation,
   UnifiedRuleViolation,
@@ -108,7 +109,7 @@ const {
 const selectionStore = useSelectionStore();
 const viewerContext = useViewerContext();
 const spatialQuery = useSpatialQuery();
-const { overlayState, applyOverlay, clearOverlay } = useRuleCheckOverlay();
+const { overlayState, applyOverlay, clearOverlay, setXrayOthers } = useRuleCheckOverlay();
 
 const OVERLAY_LEGEND_CATEGORIES: RuleCheckOverlayCategory[] = [
   'firezone_red',
@@ -206,45 +207,6 @@ const showScopeInput = computed(
   () => state.activeEngine === 'attrs' || state.activeEngine === 'all',
 );
 
-const settingsSummary = computed(() => {
-  const parts = [
-    state.activeEngine === 'all' ? '全部引擎' : RULE_CHECK_ENGINE_LABELS[state.activeEngine],
-    state.activeDiscipline === 'all' ? '全专业' : state.activeDiscipline,
-  ];
-  if (state.selectedRuleIds.length > 0) parts.push(`已选 ${state.selectedRuleIds.length} 条`);
-  if (showPreciseToggle.value && state.precise) {
-    const status = summaryStats.value.precise?.status;
-    parts.push(
-      status === 'failed'
-        ? '精确复核（未生效）'
-        : status === 'partial'
-          ? '精确复核（部分精算）'
-          : '精确复核',
-    );
-  }
-  const siteZoneCount = showSiteZoneScopeInput.value ? parseScopeRefnoList(state.siteZoneScopeText).length : 0;
-  if (showBranInput.value) {
-    const bran = state.branRefno.trim();
-    parts.push(state.branScope === 'all' ? 'BRAN 全项目' : bran ? `BRAN ${bran}` : 'BRAN 未填');
-  }
-  if (siteZoneCount > 0) parts.push(`范围 ${siteZoneCount} 个 SITE/ZONE`);
-  const scopeCount = showScopeInput.value ? parseScopeRefnoList(state.attrScopeText).length : 0;
-  if (scopeCount > 0) parts.push(`选集 ${scopeCount}`);
-  return parts.join(' · ');
-});
-
-const preciseSummary = computed(() => summaryStats.value.precise);
-
-const branAllSummary = computed(() => summaryStats.value.branAll);
-
-const roomZeroNotice = computed(() => {
-  const diag = summaryStats.value.roomDiagnostics;
-  if (!diag || diag.roomsCheckedTotal > 0 || diag.roomsTotal === 0) return null;
-  const topSuffix = diag.topEquipmentSuffixes.slice(0, 3).map((s) => `${s.suffix}(${s.count})`).join('、');
-  const suffixTail = topSuffix ? `；常见设备后缀 ${topSuffix}` : '';
-  return `房间语义 0 间命中 · 共 ${diag.roomsTotal} 间（有物项 ${diag.roomsWithItems} 间、设备 ${diag.equipmentsInRooms} 台；识别柜 ${diag.cabinetsMatched} / 蓄电池 ${diag.batteriesMatched} / 配电室 ${diag.electricalRoomsMatched}${suffixTail}）`;
-});
-
 const resultRuleKeySet = computed(() => new Set(state.results.map((r) => `${r.engine}:${r.id}`)));
 
 const hasExactDuplicatePair = computed(() =>
@@ -299,14 +261,86 @@ const displayedSummaryStats = computed(() => {
       else violations += 1;
     }
   }
+  let precise: UnifiedPreciseSummary | null = null;
+  const basePrecise = summaryStats.value.precise;
+  if (basePrecise) {
+    precise = {
+      status: basePrecise.status === 'failed' ? 'failed' : 'full',
+      refinableRules: 0,
+      aabbFindings: 0,
+      cleared: 0,
+      dedupMerged: 0,
+      kept: 0,
+      candidates: 0,
+      exact: 0,
+      unavailable: 0,
+      capped: 0,
+    };
+    for (const r of activeResults.value) {
+      if (!r.precise?.refinable) continue;
+      precise.refinableRules += 1;
+      precise.aabbFindings += r.precise.aabbFindings;
+      precise.cleared += r.precise.cleared;
+      precise.dedupMerged += r.precise.dedupMerged;
+      precise.kept += r.precise.kept;
+      precise.candidates += r.precise.candidates;
+      precise.exact += r.precise.exact;
+      precise.unavailable += r.precise.unavailable;
+      precise.capped += r.precise.capped;
+    }
+    if (precise.capped > 0 && precise.status === 'full') {
+      precise.status = 'partial';
+    }
+  }
   return {
     ...summaryStats.value,
+    rulesRun: activeResults.value.length,
     totalReported,
     violations,
     reminders,
     semiAuto,
     firezones,
+    precise,
   };
+});
+
+const settingsSummary = computed(() => {
+  const parts = [
+    state.activeEngine === 'all' ? '全部引擎' : RULE_CHECK_ENGINE_LABELS[state.activeEngine],
+    state.activeDiscipline === 'all' ? '全专业' : state.activeDiscipline,
+  ];
+  if (state.selectedRuleIds.length > 0) parts.push(`已选 ${state.selectedRuleIds.length} 条`);
+  if (showPreciseToggle.value && state.precise) {
+    const status = displayedSummaryStats.value.precise?.status;
+    parts.push(
+      status === 'failed'
+        ? '精确复核（未生效）'
+        : status === 'partial'
+          ? '精确复核（部分精算）'
+          : '精确复核',
+    );
+  }
+  const siteZoneCount = showSiteZoneScopeInput.value ? parseScopeRefnoList(state.siteZoneScopeText).length : 0;
+  if (showBranInput.value) {
+    const bran = state.branRefno.trim();
+    parts.push(state.branScope === 'all' ? 'BRAN 全项目' : bran ? `BRAN ${bran}` : 'BRAN 未填');
+  }
+  if (siteZoneCount > 0) parts.push(`范围 ${siteZoneCount} 个 SITE/ZONE`);
+  const scopeCount = showScopeInput.value ? parseScopeRefnoList(state.attrScopeText).length : 0;
+  if (scopeCount > 0) parts.push(`选集 ${scopeCount}`);
+  return parts.join(' · ');
+});
+
+const preciseSummary = computed(() => displayedSummaryStats.value.precise);
+
+const branAllSummary = computed(() => summaryStats.value.branAll);
+
+const roomZeroNotice = computed(() => {
+  const diag = summaryStats.value.roomDiagnostics;
+  if (!diag || diag.roomsCheckedTotal > 0 || diag.roomsTotal === 0) return null;
+  const topSuffix = diag.topEquipmentSuffixes.slice(0, 3).map((s) => `${s.suffix}(${s.count})`).join('、');
+  const suffixTail = topSuffix ? `；常见设备后缀 ${topSuffix}` : '';
+  return `房间语义 0 间命中 · 共 ${diag.roomsTotal} 间（有物项 ${diag.roomsWithItems} 间、设备 ${diag.equipmentsInRooms} 台；识别柜 ${diag.cabinetsMatched} / 蓄电池 ${diag.batteriesMatched} / 配电室 ${diag.electricalRoomsMatched}${suffixTail}）`;
 });
 
 const resultAccuracyCounts = computed(() => countViolationsByAccuracy(activeBaseViolations.value));
@@ -368,7 +402,7 @@ const activeNavIndex = computed(() =>
 );
 
 const truncatedResults = computed(() =>
-  state.results.filter((r) => r.truncated || r.violationTotal > r.violations.length),
+  activeResults.value.filter((r) => r.truncated || r.violationTotal > r.violations.length),
 );
 
 const truncatedByRule = computed(() => new Map(truncatedResults.value.map((r) => [`${r.engine}:${r.id}`, r])));
@@ -526,7 +560,6 @@ watch(
 onBeforeUnmount(() => {
   if (clockTimer) clearInterval(clockTimer);
   if (clearArmTimer) clearTimeout(clearArmTimer);
-  clearOverlay();
 });
 
 watch(visibleViolations, () => {
@@ -751,6 +784,7 @@ function handleClearClick() {
 }
 
 function isOverlaySegmentDisabled(key: OverlaySegmentKey): boolean {
+  if (key === 'off') return false;
   if (overlayState.applying) return true;
   if (key === 'firezone') return displayedSummaryStats.value.firezones === 0;
   if (key === 'all') return activeBaseViolations.value.length === 0;
@@ -764,15 +798,6 @@ async function setOverlayMode(key: OverlaySegmentKey) {
   }
   if (overlayState.activeMode === key) return;
   await applyOverlay(visibleViolations.value, { mode: key, xrayOthers: overlayState.xrayOthers });
-}
-
-async function handleOverlayXrayChange() {
-  if (overlayState.activeMode === 'all' || overlayState.activeMode === 'firezone') {
-    await applyOverlay(visibleViolations.value, {
-      mode: overlayState.activeMode,
-      xrayOthers: overlayState.xrayOthers,
-    });
-  }
 }
 
 function handleExportCsv() {
@@ -839,14 +864,17 @@ async function focusRefnos(rawRefnos: string[], options?: { selectObjects?: bool
   const refnos = rawRefnos.filter(Boolean);
   if (refnos.length === 0) return;
 
-  selectionStore.setSelectedRefno(refnos[0]!);
+  const shouldSelect = options?.selectObjects ?? true;
+  if (shouldSelect) {
+    selectionStore.setSelectedRefno(refnos[0]!);
+  }
   const viewer = viewerContext.viewerRef.value;
   if (!viewer?.scene) return;
 
   await spatialQuery.ensureRefnosLoaded(refnos).catch(() => null);
   viewer.scene.ensureRefnos(refnos);
   viewer.scene.setObjectsVisible(refnos, true);
-  if (options?.selectObjects ?? true) {
+  if (shouldSelect) {
     viewer.scene.setObjectsSelected(refnos, true);
   }
   const aabb = viewer.scene.getAABB(refnos) ?? viewer.scene.getAABB([refnos[0]!]) ?? null;
@@ -870,7 +898,8 @@ function handleSelectViolation(violation: UnifiedRuleViolation) {
 async function handleIsolateViolation(violation: UnifiedRuleViolation) {
   if (overlayState.applying) return;
   state.activeViolationKey = violation.key;
-  await applyOverlay([violation], { mode: 'isolate', xrayOthers: true });
+  const res = await applyOverlay([violation], { mode: 'isolate', xrayOthers: true });
+  if (res.cancelled) return;
   await focusRefnos(violation.highlightRefnos, { selectObjects: false });
 }
 
@@ -1664,7 +1693,8 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
                 type="checkbox"
                 data-testid="rule-check-overlay-xray"
                 class="rounded"
-                @change="handleOverlayXrayChange" />
+                :disabled="overlayState.applying"
+                @change="setXrayOthers(overlayState.xrayOthers)" />
               透视其余
             </label>
             <span v-if="overlayState.activeMode === 'isolate'" class="text-[11px] font-medium text-primary">隔离显示中</span>

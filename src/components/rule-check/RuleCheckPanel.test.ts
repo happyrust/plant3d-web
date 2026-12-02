@@ -1083,10 +1083,14 @@ describe('RuleCheckPanel', () => {
     await flushUi();
 
     const isolateBtn = host.querySelector<HTMLButtonElement>('[data-testid="rule-check-detail-isolate"]')!;
+    const xrayBox = host.querySelector<HTMLInputElement>('[data-testid="rule-check-overlay-xray"]')!;
+    const clearOverlayBtn = host.querySelector<HTMLButtonElement>('[data-testid="rule-check-clear-overlay-btn"]')!;
     isolateBtn.click();
     await flushUi();
 
     expect(isolateBtn.disabled).toBe(true);
+    expect(xrayBox.disabled).toBe(true);
+    expect(clearOverlayBtn.disabled).toBe(false);
     // Re-entrant click while applying must be ignored
     isolateBtn.click();
     await flushUi();
@@ -1096,15 +1100,68 @@ describe('RuleCheckPanel', () => {
     await flushUi();
 
     expect(isolateBtn.disabled).toBe(false);
+    expect(xrayBox.disabled).toBe(false);
     expect(setObjectsSelected).not.toHaveBeenCalled();
+    expect(selectionStub.setSelectedRefno).not.toHaveBeenCalled();
     expect(overlay.overlayState.xrayOthers).toBe(false);
     expect(setObjectsXRayed).toHaveBeenCalledWith(['24381_500'], true);
 
+    // Collapsing/unmounting the panel preserves the active 3D overlay
     app.unmount();
     app = null;
     await flushUi();
-    expect(resetObjectColor).toHaveBeenCalledTimes(2);
-    expect(setObjectsXRayed).toHaveBeenCalledWith(['24381_500'], false);
+    expect(overlay.overlayState.activeMode).toBe('isolate');
+    expect(resetObjectColor).not.toHaveBeenCalled();
+    expect(setObjectsXRayed).not.toHaveBeenCalledWith(['24381_500'], false);
+  });
+
+  it('cancelling an in-flight isolate via off button does not select or fly the camera', async () => {
+    const loadGate = deferred<{ ok: string[]; fail: string[] }>();
+    spatialQueryStub.ensureRefnosLoaded.mockImplementation(() => loadGate.promise);
+
+    const flyTo = vi.fn();
+    const setObjectColor = vi.fn();
+    viewerContextStub.viewerRef.value = {
+      __dtxLayer: {
+        getAllObjectIds: () => ['o:24381_10:0', 'o:24381_20:0'],
+        setObjectColor,
+        resetObjectColor: vi.fn(),
+      },
+      requestRender: vi.fn(),
+      scene: {
+        getLoadedRefnos: () => ['24381_10', '24381_20'],
+        ensureRefnos: vi.fn(),
+        setObjectsVisible: vi.fn(),
+        setObjectsSelected: vi.fn(),
+        setObjectsXRayed: vi.fn(),
+        getAABB: vi.fn(() => [1, 2, 3, 4, 5, 6]),
+      },
+      cameraFlight: { flyTo },
+    };
+
+    app = createApp({ render: () => h(RuleCheckPanel) });
+    app.mount(host);
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
+    await flushUi();
+    host.querySelectorAll<HTMLElement>('[data-testid="rule-check-violation-row"]')[0]!.click();
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-detail-isolate"]')!.click();
+    await flushUi();
+
+    const clearBtn = host.querySelector<HTMLButtonElement>('[data-testid="rule-check-clear-overlay-btn"]')!;
+    expect(clearBtn.disabled).toBe(false);
+    clearBtn.click();
+    await flushUi();
+
+    loadGate.resolve({ ok: ['24381_10', '24381_20'], fail: [] });
+    await flushUi();
+
+    expect(setObjectColor).not.toHaveBeenCalled();
+    expect(selectionStub.setSelectedRefno).not.toHaveBeenCalled();
+    expect(flyTo).not.toHaveBeenCalled();
   });
 
   it('aborts stale async applyOverlay when clearOverlay or a newer applyOverlay runs mid-flight', async () => {
@@ -1162,7 +1219,7 @@ describe('RuleCheckPanel', () => {
 
     firstGate.resolve({ ok: ['24381_10'], fail: [] });
     const res1 = await pendingFirst;
-    expect(res1).toEqual({ paintedRefnos: 0, paintedObjects: 0 });
+    expect(res1).toEqual({ paintedRefnos: 0, paintedObjects: 0, cancelled: true });
     expect(setObjectColor).not.toHaveBeenCalled();
 
     // Newer apply supersedes older apply before older load completes
@@ -1180,7 +1237,7 @@ describe('RuleCheckPanel', () => {
 
     staleGate.resolve({ ok: ['24381_10'], fail: [] });
     const resStale = await pStale;
-    expect(resStale).toEqual({ paintedRefnos: 0, paintedObjects: 0 });
+    expect(resStale).toEqual({ paintedRefnos: 0, paintedObjects: 0, cancelled: true });
     expect(setObjectColor).toHaveBeenCalledTimes(1);
   });
 
@@ -1215,16 +1272,27 @@ describe('RuleCheckPanel', () => {
     await flushUi();
     expect(setObjectsXRayed).toHaveBeenCalledWith(['24381_10', '24381_20', '24381_30'], true);
 
+    // Filtering results must NOT make xray toggle re-plan or drop firezone overlay
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-result-filter-semi_auto"]')!.click();
+    await flushUi();
+
     setObjectsXRayed.mockClear();
+    setObjectColor.mockClear();
+    const overlay = useRuleCheckOverlay();
     const xrayBox = host.querySelector<HTMLInputElement>('[data-testid="rule-check-overlay-xray"]')!;
     expect(xrayBox).not.toBeNull();
     expect(xrayBox.checked).toBe(true);
     xrayBox.click();
     await flushUi();
     expect(xrayBox.checked).toBe(false);
+    expect(overlay.overlayState.activeMode).toBe('firezone');
+    expect(setObjectColor).not.toHaveBeenCalled();
     expect(setObjectsXRayed).toHaveBeenCalledWith(['24381_10', '24381_20', '24381_30'], false);
     expect(setObjectsXRayed).not.toHaveBeenCalledWith(['24381_10', '24381_20', '24381_30'], true);
 
+    // Restore filter and test 'all' overlay X-ray toggle
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-result-filter-semi_auto"]')!.click();
+    await flushUi();
     setObjectsXRayed.mockClear();
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-all-overlay-btn"]')!.click();
     await flushUi();
@@ -1237,6 +1305,7 @@ describe('RuleCheckPanel', () => {
   it('keeps tab badge, summary counts, and JSON export synchronized when folding exact duplicates', async () => {
     runSpatialRuleCheckMock.mockResolvedValueOnce({
       tree_state: 'ready',
+      precise: true,
       rules_run: 2,
       elapsed_ms: 10,
       warnings: [],
@@ -1250,8 +1319,9 @@ describe('RuleCheckPanel', () => {
           unit: 'mm',
           source_items: 5,
           target_items: 50,
-          violation_total: 1,
-          truncated: false,
+          violation_total: 2,
+          truncated: true,
+          precise: { refinable: true, aabb_findings: 2, cleared: 1, dedup_merged: 0, kept: 1, candidates: 2, exact: 2, unavailable: 0, capped: 0 },
           violations: [
             {
               source: { refno: '24381_100', noun: 'OLET' },
@@ -1272,8 +1342,9 @@ describe('RuleCheckPanel', () => {
           unit: 'mm',
           source_items: 5,
           target_items: 50,
-          violation_total: 1,
-          truncated: false,
+          violation_total: 2,
+          truncated: true,
+          precise: { refinable: true, aabb_findings: 2, cleared: 1, dedup_merged: 0, kept: 1, candidates: 2, exact: 2, unavailable: 0, capped: 0 },
           violations: [
             {
               source: { refno: '24381_100', noun: 'OLET' },
@@ -1297,8 +1368,9 @@ describe('RuleCheckPanel', () => {
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
     await flushUi();
 
-    expect(host.querySelector('[data-testid="rule-check-results-tab"]')?.textContent).toContain('1');
+    expect(host.querySelector('[data-testid="rule-check-results-tab"]')?.textContent).toContain('2');
     expect(host.querySelector('[data-testid="rule-check-result-filter-violation"]')?.textContent).toContain('1');
+    expect(host.querySelector('[data-testid="rule-check-truncated-notice"]')?.textContent).toContain('layout-022 共 2 项');
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-result-filter-violation"]')!.click();
     await flushUi();
     expect(host.querySelector('[data-testid="rule-check-result-filtered-count"]')?.textContent?.trim()).toBe('1/1');
@@ -1313,8 +1385,11 @@ describe('RuleCheckPanel', () => {
 
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-export-json-btn"]')!.click();
     const foldedJson = JSON.parse(await blobs[0]!.text());
-    expect(foldedJson.summary.totalReported).toBe(1);
+    expect(foldedJson.summary.rulesRun).toBe(1);
+    expect(foldedJson.summary.totalReported).toBe(2);
     expect(foldedJson.summary.violations).toBe(1);
+    expect(foldedJson.summary.precise.aabbFindings).toBe(2);
+    expect(foldedJson.summary.precise.kept).toBe(1);
     expect(foldedJson.results).toHaveLength(1);
     expect(foldedJson.violations).toHaveLength(1);
 
@@ -1323,14 +1398,18 @@ describe('RuleCheckPanel', () => {
     host.querySelector<HTMLInputElement>('[data-testid="rule-check-fold-exact"]')!.click();
     await flushUi();
 
-    expect(host.querySelector('[data-testid="rule-check-results-tab"]')?.textContent).toContain('2');
+    expect(host.querySelector('[data-testid="rule-check-results-tab"]')?.textContent).toContain('4');
     expect(host.querySelector('[data-testid="rule-check-result-filter-violation"]')?.textContent).toContain('2');
+    expect(host.querySelector('[data-testid="rule-check-truncated-notice"]')?.textContent).toContain('2 条规则结果过多');
     expect(host.querySelector('[data-testid="rule-check-result-filtered-count"]')?.textContent?.trim()).toBe('2/2');
 
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-export-json-btn"]')!.click();
     const unfoldedJson = JSON.parse(await blobs[1]!.text());
-    expect(unfoldedJson.summary.totalReported).toBe(2);
+    expect(unfoldedJson.summary.rulesRun).toBe(2);
+    expect(unfoldedJson.summary.totalReported).toBe(4);
     expect(unfoldedJson.summary.violations).toBe(2);
+    expect(unfoldedJson.summary.precise.aabbFindings).toBe(4);
+    expect(unfoldedJson.summary.precise.kept).toBe(2);
     expect(unfoldedJson.results).toHaveLength(2);
     expect(unfoldedJson.violations).toHaveLength(2);
 

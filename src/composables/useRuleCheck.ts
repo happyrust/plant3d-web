@@ -100,7 +100,6 @@ function createInitialState() {
 const state = reactive(createInitialState());
 const activeController = shallowRef<AbortController | null>(null);
 const controllerInFlight = new WeakMap<AbortController, number>();
-const controllerUpdatesElapsed = new WeakSet<AbortController>();
 let lastPlans: EngineRunPlan[] = [];
 let planWarnings: string[] = [];
 
@@ -108,18 +107,13 @@ function acquireController(controller: AbortController) {
   controllerInFlight.set(controller, (controllerInFlight.get(controller) ?? 0) + 1);
 }
 
-function releaseController(controller: AbortController, updateElapsed = false) {
-  if (updateElapsed) {
-    controllerUpdatesElapsed.add(controller);
-  }
+function releaseController(controller: AbortController) {
   const remaining = Math.max(0, (controllerInFlight.get(controller) ?? 1) - 1);
   controllerInFlight.set(controller, remaining);
   if (remaining === 0 && activeController.value === controller) {
     activeController.value = null;
     state.running = false;
-    if (controllerUpdatesElapsed.has(controller)) {
-      state.runElapsedMs = Date.now() - (state.runStartedAt ?? Date.now());
-    }
+    state.runElapsedMs = Date.now() - (state.runStartedAt ?? Date.now());
   }
 }
 
@@ -502,7 +496,6 @@ export function useRuleCheck() {
     }
     const controller = new AbortController();
     activeController.value = controller;
-    controllerUpdatesElapsed.add(controller);
     acquireController(controller);
     state.running = true;
     state.runError = null;
@@ -550,7 +543,7 @@ export function useRuleCheck() {
         state.runError = errorMessage(err);
       }
     } finally {
-      releaseController(controller, true);
+      releaseController(controller);
     }
   }
 
@@ -573,7 +566,6 @@ export function useRuleCheck() {
 
     const controller = new AbortController();
     activeController.value = controller;
-    controllerUpdatesElapsed.add(controller);
     acquireController(controller);
     state.running = true;
     state.runError = null;
@@ -582,7 +574,7 @@ export function useRuleCheck() {
       await executePlan(plan, { ...options, signal: options?.signal ?? controller.signal }, controller.signal);
       state.lastRunAt = Date.now();
     } finally {
-      releaseController(controller, true);
+      releaseController(controller);
     }
   }
 

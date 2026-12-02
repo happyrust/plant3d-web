@@ -164,13 +164,15 @@ function createInitialOverlayState() {
 
 const overlayState = reactive(createInitialOverlayState());
 let paintedObjectIds: string[] = [];
+let paintedRefnos: string[] = [];
 let dimmedRefnos: string[] = [];
 let applyGeneration = 0;
 
 export function resetRuleCheckOverlayStore() {
   paintedObjectIds = [];
+  paintedRefnos = [];
   dimmedRefnos = [];
-  applyGeneration = 0;
+  applyGeneration += 1;
   Object.assign(overlayState, createInitialOverlayState());
 }
 
@@ -192,6 +194,7 @@ export function useRuleCheckOverlay() {
     }
 
     paintedObjectIds = [];
+    paintedRefnos = [];
     dimmedRefnos = [];
     overlayState.activeMode = null;
     overlayState.paintedRefnoCount = 0;
@@ -213,10 +216,47 @@ export function useRuleCheckOverlay() {
     overlayState.applying = false;
   }
 
+  function applyXrayToLoadedScene(
+    viewer: OverlayViewerLike | null,
+    activeRefnoSet: Set<string>,
+    activeRefnoList: string[],
+    xrayOthers: boolean,
+  ): void {
+    if (!viewer?.scene?.setObjectsXRayed) return;
+    if (dimmedRefnos.length > 0) {
+      viewer.scene.setObjectsXRayed(dimmedRefnos, false);
+      dimmedRefnos = [];
+    }
+    if (!xrayOthers || !viewer.scene.getLoadedRefnos) {
+      return;
+    }
+    const otherLoaded = viewer.scene
+      .getLoadedRefnos()
+      .map(normalizeRuleRefnoToken)
+      .filter((r) => r && !activeRefnoSet.has(r));
+    if (otherLoaded.length > 0) {
+      viewer.scene.setObjectsXRayed(otherLoaded, true);
+      dimmedRefnos = otherLoaded;
+    }
+    if (activeRefnoList.length > 0) {
+      viewer.scene.setObjectsXRayed(activeRefnoList, false);
+    }
+  }
+
+  function setXrayOthers(enabled: boolean): void {
+    overlayState.xrayOthers = enabled;
+    if (overlayState.applying || overlayState.activeMode === null || overlayState.activeMode === 'isolate') {
+      return;
+    }
+    const viewer = viewerContext.viewerRef.value as OverlayViewerLike | null;
+    applyXrayToLoadedScene(viewer, new Set(paintedRefnos), paintedRefnos, enabled);
+    viewer?.requestRender?.();
+  }
+
   async function applyOverlay(
     violations: UnifiedRuleViolation[],
     options: { mode: RuleCheckOverlayMode; xrayOthers?: boolean },
-  ): Promise<{ paintedRefnos: number; paintedObjects: number }> {
+  ): Promise<{ paintedRefnos: number; paintedObjects: number; cancelled?: boolean }> {
     const gen = ++applyGeneration;
     const xrayOthers = options.xrayOthers ?? overlayState.xrayOthers;
     if (options.mode !== 'isolate') {
@@ -245,7 +285,7 @@ export function useRuleCheckOverlay() {
 
       await spatialQuery.ensureRefnosLoaded(targetRefnos).catch(() => null);
       if (gen !== applyGeneration) {
-        return { paintedRefnos: 0, paintedObjects: 0 };
+        return { paintedRefnos: 0, paintedObjects: 0, cancelled: true };
       }
 
       // 展开单元子树（如 BRAN / EQUI / ZONE），继承父级规划颜色但不覆盖更高级别叶子颜色
@@ -286,24 +326,15 @@ export function useRuleCheckOverlay() {
 
       paintedObjectIds = matchedObjects;
       const paintedRefnoList = Array.from(matchedRefnos);
+      paintedRefnos = paintedRefnoList;
 
       if (paintedRefnoList.length > 0) {
         viewer.scene?.ensureRefnos?.(paintedRefnoList);
         viewer.scene?.setObjectsVisible?.(paintedRefnoList, true);
       }
 
-      if (xrayOthers && viewer.scene?.getLoadedRefnos && viewer.scene?.setObjectsXRayed) {
-        const otherLoaded = viewer.scene
-          .getLoadedRefnos()
-          .map(normalizeRuleRefnoToken)
-          .filter((r) => r && !matchedRefnos.has(r));
-        if (otherLoaded.length > 0) {
-          viewer.scene.setObjectsXRayed(otherLoaded, true);
-          dimmedRefnos = otherLoaded;
-        }
-        if (paintedRefnoList.length > 0) {
-          viewer.scene.setObjectsXRayed(paintedRefnoList, false);
-        }
+      if (xrayOthers) {
+        applyXrayToLoadedScene(viewer, matchedRefnos, paintedRefnoList, true);
       }
 
       overlayState.activeMode = options.mode;
@@ -330,5 +361,6 @@ export function useRuleCheckOverlay() {
     overlayState,
     applyOverlay,
     clearOverlay,
+    setXrayOthers,
   };
 }
