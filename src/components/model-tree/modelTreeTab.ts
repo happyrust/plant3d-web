@@ -1,8 +1,8 @@
 /**
- * 模型树面板的页签（PDMS 属主树 / 「房间」房间层级树，ADR 0068）与它的记忆（收口计划 P3-a，D4）：
+ * 模型树面板的页签（PDMS 属主树 / 「房间」房间层级树，ADR 0068 / 「待删除」交付删除记录，gen-model #94）与它的记忆（收口计划 P3-a，D4）：
  * 上次停在哪个页签记在 localStorage，刷新回来还在那一页。读写都吞异常（隐私模式 / 配额 / 无 window），坏值当 PDMS。
  */
-export type ModelTreeTab = 'pdms' | 'room';
+export type ModelTreeTab = 'pdms' | 'room' | 'deletes';
 
 export const MODEL_TREE_TAB_STORAGE_KEY = 'plant3d.modelTree.activeTab';
 
@@ -17,7 +17,7 @@ function defaultStorage(): TabStorage | null {
 }
 
 export function isModelTreeTab(value: unknown): value is ModelTreeTab {
-  return value === 'pdms' || value === 'room';
+  return value === 'pdms' || value === 'room' || value === 'deletes';
 }
 
 /** 上次记住的页签；没记过 / 记的不是合法值 / 读不了存储 → `pdms`。 */
