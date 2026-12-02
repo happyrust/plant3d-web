@@ -733,6 +733,10 @@ export type DeliveryDeleteRecord = {
   /** 发生那一版的 RFC3339 时刻；读不到为 null */
   sesnoTime: string | null;
   reason: DeliveryDeleteReason | (string & {});
+  /** 名称口径（gen-model #138）：已被同库同名同类型的真实名字新单元接替 */
+  superseded: boolean;
+  /** 接替它的新单元内部键 `a_b`；未接替为 null */
+  supersededBy: string | null;
 };
 
 export type DeliveryDeleteZone = {
@@ -742,6 +746,7 @@ export type DeliveryDeleteZone = {
   /** ZONE 已删（墓碑，名字是删前的） */
   zoneDeleted: boolean;
   count: number;
+  supersededCount: number;
 };
 
 export type DeliveryDeleteSite = {
@@ -750,6 +755,7 @@ export type DeliveryDeleteSite = {
   siteName: string | null;
   siteDeleted: boolean;
   count: number;
+  supersededCount: number;
   zones: DeliveryDeleteZone[];
 };
 
@@ -758,12 +764,15 @@ export type DeliveryDeleteTree = {
   total: number;
   /** 找不到所属 ZONE 的记录数（「未归属区域」） */
   unassigned: number;
+  superseded: number;
+  unassignedSuperseded: number;
   sites: DeliveryDeleteSite[];
 };
 
 export type DeliveryDeleteFilter = {
   dbnum?: number;
   reason?: DeliveryDeleteReason;
+  superseded?: boolean;
 };
 
 /** 单元一级取哪一组：某个 ZONE（`a_b`），或「未归属区域」。 */

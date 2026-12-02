@@ -20,6 +20,7 @@ import {
   DoorOpen,
   FilePlus2,
   GitCommitHorizontal,
+  GitCompareArrows,
   GitMerge,
   LoaderCircle,
   Package,
@@ -50,7 +51,9 @@ import {
   warningsOf,
   type RecordKind,
 } from './incrementRecordFormat';
+import NameDiffView from './NameDiffView.vue';
 
+import type { NameDiffBatchOption } from './nameDiffFormat';
 import type { TaskListEntryDto } from '@/api/genModelV1Api';
 
 import { batchCheckSummary, isBaselineTask, rootsOfTask, taskPendingRoots } from '@/components/rvm-check/incrementalRvmTargets';
@@ -62,7 +65,34 @@ const incremental = useIncrementalRvmCheck();
 /** `loaded` 还没成功取到过一次时为 false（画「还没连上」而不是空账本） */
 const { tasks, loaded, loading, error, autoEnabled, autoQueued, autoSkipped, waitingLogin, refresh } = incremental;
 const rvm = useRvmCheckStore();
+const mode = ref<'batch' | 'name'>('batch');
+const pendingNameBatch = ref<NameDiffBatchOption | null>(null);
 const selected = ref(new Set<string>());
+
+function canCompareByName(entry: TaskListEntryDto): boolean {
+  return (
+    entry.kind === 'data_batch'
+    && typeof entry.dbnum === 'number'
+    && entry.dbnum > 0
+    && typeof entry.start_sesno === 'number'
+    && typeof entry.end_sesno === 'number'
+    && entry.start_sesno <= entry.end_sesno
+  );
+}
+
+function openBatchByName(entry: TaskListEntryDto): void {
+  if (!canCompareByName(entry)) return;
+  pendingNameBatch.value = {
+    key: `${entry.dbnum!}|${entry.start_sesno!}|${entry.end_sesno!}|${entry.task_id}`,
+    taskId: entry.task_id,
+    dbnum: entry.dbnum!,
+    from: entry.start_sesno!,
+    to: entry.end_sesno!,
+    ok: entry.state === 'succeeded',
+    at: entry.finished_at ?? entry.created_at ?? '',
+  };
+  mode.value = 'name';
+}
 const expanded = ref(new Set<string>());
 const filter = ref<RecordKind | 'all'>('all');
 const dbnumFilter = ref<number | 'all'>('all');
@@ -219,16 +249,42 @@ const chipTone: Record<string, string> = {
 <template>
   <div class="flex h-full min-h-0 flex-col overflow-hidden bg-background">
     <!-- Header -->
-    <div class="flex items-start justify-between border-b border-border px-5 py-3">
+    <div class="flex items-start justify-between border-b border-border px-4 py-2">
       <div>
-        <div class="text-sm font-bold text-foreground">增量记录</div>
+        <div class="flex items-center gap-2.5">
+          <span class="text-sm font-bold text-foreground">增量记录</span>
+          <div class="inline-flex rounded-md border border-border bg-muted/40 p-0.5 text-[11px]" role="tablist" aria-label="增量查看口径">
+            <button type="button"
+              role="tab"
+              :aria-selected="mode === 'batch'"
+              class="rounded px-2 py-0.5 font-medium transition-colors"
+              :class="mode === 'batch' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+              data-testid="increment-mode-batch"
+              @click="mode = 'batch'">
+              按批次
+            </button>
+            <button type="button"
+              role="tab"
+              :aria-selected="mode === 'name'"
+              class="rounded px-2 py-0.5 font-medium transition-colors"
+              :class="mode === 'name' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+              data-testid="increment-mode-name"
+              @click="mode = 'name'">
+              按名称
+            </button>
+          </div>
+        </div>
         <div class="mt-0.5 text-[11px] text-muted-foreground">
-          每一轮保存窗口落地的账：数据批次、模型生成、房间重算。`/tasks` 每类只留最近 160 条。
+          {{
+            mode === 'batch'
+              ? '每一轮保存窗口落地的账：数据批次、模型生成、房间重算。`/tasks` 每类只留最近 160 条。'
+              : '按 E3D 名称（NAME）配对构件、不看参考号（ADR-098）；结果按需计算、只读不落库。'
+          }}
         </div>
       </div>
       <div class="flex items-center gap-2">
         <LoaderCircle v-if="loading" class="h-3.5 w-3.5 animate-spin text-muted-foreground" />
-        <label class="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-gray-700"
+        <label v-if="mode === 'batch'" class="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-gray-700"
           :title="`增量落地后自动把本轮重算过、还没核对到的生成根排进 RVM 核对队列；只处理打开之后落地的批次，一轮超过 ${AUTO_ROUND_LIMIT} 根不自动入队`">
           自动校验
           <input v-model="autoEnabled" type="checkbox" role="switch" class="peer sr-only" data-testid="increment-rvm-auto" />
@@ -244,31 +300,35 @@ const chipTone: Record<string, string> = {
       </div>
     </div>
 
+    <NameDiffView v-if="mode === 'name'"
+      :tasks="tasks"
+      :initial-batch="pendingNameBatch" />
+
     <!-- 任务表单独失败时的降级条幅：快照还在，但要说清这是旧账 -->
-    <div v-if="error" class="flex items-start gap-2 border-b border-amber-200 bg-amber-50 px-5 py-2" role="status">
+    <div v-if="mode === 'batch' && error" class="flex items-start gap-2 border-b border-amber-200 bg-amber-50 px-5 py-2" role="status">
       <TriangleAlert class="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
       <div class="text-[11px] leading-relaxed text-amber-800">
         任务表暂时读不到，下面是上一次取到的快照：{{ error }}
       </div>
     </div>
 
-    <div v-if="autoEnabled && waitingLogin > 0" class="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-5 py-1.5 text-[11px] text-amber-800" role="status" data-testid="increment-rvm-waiting-login">
+    <div v-if="mode === 'batch' && autoEnabled && waitingLogin > 0" class="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-5 py-1.5 text-[11px] text-amber-800" role="status" data-testid="increment-rvm-waiting-login">
       <TriangleAlert class="h-3.5 w-3.5 shrink-0 text-amber-600" />
       自动校验等待登录 · 已累计 {{ waitingLogin }} 根
       <button type="button" class="ml-auto rounded border border-amber-300 bg-white px-2 py-0.5 font-semibold hover:bg-amber-100" @click="rvm.openLogin()">登录 E3D</button>
     </div>
-    <div v-else-if="autoEnabled" class="flex items-center gap-2 border-b border-sky-200 bg-sky-50 px-5 py-1.5 text-[11px] text-sky-800" role="status">
+    <div v-else-if="mode === 'batch' && autoEnabled" class="flex items-center gap-2 border-b border-sky-200 bg-sky-50 px-5 py-1.5 text-[11px] text-sky-800" role="status">
       增量落地后自动入队 · 本次已入队 {{ autoQueued }} 根
       <button v-if="rvm.queueActive.value" type="button" class="ml-auto rounded border border-sky-300 bg-white px-2 py-0.5 font-semibold hover:bg-sky-100" @click="rvm.cancelQueue()">停止队列</button>
     </div>
-    <div v-if="autoEnabled && autoSkipped.length > 0" class="border-b border-amber-200 bg-amber-50 px-5 py-1.5 text-[11px] text-amber-800" role="status" data-testid="increment-rvm-auto-skipped">
+    <div v-if="mode === 'batch' && autoEnabled && autoSkipped.length > 0" class="border-b border-amber-200 bg-amber-50 px-5 py-1.5 text-[11px] text-amber-800" role="status" data-testid="increment-rvm-auto-skipped">
       <div v-for="item in autoSkipped" :key="item.taskId">
         {{ item.label }}有 {{ item.count }} 根待校验，超过自动校验上限 {{ AUTO_ROUND_LIMIT }} 根，没有自动入队；要逐根核对请点该记录的「RVM 校验」。
       </div>
     </div>
 
     <!-- 批量栏 -->
-    <div v-if="selected.size > 0" class="flex items-center gap-2 border-b border-sky-200 bg-sky-50 px-5 py-1.5 text-[11px]" data-testid="increment-rvm-batch">
+    <div v-if="mode === 'batch' && selected.size > 0" class="flex items-center gap-2 border-b border-sky-200 bg-sky-50 px-5 py-1.5 text-[11px]" data-testid="increment-rvm-batch">
       <span class="text-sky-800">已选 {{ selected.size }} 条 · 共 {{ selectedPending }} 根待校验</span>
       <button type="button" class="ml-auto inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2 py-0.5 text-gray-700 hover:bg-gray-50" @click="selected = new Set()">
         <X class="h-3 w-3" /> 取消选择
@@ -283,7 +343,7 @@ const chipTone: Record<string, string> = {
     </div>
 
     <!-- 类型与库号筛选 + 关键字搜索 -->
-    <div class="flex flex-wrap items-center gap-1.5 border-b border-border px-5 py-2">
+    <div v-if="mode === 'batch'" class="flex flex-wrap items-center gap-1.5 border-b border-border px-5 py-2">
       <input v-if="checkableEntries.length > 0" type="checkbox" class="mr-1 h-3 w-3"
         :checked="allSelected"
         aria-label="全选可校验的记录"
@@ -314,7 +374,7 @@ const chipTone: Record<string, string> = {
     </div>
 
     <!-- 批次耗时与变更汇总条 -->
-    <div v-if="loaded && entries.length > 0 && hasOverviewMetrics"
+    <div v-if="mode === 'batch' && loaded && entries.length > 0 && hasOverviewMetrics"
       class="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-gray-50/70 px-5 py-1.5 text-[11px] text-muted-foreground"
       data-testid="increment-overview-summary">
       <span v-if="overviewSummary.succeededCount + overviewSummary.failedCount > 0">
@@ -332,7 +392,7 @@ const chipTone: Record<string, string> = {
     </div>
 
     <!-- 列表 -->
-    <div class="flex-1 overflow-y-auto px-3 py-2">
+    <div v-if="mode === 'batch'" class="flex-1 overflow-y-auto px-3 py-2">
       <div v-if="!loaded" class="flex h-full flex-col items-center justify-center gap-2 text-muted-foreground">
         <GitCommitHorizontal class="h-7 w-7" />
         <div class="text-xs">还没连上模型服务：增量账本读 `/api/v1/tasks`，连上后这里就有内容</div>
@@ -387,15 +447,25 @@ const chipTone: Record<string, string> = {
               <span v-if="summaryOf(entry).unchecked" class="rounded-full border border-gray-200 bg-white px-2 py-0.5 text-gray-500" :title="BASELINE_HINT">未核对 {{ summaryOf(entry).unchecked }}</span>
             </div>
           </button>
-          <button v-if="checkable(entry)" type="button"
-            class="mr-3 mt-2 inline-flex shrink-0 items-center gap-1 rounded-lg border border-gray-200 px-2 py-0.5 text-[11px] font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-40"
-            :disabled="pendingCount(entry) === 0"
-            :title="pendingCount(entry) === 0 && isBaselineTask(entry) ? BASELINE_HINT : undefined"
-            data-testid="increment-rvm-check"
-            @click="checkOne(entry)">
-            <ScanSearch class="h-3 w-3" />
-            {{ checkLabel(entry) }}
-          </button>
+          <div class="mr-3 mt-2 flex shrink-0 items-center gap-1">
+            <button v-if="canCompareByName(entry)" type="button"
+              class="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-2 py-0.5 text-[11px] font-medium text-gray-700 hover:bg-gray-50"
+              title="按名称口径对比该批次的会话变化（ADR-098）"
+              data-testid="increment-batch-name-diff"
+              @click="openBatchByName(entry)">
+              <GitCompareArrows class="h-3 w-3" />
+              按名称
+            </button>
+            <button v-if="checkable(entry)" type="button"
+              class="inline-flex shrink-0 items-center gap-1 rounded-lg border border-gray-200 px-2 py-0.5 text-[11px] font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-40"
+              :disabled="pendingCount(entry) === 0"
+              :title="pendingCount(entry) === 0 && isBaselineTask(entry) ? BASELINE_HINT : undefined"
+              data-testid="increment-rvm-check"
+              @click="checkOne(entry)">
+              <ScanSearch class="h-3 w-3" />
+              {{ checkLabel(entry) }}
+            </button>
+          </div>
         </div>
 
         <!-- 展开明细：批次判定 + 并入保存 + 逐单元 + 房间计数 + 告警 -->

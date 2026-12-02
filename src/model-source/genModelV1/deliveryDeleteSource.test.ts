@@ -23,15 +23,18 @@ function jsonResponse(body: unknown): Response {
 const TREE: DatacenterDeleteTreeResponse = {
   total: 9,
   unassigned: 2,
+  superseded: 1,
+  unassigned_superseded: 0,
   sites: [
     {
       site_refno: '24381/2',
       site_name: '/1PTU-PIPE',
       site_deleted: false,
       count: 5,
+      superseded_count: 1,
       zones: [
-        { zone_refno: '24381/5', zone_name: '/1PTU-PIPE-Z1', zone_deleted: false, count: 3 },
-        { zone_refno: '24381/6', zone_name: '/1PTU-PIPE-Z2', zone_deleted: true, count: 2 },
+        { zone_refno: '24381/5', zone_name: '/1PTU-PIPE-Z1', zone_deleted: false, count: 3, superseded_count: 1 },
+        { zone_refno: '24381/6', zone_name: '/1PTU-PIPE-Z2', zone_deleted: true, count: 2, superseded_count: 0 },
       ],
     },
     {
@@ -39,7 +42,8 @@ const TREE: DatacenterDeleteTreeResponse = {
       site_name: null,
       site_deleted: false,
       count: 2,
-      zones: [{ zone_refno: '24381/99', zone_name: null, zone_deleted: false, count: 2 }],
+      superseded_count: 0,
+      zones: [{ zone_refno: '24381/99', zone_name: null, zone_deleted: false, count: 2, superseded_count: 0 }],
     },
   ],
 };
@@ -56,6 +60,8 @@ const PAGE: DatacenterDeletesResponse = {
     reason: 'renamed',
     published: true,
     published_status: 'Insert',
+    superseded: true,
+    superseded_by: '24381/931',
   }, {
     refno: '24381/71',
     name: '/E-1',
@@ -67,6 +73,8 @@ const PAGE: DatacenterDeletesResponse = {
     reason: 'deleted',
     published: true,
     published_status: null,
+    superseded: false,
+    superseded_by: null,
   }],
   total: 2,
   start: 0,
@@ -89,11 +97,15 @@ describe('genModelV1DatacenterDeleteTree / genModelV1DatacenterDeletes 的查询
     expect(Object.fromEntries(pageUrl.searchParams)).toEqual({ zone_refno: '24381/5', start: '200', limit: '200' });
   });
 
-  it('「未归属区域」带 unassigned=true、不带 zone_refno', async () => {
+  it('「未归属区域」带 unassigned=true、不带 zone_refno，并透传 superseded 过滤', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse(PAGE));
-    await genModelV1DatacenterDeletes({ unassigned: true, start: 0, limit: 200 }, { baseUrl: BASE, fetchImpl });
+    await genModelV1DatacenterDeletes(
+      { unassigned: true, superseded: false, start: 0, limit: 200 },
+      { baseUrl: BASE, fetchImpl },
+    );
     const url = new URL(String(fetchImpl.mock.calls[0]![0]));
     expect(url.searchParams.get('unassigned')).toBe('true');
+    expect(url.searchParams.get('superseded')).toBe('false');
     expect(url.searchParams.has('zone_refno')).toBe(false);
   });
 });
@@ -107,30 +119,33 @@ describe('createGenModelV1DeliveryDeleteSource', () => {
     return api;
   }
 
-  it('树：refno 全换成 a_b，认不出 SITE 的那一组保留 null，墓碑标记原样带出', async () => {
+  it('树：refno 全换成 a_b，认不出 SITE 的那一组保留 null，墓碑与接替计数原样带出', async () => {
     const source = createGenModelV1DeliveryDeleteSource({ api: stubApi() });
     const tree = await source.tree();
     expect(tree.total).toBe(9);
     expect(tree.unassigned).toBe(2);
+    expect(tree.superseded).toBe(1);
+    expect(tree.unassignedSuperseded).toBe(0);
     expect(tree.sites[0]).toEqual({
       siteRefno: '24381_2',
       siteName: '/1PTU-PIPE',
       siteDeleted: false,
       count: 5,
+      supersededCount: 1,
       zones: [
-        { zoneRefno: '24381_5', zoneName: '/1PTU-PIPE-Z1', zoneDeleted: false, count: 3 },
-        { zoneRefno: '24381_6', zoneName: '/1PTU-PIPE-Z2', zoneDeleted: true, count: 2 },
+        { zoneRefno: '24381_5', zoneName: '/1PTU-PIPE-Z1', zoneDeleted: false, count: 3, supersededCount: 1 },
+        { zoneRefno: '24381_6', zoneName: '/1PTU-PIPE-Z2', zoneDeleted: true, count: 2, supersededCount: 0 },
       ],
     });
     expect(tree.sites[1]).toMatchObject({ siteRefno: null, siteName: null, zones: [{ zoneRefno: '24381_99', zoneName: null }] });
   });
 
-  it('单元：按 ZONE 透传 zoneRefno、按未归属传 unassigned；行的 refno / zone 换成 a_b', async () => {
+  it('单元：按 ZONE 透传 zoneRefno、按未归属传 unassigned；行的 refno / zone / supersededBy 换成 a_b', async () => {
     const api = stubApi();
     const source = createGenModelV1DeliveryDeleteSource({ api });
-    const page = await source.records({ zoneRefno: '24381_5' }, { start: 0, limit: 200 }, { reason: 'renamed' });
+    const page = await source.records({ zoneRefno: '24381_5' }, { start: 0, limit: 200 }, { reason: 'renamed', superseded: true });
     expect(api.deletes).toHaveBeenLastCalledWith(
-      { reason: 'renamed', zoneRefno: '24381_5', start: 0, limit: 200 },
+      { reason: 'renamed', superseded: true, zoneRefno: '24381_5', start: 0, limit: 200 },
       { signal: undefined },
     );
     expect(page.items[0]).toEqual({
@@ -142,8 +157,16 @@ describe('createGenModelV1DeliveryDeleteSource', () => {
       sesno: 12,
       sesnoTime: '2026-09-22T02:00:00+00:00',
       reason: 'renamed',
+      superseded: true,
+      supersededBy: '24381_931',
     });
-    expect(page.items[1]).toMatchObject({ refno: '24381_71', zoneRefno: null, sesnoTime: null });
+    expect(page.items[1]).toMatchObject({
+      refno: '24381_71',
+      zoneRefno: null,
+      sesnoTime: null,
+      superseded: false,
+      supersededBy: null,
+    });
     expect({ total: page.total, start: page.start, hasMore: page.hasMore }).toEqual({ total: 2, start: 0, hasMore: false });
 
     await source.records({ unassigned: true }, { start: 200, limit: 200 });

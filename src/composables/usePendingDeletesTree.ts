@@ -26,12 +26,16 @@ export const UNASSIGNED_NODE_ID = 'unassigned';
 
 export type PendingDeleteNodeKind = 'site' | 'zone' | 'unassigned' | 'unit' | 'more';
 
+export type PendingDeletesSupersededFilter = 'all' | 'active' | 'superseded';
+
 export type PendingDeleteNode = {
   id: string;
   kind: PendingDeleteNodeKind;
   label: string;
   /** site / zone / unassigned 的记录数；单元与「加载更多」行为 null */
   count: number | null;
+  /** 已被同名新单元接替的记录数；单元与「加载更多」为 0 */
+  supersededCount: number;
   /** SITE / ZONE 已删（墓碑，名字是删前的） */
   deleted: boolean;
   childrenIds: string[];
@@ -46,6 +50,7 @@ export type PendingDeleteRow = {
   depth: number;
   label: string;
   count: number | null;
+  supersededCount: number;
   deleted: boolean;
   hasChildren: boolean;
   record?: DeliveryDeleteRecord;
@@ -57,6 +62,8 @@ export type PendingDeletesStatus = {
   reason: string | null;
   total: number;
   unassigned: number;
+  superseded: number;
+  unassignedSuperseded: number;
   siteCount: number;
 };
 
@@ -120,6 +127,7 @@ export function buildPendingDeleteNodes(tree: DeliveryDeleteTree): { nodes: Reco
         kind: 'zone',
         label: zone.zoneName || `ZONE ${slash(zone.zoneRefno)}`,
         count: zone.count,
+        supersededCount: zone.supersededCount ?? 0,
         deleted: zone.zoneDeleted,
         childrenIds: [],
         scope: { zoneRefno: zone.zoneRefno },
@@ -130,6 +138,7 @@ export function buildPendingDeleteNodes(tree: DeliveryDeleteTree): { nodes: Reco
       kind: 'site',
       label: site.siteName || (site.siteRefno ? `SITE ${slash(site.siteRefno)}` : '未知 SITE'),
       count: site.count,
+      supersededCount: site.supersededCount ?? 0,
       deleted: site.siteDeleted,
       childrenIds,
     };
@@ -141,6 +150,7 @@ export function buildPendingDeleteNodes(tree: DeliveryDeleteTree): { nodes: Reco
       kind: 'unassigned',
       label: '未归属区域',
       count: tree.unassigned,
+      supersededCount: tree.unassignedSuperseded ?? 0,
       deleted: false,
       childrenIds: [],
       scope: { unassigned: true },
@@ -150,15 +160,34 @@ export function buildPendingDeleteNodes(tree: DeliveryDeleteTree): { nodes: Reco
   return { nodes, rootIds };
 }
 
+function effectiveGroupCount(
+  node: Pick<PendingDeleteNode, 'count' | 'supersededCount'>,
+  mode: PendingDeletesSupersededFilter,
+): number | null {
+  if (node.count == null) return null;
+  if (mode === 'superseded') return node.supersededCount;
+  if (mode === 'active') return Math.max(0, node.count - node.supersededCount);
+  return node.count;
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
 export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
   const source = options.source ?? (() => getModelSource().deliveryDeletes);
-  const filter = options.filter ?? {};
+  const baseFilter = options.filter ?? {};
 
-  const status = ref<PendingDeletesStatus>({ status: 'idle', reason: null, total: 0, unassigned: 0, siteCount: 0 });
+  const status = ref<PendingDeletesStatus>({
+    status: 'idle',
+    reason: null,
+    total: 0,
+    unassigned: 0,
+    superseded: 0,
+    unassignedSuperseded: 0,
+    siteCount: 0,
+  });
+  const supersededFilter = ref<PendingDeletesSupersededFilter>('all');
   const nodesById = shallowRef<Record<string, PendingDeleteNode>>({});
   const rootIds = ref<string[]>([]);
   const expandedIds = ref<Set<string>>(new Set());
@@ -167,8 +196,14 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
   const errorById = ref<Map<string, string>>(new Map());
   const pages = ref<Map<string, GroupPage>>(new Map());
 
-  /** 每次取树进一代：旧一代的树 / 单元回包到了就丢 */
+  /** 每次取树或切筛选进一代：旧一代的树 / 单元回包到了就丢 */
   let generation = 0;
+
+  function activeRecordFilter(): DeliveryDeleteFilter {
+    if (supersededFilter.value === 'superseded') return { ...baseFilter, superseded: true };
+    if (supersededFilter.value === 'active') return { ...baseFilter, superseded: false };
+    return { ...baseFilter };
+  }
 
   function setLoading(id: string, loading: boolean) {
     const next = new Set(loadingIds.value);
@@ -191,7 +226,7 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
     loadingIds.value = new Set();
     errorById.value = new Map();
     try {
-      const tree = await source().tree(filter);
+      const tree = await source().tree(baseFilter);
       if (seq !== generation) return;
       const built = buildPendingDeleteNodes(tree);
       nodesById.value = built.nodes;
@@ -204,6 +239,8 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
         reason: null,
         total: tree.total,
         unassigned: tree.unassigned,
+        superseded: tree.superseded ?? 0,
+        unassignedSuperseded: tree.unassignedSuperseded ?? 0,
         siteCount: tree.sites.length,
       };
       for (const id of expandedIds.value) {
@@ -211,7 +248,15 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
       }
     } catch (error) {
       if (seq !== generation) return;
-      status.value = { status: 'error', reason: errorMessage(error), total: 0, unassigned: 0, siteCount: 0 };
+      status.value = {
+        status: 'error',
+        reason: errorMessage(error),
+        total: 0,
+        unassigned: 0,
+        superseded: 0,
+        unassignedSuperseded: 0,
+        siteCount: 0,
+      };
     }
   }
 
@@ -236,6 +281,7 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
         kind: 'unit',
         label: record.name || `${record.type} ${slash(record.refno)}`,
         count: null,
+        supersededCount: 0,
         deleted: false,
         childrenIds: [],
         record,
@@ -250,6 +296,7 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
         kind: 'more',
         label: `加载更多（已显示 ${childrenIds.length} / ${page.total}）`,
         count: null,
+        supersededCount: 0,
         deleted: false,
         childrenIds: [],
       };
@@ -270,7 +317,7 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
     setLoading(groupId, true);
     setError(groupId, null);
     try {
-      const page = await source().records(group.scope, { start, limit: PENDING_DELETES_PAGE_SIZE }, filter);
+      const page = await source().records(group.scope, { start, limit: PENDING_DELETES_PAGE_SIZE }, activeRecordFilter());
       if (seq !== generation) return;
       applyPage(groupId, page, start);
     } catch (error) {
@@ -278,6 +325,31 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
       setError(groupId, errorMessage(error));
     } finally {
       if (seq === generation) setLoading(groupId, false);
+    }
+  }
+
+  /** 切换「全部 / 未接替 / 已被接替」口径：保留分组展开，作废旧分页，重取已展开分组的第一页单元。 */
+  function setSupersededFilter(nextMode: PendingDeletesSupersededFilter): void {
+    if (supersededFilter.value === nextMode) return;
+    supersededFilter.value = nextMode;
+    generation += 1;
+    loadingIds.value = new Set();
+    errorById.value = new Map();
+    pages.value = new Map();
+
+    const cleared: Record<string, PendingDeleteNode> = { ...nodesById.value };
+    for (const [id, node] of Object.entries(cleared)) {
+      if (node.kind === 'unit' || node.kind === 'more') {
+        delete cleared[id];
+      } else if (node.kind === 'zone' || node.kind === 'unassigned') {
+        cleared[id] = { ...node, childrenIds: [] };
+      }
+    }
+    nodesById.value = cleared;
+    if (selectedId.value && !cleared[selectedId.value]) selectedId.value = null;
+
+    for (const id of expandedIds.value) {
+      if (cleared[id]?.scope) void loadUnits(id, 0);
     }
   }
 
@@ -290,22 +362,31 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
 
   function hasChildren(node: PendingDeleteNode): boolean {
     if (node.kind === 'site') return node.childrenIds.length > 0;
-    if (node.kind === 'zone' || node.kind === 'unassigned') return (node.count ?? 0) > 0 || node.childrenIds.length > 0;
+    if (node.kind === 'zone' || node.kind === 'unassigned') {
+      const filtered = effectiveGroupCount(node, supersededFilter.value) ?? 0;
+      return filtered > 0 || node.childrenIds.length > 0;
+    }
     return false;
   }
 
   const flatRows = computed<PendingDeleteRow[]>(() => {
     const nodes = nodesById.value;
+    const mode = supersededFilter.value;
     const out: PendingDeleteRow[] = [];
     const build = (id: string, depth: number) => {
       const node = nodes[id];
       if (!node) return;
+      const count = effectiveGroupCount(node, mode);
+      if (mode !== 'all' && (node.kind === 'site' || node.kind === 'zone' || node.kind === 'unassigned') && count === 0) {
+        return;
+      }
       out.push({
         id: node.id,
         kind: node.kind,
         depth,
         label: node.label,
-        count: node.count,
+        count,
+        supersededCount: node.supersededCount,
         deleted: node.deleted,
         hasChildren: hasChildren(node),
         ...(node.record ? { record: node.record } : {}),
@@ -354,6 +435,7 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
 
   return {
     status,
+    supersededFilter,
     nodesById,
     rootIds,
     expandedIds,
@@ -363,6 +445,7 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
     reload,
     loadUnits,
     loadMore,
+    setSupersededFilter,
     toggleExpand,
     selectRow,
     isNodeLoading,

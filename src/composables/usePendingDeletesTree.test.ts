@@ -33,15 +33,18 @@ import {
 const TREE: DeliveryDeleteTree = {
   total: 8,
   unassigned: 1,
+  superseded: 1,
+  unassignedSuperseded: 0,
   sites: [
     {
       siteRefno: '24381_2',
       siteName: '/1PTU-PIPE',
       siteDeleted: false,
       count: 5,
+      supersededCount: 1,
       zones: [
-        { zoneRefno: '24381_5', zoneName: '/1PTU-PIPE-Z1', zoneDeleted: false, count: 3 },
-        { zoneRefno: '24381_6', zoneName: '/1PTU-PIPE-Z2', zoneDeleted: true, count: 2 },
+        { zoneRefno: '24381_5', zoneName: '/1PTU-PIPE-Z1', zoneDeleted: false, count: 3, supersededCount: 1 },
+        { zoneRefno: '24381_6', zoneName: '/1PTU-PIPE-Z2', zoneDeleted: true, count: 2, supersededCount: 0 },
       ],
     },
     {
@@ -49,7 +52,8 @@ const TREE: DeliveryDeleteTree = {
       siteName: null,
       siteDeleted: false,
       count: 2,
-      zones: [{ zoneRefno: '24381_99', zoneName: null, zoneDeleted: false, count: 2 }],
+      supersededCount: 0,
+      zones: [{ zoneRefno: '24381_99', zoneName: null, zoneDeleted: false, count: 2, supersededCount: 0 }],
     },
   ],
 };
@@ -64,6 +68,8 @@ function record(n: number, overrides: Partial<DeliveryDeleteRecord> = {}): Deliv
     sesno: n,
     sesnoTime: '2026-09-22T02:00:00+00:00',
     reason: 'deleted',
+    superseded: false,
+    supersededBy: null,
     ...overrides,
   };
 }
@@ -90,7 +96,15 @@ describe('usePendingDeletesTree', () => {
     const { source, tree } = makeSource();
     const store = usePendingDeletesTree({ source: () => source });
     await store.loadTree();
-    expect(store.status.value).toEqual({ status: 'ready', reason: null, total: 8, unassigned: 1, siteCount: 2 });
+    expect(store.status.value).toEqual({
+      status: 'ready',
+      reason: null,
+      total: 8,
+      unassigned: 1,
+      superseded: 1,
+      unassignedSuperseded: 0,
+      siteCount: 2,
+    });
     expect(store.flatRows.value.map((row) => [row.id, row.label, row.count, row.depth])).toEqual([
       [siteNodeId('24381_2'), '/1PTU-PIPE', 5, 0],
       [siteNodeId(null), '未知 SITE', 2, 0],
@@ -211,6 +225,34 @@ describe('usePendingDeletesTree', () => {
     resolveStale!(page([record(31), record(32)], 2));
     await flush();
     expect(store.flatRows.value.filter((row) => row.kind === 'unit').map((row) => row.label)).toEqual(['/U-40']);
+  });
+
+  it('切换已被接替/未接替过滤：只列非零分组并携带 superseded 参数重取已展开 ZONE', async () => {
+    const records = vi.fn(async (_scope: DeliveryDeleteScope, _page: { start: number; limit: number }, filter: { superseded?: boolean }) => {
+      if (filter.superseded === true) return page([record(31, { superseded: true, supersededBy: '24381_931' })], 1);
+      if (filter.superseded === false) return page([record(32), record(33)], 2);
+      return page([record(31, { superseded: true, supersededBy: '24381_931' }), record(32), record(33)], 3);
+    });
+    const { source } = makeSource({ records });
+    const store = usePendingDeletesTree({ source: () => source });
+    await store.loadTree();
+    store.toggleExpand(siteNodeId('24381_2'));
+    store.toggleExpand(zoneNodeId('24381_5'));
+    await flush();
+
+    store.setSupersededFilter('superseded');
+    await flush();
+    expect(records).toHaveBeenLastCalledWith({ zoneRefno: '24381_5' }, { start: 0, limit: PENDING_DELETES_PAGE_SIZE }, { superseded: true });
+    expect(store.flatRows.value.map((r) => [r.kind, r.label, r.count])).toEqual([
+      ['site', '/1PTU-PIPE', 1],
+      ['zone', '/1PTU-PIPE-Z1', 1],
+      ['unit', '/U-31', null],
+    ]);
+
+    store.setSupersededFilter('active');
+    await flush();
+    expect(records).toHaveBeenLastCalledWith({ zoneRefno: '24381_5' }, { start: 0, limit: PENDING_DELETES_PAGE_SIZE }, { superseded: false });
+    expect(store.flatRows.value.filter((r) => r.kind === 'unit').map((r) => r.label)).toEqual(['/U-32', '/U-33']);
   });
 });
 

@@ -1476,11 +1476,11 @@ function onSearchEnter(value: string) {
     @wheel.passive="onWheelStop"
     @mousedown="onMouseDownStop"
     @touchstart.passive="onTouchStartStop">
-    <div class="sticky top-0 z-20 border-b border-border/60 bg-background/95 px-3 py-2 backdrop-blur supports-[backdrop-filter]:bg-background/60">
-      <div class="relative flex items-center gap-2">
-        <div class="flex h-8 items-center rounded-md bg-muted p-1 text-muted-foreground" data-testid="model-tree-tabs">
+    <div class="sticky top-0 z-20 border-b border-border/60 bg-background/95 px-2.5 py-2 backdrop-blur supports-[backdrop-filter]:bg-background/60">
+      <div class="relative flex flex-wrap items-center gap-1.5">
+        <div class="flex h-8 shrink-0 items-center rounded-md bg-muted p-1 text-muted-foreground" data-testid="model-tree-tabs">
           <button type="button"
-            class="inline-flex h-full items-center justify-center rounded-sm px-3 text-xs font-medium transition-colors"
+            class="inline-flex h-full shrink-0 items-center justify-center whitespace-nowrap rounded-sm px-2.5 text-xs font-medium transition-colors"
             :class="isPdmsTab ? 'bg-background text-foreground shadow-sm' : 'hover:text-foreground'"
             data-testid="model-tree-tab-pdms"
             @mousedown.stop
@@ -1488,7 +1488,7 @@ function onSearchEnter(value: string) {
             PDMS
           </button>
           <button type="button"
-            class="inline-flex h-full items-center justify-center rounded-sm px-3 text-xs font-medium transition-colors"
+            class="inline-flex h-full shrink-0 items-center justify-center whitespace-nowrap rounded-sm px-2.5 text-xs font-medium transition-colors"
             :class="activeTab === 'room' ? 'bg-background text-foreground shadow-sm' : 'hover:text-foreground'"
             title="在册房间 → 专业 → 最小交付单元 → 构件（服务端聚合，ADR 0068）"
             data-testid="model-tree-tab-room"
@@ -1497,7 +1497,7 @@ function onSearchEnter(value: string) {
             房间
           </button>
           <button type="button"
-            class="inline-flex h-full items-center justify-center rounded-sm px-3 text-xs font-medium transition-colors"
+            class="inline-flex h-full shrink-0 items-center justify-center whitespace-nowrap rounded-sm px-2.5 text-xs font-medium transition-colors"
             :class="activeTab === 'deletes' ? 'bg-background text-foreground shadow-sm' : 'hover:text-foreground'"
             title="已发布到数据中台、之后被删或改了位号的交付单元：SITE → ZONE → 单元"
             data-testid="model-tree-tab-deletes"
@@ -1507,9 +1507,7 @@ function onSearchEnter(value: string) {
           </button>
         </div>
 
-        <div class="flex-1" />
-
-        <div v-if="isPdmsTab" class="flex items-center gap-0.5">
+        <div v-if="isPdmsTab" class="ml-auto flex shrink-0 items-center gap-0.5">
           <div class="mr-1 inline-flex h-7 items-center rounded-md border border-border bg-muted/60 p-0.5 text-[11px]"
             data-testid="model-tree-source-switch">
             <button v-for="preset in MODEL_TREE_SOURCE_PRESETS"

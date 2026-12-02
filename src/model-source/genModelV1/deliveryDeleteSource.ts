@@ -43,16 +43,20 @@ export function deliveryDeleteTreeFromDto(resp: DatacenterDeleteTreeResponse): D
   return {
     total: resp.total,
     unassigned: resp.unassigned,
+    superseded: resp.superseded ?? 0,
+    unassignedSuperseded: resp.unassigned_superseded ?? 0,
     sites: resp.sites.map((site) => ({
       siteRefno: site.site_refno ? fromV1Refno(site.site_refno) : null,
       siteName: site.site_name || null,
       siteDeleted: site.site_deleted === true,
       count: site.count,
+      supersededCount: site.superseded_count ?? 0,
       zones: site.zones.map((zone) => ({
         zoneRefno: fromV1Refno(zone.zone_refno),
         zoneName: zone.zone_name || null,
         zoneDeleted: zone.zone_deleted === true,
         count: zone.count,
+        supersededCount: zone.superseded_count ?? 0,
       })),
     })),
   };
@@ -68,6 +72,8 @@ export function deliveryDeleteRecordFromDto(row: DatacenterDeleteRowDto): Delive
     sesno: row.sesno,
     sesnoTime: row.sesno_time || null,
     reason: row.reason,
+    superseded: row.superseded === true,
+    supersededBy: row.superseded_by ? fromV1Refno(row.superseded_by) : null,
   };
 }
 
