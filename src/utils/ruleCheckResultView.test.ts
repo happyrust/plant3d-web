@@ -176,5 +176,25 @@ describe('ruleCheckResultView', () => {
     expect(hasViolationDisplayMetrics(attrSentinel)).toBe(false);
     expect(violationGapLabel(roomSentinel)).toBeNull();
     expect(violationGaugeRatio(roomSentinel)).toBeNull();
+
+    // Positive control: real 0 mm overlap with positive threshold stays visible
+    const realZero = mk({ engine: 'spatial', ruleId: 'hvac-001', measuredMm: 0, thresholdMm: 500, marginMm: -500 });
+    expect(hasViolationDisplayMetrics(realZero)).toBe(true);
+    expect(violationGapLabel(realZero)).toBe('差 500.0');
+    expect(violationGaugeRatio(realZero)).toBe(0);
+  });
+
+  it('preserves engine-specific Range/OneOf margin labels for spatial and omits attrs gap labels without margin', () => {
+    const hydRange = mk({ engine: 'spatial', ruleId: 'hyd-004-2', measuredMm: 220, thresholdMm: 75, marginMm: 70 });
+    expect(violationGapLabel(hydRange)).toBe('超 70.0');
+    expect(violationGaugeRatio(hydRange)).toBeNull();
+
+    const hvacOneOf = mk({ engine: 'spatial', ruleId: 'hvac-007', measuredMm: 215, thresholdMm: 175, marginMm: -10 });
+    expect(violationGapLabel(hvacOneOf)).toBe('差 10.0');
+    expect(violationGaugeRatio(hvacOneOf)).toBeNull();
+
+    const attrSpan = mk({ engine: 'attrs', ruleId: 'hvac-006', measuredMm: 800, thresholdMm: 1500 });
+    expect(violationGapLabel(attrSpan)).toBeNull();
+    expect(violationGaugeRatio(attrSpan)).toBeNull();
   });
 });

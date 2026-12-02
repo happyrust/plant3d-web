@@ -1859,5 +1859,44 @@ describe('RuleCheckPanel', () => {
 
     expect(host.querySelector('[data-testid="rule-check-all-passed"]')).toBeNull();
     expect(host.querySelector('[data-testid="rule-check-incomplete-summary"]')?.textContent).toContain('本次校验未全部完成');
+
+    // View non-violation rules, then run a cancelled zero-violation run -> resetResultView restores onlyViolationsFilter
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-incomplete-summary"] button')!.click();
+    await flushUi();
+    expect(host.querySelector('[data-testid="rule-check-non-violation-rules"]')).not.toBeNull();
+
+    const pendingAttrs = deferred<{ tree_state: string; rules_run: number; elapsed_ms: number; warnings: string[]; results: never[] }>();
+    runSpatialRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      rules_run: 1,
+      elapsed_ms: 4,
+      warnings: [],
+      results: [
+        {
+          id: 'LAY-189',
+          issue: 189,
+          discipline: '布置',
+          title: '净距规则',
+          requirement: '>=500mm',
+          unit: 'mm',
+          source_items: 5,
+          target_items: 5,
+          violation_total: 0,
+          truncated: false,
+          violations: [],
+        },
+      ],
+    });
+    runAttrRuleCheckMock.mockReturnValueOnce(pendingAttrs.promise);
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
+    await flushUi();
+    // Mid-run while attrs is still running: must not flash green all-passed prematurely
+    expect(host.querySelector('[data-testid="rule-check-all-passed"]')).toBeNull();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-cancel-btn"]')!.click();
+    await flushUi();
+    expect(host.querySelector('[data-testid="rule-check-all-passed"]')).toBeNull();
+    expect(host.querySelector('[data-testid="rule-check-incomplete-summary"]')?.textContent).toContain('本次校验未全部完成');
   });
 });

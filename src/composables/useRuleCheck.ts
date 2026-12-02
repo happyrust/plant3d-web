@@ -548,19 +548,18 @@ export function useRuleCheck() {
       return false;
     }
 
+    try {
+      onStart?.();
+    } catch (err) {
+      state.runError = errorMessage(err);
+      return false;
+    }
     if (state.running) {
       activeController.value?.abort();
     }
     const controller = new AbortController();
     activeController.value = controller;
     acquireController(controller);
-    try {
-      onStart?.();
-    } catch (err) {
-      releaseController(controller);
-      state.runError = errorMessage(err);
-      return false;
-    }
     state.running = true;
     state.runError = null;
     state.runWarnings = [...built.warnings];

@@ -785,6 +785,7 @@ function clearAllFilters() {
 
 function resetResultView() {
   catalogOnlyHit.value = false;
+  onlyViolationsFilter.value = true;
   clearAllFilters();
   collapsedGroups.value = [];
   expandedKey.value = null;
@@ -1826,7 +1827,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
           <div class="text-[11px] text-muted-foreground">{{ settingsSummary }}</div>
         </div>
         <template v-else>
-          <div v-if="allViolations.length === 0 && onlyViolationsFilter && displayedSummaryStats.uncheckedRules === 0 && failedRuns.length === 0 && cancelledRuns.length === 0"
+          <div v-if="!state.running && allViolations.length === 0 && onlyViolationsFilter && displayedSummaryStats.uncheckedRules === 0 && failedRuns.length === 0 && cancelledRuns.length === 0"
             data-testid="rule-check-all-passed"
             class="flex flex-col items-center gap-1.5 px-6 py-8 text-center">
             <span class="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-50">
@@ -1840,7 +1841,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
               查看通过的规则
             </button>
           </div>
-          <div v-else-if="allViolations.length === 0 && onlyViolationsFilter && displayedSummaryStats.uncheckedRules > 0"
+          <div v-else-if="!state.running && allViolations.length === 0 && onlyViolationsFilter && displayedSummaryStats.uncheckedRules > 0"
             data-testid="rule-check-unchecked-summary"
             class="flex flex-col items-center gap-1.5 px-6 py-8 text-center">
             <span class="flex h-10 w-10 items-center justify-center rounded-full bg-amber-50">
@@ -1854,7 +1855,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
               }}
             </div>
             <div class="text-[12px] text-muted-foreground">
-              0 条违规不代表未检查规则已通过 · 用时 {{ formatRuleCheckDuration(state.runElapsedMs) }}
+              0 条违规不代表未检查规则已通过<template v-if="failedRuns.length > 0 || cancelledRuns.length > 0">（部分引擎未完成，结果不完整）</template> · 用时 {{ formatRuleCheckDuration(state.runElapsedMs) }}
             </div>
             <div class="flex items-center gap-3 text-[12px] font-medium text-primary">
               <button type="button" class="hover:underline" @click="activeTab = 'catalog'">
@@ -1865,7 +1866,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
               </button>
             </div>
           </div>
-          <div v-else-if="allViolations.length === 0 && onlyViolationsFilter && (failedRuns.length > 0 || cancelledRuns.length > 0)"
+          <div v-else-if="!state.running && allViolations.length === 0 && onlyViolationsFilter && (failedRuns.length > 0 || cancelledRuns.length > 0)"
             data-testid="rule-check-incomplete-summary"
             class="flex flex-col items-center gap-1.5 px-6 py-8 text-center">
             <span class="flex h-10 w-10 items-center justify-center rounded-full bg-amber-50">
@@ -1879,7 +1880,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
               查看已完结规则
             </button>
           </div>
-          <div v-else-if="visibleViolations.length === 0" class="py-8 text-center text-muted-foreground">
+          <div v-else-if="visibleViolations.length === 0 && !(state.running && allViolations.length === 0)" class="py-8 text-center text-muted-foreground">
             当前筛选条件下无匹配违规项
           </div>
 

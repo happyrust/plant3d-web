@@ -135,18 +135,12 @@ export function resolveRuleViolationUnit(
   return v.unit?.trim() || 'mm';
 }
 
-/** 实测与阈值差多少：优先按 `measured - threshold` 判「差」或「超」，兼容不同后端引擎的 margin 符号口径。 */
+/** 实测与阈值差多少：BRAN 按 `measured - threshold` 统一上下限符号；spatial/rooms 直接读后端 `marginMm`（兼容 Range/OneOf）；attrs 无 `marginMm` 时返回 null。 */
 export function violationGapLabel(
-  v: Pick<UnifiedRuleViolation, 'measuredMm' | 'thresholdMm' | 'marginMm'>,
+  v: Pick<UnifiedRuleViolation, 'engine' | 'measuredMm' | 'thresholdMm' | 'marginMm'>,
 ): string | null {
-  if (!hasViolationDisplayMetrics(v)) {
-    if (v.measuredMm !== undefined || v.marginMm === undefined || !Number.isFinite(v.marginMm) || Math.abs(v.marginMm) < 0.05) {
-      return null;
-    }
-    const abs = Math.abs(v.marginMm).toFixed(1);
-    return v.marginMm < 0 ? `差 ${abs}` : `超 ${abs}`;
-  }
-  if (v.measuredMm !== undefined && v.thresholdMm !== undefined && Number.isFinite(v.thresholdMm)) {
+  if (v.measuredMm !== undefined && !hasViolationDisplayMetrics(v)) return null;
+  if (v.engine === 'bran' && v.measuredMm !== undefined && v.thresholdMm !== undefined && Number.isFinite(v.measuredMm) && Number.isFinite(v.thresholdMm)) {
     const diff = v.measuredMm - v.thresholdMm;
     if (Math.abs(diff) < 0.05) return null;
     const abs = Math.abs(diff).toFixed(1);
@@ -157,13 +151,14 @@ export function violationGapLabel(
   return v.marginMm < 0 ? `差 ${abs}` : `超 ${abs}`;
 }
 
-/** 下限类违规的实测 / 阈值比（0–1），用于行内比例条；仅当 `measured < threshold` 时画。 */
+/** 下限类违规的实测 / 阈值比（0–1），用于行内比例条；仅当确实低于下限（且非 attrs 无 margin 口径）时画。 */
 export function violationGaugeRatio(
-  v: Pick<UnifiedRuleViolation, 'measuredMm' | 'thresholdMm' | 'marginMm'>,
+  v: Pick<UnifiedRuleViolation, 'engine' | 'measuredMm' | 'thresholdMm' | 'marginMm'>,
 ): number | null {
   if (!hasViolationDisplayMetrics(v)) return null;
   if (v.measuredMm === undefined || v.thresholdMm === undefined || v.thresholdMm <= 0) return null;
   if (v.measuredMm >= v.thresholdMm) return null;
+  if (v.engine !== 'bran' && (v.marginMm === undefined || v.marginMm >= 0)) return null;
   return Math.min(1, Math.max(0, v.measuredMm / v.thresholdMm));
 }
 
