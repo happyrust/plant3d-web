@@ -1417,4 +1417,340 @@ describe('RuleCheckPanel', () => {
     revokeSpy.mockRestore();
     clickSpy.mockRestore();
   });
+
+  it('distinguishes unchecked (0 checked items) from passed, surfaces non-ready treeState without expanding warnings, and shows spatial scopeApplied (P1-1)', async () => {
+    runSpatialRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'building',
+      scope_applied: ['24381/46775'],
+      rules_run: 1,
+      elapsed_ms: 8,
+      warnings: [],
+      results: [
+        {
+          id: 'LAY-189',
+          issue: 189,
+          discipline: '布置',
+          title: '净距规则',
+          requirement: '>=500mm',
+          unit: 'mm',
+          source_items: 0,
+          target_items: 0,
+          violation_total: 0,
+          truncated: false,
+          violations: [],
+        },
+      ],
+    });
+    runAttrRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      rules_run: 1,
+      elapsed_ms: 3,
+      warnings: [],
+      results: [
+        {
+          id: 'ELEC-282',
+          issue: 282,
+          discipline: '电气',
+          title: '火灾分区',
+          requirement: '红黄高亮',
+          checked_items: 1,
+          violation_total: 0,
+          truncated: false,
+          violations: [],
+        },
+      ],
+    });
+
+    app = createApp({ render: () => h(RuleCheckPanel) });
+    app.mount(host);
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="rule-check-all-passed"]')).toBeNull();
+    const uncheckedSummary = host.querySelector('[data-testid="rule-check-unchecked-summary"]')?.textContent ?? '';
+    expect(uncheckedSummary).toContain('1 条未检查到构件');
+    expect(uncheckedSummary).toContain('1 条通过');
+
+    const treeWarning = host.querySelector('[data-testid="rule-check-tree-state-warning"]')?.textContent ?? '';
+    expect(treeWarning).toContain('building');
+    expect(host.querySelector('[data-testid="rule-check-overview"]')?.textContent).toContain('24381/46775');
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-catalog-tab"]')!.click();
+    await flushUi();
+    const outcomes = Array.from(host.querySelectorAll('[data-testid="rule-check-catalog-result"]'))
+      .map((el) => ({ kind: el.getAttribute('data-outcome'), text: el.textContent?.trim() }));
+    expect(outcomes).toEqual([
+      { kind: 'unchecked', text: '未检查' },
+      { kind: 'pass', text: '通过' },
+    ]);
+  });
+
+  it('keeps top select-all scoped to visible catalog rows, reflects runnable count + excluded hint, shows keyword in summary, and reports run count in overview (P1-2)', async () => {
+    app = createApp({ render: () => h(RuleCheckPanel) });
+    app.mount(host);
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
+    await flushUi();
+
+    const overviewText = host.querySelector('[data-testid="rule-check-overview"]')?.textContent ?? '';
+    expect(overviewText).toContain('共运行 2 条');
+
+    // Mock only 1 hit so catalogOnlyHit filters catalog down to LAY-189
+    runAttrRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      rules_run: 1,
+      elapsed_ms: 2,
+      warnings: [],
+      results: [
+        {
+          id: 'ELEC-282',
+          issue: 282,
+          discipline: '电气',
+          title: '火灾分区',
+          requirement: '红黄高亮',
+          checked_items: 1,
+          violation_total: 0,
+          truncated: false,
+          violations: [],
+        },
+      ],
+    });
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-catalog-tab"]')!.click();
+    await flushUi();
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-catalog-only-hit"]')!.click();
+    await flushUi();
+    expect(host.querySelectorAll('[data-testid="rule-check-catalog-row"]')).toHaveLength(1);
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-catalog-select-all"]')!.click();
+    await flushUi();
+    expect(host.querySelector('[data-testid="rule-check-run-btn"]')?.textContent).toContain('运行已选 (1)');
+
+    // Open settings, select ELEC-282 too, switch activeEngine=spatial, and set search keyword
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-catalog-only-hit"]')!.click();
+    await flushUi();
+    host.querySelectorAll<HTMLElement>('[data-testid="rule-check-catalog-row"]')[1]!.click();
+    await flushUi();
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-settings-summary"]')!.click();
+    await flushUi();
+
+    const settingsButtons = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-testid="rule-check-settings"] button'));
+    settingsButtons.find((b) => b.textContent?.includes('空间净距'))!.click();
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="rule-check-run-btn"]')?.textContent).toContain('运行已选 (1)');
+    expect(host.querySelector('[data-testid="rule-check-selection-hint"]')?.textContent).toContain('1 条不在当前引擎范围');
+
+    const kwInput = host.querySelector<HTMLInputElement>('[data-testid="rule-check-catalog-search"]')!;
+    kwInput.value = '净距';
+    kwInput.dispatchEvent(new Event('input'));
+    await flushUi();
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-settings-toggle"]')!.click();
+    await flushUi();
+    expect(host.querySelector('[data-testid="rule-check-settings-summary"]')?.textContent).toContain('关键词「净距」');
+  });
+
+  it('validates BRAN refno before clearing prior results and focuses the BRAN input on failure (P1-3)', async () => {
+    fetchAllRuleCatalogsMock.mockResolvedValueOnce({
+      rules: [
+        { engine: 'spatial', id: 'LAY-189', issue: 189, discipline: '布置', title: '净距规则', requirement: '>=500mm' },
+        { engine: 'bran', id: 'INST-222', issue: 222, discipline: '仪控', title: '直管段', requirement: '>=5D' },
+      ],
+      warnings: [],
+    });
+
+    app = createApp({ render: () => h(RuleCheckPanel) });
+    app.mount(host);
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
+    await flushUi();
+    expect(host.querySelectorAll('[data-testid="rule-check-violation-row"]')).toHaveLength(2);
+
+    // Switch to BRAN without refno and trigger run -> must keep prior row, keep settings open, and focus BRAN input
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-settings-summary"]')!.click();
+    await flushUi();
+    const settingsButtons = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-testid="rule-check-settings"] button'));
+    settingsButtons.find((b) => b.textContent?.includes('BRAN 拓扑'))!.click();
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="rule-check-run-error"]')?.textContent).toContain('BRAN');
+    expect(host.querySelector('[data-testid="rule-check-settings"]')).not.toBeNull();
+    expect(host.querySelectorAll('[data-testid="rule-check-violation-row"]')).toHaveLength(2);
+    const branInput = host.querySelector<HTMLInputElement>('[data-testid="rule-check-bran-input"]');
+    expect(branInput).not.toBeNull();
+    expect(document.activeElement).toBe(branInput);
+  });
+
+  it('renders non-mm units (个, %, °, 项) in violation rows and includes 单位 column in CSV export (P1-4)', async () => {
+    runSpatialRuleCheckMock.mockResolvedValueOnce({ tree_state: 'ready', rules_run: 0, elapsed_ms: 1, warnings: [], results: [] });
+    runRoomRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      room_count: 1,
+      rules_run: 1,
+      elapsed_ms: 2,
+      warnings: [],
+      results: [
+        {
+          id: 'elec-031',
+          issue: 272,
+          discipline: '电气',
+          title: '配电室出口数',
+          requirement: '≥2个出口',
+          unit: 'mm',
+          rooms_checked: 1,
+          violation_total: 1,
+          truncated: false,
+          violations: [
+            {
+              room_num: 'R201',
+              source_refnos: ['24381_201'],
+              target_refnos: [],
+              measured_mm: 1,
+              threshold_mm: 2,
+              margin_mm: -1,
+              has_column: false,
+              highlight_refnos: ['24381_201'],
+              detail: '配电室仅 1 个出口',
+            },
+          ],
+        },
+      ],
+    });
+    runBranRuleCheckAllMock.mockResolvedValueOnce({
+      brans_total: 1,
+      brans_checked: 1,
+      brans_failed: 0,
+      rules_run: 2,
+      elapsed_ms: 2,
+      warnings: [],
+      results: [
+        {
+          id: 'inst-024',
+          issue: 224,
+          discipline: '仪控',
+          title: '仪表管坡度',
+          requirement: '≥1%',
+          unit: '%',
+          checked_pairs: 1,
+          violation_total: 1,
+          truncated: false,
+          violations: [
+            {
+              branch_refno: '24381_145018',
+              source: { refno: '24381_301', noun: 'TUBE' },
+              target: { refno: '24381_302', noun: 'TUBE' },
+              measured_mm: 0.4,
+              threshold_mm: 1.0,
+              margin_mm: -0.6,
+              severity: 'violation',
+              highlight_refnos: ['24381_301'],
+              detail: '坡度 0.4% < 1.0%',
+            },
+          ],
+        },
+        {
+          id: 'layout-029',
+          issue: 204,
+          discipline: '布置',
+          title: '垂直管仪表朝向',
+          requirement: '不自上而下',
+          unit: '项',
+          checked_pairs: 1,
+          violation_total: 1,
+          truncated: false,
+          violations: [
+            {
+              branch_refno: '24381_145018',
+              source: { refno: '24381_303', noun: 'INST' },
+              target: { refno: '24381_304', noun: 'TUBE' },
+              measured_mm: 85,
+              threshold_mm: 45,
+              margin_mm: 40,
+              severity: 'violation',
+              highlight_refnos: ['24381_303'],
+              detail: '倾角 85°',
+            },
+          ],
+        },
+      ],
+    });
+    runAttrRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      rules_run: 1,
+      elapsed_ms: 2,
+      warnings: [],
+      results: [
+        {
+          id: 'elec-042',
+          issue: 282,
+          discipline: '电气',
+          title: '扩散性火灾分区',
+          requirement: '触发房间数',
+          checked_items: 1,
+          violation_total: 1,
+          truncated: false,
+          violations: [
+            {
+              source_refno: '24381_500',
+              source_noun: 'CTRAY',
+              room_num: 'R201',
+              measured_mm: 2,
+              threshold_mm: 1,
+              highlight_color: 'red',
+              highlight_refnos: ['24381_500'],
+              detail: '触发 2 处',
+            },
+          ],
+        },
+      ],
+    });
+
+    app = createApp({ render: () => h(RuleCheckPanel) });
+    app.mount(host);
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-bran-scope-all"]')!.click();
+    await flushUi();
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
+    await flushUi();
+
+    const rows = Array.from(host.querySelectorAll('[data-testid="rule-check-violation-row"]'));
+    expect(rows).toHaveLength(4);
+    expect(rows[0]!.textContent).toContain('实测 0.4 %');
+    expect(rows[0]!.textContent).toContain('/ 阈值 1.0 %');
+    expect(rows[1]!.textContent).toContain('实测 85.0 °');
+    expect(rows[1]!.textContent).toContain('/ 阈值 45.0 °');
+    expect(rows[2]!.textContent).toContain('实测 1.0 个');
+    expect(rows[2]!.textContent).toContain('/ 阈值 2.0 个');
+    expect(rows[3]!.textContent).toContain('实测 2.0 项');
+    expect(rows[3]!.textContent).toContain('/ 阈值 1.0 项');
+
+    const blobs: Blob[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj) => {
+      blobs.push(obj as Blob);
+      return 'blob:mock-csv';
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-export-csv-btn"]')!.click();
+    const csvText = await blobs[0]!.text();
+    expect(csvText).toContain('实测值,阈值,裕度,单位');
+    expect(csvText).toContain(',1.0,2.0,-1.0,个,');
+    expect(csvText).toContain(',0.4,1.0,-0.6,%,');
+    expect(csvText).toContain(',85.0,45.0,40.0,°,');
+
+    createSpy.mockRestore();
+    revokeSpy.mockRestore();
+    clickSpy.mockRestore();
+  });
 });

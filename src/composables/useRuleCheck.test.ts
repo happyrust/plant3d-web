@@ -577,4 +577,109 @@ describe('useRuleCheck', () => {
       vi.useRealTimers();
     }
   });
+
+  it('tracks uncheckedRules separately when checkedCount is 0 and excludes omitted counts', async () => {
+    runSpatialRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      rules_run: 2,
+      elapsed_ms: 5,
+      warnings: [],
+      results: [
+        {
+          id: 'HYD-001',
+          issue: 315,
+          discipline: '水工',
+          title: '水工净距',
+          requirement: '>=300mm',
+          unit: 'mm',
+          source_items: 0,
+          target_items: 0,
+          violation_total: 0,
+          truncated: false,
+          violations: [],
+        },
+        {
+          id: 'HYD-002',
+          issue: 316,
+          discipline: '水工',
+          title: '净距2',
+          requirement: '>=300mm',
+          unit: 'mm',
+          violation_total: 0,
+          truncated: false,
+          violations: [],
+        },
+      ],
+    });
+    runRoomRuleCheckMock.mockResolvedValueOnce({ tree_state: 'ready', room_count: 1, rules_run: 0, elapsed_ms: 1, warnings: [], results: [] });
+    runAttrRuleCheckMock.mockResolvedValueOnce({ tree_state: 'ready', rules_run: 0, elapsed_ms: 1, warnings: [], results: [] });
+
+    const store = useRuleCheck();
+    await store.loadCatalogs();
+    await store.runChecks();
+
+    expect(store.summaryStats.value.rulesRun).toBe(2);
+    expect(store.summaryStats.value.uncheckedRules).toBe(1);
+    expect(store.summaryStats.value.checkedRules).toBe(1);
+  });
+
+  it('computes effectiveRunPlan counts across engine/filter scopes and errors cleanly on empty plans without wiping prior results', async () => {
+    runSpatialRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      rules_run: 1,
+      elapsed_ms: 12,
+      warnings: ['历史提示'],
+      results: [
+        {
+          id: 'HYD-001',
+          issue: 315,
+          discipline: '水工',
+          title: '水工净距',
+          requirement: '>=300mm',
+          unit: 'mm',
+          source_items: 4,
+          target_items: 2,
+          violation_total: 0,
+          truncated: false,
+          violations: [],
+        },
+      ],
+    });
+    runRoomRuleCheckMock.mockResolvedValueOnce({ tree_state: 'ready', room_count: 1, rules_run: 0, elapsed_ms: 1, warnings: [], results: [] });
+    runAttrRuleCheckMock.mockResolvedValueOnce({ tree_state: 'ready', rules_run: 0, elapsed_ms: 1, warnings: [], results: [] });
+
+    const store = useRuleCheck();
+    await store.loadCatalogs();
+    const okFirst = await store.runChecks();
+    expect(okFirst).toBe(true);
+    expect(store.state.results).toHaveLength(1);
+
+    // Selecting across engines while restricting activeEngine = 'spatial' exposes excludedSelectedCount
+    store.toggleRuleSelection('HYD-001');
+    store.toggleRuleSelection('ELEC-282');
+    store.state.activeEngine = 'spatial';
+    expect(store.effectiveRunPlan.value.runnableCount).toBe(1);
+    expect(store.effectiveRunPlan.value.excludedSelectedCount).toBe(1);
+
+    // Pre-run BRAN validation failure preserves prior batches/results
+    store.clearRuleSelection();
+    store.state.activeEngine = 'bran';
+    store.state.branScope = 'single';
+    store.state.branRefno = '';
+    const branFail = await store.runChecks();
+    expect(branFail).toBe(false);
+    expect(store.state.runError).toContain('BRAN');
+    expect(store.state.results.map((r) => r.id)).toEqual(['HYD-001']);
+    expect(store.state.batches.length).toBeGreaterThan(0);
+
+    // Empty filtered plan errors cleanly and preserves prior results
+    store.clearRuleSelection();
+    store.state.activeEngine = 'all';
+    store.state.searchKeyword = 'definitely-non-existent-rule-id';
+    expect(store.effectiveRunPlan.value.runnableCount).toBe(0);
+    const emptyFail = await store.runChecks();
+    expect(emptyFail).toBe(false);
+    expect(store.state.runError).toContain('没有可运行的规则');
+    expect(store.state.results.map((r) => r.id)).toEqual(['HYD-001']);
+  });
 });

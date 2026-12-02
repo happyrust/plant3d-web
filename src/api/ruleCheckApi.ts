@@ -276,6 +276,7 @@ export interface AttrRuleResultJson {
   discipline: string;
   title: string;
   requirement: string;
+  unit?: string;
   checked_items: number;
   violation_total: number;
   violations: AttrViolationJson[];
@@ -1053,6 +1054,7 @@ export function normalizeAttrResponse(res: AttrRuleCheckResponse): UnifiedRuleCh
         roomNum: v.room_num,
         measuredMm: v.measured_mm,
         thresholdMm: v.threshold_mm,
+        unit: r.unit,
         severity: 'violation',
         highlightColor: normalizeHighlightColor(v.highlight_color),
         highlightRefnos: (v.highlight_refnos ?? []).map(normalizeRuleRefnoToken).filter(Boolean),

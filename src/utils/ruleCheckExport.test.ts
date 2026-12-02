@@ -62,10 +62,93 @@ describe('ruleCheckExport', () => {
     const lines = csv.slice(1).trim().split('\r\n');
     expect(lines).toHaveLength(3);
     expect(lines[0]).toContain('引擎,规则ID,工单号,专业');
+    expect(lines[0]).toContain('实测值,阈值,裕度,单位');
     expect(lines[1]).toContain('房间语义,ELEC-250,#250,电气');
     expect(lines[1]).toContain(',R101,是,');
-    expect(lines[1]).toContain('1100.5,1500.0,-399.5,24381_100;24381_101,"通道局部有柱, 实测不足"');
+    expect(lines[1]).toContain('1100.5,1500.0,-399.5,mm,24381_100;24381_101,"通道局部有柱, 实测不足"');
     expect(lines[2]).toContain('红(扩散性火灾)');
+  });
+
+  it('writes non-mm unit column values for doors, slopes, angles, and firezone counts', () => {
+    const csv = buildRuleCheckCsv([
+      {
+        key: 'u1',
+        engine: 'rooms',
+        ruleId: 'elec-031',
+        issue: 272,
+        discipline: '电气',
+        title: '配电室出口数',
+        requirement: '≥2个出口',
+        sourceLabel: 'R201',
+        targetLabel: '-',
+        roomNum: 'R201',
+        measuredMm: 1,
+        thresholdMm: 2,
+        marginMm: -1,
+        unit: 'mm',
+        severity: 'violation',
+        highlightRefnos: [],
+        detail: '出口数量不足',
+      },
+      {
+        key: 'u2',
+        engine: 'bran',
+        ruleId: 'inst-024',
+        issue: 224,
+        discipline: '仪控',
+        title: '仪表管坡度',
+        requirement: '≥1%',
+        sourceLabel: 'TUBE 1',
+        targetLabel: 'TUBE 2',
+        measuredMm: 0.4,
+        thresholdMm: 1.0,
+        marginMm: -0.6,
+        unit: '%',
+        severity: 'violation',
+        highlightRefnos: [],
+        detail: '坡度不足',
+      },
+      {
+        key: 'u3',
+        engine: 'bran',
+        ruleId: 'layout-029',
+        issue: 204,
+        discipline: '布置',
+        title: '垂直管仪表朝向',
+        requirement: '不自上而下',
+        sourceLabel: 'INST 1',
+        targetLabel: 'TUBE 1',
+        measuredMm: 85,
+        thresholdMm: 45,
+        marginMm: 40,
+        unit: '项',
+        severity: 'violation',
+        highlightRefnos: [],
+        detail: '向下立管',
+      },
+      {
+        key: 'u4',
+        engine: 'attrs',
+        ruleId: 'elec-042',
+        issue: 282,
+        discipline: '电气',
+        title: '扩散性火灾分区',
+        requirement: '按房间触发数',
+        sourceLabel: 'CTRAY 1',
+        targetLabel: 'R201',
+        measuredMm: 2,
+        thresholdMm: 1,
+        marginMm: 1,
+        severity: 'violation',
+        highlightRefnos: [],
+        detail: '跨区触发',
+      },
+    ]);
+    const lines = csv.slice(1).trim().split('\r\n');
+    expect(lines[1]).toContain('1.0,2.0,-1.0,个,');
+    expect(lines[2]).toContain('0.4,1.0,-0.6,%,');
+    expect(lines[3]).toContain('85.0,45.0,40.0,°,');
+    expect(lines[4]).toContain('2.0,1.0,1.0,项,');
   });
 
   it('appends accuracy, exact surface distance and BRAN columns after the detail column', () => {

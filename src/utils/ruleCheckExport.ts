@@ -1,3 +1,5 @@
+import { resolveRuleViolationUnit } from './ruleCheckResultView';
+
 import type {
   RuleCheckEngine,
   UnifiedBranRunAllSummary,
@@ -65,9 +67,10 @@ const CSV_HEADERS = [
   '有柱口径',
   '来源构件',
   '目标构件',
-  '实测值(mm)',
-  '阈值(mm)',
-  '裕度(mm)',
+  '实测值',
+  '阈值',
+  '裕度',
+  '单位',
   '涉事高亮refno',
   '详情',
   '口径',
@@ -98,6 +101,7 @@ export function buildRuleCheckCsv(violations: UnifiedRuleViolation[]): string {
   const lines: string[] = [CSV_HEADERS.map(escapeCsvCell).join(',')];
 
   for (const v of violations) {
+    const hasNumericMetric = v.measuredMm !== undefined || v.thresholdMm !== undefined || v.marginMm !== undefined;
     const row = [
       ENGINE_ZH_LABEL[v.engine] ?? v.engine,
       v.ruleId,
@@ -114,6 +118,7 @@ export function buildRuleCheckCsv(violations: UnifiedRuleViolation[]): string {
       formatNumber(v.measuredMm),
       formatNumber(v.thresholdMm),
       formatNumber(v.marginMm),
+      hasNumericMetric ? resolveRuleViolationUnit(v) : '',
       v.highlightRefnos.join(';'),
       v.detail,
       formatAccuracy(v.accuracy),

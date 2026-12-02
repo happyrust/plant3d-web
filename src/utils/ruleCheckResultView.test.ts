@@ -9,6 +9,7 @@ import {
   formatRuleCheckClock,
   formatRuleCheckDuration,
   groupViolationsByRule,
+  resolveRuleViolationUnit,
   ruleViolationKey,
   violationGapLabel,
   violationGaugeRatio,
@@ -28,6 +29,8 @@ function mk(partial: Partial<UnifiedRuleViolation>): UnifiedRuleViolation {
     sourceLabel: partial.sourceLabel ?? 'PIPE 24381_10',
     targetLabel: partial.targetLabel ?? 'WALL 24381_20',
     roomNum: partial.roomNum,
+    thresholdMm: partial.thresholdMm,
+    unit: partial.unit,
     severity: partial.severity ?? 'violation',
     highlightColor: partial.highlightColor,
     highlightRefnos: partial.highlightRefnos ?? ['24381_10'],
@@ -128,5 +131,17 @@ describe('ruleCheckResultView', () => {
     expect(describeRuleCheckError('HTTP 404 Not Found')).toBe('gen-model 没有这个接口（可能是旧版本后端）');
     expect(describeRuleCheckError('request timed out after 120s')).toBe('请求超时');
     expect(describeRuleCheckError('请先输入 BRAN refno')).toBe('请先输入 BRAN refno');
+  });
+
+  it('resolves non-mm display units for exit counts, slopes, angles, and attribute counts', () => {
+    expect(resolveRuleViolationUnit(mk({ engine: 'rooms', ruleId: 'elec-031', thresholdMm: 2, unit: 'mm' }))).toBe('个');
+    expect(resolveRuleViolationUnit(mk({ engine: 'rooms', ruleId: 'elec-032', thresholdMm: 3, unit: 'mm' }))).toBe('个');
+    expect(resolveRuleViolationUnit(mk({ engine: 'rooms', ruleId: 'elec-031', thresholdMm: 6000, unit: 'mm' }))).toBe('mm');
+    expect(resolveRuleViolationUnit(mk({ engine: 'bran', ruleId: 'inst-024', unit: '%' }))).toBe('%');
+    expect(resolveRuleViolationUnit(mk({ engine: 'bran', ruleId: 'layout-029', unit: '项' }))).toBe('°');
+    expect(resolveRuleViolationUnit(mk({ engine: 'bran', ruleId: 'layout-036', unit: '项' }))).toBe('°');
+    expect(resolveRuleViolationUnit(mk({ engine: 'attrs', ruleId: 'elec-042' }))).toBe('项');
+    expect(resolveRuleViolationUnit(mk({ engine: 'attrs', ruleId: 'elec-043' }))).toBe('项');
+    expect(resolveRuleViolationUnit(mk({ engine: 'spatial', ruleId: 'hvac-001', unit: 'mm' }))).toBe('mm');
   });
 });

@@ -5,7 +5,7 @@ import { ArrowLeftRight, Check, Copy, Crosshair, Funnel, ScanEye } from 'lucide-
 
 import type { UnifiedRuleViolation } from '@/api/ruleCheckApi';
 
-import { violationGapLabel, violationGaugeRatio } from '@/utils/ruleCheckResultView';
+import { resolveRuleViolationUnit, violationGapLabel, violationGaugeRatio } from '@/utils/ruleCheckResultView';
 
 const props = defineProps<{
   violation: UnifiedRuleViolation;
@@ -60,8 +60,10 @@ const accuracyBadge = computed(() => {
   return null;
 });
 
-function withUnit(n: number): string {
-  return `${n.toFixed(1)}${v.value.unit ? ` ${v.value.unit}` : ''}`;
+const displayUnit = computed(() => resolveRuleViolationUnit(v.value));
+
+function withUnit(n: number, unit = displayUnit.value): string {
+  return `${n.toFixed(1)}${unit ? ` ${unit}` : ''}`;
 }
 
 /** 空间与 BRAN 规则第二行写构件对；房间与属性规则写后端给的说明。 */
@@ -73,7 +75,7 @@ const exactSurfaceNote = computed(() => {
   const x = v.value;
   if (x.exactSurfaceMm === undefined || x.measuredMm === undefined) return null;
   if (Math.abs(x.exactSurfaceMm - x.measuredMm) < 0.05) return null;
-  return `外表面 ${withUnit(x.exactSurfaceMm)}`;
+  return `外表面 ${withUnit(x.exactSurfaceMm, 'mm')}`;
 });
 
 const gap = computed(() => violationGapLabel(v.value));
@@ -82,7 +84,7 @@ const gauge = computed(() => violationGaugeRatio(v.value));
 const accuracyText = computed(() => {
   const x = v.value;
   if (x.accuracy === 'exact') {
-    return x.exactSurfaceMm !== undefined ? `网格精算 · 外表面距离 ${withUnit(x.exactSurfaceMm)}` : '网格精算';
+    return x.exactSurfaceMm !== undefined ? `网格精算 · 外表面距离 ${withUnit(x.exactSurfaceMm, 'mm')}` : '网格精算';
   }
   if (x.accuracy === 'aabb') return props.preciseRun ? '包围盒估算（缺网格或该规则不参与精算）' : '包围盒估算';
   if (x.engine === 'spatial') return '包围盒估算';

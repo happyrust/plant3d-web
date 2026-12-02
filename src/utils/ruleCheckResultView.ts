@@ -106,6 +106,20 @@ export function formatRuleCheckClock(ms: number): string {
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
+/** 解析单条违规的展示单位；房间门数（`elec-031`/`032` 且阈值 `<=10`）、坡度、倾角及属性触发数覆盖后端默认 `mm`/`项`。 */
+export function resolveRuleViolationUnit(
+  v: Pick<UnifiedRuleViolation, 'ruleId' | 'unit' | 'thresholdMm'>,
+): string {
+  const id = v.ruleId.toLowerCase();
+  if ((id === 'elec-031' || id === 'elec-032') && v.thresholdMm !== undefined && v.thresholdMm <= 10) {
+    return '个';
+  }
+  if (id === 'inst-024') return '%';
+  if (id === 'layout-029' || id === 'layout-036') return '°';
+  if (id === 'elec-042' || id === 'elec-043') return '项';
+  return v.unit?.trim() || 'mm';
+}
+
 /** 实测与阈值差多少：低于下限写「差」，超过上限写「超」（`margin_mm` = 实测 − 阈值）。 */
 export function violationGapLabel(v: Pick<UnifiedRuleViolation, 'marginMm'>): string | null {
   if (v.marginMm === undefined || !Number.isFinite(v.marginMm) || Math.abs(v.marginMm) < 0.05) return null;

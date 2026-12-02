@@ -191,8 +191,12 @@ export function useRuleCheck() {
     let semiAuto = 0;
     let firezones = 0;
     let totalReported = 0;
+    let uncheckedRules = 0;
     for (const r of state.results) {
       totalReported += r.violationTotal;
+      if (r.violationTotal === 0 && r.checkedCount === 0) {
+        uncheckedRules += 1;
+      }
       for (const v of r.violations) {
         if (v.highlightColor) firezones += 1;
         if (v.severity === 'reminder') reminders += 1;
@@ -251,6 +255,8 @@ export function useRuleCheck() {
       : null;
     return {
       rulesRun: state.results.length,
+      checkedRules: state.results.length - uncheckedRules,
+      uncheckedRules,
       totalReported,
       violations,
       reminders,
@@ -259,6 +265,26 @@ export function useRuleCheck() {
       precise,
       branAll,
       roomDiagnostics,
+    };
+  });
+
+  const effectiveRunPlan = computed(() => {
+    const explicitEngines: RuleCheckEngine[] = state.activeEngine === 'all'
+      ? RULE_CHECK_ENGINE_ORDER
+      : [state.activeEngine];
+    const explicitSet = new Set(explicitEngines);
+    if (state.selectedRuleIds.length > 0) {
+      const selectedSet = new Set(state.selectedRuleIds);
+      const selectedRows = state.catalog.filter((r) => selectedSet.has(r.id));
+      const runnableCount = selectedRows.filter((r) => explicitSet.has(r.engine)).length;
+      return {
+        runnableCount,
+        excludedSelectedCount: selectedRows.length - runnableCount,
+      };
+    }
+    return {
+      runnableCount: state.catalog.length === 0 ? 0 : filteredCatalog.value.length,
+      excludedSelectedCount: 0,
     };
   });
 
@@ -287,10 +313,11 @@ export function useRuleCheck() {
     }
   }
 
-  function selectAllFiltered() {
+  function selectAllFiltered(ids?: string[]) {
     const set = new Set(state.selectedRuleIds);
-    for (const row of filteredCatalog.value) {
-      set.add(row.id);
+    const list = ids ?? filteredCatalog.value.map((r) => r.id);
+    for (const id of list) {
+      set.add(id);
     }
     state.selectedRuleIds = Array.from(set);
   }
@@ -442,6 +469,9 @@ export function useRuleCheck() {
         });
       }
     }
+    if (plans.length === 0) {
+      throw new Error('当前筛选或勾选下没有可运行的规则，请调整引擎、专业或关键词');
+    }
     return { plans, warnings };
   }
 
@@ -490,58 +520,68 @@ export function useRuleCheck() {
     }
   }
 
-  async function runChecks(options?: GenModelV1RequestOptions): Promise<void> {
+  async function runChecks(
+    options?: GenModelV1RequestOptions & { onStart?: () => void },
+  ): Promise<boolean> {
+    const { onStart, ...reqBase } = options ?? {};
+    let built: { plans: EngineRunPlan[]; warnings: string[] };
+    try {
+      built = buildRunPlans();
+    } catch (err) {
+      if (!isAbortError(err)) {
+        state.runError = errorMessage(err);
+      }
+      return false;
+    }
+
     if (state.running) {
       activeController.value?.abort();
     }
+    onStart?.();
     const controller = new AbortController();
     activeController.value = controller;
     acquireController(controller);
     state.running = true;
     state.runError = null;
-    state.runWarnings = [];
+    state.runWarnings = [...built.warnings];
     state.batches = [];
     state.results = [];
-    state.engineRuns = [];
     state.totalElapsedMs = 0;
     state.runElapsedMs = 0;
     state.runStartedAt = Date.now();
     state.activeViolationKey = null;
-    planWarnings = [];
-    lastPlans = [];
+    planWarnings = built.warnings;
+    lastPlans = built.plans;
+    state.engineRuns = built.plans.map((plan) => ({
+      engine: plan.engine,
+      label: plan.label,
+      status: 'running' as const,
+      startedAt: state.runStartedAt,
+      elapsedMs: null,
+      rulesRun: 0,
+      violationTotal: 0,
+      error: null,
+    }));
 
     const reqOptions: GenModelV1RequestOptions = {
-      ...options,
-      signal: options?.signal ?? controller.signal,
+      ...reqBase,
+      signal: reqBase.signal ?? controller.signal,
     };
 
     try {
-      const { plans, warnings } = buildRunPlans();
-      planWarnings = warnings;
-      lastPlans = plans;
-      state.runWarnings = [...warnings];
-      state.engineRuns = plans.map((plan) => ({
-        engine: plan.engine,
-        label: plan.label,
-        status: 'running' as const,
-        startedAt: state.runStartedAt,
-        elapsedMs: null,
-        rulesRun: 0,
-        violationTotal: 0,
-        error: null,
-      }));
-
-      const outcomes = await Promise.all(plans.map((plan) => executePlan(plan, reqOptions, controller.signal)));
+      const outcomes = await Promise.all(built.plans.map((plan) => executePlan(plan, reqOptions, controller.signal)));
 
       if (!controller.signal.aborted && outcomes.length > 0 && outcomes.every((ok) => !ok)) {
         const failed = state.engineRuns.find((r) => r.status === 'failed');
         if (failed?.error) state.runError = failed.error;
       }
       state.lastRunAt = Date.now();
+      return true;
     } catch (err) {
       if (!isAbortError(err)) {
         state.runError = errorMessage(err);
       }
+      return false;
     } finally {
       releaseController(controller);
     }
@@ -581,6 +621,7 @@ export function useRuleCheck() {
   return {
     state,
     filteredCatalog,
+    effectiveRunPlan,
     engineCounts,
     disciplineCounts,
     allViolations,
