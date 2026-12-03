@@ -169,4 +169,54 @@ describe('NameDiffView', () => {
 
     app.unmount();
   });
+
+  it('切换类别后若新结果不含原选类型则自动重置类型筛选，避免下拉隐藏或空白', async () => {
+    const fetcher = vi.fn(async (req: { categories?: string[] }) => {
+      if (req.categories?.[0] === 'added') {
+        return {
+          ...SAMPLE_REPORT,
+          units: [],
+          rows: [
+            {
+              ...SAMPLE_REPORT.rows[0],
+              name: '/PIPE-NEW',
+              noun: 'PIPE',
+              category: 'added' as const,
+            },
+          ],
+        };
+      }
+      return SAMPLE_REPORT;
+    });
+    const tasks: TaskListEntryDto[] = [
+      { task_id: 't1', kind: 'data_batch', state: 'succeeded', dbnum: 8000, start_sesno: 1170, end_sesno: 1171 },
+    ];
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const app = createApp(NameDiffView, { tasks, fetcher });
+    app.mount(host);
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="name-diff-batch-chip"]')!.click();
+    await flushUi();
+
+    const nounSelect = host.querySelector<HTMLSelectElement>('[data-testid="name-diff-noun-filter"]')!;
+    nounSelect.value = 'EQUI';
+    nounSelect.dispatchEvent(new Event('change'));
+    await flushUi();
+    expect(host.querySelectorAll('[data-testid="name-diff-row"]')).toHaveLength(1);
+
+    // 切换到只含 PIPE 的类别：应自动清回「全部类型」并显示 PIPE 行
+    host.querySelector<HTMLButtonElement>('[data-testid="name-diff-cat-added"]')!.click();
+    await flushUi();
+
+    const updatedSelect = host.querySelector<HTMLSelectElement>('[data-testid="name-diff-noun-filter"]')!;
+    expect(updatedSelect.value).toBe('');
+    expect([...updatedSelect.options].map((o) => o.value)).toEqual(['', 'PIPE']);
+    expect(host.querySelectorAll('[data-testid="name-diff-row"]')).toHaveLength(1);
+    expect(host.querySelector('[data-testid="name-diff-row"]')?.textContent).toContain('/PIPE-NEW');
+
+    app.unmount();
+  });
 });

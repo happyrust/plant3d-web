@@ -277,12 +277,17 @@ defineExpose({ pickBatch: store.pickBatch });
             只看换号
           </label>
 
-          <select v-if="store.availableNouns.value.length > 0"
+          <select v-if="store.availableNouns.value.length > 0 || store.noun.value"
             v-model="store.noun.value"
             aria-label="按类型筛选"
             data-testid="name-diff-noun-filter"
             class="h-7 rounded border border-border bg-background px-1.5 text-[11px] text-foreground focus:border-primary focus:outline-none">
             <option value="">全部类型</option>
+            <option
+              v-if="store.noun.value && !store.availableNouns.value.includes(store.noun.value)"
+              :value="store.noun.value">
+              {{ store.noun.value }}
+            </option>
             <option v-for="n in store.availableNouns.value" :key="n" :value="n">{{ n }}</option>
           </select>
 

@@ -101,11 +101,15 @@ export function useNameDiff(options: UseNameDiffOptions = {}) {
       const res = await fetcher(req, { signal: controller.signal });
       if (seq !== generation || controller.signal.aborted) return;
       report.value = res;
+      if (noun.value && !extractNameDiffNouns(res).includes(noun.value)) {
+        noun.value = '';
+      }
       expandedRowKey.value = '';
     } catch (err) {
       if (seq !== generation || controller.signal.aborted) return;
       if (err instanceof Error && err.name === 'AbortError') return;
       report.value = null;
+      noun.value = '';
       error.value = describeNameDiffError(err);
     } finally {
       if (seq === generation) {
