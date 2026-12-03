@@ -142,14 +142,10 @@ async function main() {
       await window.__plant3dModelTreeE2E.focusRefno('24381_145019');
     });
     const treeNode = page.locator('[data-refno="24381_145019"]').first();
-    if (await treeNode.isVisible().catch(() => false)) {
-      await treeNode.click();
-    } else {
-      // Fallback: focus via viewer selection store bridge if tree virtualizer row uses different selector
-      await page.evaluate(() => {
-        window.__viewerContext?.viewerRef?.value?.scene?.setObjectsSelected?.(['24381_145019'], true);
-      });
+    if (!(await treeNode.isVisible().catch(() => false))) {
+      throw new Error('Model tree node [data-refno="24381_145019"] is not visible after focusRefno');
     }
+    await treeNode.click();
 
     // Wait up to 30s for nearest-clearance request to complete
     const deadline = Date.now() + 30_000;

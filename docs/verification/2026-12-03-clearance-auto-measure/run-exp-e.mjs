@@ -70,6 +70,13 @@ async function resolveSpecTree(ispeRefno, cache) {
     return null;
   }
 
+  function toFiniteAttrNumber(value) {
+    if (typeof value === 'number') return Number.isFinite(value) ? value : NaN;
+    if (value === null || value === undefined || value === '') return NaN;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : NaN;
+  }
+
   async function loadNode(refno) {
     const [attrsRes, chRes] = await Promise.all([
       apiPost('/api/v1/element/attributes', { refno }),
@@ -81,8 +88,8 @@ async function resolveSpecTree(ispeRefno, cache) {
       refno,
       noun,
       ques: m.QUES?.value || null,
-      answ: typeof m.ANSW?.value === 'number' ? m.ANSW.value : Number(m.ANSW?.value),
-      maxa: typeof m.MAXA?.value === 'number' ? m.MAXA.value : Number(m.MAXA?.value),
+      answ: toFiniteAttrNumber(m.ANSW?.value),
+      maxa: toFiniteAttrNumber(m.MAXA?.value),
       catr: m.CATR?.display && m.CATR.display !== '0/0' && m.CATR.display !== 'unset' ? m.CATR.display.replace(/\//g, '_') : null,
       children: [],
       scomPara0: null,
@@ -133,6 +140,11 @@ function selectIparam1(tree, temp, bore) {
 
 async function main() {
   const files = (await fs.readdir(RAW_AB_DIR)).filter((f) => f.endsWith('.json'));
+  if (files.length < 166 && !process.argv.includes('--allow-partial')) {
+    throw new Error(
+      `Expected 166 BRAN JSON files in raw/exp-ab, found ${files.length}. Run run-exp-ab.mjs first or pass --allow-partial.`,
+    );
+  }
   const specCache = new Map();
   const branDetails = [];
   let withIspeCount = 0;

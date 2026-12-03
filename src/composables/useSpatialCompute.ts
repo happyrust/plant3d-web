@@ -671,7 +671,7 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
       const structuralAngleDeg = parseOptionalNumber(state.structuralAngleDeg, '分类角度') ?? 5;
       if (structuralAngleDeg < 0 || structuralAngleDeg > 45) throw new Error('分类角度必须在 0 到 45 度之间');
       const radius = parseOptionalNumber(state.searchRadius, 'radius') ?? 5000;
-      const requestedVerticalNouns = splitCsv(state.verticalNouns).map((noun) => noun.toUpperCase());
+      const requestedVerticalNouns = [...new Set(splitCsv(state.verticalNouns).map((noun) => noun.toUpperCase()))];
       const outcome = await requestGate.run(`query:${key}`, signal => fetchBranNearestClearance({
         structureCategory: state.structureCategory,
         structuralAngleDeg,

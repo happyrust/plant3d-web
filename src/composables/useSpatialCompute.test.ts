@@ -966,6 +966,25 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
       await store.submitScenario('branNearestClearance');
       expect(state.warnings.some((w) => w.includes('vertical_nouns'))).toBe(false);
     });
+
+    it('deduplicates repeated vertical_nouns tokens when omitted from resolved_filters', async () => {
+      const responseWithoutVertical = {
+        ...v1Response,
+        resolved_filters: { ...v1Response.resolved_filters },
+      };
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(new Response(JSON.stringify(responseWithoutVertical), { status: 200 }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const store = createSpatialComputeStore();
+      const state = store.scenarios.branNearestClearance;
+      state.suppoRefno = '24381_145018';
+      state.verticalNouns = 'FLOOR, floor';
+
+      await store.submitScenario('branNearestClearance');
+      const warn = state.warnings.find((w) => w.includes('vertical_nouns'));
+      expect(warn).toBe('垂直距未生效：当前后端未回显 vertical_nouns（FLOOR），该类候选仍按三维最近距计算');
+    });
   });
 
   it('normalizes BRAN refno inputs for compute state', () => {

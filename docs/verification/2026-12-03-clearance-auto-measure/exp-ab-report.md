@@ -47,8 +47,8 @@
 
 ### Root-Cause Proof for Remaining 770 Member-AABB LB Overestimations
 
-- **770 / 770 (sameTargetLeaf = 0)** occurred when surface-clearance hit a descendant leaf (	argetLeafRefno != targetRefno, e.g., FITT under SCTN) protruding outside candidate.aabb from GLOBAL_AABB_TREE.
-- **Conclusion:** A true guaranteed lower bound requires leaf-subtree AABB union on **both** source (BRAN members) and target (nc CONTAINS target).
+- **770 / 770 (sameTargetLeaf = 0)** occurred when surface-clearance hit a descendant leaf (`targetLeafRefno != targetRefno`, e.g., FITT under SCTN) protruding outside candidate.aabb from GLOBAL_AABB_TREE.
+- **Conclusion:** A true guaranteed lower bound requires leaf-subtree AABB union on **both** source (BRAN members) and target (`anc CONTAINS target`).
 
 ### Paired Cold vs Warm Latency Note (Same 25 Pairs: 7 FLOOR + 18 PANE)
 
