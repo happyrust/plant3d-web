@@ -930,4 +930,41 @@ describe('createGenModelV1ModelRecordSource', () => {
     expect(noteRequestFailure).toHaveBeenCalledWith(network);
     expect(source.peek('1_2')).toBeUndefined();
   });
+
+  it('prewarmAncestors：按 prewarmBatchSize 走 generation_roots 批量预热，后续 collectByAncestor 与空结果直接命中缓存', async () => {
+    const records = vi.fn(async (req: { generationRoot?: string; generationRoots?: string[] }) => {
+      if (req.generationRoots) {
+        return {
+          source: 'model-database',
+          items: [
+            item('5_1', '5_100', 'g1'),
+            item('5_2', '5_100', 'g2'),
+          ],
+          roots: req.generationRoots.map((root) => ({
+            generation_root: root,
+            total: root === '5_1' || root === '5_2' ? 1 : 0,
+          })),
+          total: 2,
+          truncated: false,
+          next_cursor: null,
+        };
+      }
+      return page([]);
+    });
+    const source = createGenModelV1ModelRecordSource({
+      api: { generate: vi.fn() as never, records: records as never, children: vi.fn() as never },
+      prewarmBatchSize: () => 16,
+    });
+    const prewarmed = await source.prewarmAncestors(['5_1', '5_2', '5_3']);
+    expect(prewarmed.generationRoots).toEqual(['5_100']);
+    expect(records).toHaveBeenCalledTimes(1);
+    expect(records.mock.calls[0]![0]).toMatchObject({ generationRoots: ['5_1', '5_2', '5_3'] });
+
+    const r1 = await source.collectByAncestor('5_1');
+    const r3 = await source.collectByAncestor('5_3');
+    expect(r1.items.map((x) => x.refno)).toEqual(['5_1']);
+    expect(r3.items).toEqual([]);
+    expect(r3.empty).toEqual(['5_3']);
+    expect(records).toHaveBeenCalledTimes(1);
+  });
 });

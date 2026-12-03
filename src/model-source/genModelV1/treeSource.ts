@@ -40,6 +40,8 @@ import {
   isGenModelV1ApiError,
   isResolvedTreeView,
   type EleTreeNodeDto,
+  type TreeAncestorsResponse,
+  type TreeChildrenResponse,
   type TreeRootsResponse,
 } from '@/api/genModelV1Api';
 import {
@@ -203,8 +205,56 @@ export function createGenModelV1TreeSource(options: GenModelV1TreeSourceOptions 
 
   let rootsCache: { at: number; generation: number; value: Promise<TreeRootsResponse> } | null = null;
   let groupRootsCache: { at: number; generation: number; value: Promise<TreeRootsResponse> } | null = null;
+  const ancestorsCache = new Map<string, { generation: number; value: Promise<TreeAncestorsResponse> }>();
+  const nodeChildrenCache = new Map<string, { generation: number; value: Promise<TreeChildrenResponse> }>();
+  const nodeDtoCache = new Map<string, { generation: number; dto: TreeNodeDto }>();
   /** 映射 children / node / search 时见过的分组节点（`a_b`）：`subtreeRefnos` 靠它认出分组根。refno 是不是分组不随服务代次变，只增不减。 */
   const groupRefnos = new Set<string>();
+
+  function treeCacheKey(refno: string): string {
+    return `${getTreeSource()}:${fromV1Refno(refno)}`;
+  }
+
+  function loadAncestorsCached(refno: string, guard: GenModelV1GenerationGuard): Promise<TreeAncestorsResponse> {
+    const key = treeCacheKey(refno);
+    const cached = ancestorsCache.get(key);
+    if (cached && cached.generation === guard.generation) return cached.value;
+    const value = api.ancestors(fromV1Refno(refno), withDbSource({ signal: guard.signal }))
+      .then((resp) => {
+        guard.assertCurrent();
+        return resp;
+      })
+      .catch((error: unknown) => {
+        if (ancestorsCache.get(key)?.value === value) ancestorsCache.delete(key);
+        throw error;
+      });
+    ancestorsCache.set(key, { generation: guard.generation, value });
+    return value;
+  }
+
+  function loadNodeChildrenCached(parentRefno: string, guard: GenModelV1GenerationGuard): Promise<TreeChildrenResponse> {
+    const owner = fromV1Refno(parentRefno);
+    const key = treeCacheKey(owner);
+    const cached = nodeChildrenCache.get(key);
+    if (cached && cached.generation === guard.generation) return cached.value;
+    const sourceTag = getTreeSource();
+    const value = api.children(owner, withDbSource({ signal: guard.signal }))
+      .then((resp) => {
+        guard.assertCurrent();
+        const dtos = resp.nodes.map((item) => eleTreeNodeToDto(item, owner));
+        rememberGroups(dtos);
+        for (const dto of dtos) {
+          nodeDtoCache.set(`${sourceTag}:${dto.refno}`, { generation: guard.generation, dto });
+        }
+        return resp;
+      })
+      .catch((error: unknown) => {
+        if (nodeChildrenCache.get(key)?.value === value) nodeChildrenCache.delete(key);
+        throw error;
+      });
+    nodeChildrenCache.set(key, { generation: guard.generation, value });
+    return value;
+  }
 
   function rememberGroups(dtos: readonly TreeNodeDto[]): void {
     for (const dto of dtos) {
@@ -345,7 +395,7 @@ export function createGenModelV1TreeSource(options: GenModelV1TreeSourceOptions 
       await ensureFreshness();
       guard = createGenModelV1GenerationGuard();
       const [resp, roots] = await Promise.all([
-        api.ancestors(fromV1Refno(refno), withDbSource({ signal: guard.signal })),
+        loadAncestorsCached(refno, guard),
         loadRoots(guard),
       ]);
       guard.assertCurrent();
@@ -386,10 +436,14 @@ export function createGenModelV1TreeSource(options: GenModelV1TreeSourceOptions 
       await ensureFreshness();
       guard = createGenModelV1GenerationGuard();
       const self = fromV1Refno(refno);
-      const chain = await api.ancestors(self, withDbSource({ signal: guard.signal }));
+      const cachedDto = nodeDtoCache.get(treeCacheKey(self));
+      if (cachedDto && cachedDto.generation === guard.generation) {
+        return { success: true, node: cachedDto.dto };
+      }
+      const chain = await loadAncestorsCached(self, guard);
       const owner = chain.refnos.map((item) => fromV1Refno(String(item))).find((item) => item !== self);
       if (!owner) return { success: false, node: null, error_message: `找不到 ${self} 的属主，无法定位节点` };
-      const siblings = await api.children(owner, withDbSource({ signal: guard.signal }));
+      const siblings = await loadNodeChildrenCached(owner, guard);
       guard.assertCurrent();
       const hit = siblings.nodes.find((item) => fromV1Refno(item.refno) === self);
       if (!hit) return { success: false, node: null, error_message: `${owner} 的成员表里没有 ${self}` };
@@ -615,6 +669,9 @@ export function createGenModelV1TreeSource(options: GenModelV1TreeSourceOptions 
   function invalidate(): void {
     rootsCache = null;
     groupRootsCache = null;
+    ancestorsCache.clear();
+    nodeChildrenCache.clear();
+    nodeDtoCache.clear();
   }
 
   return { worldRoot, groupRoot, node, children, ancestors, search, subtreeRefnos, visibleInsts, invalidate, topLevelSiteMembers };

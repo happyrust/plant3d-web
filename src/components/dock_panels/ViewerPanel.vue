@@ -92,6 +92,7 @@ import {
   evictDtxRefnos,
   configureDtxLod1Backfill,
   invalidateDtxLoaderCaches,
+  prefetchDtxGeometries,
   resolveDtxNounByRefno,
   resolveDtxObjectIdsByRefno,
   resolveDtxObjectIdsByUnitRefno,
@@ -187,8 +188,9 @@ import {
   type DimensionSystem,
 } from '@/dimension';
 import { getOutputProjectFromUrl, onCurrentProjectPathChange } from '@/lib/currentProject';
-import { getModelSource } from '@/model-source';
+import { getGenModelV1ModelSource, getModelSource } from '@/model-source';
 import { fetchModelLinesForRoots } from '@/model-source/genModelV1/modelLines';
+import { mapWithConcurrency } from '@/model-source/genModelV1/modelRecords';
 import { onCommand } from '@/ribbon/commandBus';
 import { emitToast } from '@/ribbon/toastBus';
 import { DEFAULT_DROPDOWN_PLACEMENT, measureNaturalHeight, resolveDropdownPlacement, type DropdownPlacement } from '@/utils/dropdownPlacement';
@@ -5582,6 +5584,102 @@ onMounted(async () => {
         // 一次事件重载几个根（状态栏的「重载」、重新部署后的重装）：这几个根共用一份账，
         // 先重载的根刚装上的构件，后重载的根不当成「我名下已经没有的」撤掉（构件在两个根之间挪了位置时会丢）
         const reloadRound = (detail as any)?.refreshModel ? createModelReloadRound() : undefined;
+        const useBatchPrewarm = unique.length > 1 && !(detail as any)?.regenModel && !(detail as any)?.refreshModel;
+        let linesPreloaded = false;
+        if (useBatchPrewarm) {
+          try {
+            await ensureDbMetaInfoLoaded().catch(() => undefined);
+            const genSource = getGenModelV1ModelSource();
+            const uniqueSet = new Set(unique);
+            const seenGeoByDb = new Map<number, Set<string>>();
+            const meshPrefetches: Promise<unknown>[] = [];
+            const fallbackDb = Number(activeDbno ?? 0) || 0;
+            const onRecordPage = dtxLayer
+              ? (items: readonly { refno?: string; owner?: string | null; insts?: readonly { geo_hash?: string | null }[] }[]) => {
+                  const byDb = new Map<number, string[]>();
+                  for (const item of items) {
+                    const db = getDbnumByRefno(String(item.refno ?? ''))
+                      ?? (item.owner ? getDbnumByRefno(String(item.owner)) : null)
+                      ?? fallbackDb;
+                    if (!db || db <= 0) continue;
+                    let seenSet = seenGeoByDb.get(db);
+                    if (!seenSet) {
+                      seenSet = new Set<string>();
+                      seenGeoByDb.set(db, seenSet);
+                    }
+                    let list = byDb.get(db);
+                    for (const inst of item.insts ?? []) {
+                      const hash = String(inst.geo_hash ?? '').trim();
+                      if (!hash || seenSet.has(hash)) continue;
+                      seenSet.add(hash);
+                      if (!list) {
+                        list = [];
+                        byDb.set(db, list);
+                      }
+                      list.push(hash);
+                    }
+                  }
+                  for (const [db, hashes] of byDb) {
+                    if (hashes.length > 0) {
+                      meshPrefetches.push(prefetchDtxGeometries(dtxLayer, db, hashes, 'L1'));
+                    }
+                  }
+                }
+              : undefined;
+
+            const lineTask = lineOverlayLayerRef.value
+              ? fetchModelLinesForRoots(unique)
+                  .then((groups) => {
+                    const layer = lineOverlayLayerRef.value;
+                    if (!layer) return;
+                    const byDbno = new Map<number, typeof groups>();
+                    for (const g of groups) {
+                      const list = byDbno.get(g.dbnum) ?? [];
+                      list.push(g);
+                      byDbno.set(g.dbnum, list);
+                    }
+                    const rootTag = unique.join(',');
+                    for (const [lineDbno, dbGroups] of byDbno) {
+                      const segs = layer.setRootLines(lineDbno, rootTag, dbGroups);
+                      if (segs > 0) {
+                        (compatViewerRef.value as any)?.__dtxAfterLinesLoaded?.(lineDbno, { autoFit: false });
+                      }
+                    }
+                    linesPreloaded = true;
+                  })
+                  .catch((err) => {
+                    console.warn('[ViewerPanel] batch model lines prewarm failed:', err);
+                  })
+              : Promise.resolve();
+
+            const firstPass = await genSource.records.prewarmAncestors(unique, { onRecordPage });
+            const extraOwners = firstPass.generationRoots.filter((owner) => owner && !uniqueSet.has(owner));
+            if (extraOwners.length > 0) {
+              await genSource.records.prewarmAncestors(extraOwners, { onRecordPage });
+            }
+
+            const missingTypeInfo = unique.filter((r) => {
+              const entries = genSource.records.peek(r);
+              if (!entries || entries.length === 0) return true;
+              if (entries.some((entry) => String(entry.uniforms?.noun ?? '').trim().toUpperCase() === 'TUBI')) return false;
+              const ownerRefno = String(entries[0]?.uniforms?.owner_refno ?? '').trim();
+              const ownerNoun = String(entries[0]?.uniforms?.owner_noun ?? '').trim().toUpperCase();
+              if (ownerNoun === 'BRAN' || ownerNoun === 'HANG') return false;
+              if (ownerRefno) {
+                const ownerEntries = genSource.records.peek(ownerRefno);
+                if (ownerEntries?.some((entry) => String(entry.uniforms?.noun ?? '').trim().toUpperCase() === 'TUBI')) return false;
+              }
+              return true;
+            });
+            const typeInfoTask = missingTypeInfo.length > 0
+              ? mapWithConcurrency(missingTypeInfo, 6, (r) => genSource.attributes.typeInfo(r).catch(() => undefined))
+              : Promise.resolve();
+
+            await Promise.all([lineTask, typeInfoTask, ...meshPrefetches]);
+          } catch (err) {
+            console.warn('[ViewerPanel] batch prewarm failed, falling back to per-refno load:', err);
+          }
+        }
         for (const r of unique) {
           const dtxStatsBefore =
                         (dtxLayer as any)?.getStats?.() ?? null;
@@ -5592,6 +5690,8 @@ onMounted(async () => {
             regenerate: !!(detail as any)?.regenModel,
             refresh: !!(detail as any)?.refreshModel,
             round: reloadRound,
+            ...(useBatchPrewarm ? { quiet: true, skipNodeStatusProbe: true } : {}),
+            ...(linesPreloaded ? { skipOverlayLines: true } : {}),
           });
           const loadDebug = mg.lastLoadDebug?.value ?? null;
           const dtxStatsAfter =

@@ -542,7 +542,17 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
   showModelByDbnum: (dbno: number, options?: { flyTo?: boolean }) => Promise<ShowModelByDbnumResult>
   showModelByRefno: (
     refno: string,
-    options?: { flyTo?: boolean; regenerate?: boolean; refresh?: boolean; fill?: boolean; update?: boolean; quiet?: boolean; round?: ModelReloadRound },
+    options?: {
+      flyTo?: boolean
+      regenerate?: boolean
+      refresh?: boolean
+      fill?: boolean
+      update?: boolean
+      quiet?: boolean
+      round?: ModelReloadRound
+      skipOverlayLines?: boolean
+      skipNodeStatusProbe?: boolean
+    },
   ) => Promise<boolean>
   isModelActuallyLoaded: (refno: string) => boolean
   checkRefnoExists: (refno: string) => boolean
@@ -1408,6 +1418,10 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
       quiet?: boolean
       /** 这一次重载属于哪一轮（一次动作重载几个节点时共用一份账，见 `ModelReloadRound`）；单个节点的重载不用给 */
       round?: ModelReloadRound
+      /** 调用方已整批预拉过线框，跳过单根 overlay line 请求 */
+      skipOverlayLines?: boolean
+      /** 多 refno 批量加载时跳过逐根后台 node/model-status 探针 */
+      skipNodeStatusProbe?: boolean
     }
   ): Promise<boolean> {
     const normalizedRoot = normalizeRefnoString(refno);
@@ -1968,8 +1982,45 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
           ...(loadedRefnosByRoot.get(normalizedRoot) ?? []),
         ]);
       }
-      // 根的 typeInfo 只依赖根：与范围查询并行发出，定装载范围时再取
-      const rootTypeInfo = Promise.resolve().then(() => getModelSource().attributes.typeInfo(normalizedRoot));
+      const peekTypeInfoFromRecords = (key: string): Awaited<ReturnType<ReturnType<typeof getModelSource>['attributes']['typeInfo']>> | null => {
+        try {
+          const recSource = getGenModelV1ModelSource().records;
+          const entries = recSource.peek(key);
+          if (!entries || entries.length === 0) return null;
+          const hasSelfTubi = entries.some((entry) => String(entry.uniforms?.noun ?? '').trim().toUpperCase() === 'TUBI');
+          const first = entries[0]!;
+          const rawNoun = String(first.uniforms?.noun ?? '').trim().toUpperCase();
+          const ownerRefno = normalizeRefnoString(String(first.uniforms?.owner_refno ?? ''));
+          if (hasSelfTubi) {
+            return { success: true, refno: key, noun: 'BRAN', owner_refno: ownerRefno || null, owner_noun: null };
+          }
+          if (rawNoun === 'BRAN' || rawNoun === 'HANG') {
+            return { success: true, refno: key, noun: rawNoun, owner_refno: ownerRefno || null, owner_noun: null };
+          }
+          let ownerNoun = String(first.uniforms?.owner_noun ?? '').trim().toUpperCase();
+          if (!ownerNoun && ownerRefno) {
+            const ownerEntries = recSource.peek(ownerRefno);
+            if (ownerEntries && ownerEntries.length > 0) {
+              if (ownerEntries.some((entry) => String(entry.uniforms?.noun ?? '').trim().toUpperCase() === 'TUBI')) {
+                ownerNoun = 'BRAN';
+              } else {
+                ownerNoun = String(ownerEntries[0]?.uniforms?.noun ?? '').trim().toUpperCase();
+              }
+            }
+          }
+          if (ownerNoun === 'BRAN' || ownerNoun === 'HANG') {
+            return { success: true, refno: key, noun: rawNoun || undefined, owner_refno: ownerRefno || null, owner_noun: ownerNoun };
+          }
+          return null;
+        } catch {
+          return null;
+        }
+      };
+      // 根的 typeInfo 只依赖根：先看已在缓存里的 records 属主链，未命中才发 tree 查询
+      const cachedTypeInfo = peekTypeInfoFromRecords(normalizedRoot);
+      const rootTypeInfo = cachedTypeInfo
+        ? Promise.resolve(cachedTypeInfo)
+        : Promise.resolve().then(() => getModelSource().attributes.typeInfo(normalizedRoot));
       rootTypeInfo.catch(() => undefined);
       // 边取边画：普通显示才开（重新生成 / 重载是整套替换，要等记录收齐才知道换成什么）。
       // 同一个节点已经有一路在边取边画（别的入口 / 别的 useModelGeneration 实例）时不再开第二路：两路会同时去装同一批构件。
@@ -2583,7 +2634,7 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
           return false;
         }
         // 纯线框根（如 REFGLN 轴网 / TRNCUR 等高线 / AIDGRO）：实体记录恒为空，先尝试独立 3D 线框层
-        if (!scopeIncomplete) {
+        if (!scopeIncomplete && loadOptions?.skipOverlayLines !== true) {
           const anyV = viewer as unknown as {
             __lineOverlayLayer?: LineOverlayLayer
             __dtxAfterLinesLoaded?: (dbno: number, options?: { autoFit?: boolean }) => void
@@ -2673,6 +2724,7 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
       if (!dtxLayer) throw new Error('DTXLayer 未初始化，无法加载模型');
 
       const syncOverlayLines = async (autoFit = false): Promise<number> => {
+        if (loadOptions?.skipOverlayLines === true) return 0;
         const lineLayer = anyViewer.__lineOverlayLayer;
         if (!lineLayer) return 0;
         try {
@@ -2856,7 +2908,7 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
         }
         markRootLoaded(normalizedRoot);
         // 重新登记：行上的状态跟着重问一次（节点一级的更新做完，落后 → 最新）；「本页装的不是后端现在的那一版」那一笔也随之清掉
-        noteLoadedNode(normalizedRoot, dbno, loadWatermark);
+        if (loadOptions?.skipNodeStatusProbe !== true) noteLoadedNode(normalizedRoot, dbno, loadWatermark);
         markedLoadedHere = true;
         status.message = regenerate ? '重新生成完成 (gen-model)' : update ? '更新完成 (gen-model)' : '加载完成 (gen-model)';
         status.publish();
@@ -2891,7 +2943,7 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
           consoleStore.addLog('warning', `[model-load] gen-model-v1 refno=${normalizedRoot} 已取得的构件都在场景中，但收集未完成（${incompleteTail}）`);
         } else if (onlyInjectedRootLacksGeometry) {
           markRootLoaded(normalizedRoot);
-          noteLoadedNode(normalizedRoot, dbno, loadWatermark);
+          if (loadOptions?.skipNodeStatusProbe !== true) noteLoadedNode(normalizedRoot, dbno, loadWatermark);
           markedLoadedHere = true;
           consoleStore.addLog('info', `[model-load] gen-model-v1 refno=${normalizedRoot} 成员已在场景中，根自身无几何，按已加载收口`);
         } else if (!hasLoadedRoot(normalizedRoot)) {
@@ -2903,7 +2955,7 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
           markRootLoaded(normalizedRoot);
           // 表里已经有它（别的实例登记的）：那一条记的是构件装上去时的那一版，不拿此刻的水位盖掉；被叫停时也不撤那一条
           if (loadedNodeEntry(normalizedRoot)?.loaded !== true) {
-            noteLoadedNode(normalizedRoot, dbno, loadWatermark);
+            if (loadOptions?.skipNodeStatusProbe !== true) noteLoadedNode(normalizedRoot, dbno, loadWatermark);
             markedLoadedHere = true;
           }
           consoleStore.addLog('info', `[model-load] gen-model-v1 refno=${normalizedRoot} 构件都已在场景中，按已加载收口`);

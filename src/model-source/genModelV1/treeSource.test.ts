@@ -518,4 +518,36 @@ describe('createGenModelV1TreeSource', () => {
     const lastRootsArg = vi.mocked(api.roots).mock.calls.at(-1)?.[0];
     expect(lastRootsArg).not.toHaveProperty('source');
   });
+
+  it('ancestors 与 node 复用当前代次缓存；invalidate 后重新请求，失败不进缓存', async () => {
+    const SIBLING_A: EleTreeNodeDto = { refno: '24381_145018', noun: 'BRAN', name: '/B1', owner: '24381_101410', order: 0, children_count: 0, dbnum: 7997 };
+    const SIBLING_B: EleTreeNodeDto = { refno: '24381_145019', noun: 'BRAN', name: '/B2', owner: '24381_101410', order: 1, children_count: 0, dbnum: 7997 };
+    const ancestorsMock = vi.fn()
+      .mockRejectedValueOnce(new GenModelV1ApiError({ code: 'network', status: 0, path: '/api/v1/tree/ancestors', message: 'transient' }))
+      .mockImplementation(async (raw: string) => ({ source: 'direct' as const, refnos: [toV1Refno(raw).replace('/', '_'), '24381_101410', '24381_2'] }));
+    const childrenMock = vi.fn(async (parent: string) => ({
+      source: 'direct' as const,
+      parent: toV1Refno(parent),
+      nodes: [SIBLING_A, SIBLING_B],
+    }));
+    const api = fakeApi({ ancestors: ancestorsMock as never, children: childrenMock as never });
+    const tree = createGenModelV1TreeSource({ api });
+
+    expect((await tree.ancestors('24381_145018')).success).toBe(false);
+    expect((await tree.ancestors('24381_145018')).success).toBe(true);
+    expect((await tree.ancestors('24381_145018')).success).toBe(true);
+    expect(ancestorsMock).toHaveBeenCalledTimes(2);
+
+    const n1 = await tree.node('24381_145018');
+    const n2 = await tree.node('24381_145019');
+    expect(n1.node?.refno).toBe('24381_145018');
+    expect(n2.node?.refno).toBe('24381_145019');
+    expect(childrenMock).toHaveBeenCalledTimes(1);
+    expect(ancestorsMock).toHaveBeenCalledTimes(2);
+
+    tree.invalidate();
+    await tree.node('24381_145019');
+    expect(childrenMock).toHaveBeenCalledTimes(2);
+    expect(ancestorsMock).toHaveBeenCalledTimes(3);
+  });
 });

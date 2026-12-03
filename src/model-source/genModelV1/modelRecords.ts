@@ -91,6 +91,8 @@ export type CollectRecordsOptions = GenModelV1RequestOptions & {
    * （空 / 409 / 出错）仍由它自己那一发决定。
    */
   batchAncestors?: number;
+  /** Skip ramp-up batch sizing when caller already knows all roots are small leaf/unit queries. */
+  skipBatchRamp?: boolean;
   /** 每收完一个祖先 / 生成根回调一次（进度） */
   onRootDone?: (progress: { done: number; total: number; root: string }) => void;
   /**
@@ -374,7 +376,7 @@ export async function collectRecordsForAncestors(
   api: ModelRecordsApi = defaultModelRecordsApi,
 ): Promise<CollectAncestorsResult> {
   const {
-    pageSize = 5000, concurrency = 6, batchAncestors = 1, onRootDone, onAncestorRecords, onRecordPage, onRequestFailure, ...requestOptions
+    pageSize = 5000, concurrency = 6, batchAncestors = 1, skipBatchRamp = false, onRootDone, onAncestorRecords, onRecordPage, onRequestFailure, ...requestOptions
   } = options;
   const unique: string[] = [];
   const seen = new Set<string>();
@@ -433,7 +435,9 @@ export async function collectRecordsForAncestors(
     // 一组不超过「剩下的平摊到每一路」：服务端一组里是一个接一个读的，一组拿多了，别的几路没活干、这一路还在排着读——
     // 十几个 ZONE 的 SITE 打成一两个大组反而比一个一发慢。剩得多时（几百个 ZONE）这一条不起作用，照 batchMax 带满。
     const fairShare = Math.ceil((total - next) / lanes);
-    const size = batching ? Math.max(1, Math.min(batchMax, RECORDS_BATCH_RAMP[issued] ?? batchMax, fairShare)) : 1;
+    const size = batching
+      ? Math.max(1, Math.min(batchMax, skipBatchRamp ? (total - next) : Math.min(RECORDS_BATCH_RAMP[issued] ?? batchMax, fairShare)))
+      : 1;
     issued++;
     const group: number[] = [];
     while (group.length < size && next < total) group.push(next++);

@@ -94,6 +94,7 @@ export function createGenModelV1ModelSource(): GenModelV1ModelSource {
     expandAncestor: (refno, signal) => tree.topLevelSiteMembers(refno, signal),
     // ZONE 多的 SITE 十几个 ZONE 打包成一发（后端在 /health 的 capabilities 里声明了批量形才打包；8 万件的 SITE 531 发 → 约 50 发）
     memberBatchSize: (members) => recordsMemberBatchSize(useGenModelV1Health().state.capabilities, recordsBatchOverride(), members),
+    prewarmBatchSize: () => recordsMemberBatchSize(useGenModelV1Health().state.capabilities, recordsBatchOverride(), Number.POSITIVE_INFINITY),
   });
   // 树的 visibleInsts 与几何加载共用一份按祖先查询的缓存：一次显示只打一次 records
   const tree = createGenModelV1TreeSource({

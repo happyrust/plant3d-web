@@ -1054,4 +1054,50 @@ describe('粗网格（L1）补拉', () => {
       info.mockRestore();
     }
   });
+
+  it('服务端对 ?lod=1 连续返回 404 时熔断后续补拉，invalidate 后恢复', async () => {
+    const { Matrix4 } = await import('three');
+    const { DTXLayer } = await import('@/utils/three/dtx');
+    const mod = await import('./useDbnoInstancesDtxLoader');
+    mod.invalidateDtxLoaderCaches();
+
+    const sphere = meshFixture('3.mesh');
+    const hashes = Array.from({ length: 12 }, (_, i) => `nf${i + 1}`);
+    recordSourceMocks.instanceEntriesByRefnos.mockImplementation(async (_dbno, refnos) => new Map(
+      refnos.map((r, i) => [r, [{ geo_hash: hashes[i]!, matrix: new Matrix4().toArray(), uniforms: null }]]),
+    ));
+    const fetchMock = vi.fn(async (url: string) => {
+      if (String(url).includes('lod=1')) {
+        return { ok: false, status: 404 } as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-length': String(sphere.byteLength) }),
+        arrayBuffer: async () => sphere.slice(0),
+      } as unknown as Response;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const lod1Calls = () => fetchMock.mock.calls.filter((c) => String(c[0]).includes('lod=1')).length;
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      const layer = new DTXLayer({ maxVertices: 4096, maxIndices: 4096, maxObjects: 16 });
+      await mod.loadDbnoInstancesForVisibleRefnosDtx(layer, 7997, hashes.map((_, i) => `24381_${100 + i}`));
+      mod.configureDtxLod1Backfill({ enabled: true });
+
+      const stats = await mod.backfillDtxLod1Geometries(layer);
+      expect(stats).toMatchObject({ candidates: 12, installed: 0 });
+      expect(lod1Calls()).toBeLessThan(hashes.length);
+      expect(info).toHaveBeenCalledTimes(1);
+
+      fetchMock.mockClear();
+      expect(await mod.backfillDtxLod1Geometries(layer)).toBeNull();
+      expect(lod1Calls()).toBe(0);
+    } finally {
+      mod.configureDtxLod1Backfill({ enabled: false });
+      mod.invalidateDtxLoaderCaches();
+      vi.unstubAllGlobals();
+      info.mockRestore();
+    }
+  });
 });

@@ -87,6 +87,8 @@ export type GenModelV1ModelRecordSource = ModelRecordSource & {
    * 回了 pending / timeout 的根不显示（`items` 里没有它们新算的产物），调用方按 `pending` 提示。
    */
   generateThenCollect(refno: string, options?: GenerateThenCollectOptions): Promise<CollectRecordsResult>;
+  /** 批量预热多个祖先记录进本地缓存（走 `generation_roots` 批量接口，供多 refno 展示避免逐个查询）。 */
+  prewarmAncestors(refnos: string[], options?: { signal?: AbortSignal; onRecordPage?: RecordPageListener }): Promise<{ generationRoots: string[] }>;
   /**
    * 订阅所有取数的逐根进度（不论谁发起：树的 visibleInsts、几何加载、整库入口、右键重新生成）。
    * 显示流程拿不到 visibleInsts 内部那次查询的回调，只能从这里听。返回退订函数。
@@ -137,6 +139,8 @@ export type GenModelV1ModelRecordSourceOptions = {
    * （后端声明了批量形、成员够多才打包）。只管拆开查的那一路；不拆的节点、整库显示逐 SITE、生成之后的回查都仍是一个祖先一发。
    */
   memberBatchSize?: (members: number) => number;
+  /** Batch size used by `prewarmAncestors` when preloading multi-refno scopes regardless of `RECORDS_MEMBER_BATCH_MIN_MEMBERS`. */
+  prewarmBatchSize?: (members: number) => number;
 };
 
 export function createGenModelV1ModelRecordSource(options: GenModelV1ModelRecordSourceOptions = {}): GenModelV1ModelRecordSource {
@@ -503,6 +507,85 @@ export function createGenModelV1ModelRecordSource(options: GenModelV1ModelRecord
     }
   }
 
+  function prewarmBatchSizeNow(members: number): number {
+    if (options.prewarmBatchSize) {
+      try {
+        const size = Math.floor(Number(options.prewarmBatchSize(members) ?? 1));
+        if (Number.isFinite(size) && size > 1) return size;
+      } catch {
+        // fallback below
+      }
+    }
+    return memberBatchSizeNow(members);
+  }
+
+  async function prewarmAncestors(
+    refnos: string[],
+    extra: { signal?: AbortSignal; onRecordPage?: RecordPageListener } = {},
+  ): Promise<{ generationRoots: string[] }> {
+    await ensureFreshness();
+    const guard = createGenModelV1GenerationGuard(extra.signal);
+    const generationRoots = new Set<string>();
+    const missing: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of refnos) {
+      const key = fromV1Refno(String(raw ?? ''));
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      const remembered = resultsByRequested.get(key);
+      if (remembered) {
+        for (const root of remembered.generationRoots) generationRoots.add(root);
+        continue;
+      }
+      missing.push(key);
+    }
+    if (missing.length === 0) {
+      guard.dispose();
+      return { generationRoots: Array.from(generationRoots) };
+    }
+    try {
+      guard.assertCurrent();
+      const collected = await collectRecordsForAncestors(
+        missing,
+        {
+          ...options.recordsOptions,
+          signal: guard.signal,
+          batchAncestors: prewarmBatchSizeNow(missing.length),
+          skipBatchRamp: true,
+          onRecordPage: extra.onRecordPage,
+          onAncestorRecords: ({ ancestor, items }) => {
+            if (guard.signal.aborted) return;
+            archiveRecords(items);
+            rememberMember(ancestor, items);
+          },
+          onRequestFailure: (error) => { noteRequestFailure(error); },
+        },
+        api,
+      );
+      guard.assertCurrent();
+      for (const root of collected.generationRoots) generationRoots.add(root);
+      for (const emptyRoot of collected.empty) {
+        rememberResolved(emptyRoot, {
+          refno: emptyRoot,
+          generationRoots: [],
+          items: [],
+          pending: [],
+          empty: [emptyRoot],
+          truncatedRoots: [],
+          errors: {},
+          statuses: {},
+        });
+      }
+      return { generationRoots: Array.from(generationRoots) };
+    } catch (error) {
+      noteRequestFailure(error);
+      guard.assertCurrent();
+      throw error;
+    } finally {
+      guard.dispose();
+    }
+  }
+
   async function generateThenCollect(refno: string, extra: GenerateThenCollectOptions = {}): Promise<CollectRecordsResult> {
     await ensureFreshness();
     const requested = fromV1Refno(refno);
@@ -602,7 +685,7 @@ export function createGenModelV1ModelRecordSource(options: GenModelV1ModelRecord
   }
 
   return {
-    instanceEntriesByRefnos, collectByAncestor, generateThenCollect, subscribeProgress, subscribeMemberRecords,
+    instanceEntriesByRefnos, collectByAncestor, prewarmAncestors, generateThenCollect, subscribeProgress, subscribeMemberRecords,
     cancelCollect, peek, invalidate, collectedRoots, leavesOfRoot, invalidateRoot,
   };
 }
