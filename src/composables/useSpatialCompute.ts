@@ -580,9 +580,11 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
         || !Number.isFinite(facet.count) || facet.count < 0 || !groups.some(group => group.group === facet.noun))) throw new Error('BRAN净距类型筛选无效');
     Object.assign(state, inputs);
     state.queriedSourceRefno = data.queriedSourceRefno;
-    const legacyRadius = Number(inputs.searchRadius);
-    state.queriedRadius = (data.queriedRadius as number | null | undefined)
-      ?? (Number.isFinite(legacyRadius) && legacyRadius > 0 ? legacyRadius : null);
+    const trimmedLegacyRadius = String(inputs.searchRadius).trim();
+    const legacyRadius = trimmedLegacyRadius === '' ? NaN : Number(trimmedLegacyRadius);
+    state.queriedRadius = data.queriedRadius !== undefined
+      ? (data.queriedRadius as number | null)
+      : (Number.isFinite(legacyRadius) && legacyRadius >= 0 ? legacyRadius : null);
     state.branGroups = groups;
     state.nounFacets = facets;
     state.drawnCandidateKeys = (data.drawnCandidateKeys as string[]).filter(key => keys.has(key));

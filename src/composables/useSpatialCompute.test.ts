@@ -510,6 +510,13 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
     const restored = createSpatialComputeStore();
     restored.prepareSnapshotRestore(legacySnap)();
     expect(restored.scenarios.branNearestClearance.resultRows.find((r) => r.candidateKey === 'WALL:24381_1')?.exceedsRadius).toBe(true);
+
+    const nullRadiusStore = createSpatialComputeStore();
+    const emptySnap = nullRadiusStore.captureSnapshot() as Record<string, unknown>;
+    expect(emptySnap.queriedRadius).toBeNull();
+    const nullRestored = createSpatialComputeStore();
+    nullRestored.prepareSnapshotRestore(emptySnap)();
+    expect(nullRestored.scenarios.branNearestClearance.queriedRadius).toBeNull();
   });
 
   it.each(['placeholder', 'invalid-distance', 'invalid-point', 'too-large-error', 'no-result'])('retains estimates when refinement returns %s', async (reason) => {
