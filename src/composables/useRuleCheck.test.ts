@@ -695,4 +695,205 @@ describe('useRuleCheck', () => {
     expect(store.state.runError).toContain('没有可运行的规则');
     expect(store.state.results.map((r) => r.id)).toEqual(['HYD-001']);
   });
+
+  it('tracks saved local baseline and computes added, unchanged, and resolved diff counts across reruns', async () => {
+    const map = new Map<string, string>();
+    const memoryStorage: Storage = {
+      get length() { return map.size; },
+      clear: () => map.clear(),
+      getItem: (k: string) => map.get(k) ?? null,
+      key: (i: number) => Array.from(map.keys())[i] ?? null,
+      removeItem: (k: string) => { map.delete(k); },
+      setItem: (k: string, v: string) => { map.set(k, v); },
+    };
+    vi.stubGlobal('localStorage', memoryStorage);
+    Object.defineProperty(window, 'localStorage', { value: memoryStorage, configurable: true });
+    const store = useRuleCheck();
+    store.initBaseline('AvevaMarineSample', 'ALL');
+    await store.loadCatalogs();
+
+    runSpatialRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      rules_run: 1,
+      elapsed_ms: 8,
+      warnings: [],
+      results: [
+        {
+          id: 'HYD-001',
+          issue: 315,
+          discipline: '水工',
+          title: '水工净距',
+          requirement: '>=300mm',
+          unit: 'mm',
+          source_items: 2,
+          target_items: 2,
+          violation_total: 1,
+          truncated: false,
+          violations: [
+            {
+              fingerprint: 'v1:aaaaaaaaaaaaaaaaaaaaaaaa',
+              source: { refno: '24381_1', noun: 'PIPE' },
+              target: { refno: '24381_2', noun: 'WALL' },
+              measured_mm: 180,
+              threshold_mm: 300,
+              margin_mm: -120,
+              highlight_refnos: ['24381_1', '24381_2'],
+            },
+          ],
+        },
+      ],
+    });
+    runAttrRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      rules_run: 1,
+      elapsed_ms: 4,
+      warnings: [],
+      results: [
+        {
+          id: 'ELEC-282',
+          issue: 282,
+          discipline: '电气',
+          title: '火灾分区',
+          requirement: '红黄',
+          checked_items: 1,
+          violation_total: 1,
+          truncated: false,
+          violations: [
+            {
+              fingerprint: 'v1:bbbbbbbbbbbbbbbbbbbbbbbb',
+              item: { refno: '24381_3', noun: 'EQUI' },
+              measured_mm: 0,
+              threshold_mm: 0,
+              margin_mm: 0,
+              highlight_refnos: ['24381_3'],
+              detail: 'firezone',
+            },
+          ],
+        },
+      ],
+    });
+
+    await store.runChecks();
+    expect(store.saveCurrentAsBaseline('全部引擎 · 全专业')).toBe(true);
+    expect(store.state.baselineSnapshot?.totalCount).toBe(2);
+    expect(store.baselineDiff.value?.counts).toEqual({
+      added: 0,
+      unchanged: 2,
+      resolved: 0,
+      uncompared: 0,
+      baselineTotal: 2,
+      currentTotal: 2,
+    });
+
+    // Simulate page reload into a fresh store instance backed by localStorage
+    resetRuleCheckStore();
+    store.initBaseline('AvevaMarineSample', 'ALL');
+    expect(store.state.baselineSnapshot?.totalCount).toBe(2);
+
+    // Next run: ELEC-282 fixed (resolved), HYD-001 still failing (unchanged), new HYD-001 hit (added)
+    runSpatialRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      rules_run: 1,
+      elapsed_ms: 9,
+      warnings: [],
+      results: [
+        {
+          id: 'HYD-001',
+          issue: 315,
+          discipline: '水工',
+          title: '水工净距',
+          requirement: '>=300mm',
+          unit: 'mm',
+          source_items: 2,
+          target_items: 2,
+          violation_total: 2,
+          truncated: false,
+          violations: [
+            {
+              fingerprint: 'v1:aaaaaaaaaaaaaaaaaaaaaaaa',
+              source: { refno: '24381_1', noun: 'PIPE' },
+              target: { refno: '24381_2', noun: 'WALL' },
+              measured_mm: 195,
+              threshold_mm: 300,
+              margin_mm: -105,
+              highlight_refnos: ['24381_1', '24381_2'],
+            },
+            {
+              fingerprint: 'v1:cccccccccccccccccccccccc',
+              source: { refno: '24381_8', noun: 'PIPE' },
+              target: { refno: '24381_9', noun: 'WALL' },
+              measured_mm: 120,
+              threshold_mm: 300,
+              margin_mm: -180,
+              highlight_refnos: ['24381_8', '24381_9'],
+            },
+          ],
+        },
+      ],
+    });
+    runAttrRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      rules_run: 1,
+      elapsed_ms: 2,
+      warnings: [],
+      results: [
+        {
+          id: 'ELEC-282',
+          issue: 282,
+          discipline: '电气',
+          title: '火灾分区',
+          requirement: '红黄',
+          checked_items: 1,
+          violation_total: 0,
+          truncated: false,
+          violations: [],
+        },
+      ],
+    });
+
+    await store.runChecks();
+    expect(store.baselineDiff.value?.counts).toEqual({
+      added: 1,
+      unchanged: 1,
+      resolved: 1,
+      uncompared: 0,
+      baselineTotal: 2,
+      currentTotal: 2,
+    });
+    expect(store.baselineDiff.value?.resolvedEntries.map((e) => e.fingerprint)).toEqual([
+      'v1:bbbbbbbbbbbbbbbbbbbbbbbb',
+    ]);
+
+    store.setDiffFilter('added');
+    expect(store.state.diffFilter).toBe('added');
+
+    // Calling initBaseline again for the same project/MDB preserves diffFilter and snapshot
+    store.initBaseline('AvevaMarineSample', 'ALL');
+    expect(store.state.diffFilter).toBe('added');
+
+    // Switching project scopes isolates baselines and resets diffFilter
+    store.initBaseline('OtherProject', 'ALL');
+    expect(store.state.baselineSnapshot).toBeNull();
+    expect(store.state.diffFilter).toBe('all');
+
+    store.initBaseline('AvevaMarineSample', 'ALL');
+    expect(store.state.baselineSnapshot?.totalCount).toBe(2);
+
+    // Failed or omitted engines are counted as uncompared rather than falsely resolved
+    runSpatialRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      rules_run: 1,
+      elapsed_ms: 4,
+      warnings: [],
+      results: [],
+    });
+    runAttrRuleCheckMock.mockRejectedValueOnce(new Error('HTTP 503'));
+    await store.runChecks();
+    expect(store.baselineDiff.value?.counts.resolved).toBe(0);
+    expect(store.baselineDiff.value?.counts.uncompared).toBe(2);
+
+    store.clearBaseline();
+    expect(store.state.baselineSnapshot).toBeNull();
+    expect(store.baselineDiff.value).toBeNull();
+  });
 });
