@@ -286,6 +286,66 @@ describe('usePendingDeletesTree', () => {
     expect(records).toHaveBeenLastCalledWith({ zoneRefno: '24381_5' }, { start: 0, limit: PENDING_DELETES_PAGE_SIZE }, { superseded: true });
     expect(store.flatRows.value.filter((r) => r.kind === 'unit').map((r) => r.label)).toEqual(['/U-31']);
   });
+
+  it('按关键字 q 与类型 noun 整树检索：透传到 tree 与 records，并保留 nouns 下拉与清空逻辑', async () => {
+    const tree = vi.fn(async (filter?: { q?: string; noun?: string }) => {
+      if (filter?.q === 'empty') {
+        return { total: 0, unassigned: 0, superseded: 0, unassignedSuperseded: 0, nouns: ['BRAN', 'EQUI'], sites: [] };
+      }
+      if (filter?.noun === 'EQUI') {
+        return {
+          total: 1,
+          unassigned: 0,
+          superseded: 0,
+          unassignedSuperseded: 0,
+          nouns: ['BRAN', 'EQUI'],
+          sites: [{
+            siteRefno: '24381_2',
+            siteName: '/1PTU-PIPE',
+            siteDeleted: false,
+            count: 1,
+            supersededCount: 0,
+            zones: [{ zoneRefno: '24381_5', zoneName: '/1PTU-PIPE-Z1', zoneDeleted: false, count: 1, supersededCount: 0 }],
+          }],
+        };
+      }
+      return { ...TREE, nouns: ['BRAN', 'EQUI'] };
+    });
+    const records = vi.fn(async (_scope: DeliveryDeleteScope, _page: { start: number; limit: number }, filter: { q?: string; noun?: string }) => {
+      if (filter.noun === 'EQUI') {
+        return page([record(32, { name: '/C-CO-1R341-B', type: 'EQUI' })], 1);
+      }
+      return page([record(31, { name: '/C-CO-1R341-B', type: 'BRAN' }), record(32, { name: '/C-CO-1R341-B', type: 'EQUI' })], 2);
+    });
+    const source: DeliveryDeleteSource = { tree, records };
+    const store = usePendingDeletesTree({ source: () => source });
+    await store.loadTree();
+    expect(store.availableNouns.value).toEqual(['BRAN', 'EQUI']);
+
+    store.toggleExpand(siteNodeId('24381_2'));
+    store.toggleExpand(zoneNodeId('24381_5'));
+    await flush();
+
+    await store.setSearchQuery(' 1R341 ');
+    await store.setNounFilter('equi');
+    await flush();
+    expect(tree).toHaveBeenLastCalledWith({ q: '1R341', noun: 'EQUI' });
+    expect(records).toHaveBeenLastCalledWith({ zoneRefno: '24381_5' }, { start: 0, limit: PENDING_DELETES_PAGE_SIZE }, { q: '1R341', noun: 'EQUI' });
+    expect(store.availableNouns.value).toEqual(['BRAN', 'EQUI']);
+    expect(store.hasActiveFilter.value).toBe(true);
+    expect(store.flatRows.value.filter((r) => r.kind === 'unit').map((r) => [r.label, r.record?.type])).toEqual([['/C-CO-1R341-B', 'EQUI']]);
+
+    await store.setSearchQuery('empty');
+    expect(store.status.value.total).toBe(0);
+    expect(store.hasActiveFilter.value).toBe(true);
+
+    await store.clearFilters();
+    expect(store.searchQuery.value).toBe('');
+    expect(store.nounFilter.value).toBe('');
+    expect(store.supersededFilter.value).toBe('all');
+    expect(store.hasActiveFilter.value).toBe(false);
+    expect(tree).toHaveBeenLastCalledWith({});
+  });
 });
 
 describe('单元行的文案', () => {

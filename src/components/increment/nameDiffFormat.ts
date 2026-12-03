@@ -280,6 +280,20 @@ export function formatNameDiffUnitRowCounts(unit: NameDiffUnitDto): string {
     .join(' · ');
 }
 
+export function extractNameDiffNouns(report: NameDiffReportDto | null): string[] {
+  if (!report) return [];
+  const set = new Set<string>();
+  for (const row of report.rows ?? []) {
+    const noun = row.noun?.trim();
+    if (noun) set.add(noun);
+  }
+  for (const unit of report.units ?? []) {
+    const noun = unit.noun?.trim();
+    if (noun) set.add(noun);
+  }
+  return Array.from(set).sort();
+}
+
 export function sortNameDiffUnits(units: readonly NameDiffUnitDto[]): {
   total: number;
   notable: number;
@@ -296,14 +310,56 @@ export function sortNameDiffUnits(units: readonly NameDiffUnitDto[]): {
   };
 }
 
+export function filterNameDiffUnitsLocally(
+  units: readonly NameDiffUnitDto[],
+  opts: { search: string; renumberedOnly: boolean; noun?: string },
+): {
+  total: number;
+  matched: number;
+  notable: number;
+  shown: NameDiffUnitDto[];
+} {
+  const kw = opts.search.trim().toLowerCase();
+  const wantNoun = (opts.noun ?? '').trim().toUpperCase();
+  const filtered = units.filter((u) => {
+    if (opts.renumberedOnly && !u.renumbered) return false;
+    if (wantNoun && u.noun.trim().toUpperCase() !== wantNoun) return false;
+    if (!kw) return true;
+    const hay = [
+      u.name,
+      u.noun,
+      u.refno,
+      u.old_refno,
+      u.new_refno,
+      u.superseded_refno,
+      u.renamed_from,
+      u.renamed_to,
+      ...(u.changes ?? []),
+    ]
+      .filter(Boolean)
+      .join('\n')
+      .toLowerCase();
+    return hay.includes(kw);
+  });
+  const sorted = sortNameDiffUnits(filtered);
+  return {
+    total: units.length,
+    matched: filtered.length,
+    notable: sorted.notable,
+    shown: sorted.shown,
+  };
+}
+
 export function filterNameDiffRowsLocally(
   rows: readonly NameDiffRowDto[],
-  opts: { search: string; renumberedOnly: boolean },
+  opts: { search: string; renumberedOnly: boolean; noun?: string },
 ): NameDiffRowDto[] {
   const kw = opts.search.trim().toLowerCase();
-  if (!kw && !opts.renumberedOnly) return [...rows];
+  const wantNoun = (opts.noun ?? '').trim().toUpperCase();
+  if (!kw && !opts.renumberedOnly && !wantNoun) return [...rows];
   return rows.filter((row) => {
     if (opts.renumberedOnly && !row.renumbered) return false;
+    if (wantNoun && row.noun.trim().toUpperCase() !== wantNoun) return false;
     if (!kw) return true;
     const hay = [
       row.name,

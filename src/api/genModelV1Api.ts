@@ -2321,6 +2321,8 @@ export type DatacenterDeleteTreeResponse = {
   /** 「未归属区域」里已被接替的条数（gen-model #138） */
   unassigned_superseded?: number;
   sites: DatacenterDeleteTreeSiteDto[];
+  /** 全库可用类型列表（大写升序；不随当前 `noun`/`q` 过滤裁掉，供 UI 下拉） */
+  nouns?: string[];
 };
 
 export type GenModelV1DatacenterDeleteFilter = {
@@ -2328,6 +2330,10 @@ export type GenModelV1DatacenterDeleteFilter = {
   reason?: DatacenterDeleteReasonDto;
   /** 名称口径（gen-model #138）：只要已被接替（true）/ 未接替（false） */
   superseded?: boolean;
+  /** 类型过滤（`BRAN` / `EQUI` / 逗号分隔） */
+  noun?: string;
+  /** 位号 / 类型 / 参考号关键字过滤 */
+  q?: string;
 };
 
 /** 按 SITE → ZONE 计数（spec §4.14.1）。单元一级用 `genModelV1DatacenterDeletes` 按 ZONE / 未归属区域分页取。 */
@@ -2337,7 +2343,13 @@ export function genModelV1DatacenterDeleteTree(
 ): Promise<DatacenterDeleteTreeResponse> {
   return genModelV1Fetch<DatacenterDeleteTreeResponse>('/api/v1/datacenter/deletes/tree', {
     ...options,
-    query: { dbnum: req.dbnum, reason: req.reason, superseded: req.superseded },
+    query: {
+      dbnum: req.dbnum,
+      reason: req.reason,
+      superseded: req.superseded,
+      noun: req.noun?.trim() || undefined,
+      q: req.q?.trim() || undefined,
+    },
   });
 }
 
@@ -2364,6 +2376,8 @@ export function genModelV1DatacenterDeletes(
       dbnum: req.dbnum,
       reason: req.reason,
       superseded: req.superseded,
+      noun: req.noun?.trim() || undefined,
+      q: req.q?.trim() || undefined,
       start: req.start,
       limit: req.limit,
     },
@@ -3809,12 +3823,14 @@ export type NameDiffCountsDto = {
 
 export type NameDiffDuplicateDto = {
   name: string;
+  noun?: string;
   side: 'base' | 'target' | (string & {});
   refnos: string[];
 };
 
 export type NameDiffSameNameElsewhereDto = {
   name: string;
+  noun?: string;
   dbnum: number;
   refno: string;
 };

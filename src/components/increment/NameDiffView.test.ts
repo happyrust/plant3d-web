@@ -78,8 +78,12 @@ const SAMPLE_REPORT: NameDiffReportDto = {
       changes_truncated: false,
     },
   ],
-  duplicates: [],
-  same_name_elsewhere: [],
+  duplicates: [
+    { name: '/DUP-N', noun: 'BRAN', side: 'target', refnos: ['8000/31', '8000/32'] },
+  ],
+  same_name_elsewhere: [
+    { name: '/ELSE-N', noun: 'EQUI', dbnum: 8001, refno: '8001/5' },
+  ],
   skipped: { unnamed: 3, auto_named: 1, unnamed_units: 0 },
   truncated: false,
   next_cursor: null,
@@ -127,6 +131,25 @@ describe('NameDiffView', () => {
     expect(host.querySelector('[data-testid="name-diff-rules"]')?.textContent).toContain('提资读取清单');
     expect(host.querySelectorAll('[data-testid="name-diff-row"]')).toHaveLength(2);
 
+    // 按类型（noun）筛选 + 恢复全部
+    const nounSelect = host.querySelector<HTMLSelectElement>('[data-testid="name-diff-noun-filter"]')!;
+    expect([...nounSelect.options].map((o) => o.value)).toEqual(['', 'BRAN', 'EQUI']);
+    nounSelect.value = 'EQUI';
+    nounSelect.dispatchEvent(new Event('change'));
+    await flushUi();
+    expect(host.querySelectorAll('[data-testid="name-diff-row"]')).toHaveLength(1);
+    expect(host.querySelector('[data-testid="name-diff-row"]')?.textContent).toContain('/EQ-A');
+    nounSelect.value = '';
+    nounSelect.dispatchEvent(new Event('change'));
+    await flushUi();
+
+    // 展开底部诊断：重名与他库同名带出类型 [noun]
+    host.querySelector<HTMLButtonElement>('[data-testid="name-diff-extras"] > button')!.click();
+    await flushUi();
+    const extrasText = host.querySelector('[data-testid="name-diff-extras"]')?.textContent ?? '';
+    expect(extrasText).toContain('/DUP-N [BRAN]');
+    expect(extrasText).toContain('/ELSE-N [EQUI]');
+
     // 勾选只看换号
     const renumCheckbox = host.querySelector<HTMLInputElement>('[data-testid="name-diff-renumbered-only"]')!;
     renumCheckbox.checked = true;
@@ -143,6 +166,56 @@ describe('NameDiffView', () => {
     host.querySelector<HTMLButtonElement>('[data-testid="name-diff-add-selection"]')!.click();
     await flushUi();
     expect(host.querySelector<HTMLInputElement>('[data-testid="name-diff-input-scope"]')!.value).toContain('8000_99');
+
+    app.unmount();
+  });
+
+  it('切换类别后若新结果不含原选类型则自动重置类型筛选，避免下拉隐藏或空白', async () => {
+    const fetcher = vi.fn(async (req: { categories?: string[] }) => {
+      if (req.categories?.[0] === 'added') {
+        return {
+          ...SAMPLE_REPORT,
+          units: [],
+          rows: [
+            {
+              ...SAMPLE_REPORT.rows[0],
+              name: '/PIPE-NEW',
+              noun: 'PIPE',
+              category: 'added' as const,
+            },
+          ],
+        };
+      }
+      return SAMPLE_REPORT;
+    });
+    const tasks: TaskListEntryDto[] = [
+      { task_id: 't1', kind: 'data_batch', state: 'succeeded', dbnum: 8000, start_sesno: 1170, end_sesno: 1171 },
+    ];
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const app = createApp(NameDiffView, { tasks, fetcher });
+    app.mount(host);
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="name-diff-batch-chip"]')!.click();
+    await flushUi();
+
+    const nounSelect = host.querySelector<HTMLSelectElement>('[data-testid="name-diff-noun-filter"]')!;
+    nounSelect.value = 'EQUI';
+    nounSelect.dispatchEvent(new Event('change'));
+    await flushUi();
+    expect(host.querySelectorAll('[data-testid="name-diff-row"]')).toHaveLength(1);
+
+    // 切换到只含 PIPE 的类别：应自动清回「全部类型」并显示 PIPE 行
+    host.querySelector<HTMLButtonElement>('[data-testid="name-diff-cat-added"]')!.click();
+    await flushUi();
+
+    const updatedSelect = host.querySelector<HTMLSelectElement>('[data-testid="name-diff-noun-filter"]')!;
+    expect(updatedSelect.value).toBe('');
+    expect([...updatedSelect.options].map((o) => o.value)).toEqual(['', 'PIPE']);
+    expect(host.querySelectorAll('[data-testid="name-diff-row"]')).toHaveLength(1);
+    expect(host.querySelector('[data-testid="name-diff-row"]')?.textContent).toContain('/PIPE-NEW');
 
     app.unmount();
   });
