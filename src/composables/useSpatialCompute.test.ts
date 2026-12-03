@@ -935,6 +935,37 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
       expect(state.responseText).toBe('');
       expect(state.loading).toBe(false);
     });
+
+    it('warns when requested vertical_nouns are not echoed in resolved_filters, and stays silent when echoed or empty', async () => {
+      const responseWithoutVertical = {
+        ...v1Response,
+        resolved_filters: { ...v1Response.resolved_filters },
+      };
+      const responseWithVertical = {
+        ...v1Response,
+        resolved_filters: { ...v1Response.resolved_filters, vertical_nouns: ['FLOOR'] },
+      };
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(new Response(JSON.stringify(responseWithoutVertical), { status: 200 }))
+        .mockResolvedValueOnce(new Response(JSON.stringify(responseWithVertical), { status: 200 }))
+        .mockResolvedValueOnce(new Response(JSON.stringify(responseWithoutVertical), { status: 200 }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const store = createSpatialComputeStore();
+      const state = store.scenarios.branNearestClearance;
+      state.suppoRefno = '24381_145018';
+      state.verticalNouns = 'FLOOR';
+
+      await store.submitScenario('branNearestClearance');
+      expect(state.warnings.some((w) => w.includes('vertical_nouns') && w.includes('FLOOR'))).toBe(true);
+
+      await store.submitScenario('branNearestClearance');
+      expect(state.warnings.some((w) => w.includes('vertical_nouns'))).toBe(false);
+
+      state.verticalNouns = '';
+      await store.submitScenario('branNearestClearance');
+      expect(state.warnings.some((w) => w.includes('vertical_nouns'))).toBe(false);
+    });
   });
 
   it('normalizes BRAN refno inputs for compute state', () => {

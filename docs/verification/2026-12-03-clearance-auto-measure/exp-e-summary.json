@@ -1,0 +1,350 @@
+{
+  "totalBrans": 166,
+  "bransWithIspeSet": 86,
+  "bransWithResolvedPositiveThickness": 72,
+  "radialThicknessHistogramMm": {
+    "0": 94,
+    "60": 28,
+    "90": 10,
+    "100": 17,
+    "170": 17
+  },
+  "totalPairsAcrossAllBrans": 15297,
+  "totalPairsOnInsulatedBrans": 7578,
+  "pairsWhereActualDeltaExceeds10Mm": 7395,
+  "pairsCrossing10MmPassFailBoundary": 43,
+  "crossingBoundarySamples": [
+    {
+      "bran": "24381_144872",
+      "targetRefno": "24381_1263",
+      "targetNoun": "PANE",
+      "solidExactMm": 113.44,
+      "radialInsulationMm": 170,
+      "insulatedExactMm": 0,
+      "deltaMm": 113.44
+    },
+    {
+      "bran": "24381_144924",
+      "targetRefno": "24381_40940",
+      "targetNoun": "PANE",
+      "solidExactMm": 102.7,
+      "radialInsulationMm": 100,
+      "insulatedExactMm": 2.7,
+      "deltaMm": 100
+    },
+    {
+      "bran": "24381_144947",
+      "targetRefno": "24381_40928",
+      "targetNoun": "PANE",
+      "solidExactMm": 29.48,
+      "radialInsulationMm": 170,
+      "insulatedExactMm": 0,
+      "deltaMm": 29.48
+    },
+    {
+      "bran": "24381_144947",
+      "targetRefno": "24381_40934",
+      "targetNoun": "PANE",
+      "solidExactMm": 99.83,
+      "radialInsulationMm": 170,
+      "insulatedExactMm": 0,
+      "deltaMm": 99.83
+    },
+    {
+      "bran": "24381_144947",
+      "targetRefno": "24381_40940",
+      "targetNoun": "PANE",
+      "solidExactMm": 23.63,
+      "radialInsulationMm": 170,
+      "insulatedExactMm": 0,
+      "deltaMm": 23.63
+    },
+    {
+      "bran": "24381_144947",
+      "targetRefno": "24381_40910",
+      "targetNoun": "PANE",
+      "solidExactMm": 89.41,
+      "radialInsulationMm": 170,
+      "insulatedExactMm": 0,
+      "deltaMm": 89.41
+    },
+    {
+      "bran": "24381_144976",
+      "targetRefno": "24381_4589",
+      "targetNoun": "PANE",
+      "solidExactMm": 13.13,
+      "radialInsulationMm": 100,
+      "insulatedExactMm": 0,
+      "deltaMm": 13.13
+    },
+    {
+      "bran": "24381_145062",
+      "targetRefno": "24381_1455",
+      "targetNoun": "PANE",
+      "solidExactMm": 11.33,
+      "radialInsulationMm": 170,
+      "insulatedExactMm": 0,
+      "deltaMm": 11.33
+    },
+    {
+      "bran": "24381_145062",
+      "targetRefno": "24381_4099",
+      "targetNoun": "STWALL",
+      "solidExactMm": 174.56,
+      "radialInsulationMm": 170,
+      "insulatedExactMm": 4.56,
+      "deltaMm": 170
+    },
+    {
+      "bran": "24381_145080",
+      "targetRefno": "24381_4099",
+      "targetNoun": "STWALL",
+      "solidExactMm": 70.68,
+      "radialInsulationMm": 170,
+      "insulatedExactMm": 0,
+      "deltaMm": 70.68
+    },
+    {
+      "bran": "24381_145117",
+      "targetRefno": "24381_35228",
+      "targetNoun": "PANE",
+      "solidExactMm": 72.28,
+      "radialInsulationMm": 170,
+      "insulatedExactMm": 0,
+      "deltaMm": 72.28
+    },
+    {
+      "bran": "24381_145128",
+      "targetRefno": "24381_38695",
+      "targetNoun": "FLOOR",
+      "solidExactMm": 138.51,
+      "radialInsulationMm": 170,
+      "insulatedExactMm": 0,
+      "deltaMm": 138.51
+    },
+    {
+      "bran": "24381_145208",
+      "targetRefno": "24381_4115",
+      "targetNoun": "GWALL",
+      "solidExactMm": 177.69,
+      "radialInsulationMm": 170,
+      "insulatedExactMm": 7.69,
+      "deltaMm": 170
+    },
+    {
+      "bran": "24381_145208",
+      "targetRefno": "24381_1354",
+      "targetNoun": "PANE",
+      "solidExactMm": 81.69,
+      "radialInsulationMm": 170,
+      "insulatedExactMm": 0,
+      "deltaMm": 81.69
+    },
+    {
+      "bran": "24381_145208",
+      "targetRefno": "24381_1409",
+      "targetNoun": "PANE",
+      "solidExactMm": 153.77,
+      "radialInsulationMm": 170,
+      "insulatedExactMm": 0,
+      "deltaMm": 153.77
+    },
+    {
+      "bran": "24381_145208",
+      "targetRefno": "24381_4149",
+      "targetNoun": "WALL",
+      "solidExactMm": 72.09,
+      "radialInsulationMm": 170,
+      "insulatedExactMm": 0,
+      "deltaMm": 72.09
+    },
+    {
+      "bran": "24381_145208",
+      "targetRefno": "24381_71307",
+      "targetNoun": "SCTN",
+      "solidExactMm": 152.35,
+      "radialInsulationMm": 170,
+      "insulatedExactMm": 0,
+      "deltaMm": 152.35
+    },
+    {
+      "bran": "24381_145218",
+      "targetRefno": "24381_4090",
+      "targetNoun": "GWALL",
+      "solidExactMm": 24.42,
+      "radialInsulationMm": 100,
+      "insulatedExactMm": 0,
+      "deltaMm": 24.42
+    },
+    {
+      "bran": "24381_145218",
+      "targetRefno": "24381_4096",
+      "targetNoun": "STWALL",
+      "solidExactMm": 84.43,
+      "radialInsulationMm": 100,
+      "insulatedExactMm": 0,
+      "deltaMm": 84.43
+    },
+    {
+      "bran": "24381_145240",
+      "targetRefno": "24381_1653",
+      "targetNoun": "WALL",
+      "solidExactMm": 31.67,
+      "radialInsulationMm": 170,
+      "insulatedExactMm": 0,
+      "deltaMm": 31.67
+    }
+  ],
+  "insulatedBransSample": [
+    {
+      "bran": "24381_144872",
+      "ispe": "13246/496399",
+      "temp": 345,
+      "hbor": 350,
+      "tbor": 350,
+      "iparam1Mm": 340,
+      "radialThicknessMm": 170,
+      "scomName": "/A1/INS17"
+    },
+    {
+      "bran": "24381_144891",
+      "ispe": "13246/496399",
+      "temp": 360,
+      "hbor": 100,
+      "tbor": 100,
+      "iparam1Mm": 200,
+      "radialThicknessMm": 100,
+      "scomName": "/A1/INS10"
+    },
+    {
+      "bran": "24381_144902",
+      "ispe": "13246/496399",
+      "temp": 360,
+      "hbor": 100,
+      "tbor": 100,
+      "iparam1Mm": 200,
+      "radialThicknessMm": 100,
+      "scomName": "/A1/INS10"
+    },
+    {
+      "bran": "24381_144924",
+      "ispe": "13246/496399",
+      "temp": 360,
+      "hbor": 100,
+      "tbor": 100,
+      "iparam1Mm": 200,
+      "radialThicknessMm": 100,
+      "scomName": "/A1/INS10"
+    },
+    {
+      "bran": "24381_144941",
+      "ispe": "13246/496399",
+      "temp": 360,
+      "hbor": 100,
+      "tbor": 150,
+      "iparam1Mm": 200,
+      "radialThicknessMm": 100,
+      "scomName": "/A1/INS10"
+    },
+    {
+      "bran": "24381_144947",
+      "ispe": "13246/496399",
+      "temp": 360,
+      "hbor": 150,
+      "tbor": 100,
+      "iparam1Mm": 340,
+      "radialThicknessMm": 170,
+      "scomName": "/A1/INS17"
+    },
+    {
+      "bran": "24381_144960",
+      "ispe": "13246/496399",
+      "temp": 360,
+      "hbor": 100,
+      "tbor": 100,
+      "iparam1Mm": 200,
+      "radialThicknessMm": 100,
+      "scomName": "/A1/INS10"
+    },
+    {
+      "bran": "24381_144976",
+      "ispe": "13246/496399",
+      "temp": 360,
+      "hbor": 100,
+      "tbor": 100,
+      "iparam1Mm": 200,
+      "radialThicknessMm": 100,
+      "scomName": "/A1/INS10"
+    },
+    {
+      "bran": "24381_144991",
+      "ispe": "13246/496399",
+      "temp": 360,
+      "hbor": 100,
+      "tbor": 100,
+      "iparam1Mm": 200,
+      "radialThicknessMm": 100,
+      "scomName": "/A1/INS10"
+    },
+    {
+      "bran": "24381_145012",
+      "ispe": "13246/496399",
+      "temp": 360,
+      "hbor": 100,
+      "tbor": 150,
+      "iparam1Mm": 200,
+      "radialThicknessMm": 100,
+      "scomName": "/A1/INS10"
+    },
+    {
+      "bran": "24381_145018",
+      "ispe": "13246/496399",
+      "temp": 360,
+      "hbor": 100,
+      "tbor": 100,
+      "iparam1Mm": 200,
+      "radialThicknessMm": 100,
+      "scomName": "/A1/INS10"
+    },
+    {
+      "bran": "24381_145037",
+      "ispe": "13246/496399",
+      "temp": 360,
+      "hbor": 50,
+      "tbor": 50,
+      "iparam1Mm": 200,
+      "radialThicknessMm": 100,
+      "scomName": "/A1/INS10"
+    },
+    {
+      "bran": "24381_145052",
+      "ispe": "13246/496399",
+      "temp": 343,
+      "hbor": 150,
+      "tbor": 150,
+      "iparam1Mm": 340,
+      "radialThicknessMm": 170,
+      "scomName": "/A1/INS17"
+    },
+    {
+      "bran": "24381_145062",
+      "ispe": "13246/496399",
+      "temp": 343,
+      "hbor": 300,
+      "tbor": 300,
+      "iparam1Mm": 340,
+      "radialThicknessMm": 170,
+      "scomName": "/A1/INS17"
+    },
+    {
+      "bran": "24381_145080",
+      "ispe": "13246/496399",
+      "temp": 343,
+      "hbor": 150,
+      "tbor": 150,
+      "iparam1Mm": 340,
+      "radialThicknessMm": 170,
+      "scomName": "/A1/INS17"
+    }
+  ]
+}

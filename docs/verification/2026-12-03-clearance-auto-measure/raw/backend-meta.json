@@ -1,0 +1,1603 @@
+{
+  "captured_at": "2026-12-03T10:22:43.3317199+08:00",
+  "base_url": "http://127.0.0.1:8022",
+  "executable": "D:\\work\\plant-code\\old\\gen-model\\releases\\ams-acceptance-v0.1.56-r11\\bin\\aios-database.exe",
+  "stack_toml_project": {
+    "e3d_root": "D:/AVEVA/Projects/E3D3.1",
+    "name": "AvevaMarineSample",
+    "code": 1516,
+    "e3d_version": "e3d31",
+    "mdb": "ALL"
+  },
+  "version_json": {
+    "product": "aios-database",
+    "version": "0.1.56",
+    "build_id": "0.1.56+g922a8b418f23.1795841530",
+    "build_epoch": "1795841530",
+    "build_time": "2026-11-28 12:52:10 +08:00",
+    "git_commit": "922a8b418f23",
+    "git_dirty": false,
+    "target": "x86_64-pc-windows-msvc",
+    "profile": "release",
+    "rustc": "rustc 1.102.0-nightly (65ce8611f 2026-11-18)",
+    "e3d_model_build_id": "0.1.0@g5bdde92813d7",
+    "e3d_io_build_id": "0.5.0@g19283af8d255.dirty-src6d6e64d8d411f159",
+    "e3d_attlib_build_id": "0.1.0@g82c91d456f57"
+  },
+  "health_json": {
+    "status": "ok",
+    "core": {
+      "status": "ready",
+      "route_count": 71,
+      "snapshot_epoch": 0,
+      "session_vector": [],
+      "stale_dbnums": [],
+      "failed_dbnums": [],
+      "problems": [],
+      "last_targeted_refresh": null,
+      "open_db_count": 29,
+      "open_dbnums": [
+        1112,
+        6003,
+        7009,
+        7011,
+        7015,
+        7022,
+        7027,
+        7048,
+        7321,
+        7324,
+        7326,
+        7327,
+        7329,
+        7330,
+        7331,
+        7332,
+        7333,
+        7334,
+        7350,
+        7352,
+        7353,
+        7354,
+        7356,
+        7741,
+        7997,
+        7998,
+        7999,
+        8000,
+        250705
+      ],
+      "cached_elements": 117733,
+      "source_reads": {
+        "database_opens": 79923,
+        "scan_calls": 6,
+        "scanned_elements": 366742,
+        "index_point_lookups": 722537
+      }
+    },
+    "mirror": {
+      "status": "ready",
+      "endpoint": "127.0.0.1:8019",
+      "watermark_mirror_enabled": true,
+      "watermark_mirrored_dbnums": 46,
+      "spool_depth": 0,
+      "spool_bytes": 0,
+      "spool_oldest_age_ms": null,
+      "last_error": null,
+      "last_success": "2026-12-03T02:22:43.252336300+00:00"
+    },
+    "features": {
+      "room": {
+        "status": "available",
+        "generation": "431436c06e1d6123fbbc7c80c44a836919dd33c1ef38ab14dde667db0c923df4",
+        "executor": "durable"
+      },
+      "history": {
+        "status": "available"
+      },
+      "operations": {
+        "status": "available"
+      }
+    },
+    "degraded_sections": [],
+    "blocking_conditions": [],
+    "essential_data": {
+      "verdict": "ready",
+      "reason": "",
+      "settled_at": "2026-12-01T08:26:24.750780400+08:00",
+      "waited_ms": 0,
+      "total": 17,
+      "reached": 17,
+      "failed": 0,
+      "behind": 1,
+      "libraries": [
+        {
+          "dbnum": 5100,
+          "db_type": "DICT",
+          "project": "AvevaMarineSample",
+          "file": "ams5100_0001",
+          "target_sesno": 27,
+          "file_sesno": 27,
+          "applied_sesno": 27,
+          "state": "current",
+          "attempts": 0,
+          "reason": ""
+        },
+        {
+          "dbnum": 5101,
+          "db_type": "DICT",
+          "project": "AvevaMarineSample",
+          "file": "ams5101_0001",
+          "target_sesno": 7,
+          "file_sesno": 7,
+          "applied_sesno": 7,
+          "state": "current",
+          "attempts": 0,
+          "reason": ""
+        },
+        {
+          "dbnum": 6002,
+          "db_type": "DICT",
+          "project": "SCB",
+          "file": "scb6002_0001",
+          "target_sesno": 18,
+          "file_sesno": 18,
+          "applied_sesno": 18,
+          "state": "current",
+          "attempts": 0,
+          "reason": ""
+        },
+        {
+          "dbnum": 7006,
+          "db_type": "DICT",
+          "project": "AvevaCatalogue",
+          "file": "acp7006_0001",
+          "target_sesno": 17,
+          "file_sesno": 17,
+          "applied_sesno": 17,
+          "state": "current",
+          "attempts": 0,
+          "reason": ""
+        },
+        {
+          "dbnum": 7032,
+          "db_type": "DICT",
+          "project": "ZDJ",
+          "file": "zdj7032_0001",
+          "target_sesno": 57,
+          "file_sesno": 57,
+          "applied_sesno": 57,
+          "state": "current",
+          "attempts": 0,
+          "reason": ""
+        },
+        {
+          "dbnum": 7043,
+          "db_type": "DICT",
+          "project": "AvevaCatalogue",
+          "file": "acp7043_0001",
+          "target_sesno": 13,
+          "file_sesno": 13,
+          "applied_sesno": 13,
+          "state": "current",
+          "attempts": 0,
+          "reason": ""
+        },
+        {
+          "dbnum": 7049,
+          "db_type": "DICT",
+          "project": "AvevaCatalogue",
+          "file": "acp7049_0001",
+          "target_sesno": 4,
+          "file_sesno": 4,
+          "applied_sesno": 4,
+          "state": "current",
+          "attempts": 0,
+          "reason": ""
+        },
+        {
+          "dbnum": 7323,
+          "db_type": "DICT",
+          "project": "AvevaCatalogue",
+          "file": "acp7323_0001",
+          "target_sesno": 277,
+          "file_sesno": 277,
+          "applied_sesno": 277,
+          "state": "current",
+          "attempts": 0,
+          "reason": ""
+        },
+        {
+          "dbnum": 7507,
+          "db_type": "DICT",
+          "project": "AvevaPlantSample",
+          "file": "aps7507_0001",
+          "target_sesno": 13,
+          "file_sesno": 13,
+          "applied_sesno": 13,
+          "state": "current",
+          "attempts": 0,
+          "reason": ""
+        },
+        {
+          "dbnum": 8189,
+          "db_type": "MISC",
+          "project": "AvevaMarineSample",
+          "file": "amsmis",
+          "target_sesno": 1,
+          "file_sesno": 1,
+          "applied_sesno": 1,
+          "state": "current",
+          "attempts": 0,
+          "reason": ""
+        },
+        {
+          "dbnum": 8190,
+          "db_type": "COMM",
+          "project": "AvevaMarineSample",
+          "file": "amscom",
+          "target_sesno": 1,
+          "file_sesno": 1,
+          "applied_sesno": 1,
+          "state": "current",
+          "attempts": 0,
+          "reason": ""
+        },
+        {
+          "dbnum": 8191,
+          "db_type": "SYST",
+          "project": "AvevaMarineSample",
+          "file": "amssys",
+          "target_sesno": 1512,
+          "file_sesno": 1540,
+          "applied_sesno": 1512,
+          "state": "behind",
+          "attempts": 0,
+          "reason": "增量同步关着，文件的新会话还没入库"
+        },
+        {
+          "dbnum": 250206,
+          "db_type": "DICT",
+          "project": "AvevaPlantSample",
+          "file": "aps250206_0001",
+          "target_sesno": 5,
+          "file_sesno": 5,
+          "applied_sesno": 5,
+          "state": "current",
+          "attempts": 0,
+          "reason": ""
+        },
+        {
+          "dbnum": 250215,
+          "db_type": "DICT",
+          "project": "AvevaPlantSample",
+          "file": "aps250215_0001",
+          "target_sesno": 3,
+          "file_sesno": 3,
+          "applied_sesno": 3,
+          "state": "current",
+          "attempts": 0,
+          "reason": ""
+        },
+        {
+          "dbnum": 250216,
+          "db_type": "DICT",
+          "project": "AvevaPlantSample",
+          "file": "aps250216_0001",
+          "target_sesno": 3,
+          "file_sesno": 3,
+          "applied_sesno": 3,
+          "state": "current",
+          "attempts": 0,
+          "reason": ""
+        },
+        {
+          "dbnum": 250704,
+          "db_type": "DICT",
+          "project": "AvevaCatalogue",
+          "file": "acp250704_0001",
+          "target_sesno": 3,
+          "file_sesno": 3,
+          "applied_sesno": 3,
+          "state": "current",
+          "attempts": 0,
+          "reason": ""
+        },
+        {
+          "dbnum": 251047,
+          "db_type": "DICT",
+          "project": "AvevaMarineSample",
+          "file": "ams251047_0001",
+          "target_sesno": 6,
+          "file_sesno": 6,
+          "applied_sesno": 6,
+          "state": "current",
+          "attempts": 0,
+          "reason": ""
+        }
+      ],
+      "unreadable_files": []
+    },
+    "project": "AvevaMarineSample",
+    "mdb": "/ALL",
+    "namespace": "1516",
+    "mdb_closure": {
+      "status": "ok",
+      "project": "AvevaMarineSample",
+      "mdb": "/ALL",
+      "roots": [
+        {
+          "path": "D:\\AVEVA\\Projects\\E3D3.1",
+          "reachable": true,
+          "codes_seen": [
+            "acp",
+            "acw",
+            "ams",
+            "aps",
+            "scb",
+            "tes",
+            "zdj"
+          ],
+          "problem": null,
+          "scan_ms": 0
+        }
+      ],
+      "projects": [
+        {
+          "name": "AvevaMarineSample",
+          "codes": [
+            "AMS"
+          ],
+          "is_main": true,
+          "root_index": 0,
+          "project_dir": "D:\\AVEVA\\Projects\\E3D3.1\\AvevaMarineSample",
+          "db_dirs": [
+            "D:\\AVEVA\\Projects\\E3D3.1\\AvevaMarineSample\\ams000"
+          ],
+          "dbnums": [
+            1112,
+            7997,
+            7998,
+            7999,
+            8000,
+            7000,
+            6890,
+            5052,
+            5100,
+            5053,
+            5200,
+            7332,
+            7330,
+            7331,
+            7329,
+            7353,
+            7324,
+            7352,
+            7350,
+            7354,
+            7327,
+            7356,
+            7333,
+            7326,
+            7322,
+            7351,
+            7334,
+            7741,
+            7742,
+            5054,
+            5101
+          ],
+          "shadowed": []
+        },
+        {
+          "name": "ZDJ",
+          "codes": [
+            "ZDJ"
+          ],
+          "is_main": false,
+          "root_index": 0,
+          "project_dir": "D:\\AVEVA\\Projects\\E3D3.1\\ZDJ",
+          "db_dirs": [
+            "D:\\AVEVA\\Projects\\E3D3.1\\ZDJ\\ZDJ000"
+          ],
+          "dbnums": [
+            7600
+          ],
+          "shadowed": []
+        },
+        {
+          "name": "SCB",
+          "codes": [
+            "SCB"
+          ],
+          "is_main": false,
+          "root_index": 0,
+          "project_dir": "D:\\AVEVA\\Projects\\E3D3.1\\SCB",
+          "db_dirs": [
+            "D:\\AVEVA\\Projects\\E3D3.1\\SCB\\scb000"
+          ],
+          "dbnums": [
+            6000,
+            6001,
+            6002,
+            6003
+          ],
+          "shadowed": []
+        },
+        {
+          "name": "AvevaCatalogue",
+          "codes": [
+            "ACP"
+          ],
+          "is_main": false,
+          "root_index": 0,
+          "project_dir": "D:\\AVEVA\\Projects\\E3D3.1\\AvevaCatalogue",
+          "db_dirs": [
+            "D:\\AVEVA\\Projects\\E3D3.1\\AvevaCatalogue\\acp000"
+          ],
+          "dbnums": [
+            7043,
+            7044,
+            7010,
+            7027,
+            7021,
+            7026,
+            7022,
+            7046,
+            7006,
+            7014,
+            7015,
+            7002,
+            7029,
+            7323,
+            7007,
+            7004,
+            7008,
+            7034,
+            7047,
+            7048,
+            250702,
+            250705,
+            250700,
+            250701,
+            7001,
+            7003,
+            7009,
+            7045,
+            7011,
+            7320,
+            7321,
+            7325,
+            7328,
+            7360
+          ],
+          "shadowed": []
+        },
+        {
+          "name": "AvevaPlantSample",
+          "codes": [
+            "APS"
+          ],
+          "is_main": false,
+          "root_index": 0,
+          "project_dir": "D:\\AVEVA\\Projects\\E3D3.1\\AvevaPlantSample",
+          "db_dirs": [
+            "D:\\AVEVA\\Projects\\E3D3.1\\AvevaPlantSample\\aps000"
+          ],
+          "dbnums": [
+            7355
+          ],
+          "shadowed": []
+        }
+      ],
+      "seen_projects": [
+        {
+          "name": "AvevaCatalogue",
+          "codes": [
+            "ACP"
+          ],
+          "root_index": 0,
+          "project_dir": "D:\\AVEVA\\Projects\\E3D3.1\\AvevaCatalogue"
+        },
+        {
+          "name": "AvevaMarineSample",
+          "codes": [
+            "AMS"
+          ],
+          "root_index": 0,
+          "project_dir": "D:\\AVEVA\\Projects\\E3D3.1\\AvevaMarineSample"
+        },
+        {
+          "name": "AvevaPlantSample",
+          "codes": [
+            "APS"
+          ],
+          "root_index": 0,
+          "project_dir": "D:\\AVEVA\\Projects\\E3D3.1\\AvevaPlantSample"
+        },
+        {
+          "name": "SCB",
+          "codes": [
+            "SCB"
+          ],
+          "root_index": 0,
+          "project_dir": "D:\\AVEVA\\Projects\\E3D3.1\\SCB"
+        },
+        {
+          "name": "TEST",
+          "codes": [
+            "TES"
+          ],
+          "root_index": 0,
+          "project_dir": "D:\\AVEVA\\Projects\\E3D3.1\\TEST"
+        },
+        {
+          "name": "YCYK-E3D",
+          "codes": [
+            "ACW"
+          ],
+          "root_index": 0,
+          "project_dir": "D:\\AVEVA\\Projects\\E3D3.1\\YCYK-E3D"
+        },
+        {
+          "name": "ZDJ",
+          "codes": [
+            "ZDJ"
+          ],
+          "root_index": 0,
+          "project_dir": "D:\\AVEVA\\Projects\\E3D3.1\\ZDJ"
+        }
+      ],
+      "unresolved": [],
+      "problems": [],
+      "declaration_error": null,
+      "sys": "D:\\AVEVA\\Projects\\E3D3.1\\AvevaMarineSample\\ams000\\amssys"
+    },
+    "dabacon_tags": {
+      "status": "ready",
+      "scope": "startup",
+      "refreshing": false,
+      "project_root": "D:/AVEVA/Projects/E3D3.1",
+      "sample_duration_ms": 479,
+      "sample_age_ms": 179779526,
+      "discovered_databases": 991,
+      "readable_databases": 991,
+      "issue_count": 0,
+      "issues": [],
+      "issues_truncated": 0,
+      "latest": {
+        "tag_database_counts": {
+          "2_19_d0_": 2,
+          "2_27_12o": 3,
+          "2_27_2_n": 165,
+          "2_28_12_": 1,
+          "2_28_16_": 1,
+          "2_28_18_": 662,
+          "2_28_19_": 13,
+          "2_28_9_n": 7,
+          "2_33_33o": 4,
+          "2_35_16o": 1,
+          "2_35_22o": 24,
+          "2_35_23o": 103
+        },
+        "untagged_databases": 5
+      },
+      "history": {
+        "tag_session_counts": {
+          "2_19_d0_": 2,
+          "2_27_11o": 2,
+          "2_27_12o": 68,
+          "2_27_2_n": 1693,
+          "2_27_5_n": 20,
+          "2_27_7_n": 9,
+          "2_28_12_": 17,
+          "2_28_14_": 23,
+          "2_28_15_": 1,
+          "2_28_16_": 7,
+          "2_28_18_": 4326,
+          "2_28_19_": 1067,
+          "2_28_7_n": 20,
+          "2_28_8_n": 4,
+          "2_28_9_n": 59,
+          "2_33_33o": 358,
+          "2_35_16o": 6,
+          "2_35_22o": 130,
+          "2_35_23o": 4400
+        },
+        "tag_database_counts": {
+          "2_19_d0_": 2,
+          "2_27_11o": 1,
+          "2_27_12o": 6,
+          "2_27_2_n": 170,
+          "2_27_5_n": 1,
+          "2_27_7_n": 2,
+          "2_28_12_": 2,
+          "2_28_14_": 1,
+          "2_28_15_": 1,
+          "2_28_16_": 2,
+          "2_28_18_": 688,
+          "2_28_19_": 25,
+          "2_28_7_n": 1,
+          "2_28_8_n": 1,
+          "2_28_9_n": 21,
+          "2_33_33o": 16,
+          "2_35_16o": 2,
+          "2_35_22o": 25,
+          "2_35_23o": 103
+        },
+        "tagged_sessions": 12212,
+        "untagged_databases": 120,
+        "untagged_sessions": 33933
+      },
+      "release_selection": "diagnostic_only"
+    },
+    "http": {
+      "bind_addr": "0.0.0.0:8022",
+      "public_addr": "127.0.0.1:8022"
+    },
+    "data_read_mode": "direct",
+    "data_face": "ingest",
+    "read_through": {
+      "queue_depth": 0,
+      "queued": 0,
+      "succeeded": 0,
+      "failed": 0,
+      "degraded_reason": null,
+      "last_success_unix_ms": null,
+      "spool_depth": 0,
+      "spool_bytes": 0,
+      "spool_oldest_age_ms": null,
+      "spool_capacity_bytes": 2147483648
+    },
+    "version": "0.1.56",
+    "build_id": "0.1.56+g922a8b418f23.1795841530",
+    "e3d_model_build_id": "0.1.0@g5bdde92813d7",
+    "e3d_io_build_id": "0.5.0@g19283af8d255.dirty-src6d6e64d8d411f159",
+    "e3d_attlib_build_id": "0.1.0@g82c91d456f57",
+    "started_at": "2026-12-01T08:26:24.535683600+08:00",
+    "capabilities": {
+      "dbnum_model_ensure": true,
+      "dbnum_model_ready_roots": true,
+      "model_records_batch_max_roots": 64,
+      "mesh_formats": [
+        "mesh",
+        "glb"
+      ],
+      "mesh_batch_max_keys": 1024,
+      "mesh_batch_max_bytes": 33554432,
+      "mesh_purge_keeps_shared": true,
+      "node_versions_ancestor_placement": true,
+      "room_complete_publication_ack": true,
+      "room_rebuild_executor": "durable",
+      "node_versions_since_fastpath": true
+    },
+    "queue_paused": true,
+    "startup_autorun": true,
+    "auto_initialize_new_dbnums": false,
+    "awaiting_manual_initialization": [
+      1112,
+      7324,
+      7326,
+      7327,
+      7329,
+      7330,
+      7331,
+      7332,
+      7333,
+      7334,
+      7350,
+      7352,
+      7353,
+      7354,
+      7356,
+      7741,
+      7998,
+      7999
+    ],
+    "data_incremental": true,
+    "model_incremental": true,
+    "room_membership": true,
+    "storage_version": {
+      "expected": 1,
+      "stored": 1,
+      "caught_up": true,
+      "upgrade_required": false,
+      "shape": "数据库架构 v1。pe_ptset:{pe} = { pe, root, dbnum, noun, ptset: { \"<P 号>\": { pt: [x,y,z], dir: [x,y,z], bore, noun } }, count, unresolved: [{ number, reason }], sesno, generator, reason, written_at }。坐标是管件局部系，单位 mm。没有行 = 这根还没按本版发布过；有行但 ptset: {} = 这件真没有 P 点（reason 说明）。",
+      "rebuild": "数据库架构变了，老数据读不懂。请用 aios-database 升级数据库：POST /api/v1/storage-version/upgrade（默认全部设计库，逐库清空、重新解析、重新生成模型）。升级完成前 rs-server 会拒绝启动；运行期不再做任何版本判断。",
+      "upgrade": {
+        "state": "idle"
+      }
+    },
+    "pbs": {
+      "status": "idle",
+      "reinit": null
+    },
+    "model_cache": {
+      "resident_records": 1,
+      "resident_roots": 1,
+      "overlay": {
+        "records": 1,
+        "roots": 1,
+        "acks": 1,
+        "approx_bytes": 6163,
+        "receipt_room_bytes": 0,
+        "max_roots": 50000,
+        "evicted_total": 0
+      },
+      "element_cache": {
+        "enabled": true,
+        "max_entries": 200000,
+        "parsed_entries": 5,
+        "approx_bytes": 44308,
+        "max_dbnums": 0,
+        "resident_dbnums": 1,
+        "evicted_dbnums_total": 0,
+        "databases": [
+          {
+            "dbnum": 8000,
+            "source_sesno": 1214,
+            "parsed_entries": 5,
+            "extraction_entries": 5,
+            "approx_bytes": 44308,
+            "max_entries": 200000,
+            "last_used_tick": 5
+          }
+        ]
+      },
+      "historical": {
+        "snapshots": 0,
+        "max_snapshots": 16,
+        "evicted_total": 0,
+        "scopes": 0,
+        "records": 0,
+        "approx_bytes": 0,
+        "snapshots_detail": []
+      },
+      "write_behind": {
+        "accepting": true,
+        "worker_alive": true,
+        "worker_restarts": 0,
+        "persist_attempts": 1,
+        "persist_retries": 0,
+        "blocked_transitions": 0,
+        "ack_mismatches": 0,
+        "last_attempt_at": "2026-12-01T00:28:57.173807200+00:00",
+        "pending_unique_roots": 0,
+        "in_flight_roots": 0,
+        "retrying_roots": 0,
+        "blocked_roots": 0,
+        "superseded_submissions": 0,
+        "stale_jobs_dropped": 0,
+        "oldest_pending_ms": null,
+        "last_success_at": "2026-12-01T00:28:57.210296800+00:00",
+        "last_error": null,
+        "blocked_samples": [],
+        "overlay_root_limit": 50000,
+        "overlay_evicted_total": 0,
+        "element_cache_max_entries": 200000,
+        "rows_upserted": 1,
+        "rows_removed": 0,
+        "receipts_written": 1,
+        "commits": 1,
+        "room_edges_written": 1,
+        "max_transaction_bytes": 3298
+      },
+      "realtime_history": {
+        "cache_entries": 0,
+        "cache_capacity": 32,
+        "hits_total": 0,
+        "misses_total": 0,
+        "in_flight": 0,
+        "concurrency_limit": 4,
+        "input_cache": {
+          "entries": 0,
+          "capacity": 4
+        },
+        "timeout_secs": 60
+      },
+      "store_reachable": true,
+      "degraded_read_only": false
+    },
+    "delivery_unit_types": [
+      "BRAN",
+      "HANG",
+      "SUPPO",
+      "EQUI"
+    ],
+    "auto_work_armed": true,
+    "initialization": {
+      "epoch_id": 618,
+      "status": "running",
+      "current_phase": "meta",
+      "data_ready": false,
+      "model_ready": false,
+      "model_in_flight": false,
+      "model_phase_open": true,
+      "startup_reconcile_pending": false,
+      "startup_rooms_pending": false,
+      "room_bootstrap": {
+        "status": "ready",
+        "dbnums_total": 0,
+        "dbnums_done": 0,
+        "dbnums_failed": 0,
+        "roots_total": 0,
+        "roots_ready": 0,
+        "roots_failed": 0,
+        "current_dbnum": null,
+        "stage": "complete",
+        "room_edges_written": 0,
+        "max_transaction_bytes": 0,
+        "elapsed_ms": 0,
+        "rss_mib": null,
+        "failure_samples": []
+      },
+      "startup": {
+        "scope": "all",
+        "in_scope": 29,
+        "candidates": 29,
+        "no_credential_dbnums": [
+          1112,
+          6003,
+          7009,
+          7011,
+          7015,
+          7022,
+          7027,
+          7048,
+          7321,
+          7324,
+          7326,
+          7327,
+          7329,
+          7330,
+          7331,
+          7332,
+          7333,
+          7334,
+          7350,
+          7352,
+          7353,
+          7354,
+          7356,
+          7741,
+          7998,
+          7999,
+          250705
+        ],
+        "reconcile": {
+          "result": "ok",
+          "unreadable": 0,
+          "not_in_mdb": 0,
+          "retired_from_mdb": [],
+          "window_failed": 0,
+          "lagging": 0,
+          "windows_opened": 0,
+          "catalogue_cascade_degraded": false,
+          "stale_catalogue_dbnums": [],
+          "unreadable_catalogue_dbnums": 0,
+          "catalogue_windows": [],
+          "catalogue_dependency_refresh": {
+            "candidates": 10,
+            "elapsed_ms": 236
+          },
+          "catalogue_behind_out_of_scope": [],
+          "generator_stale_dbnums": []
+        }
+      },
+      "startup_data_wait_degraded": null,
+      "phases": {
+        "design": {
+          "total": 20,
+          "pending": 1,
+          "running": 0,
+          "failed": 0,
+          "blocked": 0
+        },
+        "meta": {
+          "total": 17,
+          "pending": 1,
+          "running": 0,
+          "failed": 0,
+          "blocked": 0
+        }
+      },
+      "blockers": [],
+      "blocked_by": [],
+      "shadowed": [
+        "DICT:7032:AvevaPlantSample:D:\\AVEVA\\Projects\\E3D3.1\\AvevaPlantSample\\aps000\\aps7032_0001",
+        "CATA:7000:AvevaCatalogue:D:\\AVEVA\\Projects\\E3D3.1\\AvevaCatalogue\\acp000\\acp7000_0001",
+        "CATA:7351:AvevaPlantSample:D:\\AVEVA\\Projects\\E3D3.1\\AvevaPlantSample\\aps000\\aps7351_0001",
+        "CATA:7355:AvevaPlantSample:D:\\AVEVA\\Projects\\E3D3.1\\AvevaPlantSample\\aps000\\aps7355_0001",
+        "CATA:7355:AvevaMarineSample:D:\\AVEVA\\Projects\\E3D3.1\\AvevaMarineSample\\ams000\\ams7355",
+        "CATA:7600:AvevaPlantSample:D:\\AVEVA\\Projects\\E3D3.1\\AvevaPlantSample\\aps000\\aps7600_0001"
+      ]
+    },
+    "worker_alive": true,
+    "worker_idle_secs": 14,
+    "active_dependency": null,
+    "parse_errors": null,
+    "geom_errors": {
+      "total": 38,
+      "by_kind": {
+        "equip_floor_miss": 38
+      },
+      "occurrences": 228,
+      "last_kind": "equip_floor_miss",
+      "last_target": "pe:24381_618",
+      "last_geom": null,
+      "last_noun": "VALV",
+      "last_error": "no_floor_below",
+      "last_seen_at": "2026-12-01T00:29:21.904061400Z"
+    },
+    "idle_round_panic": null,
+    "batch_failures": null,
+    "whole_library_retries": null,
+    "node_generate_ingest": {
+      "enabled": true,
+      "applicable": true,
+      "queue_paused": true,
+      "released": [],
+      "active": [],
+      "blockers": [],
+      "running_under_pause": false,
+      "note": null,
+      "recent": [
+        {
+          "dbnum": 7999,
+          "refno": "24383/80211",
+          "at": "2026-12-03T01:11:55.262697300+08:00",
+          "via": "precheck",
+          "verdict": "missing",
+          "action": "would_enqueue",
+          "reason": null,
+          "task_id": null,
+          "task_state": null
+        },
+        {
+          "dbnum": 7332,
+          "refno": "23716/1",
+          "at": "2026-12-03T01:11:52.680562900+08:00",
+          "via": "precheck",
+          "verdict": "missing",
+          "action": "would_enqueue",
+          "reason": null,
+          "task_id": null,
+          "task_state": null
+        },
+        {
+          "dbnum": 7009,
+          "refno": "15201/535",
+          "at": "2026-12-03T01:11:52.544001900+08:00",
+          "via": "precheck",
+          "verdict": "missing",
+          "action": "would_enqueue",
+          "reason": null,
+          "task_id": null,
+          "task_state": null
+        },
+        {
+          "dbnum": 7999,
+          "refno": "24383/66456",
+          "at": "2026-12-03T01:11:52.532891900+08:00",
+          "via": "precheck",
+          "verdict": "missing",
+          "action": "would_enqueue",
+          "reason": null,
+          "task_id": null,
+          "task_state": null
+        },
+        {
+          "dbnum": 7999,
+          "refno": "24383/80151",
+          "at": "2026-12-03T01:11:52.049000200+08:00",
+          "via": "precheck",
+          "verdict": "missing",
+          "action": "would_enqueue",
+          "reason": null,
+          "task_id": null,
+          "task_state": null
+        },
+        {
+          "dbnum": 7999,
+          "refno": "24383/73927",
+          "at": "2026-12-03T01:11:52.042803600+08:00",
+          "via": "precheck",
+          "verdict": "missing",
+          "action": "would_enqueue",
+          "reason": null,
+          "task_id": null,
+          "task_state": null
+        },
+        {
+          "dbnum": 1112,
+          "refno": "9304/2",
+          "at": "2026-12-03T01:11:51.679941300+08:00",
+          "via": "precheck",
+          "verdict": "missing",
+          "action": "would_enqueue",
+          "reason": null,
+          "task_id": null,
+          "task_state": null
+        },
+        {
+          "dbnum": 6003,
+          "refno": "14195/2",
+          "at": "2026-12-03T01:11:51.660590900+08:00",
+          "via": "precheck",
+          "verdict": "missing",
+          "action": "would_enqueue",
+          "reason": null,
+          "task_id": null,
+          "task_state": null
+        }
+      ]
+    },
+    "equip_derived": {
+      "last": {
+        "dbnum": 8000,
+        "task_id": "db-20261201-082624-000001",
+        "roots": 1,
+        "library_scale": false,
+        "elapsed_ms": 74,
+        "budget_secs": 300,
+        "deferred": 0,
+        "failed": 0,
+        "error": null,
+        "finished_at": "2026-12-01T08:28:57.293068+08:00"
+      },
+      "deferred_total": 0
+    },
+    "model_root_backoff": null,
+    "model_catch_up_enqueued_total": 0,
+    "catalogue_reconcile": {
+      "origin": "reconcile",
+      "trigger": "periodic",
+      "advanced_catalogue_dbnums": [],
+      "at": "2026-12-03T10:21:28.378218300+08:00",
+      "elapsed_ms": 75,
+      "stale_catalogue_dbnums": [],
+      "unreadable_catalogue_dbnums": 0,
+      "catalogue_cascade_degraded": false,
+      "catalogue_windows": [],
+      "behind_out_of_scope_libraries": [],
+      "catalogue_dependency_refresh": {
+        "candidates": 10,
+        "elapsed_ms": 72
+      }
+    },
+    "generator_reconcile": null,
+    "model_concurrency": {
+      "mode": "adaptive",
+      "execution_group_size": 16,
+      "effective_root_inflight": 1,
+      "root_inflight_max": 4,
+      "completed_total": 0,
+      "failed_total": 0,
+      "shape_queue_depth": 0,
+      "shape_producer_blocked_micros": 0,
+      "shape_sql_bytes": 0,
+      "shape_instances_written": 0,
+      "surreal_read_p50_micros": 1298,
+      "surreal_read_p95_micros": 2131,
+      "surreal_read_p99_micros": 2856,
+      "surreal_write_p50_micros": null,
+      "surreal_write_p95_micros": null,
+      "surreal_write_p99_micros": null,
+      "surreal_retries": 0,
+      "process_cpu_percent": 0.1293504238128662,
+      "process_rss_bytes": 270540800
+    },
+    "geometry_concurrency": {
+      "quota": 16,
+      "active": 0,
+      "waiting": 0,
+      "permit_wait_micros": 112,
+      "active_permit_micros": 50877581,
+      "observed_micros": 179784401963
+    },
+    "runtime_lag": {
+      "sampling": true,
+      "sample_period_ms": 100,
+      "samples": 512,
+      "observed_total": 1653255,
+      "p50_micros": 8459,
+      "p95_micros": 10334,
+      "p99_micros": 11124,
+      "max_micros": 1964431
+    },
+    "spatial_serial": {
+      "waiting": 0,
+      "wait_micros": 6,
+      "held_micros": 6075928
+    },
+    "sul_db": {
+      "connected": true,
+      "ping_ms": 0,
+      "disconnects_total": 0,
+      "last_disconnect_at": null,
+      "last_disconnect_error": null,
+      "link": {
+        "state": "up",
+        "since": "2026-12-01T08:26:21.107344900+08:00",
+        "misses": 0,
+        "last_ok_at": "2026-12-03T10:22:39.600365700+08:00",
+        "settled": true,
+        "probe_ms": {
+          "count": 720,
+          "p50": 0.5,
+          "p99": 1.9,
+          "max": 37.6,
+          "last": 0.5,
+          "missed": 0
+        }
+      },
+      "endpoint": "127.0.0.1:8019",
+      "medium": "rocksdb",
+      "durable": true
+    },
+    "dbnum_consistency": {
+      "judged": 2,
+      "in_sync": 2,
+      "lagging": 0,
+      "not_judged": 18,
+      "chasing_roots": 0,
+      "dead_roots": 0,
+      "lazy_roots": 0,
+      "lagging_samples": []
+    },
+    "dbnum_consistency_observation": {
+      "sample_age_ms": 23,
+      "refresh_interval_ms": 30000,
+      "refreshing": false,
+      "last_error": null
+    },
+    "model_scope_regen": {
+      "pending": 0,
+      "resume": "finished",
+      "samples": []
+    },
+    "spatial_tree": {
+      "state": "ready",
+      "ready": true,
+      "startup_verdict": "rebuilt",
+      "format_version": 4,
+      "entries": 67106,
+      "usable_pointer_rows": 51671,
+      "invalid_pointer_rows": 0,
+      "file_epoch": 486,
+      "db_epoch": 912,
+      "drift": true,
+      "snapshot_watermarks": {
+        "5100": [
+          27,
+          0
+        ],
+        "5101": [
+          7,
+          0
+        ],
+        "6002": [
+          18,
+          0
+        ],
+        "7006": [
+          17,
+          0
+        ],
+        "7032": [
+          57,
+          0
+        ],
+        "7043": [
+          13,
+          0
+        ],
+        "7049": [
+          4,
+          0
+        ],
+        "7323": [
+          277,
+          0
+        ],
+        "7507": [
+          13,
+          0
+        ],
+        "7997": [
+          522,
+          517
+        ],
+        "8000": [
+          1198,
+          1198
+        ],
+        "8189": [
+          1,
+          0
+        ],
+        "8190": [
+          1,
+          0
+        ],
+        "8191": [
+          1512,
+          0
+        ],
+        "250206": [
+          5,
+          0
+        ],
+        "250215": [
+          3,
+          0
+        ],
+        "250216": [
+          3,
+          0
+        ],
+        "250704": [
+          3,
+          0
+        ],
+        "251047": [
+          6,
+          0
+        ]
+      },
+      "db_watermarks": {
+        "5100": [
+          27,
+          0
+        ],
+        "5101": [
+          7,
+          0
+        ],
+        "6002": [
+          18,
+          0
+        ],
+        "7006": [
+          17,
+          0
+        ],
+        "7032": [
+          57,
+          0
+        ],
+        "7043": [
+          13,
+          0
+        ],
+        "7049": [
+          4,
+          0
+        ],
+        "7323": [
+          277,
+          0
+        ],
+        "7507": [
+          13,
+          0
+        ],
+        "7997": [
+          522,
+          522
+        ],
+        "8000": [
+          1214,
+          1214
+        ],
+        "8189": [
+          1,
+          0
+        ],
+        "8190": [
+          1,
+          0
+        ],
+        "8191": [
+          1512,
+          0
+        ],
+        "250206": [
+          5,
+          0
+        ],
+        "250215": [
+          3,
+          0
+        ],
+        "250216": [
+          3,
+          0
+        ],
+        "250704": [
+          3,
+          0
+        ],
+        "251047": [
+          6,
+          0
+        ]
+      },
+      "snapshot_sha256": "774e644d8d61e5cbc105c83c4832636b9f86fabc5f13ccce504689b0f4597dba",
+      "last_verified_at": 1796084779,
+      "last_rebuild_attempts": 1,
+      "last_error": null
+    },
+    "room_build": {
+      "resident": {
+        "startup": {
+          "blocked": null,
+          "summary": "[房间初始化] published 文件 [] → 211 间房 / 226 块在册面板 / 226 块有几何 / 0 块无几何 / 网格 226/226 键 0.5 MB 耗时 83ms",
+          "expected_dbnums": [
+            1112,
+            6003,
+            7009,
+            7011,
+            7015,
+            7022,
+            7027,
+            7048,
+            7321,
+            7324,
+            7326,
+            7327,
+            7329,
+            7330,
+            7331,
+            7332,
+            7333,
+            7334,
+            7350,
+            7352,
+            7353,
+            7354,
+            7356,
+            7741,
+            7997,
+            7998,
+            7999,
+            8000,
+            250705
+          ],
+          "duration_ms": 83,
+          "rss_bytes": 205512704,
+          "at": "2026-12-01T08:26:24.857747+08:00"
+        },
+        "last_swap": null,
+        "models": [
+          {
+            "form": "published",
+            "key": "29d0d75eb5da03329e5e090f0f17b8c0bd281d513a5e6d4672d5dc257903cf76",
+            "digest": "0bab28cda4c62899b253f328141bc536a22e0c1cbcd0a15cf0a80db39b308c28",
+            "rooms": 211,
+            "registered_panels": 226,
+            "panels_with_geometry": 226,
+            "missing_panels": 0,
+            "missing_geometry": [],
+            "unusable_panels": 0,
+            "missing_dbnums": [],
+            "problems": 0,
+            "meshes_cached": 226,
+            "mesh_keys_expected": 226,
+            "mesh_keys_warmed": 226,
+            "mesh_warm_failed": 0,
+            "mesh_bytes": 572016
+          }
+        ],
+        "unwatched_missing_geometry_notice": null,
+        "status": "ready",
+        "generation": "431436c06e1d6123fbbc7c80c44a836919dd33c1ef38ab14dde667db0c923df4",
+        "completed_at": "2026-12-01T08:26:24.858055900+08:00",
+        "enabled": true,
+        "mdb_dbnums_expected": [
+          1112,
+          6003,
+          7009,
+          7011,
+          7015,
+          7022,
+          7027,
+          7048,
+          7321,
+          7324,
+          7326,
+          7327,
+          7329,
+          7330,
+          7331,
+          7332,
+          7333,
+          7334,
+          7350,
+          7352,
+          7353,
+          7354,
+          7356,
+          7741,
+          7997,
+          7998,
+          7999,
+          8000,
+          250705
+        ],
+        "mdb_dbnums_loaded": [
+          1112,
+          6003,
+          7009,
+          7011,
+          7015,
+          7022,
+          7027,
+          7048,
+          7321,
+          7324,
+          7326,
+          7327,
+          7329,
+          7330,
+          7331,
+          7332,
+          7333,
+          7334,
+          7350,
+          7352,
+          7353,
+          7354,
+          7356,
+          7741,
+          7997,
+          7998,
+          7999,
+          8000,
+          250705
+        ],
+        "mdb_dbnums_missing": [],
+        "startup_duration_ms": 83,
+        "last_failure": null,
+        "rebuild_backoff": null,
+        "swap_ledger": {
+          "entries": 0,
+          "capacity": 64,
+          "oldest_age_ms": null,
+          "segments": []
+        },
+        "progress": {
+          "phase": "mesh-warm",
+          "started_at": "2026-12-01T08:26:24.834065+08:00",
+          "files_done": 0,
+          "files_total": 0,
+          "meshes_done": 226,
+          "meshes_total": 226,
+          "meshes_failed": 0,
+          "dbnums_done": 0,
+          "dbnums_total": 0,
+          "edge_recompute_in_flight": false
+        },
+        "room_updated_at": "2026-12-01T08:28:57.651309200+08:00",
+        "room_update_record": {
+          "room_updated_at": "2026-12-01T08:28:57.651309200+08:00",
+          "room_dbnum_sesnos": {
+            "7997": 522,
+            "8000": 1214
+          },
+          "generation": "431436c06e1d6123fbbc7c80c44a836919dd33c1ef38ab14dde667db0c923df4"
+        },
+        "rooms": 211,
+        "registered_panels": 226,
+        "panels_ready": 226,
+        "missing_panels": 0,
+        "missing_dbnums": [],
+        "mesh_keys_expected": 226,
+        "mesh_keys_warmed": 226,
+        "mesh_warm_failed": 0,
+        "mesh_bytes": 572016,
+        "topology_digest": "0bab28cda4c62899b253f328141bc536a22e0c1cbcd0a15cf0a80db39b308c28",
+        "geometry_digest": "96da97501de3ed49949b6759f3b6cd6ec154a5f663e89a7cc16a1c68ad848dd6",
+        "source_sessions": {
+          "1112": 749,
+          "6003": 4,
+          "7009": 479,
+          "7011": 641,
+          "7015": 511,
+          "7022": 254,
+          "7027": 445,
+          "7048": 54,
+          "7321": 77,
+          "7324": 1368,
+          "7326": 645,
+          "7327": 1473,
+          "7329": 227,
+          "7330": 46,
+          "7331": 29,
+          "7332": 27,
+          "7333": 1732,
+          "7334": 312,
+          "7350": 212,
+          "7352": 57,
+          "7353": 103,
+          "7354": 270,
+          "7356": 19,
+          "7741": 92,
+          "7997": 522,
+          "7998": 645,
+          "7999": 239,
+          "8000": 1214,
+          "250705": 9
+        }
+      },
+      "bootstrap": {
+        "status": "ready",
+        "dbnums_total": 0,
+        "dbnums_done": 0,
+        "dbnums_failed": 0,
+        "roots_total": 0,
+        "roots_ready": 0,
+        "roots_failed": 0,
+        "current_dbnum": null,
+        "stage": "complete",
+        "room_edges_written": 0,
+        "max_transaction_bytes": 0,
+        "elapsed_ms": 0,
+        "rss_mib": null,
+        "failure_samples": []
+      },
+      "parked": {},
+      "alignment_debt": {
+        "resident_generation": "431436c06e1d6123fbbc7c80c44a836919dd33c1ef38ab14dde667db0c923df4",
+        "expected_dbnums": [
+          1112,
+          6003,
+          7009,
+          7011,
+          7015,
+          7022,
+          7027,
+          7048,
+          7321,
+          7324,
+          7326,
+          7327,
+          7329,
+          7330,
+          7331,
+          7332,
+          7333,
+          7334,
+          7350,
+          7352,
+          7353,
+          7354,
+          7356,
+          7741,
+          7997,
+          7998,
+          7999,
+          8000,
+          250705
+        ],
+        "owed_dbnums": [],
+        "owed_outside_scope": []
+      },
+      "debt_sweep": {
+        "in_flight": false,
+        "last_tick_at": "2026-12-03T10:22:22.147093400+08:00",
+        "last_swept": [],
+        "skipped": "队列处于暂停状态",
+        "last_panic": null,
+        "failures": {}
+      }
+    },
+    "static_assets": true,
+    "debug_dbnums": [],
+    "watch_dbnums": [],
+    "watch_dbnums_origin": null,
+    "model_incremental_types": [],
+    "model_incremental_types_origin": null,
+    "in_memory_db": false
+  }
+}

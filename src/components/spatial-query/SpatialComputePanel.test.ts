@@ -611,4 +611,33 @@ describe('SpatialComputePanel · 行与三维标注联动', () => {
       off();
     }
   });
+
+  it('后端未回显 vertical_nouns 时在警告条渲染提示', async () => {
+    const responseWithoutVertical = {
+      ...nounGroupedResponse,
+      resolved_filters: {
+        target_nouns: ['WALL', 'SCTN'],
+        group_by: 'noun',
+        exclude_nouns: ['ATTA', 'WELD'],
+        scope: 'all_loaded',
+        radius: 5000,
+        max_per_group: 3,
+        include_self: false,
+        surface: true,
+      },
+    };
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response(JSON.stringify(responseWithoutVertical), { status: 200 })));
+    mounted = mountPanel();
+    const { host } = mounted;
+    const store = useSpatialCompute();
+    store.setActiveScenario('branNearestClearance');
+    store.scenarios.branNearestClearance.verticalNouns = 'FLOOR';
+    await store.submitScenario('branNearestClearance');
+    await nextTick();
+
+    const warningsEl = host.querySelector<HTMLElement>('[data-testid="clearance-warnings"]');
+    expect(warningsEl).not.toBeNull();
+    expect(warningsEl!.textContent).toContain('vertical_nouns');
+    expect(warningsEl!.textContent).toContain('FLOOR');
+  });
 });

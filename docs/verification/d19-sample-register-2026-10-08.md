@@ -6,10 +6,10 @@
 
 | 编号 | 专业类别/场景 | 项目 | 库号 | RefNo/管线号 | sesno/版本会话 | 期望值与单位 | 允许误差 | 截图/ISO 路径 | 确认人 | 日期 | 状态 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| S-STR-01 | 梁 | 待提供 | 待提供 | 待提供 | 待提供 | 姿态、最近点、净距 | ≤10 mm | 待提供 | 待提供 | | 待验收 |
-| S-STR-02 | 板 | 待提供 | 待提供 | 待提供 | 待提供 | 最近点、净距 | ≤10 mm | 待提供 | 待提供 | | 待验收 |
-| S-STR-03 | 柱 | 待提供 | 待提供 | 待提供 | 待提供 | 最近点、净距 | ≤10 mm | 待提供 | 待提供 | | 待验收 |
-| S-STR-04 | 墙/穿墙洞 | 待提供 | 待提供 | 待提供 | 待提供 | 洞口边界、最近点、净距 | ≤10 mm | 待提供 | 待提供 | | 待验收 |
+| S-STR-01 | 梁 | AvevaMarineSample | 7997 | `24381/144872` × `24381/71743` | 523 / 待补E3D | `surface-clearance=566.31 mm`（`ind=566.31 mm`） | ≤10 mm | `docs/verification/2026-12-03-clearance-auto-measure/reconciliation.md`（E3D 宏：`raw/exp-d/check_9pairs.mac`） | 待提供 | | 待验收 |
+| S-STR-02 | 板 | AvevaMarineSample | 7997 | `24381/144872` × `24381/39796` | 523 / 待补E3D | `surface-clearance=1392.00 mm`（`ind=1392.00 mm`） | ≤10 mm | `docs/verification/2026-12-03-clearance-auto-measure/reconciliation.md`（E3D 宏：`raw/exp-d/check_9pairs.mac`） | 待提供 | | 待验收 |
+| S-STR-03 | 柱 | AvevaMarineSample | 7997 | `24381/144872` × `24381/71333` | 523 / 待补E3D | `surface-clearance=729.74 mm`（`ind=729.74 mm`） | ≤10 mm | `docs/verification/2026-12-03-clearance-auto-measure/reconciliation.md`（E3D 宏：`raw/exp-d/check_9pairs.mac`） | 待提供 | | 待验收 |
+| S-STR-04 | 墙/穿墙洞 | AvevaMarineSample | 7997 | `24381/145892` × `24381/36612`（另含墙 `24381/144872` × `24381/2147`） | 523 / 待补E3D | 穿孔 `29.29 mm` / 墙 `2022.00 mm` | ≤10 mm | `docs/verification/2026-12-03-clearance-auto-measure/reconciliation.md`（E3D 宏：`raw/exp-d/check_9pairs.mac`） | 待提供 | | 待验收 |
 | S-PIPE-01 | 平行管 | 待提供 | 待提供 | 待提供 | 待提供 | 中心距/表面净距 | ≤10 mm | 待提供 | 待提供 | | 待验收 |
 | S-PIPE-02 | 交叉管 | 待提供 | 待提供 | 待提供 | 待提供 | 相交/零距离处理 | ≤10 mm | 待提供 | 待提供 | | 待验收 |
 | S-PIPE-03 | 斜交、接触、长根端部 | 待提供 | 待提供 | 待提供 | 待提供 | 候选覆盖、端点、净距 | ≤10 mm | 待提供 | 待提供 | | 待验收 |

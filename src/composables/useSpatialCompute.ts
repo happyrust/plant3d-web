@@ -671,6 +671,7 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
       const structuralAngleDeg = parseOptionalNumber(state.structuralAngleDeg, '分类角度') ?? 5;
       if (structuralAngleDeg < 0 || structuralAngleDeg > 45) throw new Error('分类角度必须在 0 到 45 度之间');
       const radius = parseOptionalNumber(state.searchRadius, 'radius') ?? 5000;
+      const requestedVerticalNouns = splitCsv(state.verticalNouns).map((noun) => noun.toUpperCase());
       const outcome = await requestGate.run(`query:${key}`, signal => fetchBranNearestClearance({
         structureCategory: state.structureCategory,
         structuralAngleDeg,
@@ -697,9 +698,21 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
         clearScenarioResults(state);
         return;
       }
+      const unappliedVerticalWarnings: string[] = [];
+      if (branResponse.resolved_filters && requestedVerticalNouns.length > 0) {
+        const echoedVertical = new Set(
+          (branResponse.resolved_filters.vertical_nouns ?? []).map((noun) => String(noun).toUpperCase()),
+        );
+        const missingVertical = requestedVerticalNouns.filter((noun) => !echoedVertical.has(noun));
+        if (missingVertical.length > 0) {
+          unappliedVerticalWarnings.push(
+            `垂直距未生效：当前后端未回显 vertical_nouns（${missingVertical.join(', ')}），该类候选仍按三维最近距计算`,
+          );
+        }
+      }
       state.branGroups = normalizeBranNearestGroups(branResponse.nearest_by_group);
       state.queriedSourceRefno = refno;
-      state.warnings = [...(branResponse.warnings ?? []), ...contractWarnings];
+      state.warnings = [...(branResponse.warnings ?? []), ...contractWarnings, ...unappliedVerticalWarnings];
       state.nounFacets = buildBranNounFacets(state.branGroups, branResponse.noun_counts);
       state.drawnCandidateKeys = defaultDrawnCandidateKeys(state.branGroups);
       state.excludedSelfMembers = branResponse.excluded_self_members ?? 0;

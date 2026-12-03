@@ -48,6 +48,7 @@
 - [加证据并确认当前数据](./annotate-and-confirm.md) 覆盖校对加批注和测量、确认后进入确认记录、待处理批注拦住流程。
 - [设计处理退回的批注](./designer-annotation-handling.md) 覆盖退回、标「已修改」、重提、校对同意，以及批注单停在本单上。
 - [流程流转](./workflow-moves.md) 覆盖外部流程模式下的送审、同意、驳回、批准，以及终态重开。
+- [中心线净距自动测量](./centerline-clearance-auto-measure.md) 覆盖选中 BRAN / 管件自动触发中心线净距查询、请求参数契约、`bran-clearance` 三维尺寸登记与 `vertical_nouns` 未生效提示。
 
 ## 各层自动化在哪
 
