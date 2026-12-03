@@ -172,14 +172,14 @@ defineExpose({ pickBatch: store.pickBatch });
           placeholder="基准会话 a"
           aria-label="基准会话"
           data-testid="name-diff-input-a"
-          class="h-7 w-22 rounded border border-border bg-background px-2 font-mono text-[11px] focus:border-primary focus:outline-none" />
+          class="h-7 w-20 rounded border border-border bg-background px-2 font-mono text-[11px] focus:border-primary focus:outline-none" />
         <input v-model="store.formB.value"
           type="text"
           inputmode="numeric"
           placeholder="目标会话 b"
           aria-label="目标会话"
           data-testid="name-diff-input-b"
-          class="h-7 w-22 rounded border border-border bg-background px-2 font-mono text-[11px] focus:border-primary focus:outline-none" />
+          class="h-7 w-20 rounded border border-border bg-background px-2 font-mono text-[11px] focus:border-primary focus:outline-none" />
         <div class="flex min-w-[170px] flex-1 items-center gap-1">
           <input v-model="store.formScope.value"
             type="text"
