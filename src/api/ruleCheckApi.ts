@@ -10,6 +10,10 @@
  */
 
 import { genModelV1Fetch, type GenModelV1RequestOptions } from '@/api/genModelV1Api';
+import {
+  assignFallbackRuleFingerprints,
+  computeFallbackViolationFingerprint,
+} from '@/utils/ruleCheckBaseline';
 
 export type RuleCheckEngine = 'spatial' | 'bran' | 'rooms' | 'attrs';
 
@@ -52,6 +56,7 @@ export interface SpatialItemJson {
 }
 
 export interface SpatialViolationJson {
+  fingerprint?: string;
   source: SpatialItemJson;
   target: SpatialItemJson;
   measured_mm: number;
@@ -127,6 +132,7 @@ export interface BranElemRefJson {
 }
 
 export interface BranViolationJson {
+  fingerprint?: string;
   source: BranElemRefJson;
   target: BranElemRefJson;
   measured_mm: number;
@@ -202,6 +208,7 @@ export interface RoomRuleCatalogRow {
 }
 
 export interface RoomViolationJson {
+  fingerprint?: string;
   room_num: string;
   source_refnos: string[];
   target_refnos: string[];
@@ -259,6 +266,7 @@ export interface AttrRuleCatalogRow {
 }
 
 export interface AttrViolationJson {
+  fingerprint?: string;
   source_refno: string;
   source_noun: string;
   target_refno?: string;
@@ -316,6 +324,9 @@ export interface UnifiedRuleCatalogRow {
 
 export interface UnifiedRuleViolation {
   key: string;
+  /** 服务端 `v1:` 稳定指纹；若旧版后端未提供则由前端按规则与规范化 refno 生成 `legacy:` 降级指纹。 */
+  fingerprint?: string;
+  fingerprintSource?: 'server' | 'fallback';
   engine: RuleCheckEngine;
   ruleId: string;
   issue: number;
@@ -785,6 +796,21 @@ function normalizePreciseStatus(
   return undefined;
 }
 
+function withResolvedFingerprint<T extends Omit<UnifiedRuleViolation, 'fingerprint' | 'fingerprintSource'>>(
+  base: T,
+  serverFingerprint?: string,
+): T & { fingerprint: string; fingerprintSource: 'server' | 'fallback' } {
+  const trimmed = serverFingerprint?.trim();
+  if (trimmed) {
+    return { ...base, fingerprint: trimmed, fingerprintSource: 'server' };
+  }
+  return {
+    ...base,
+    fingerprint: computeFallbackViolationFingerprint(base),
+    fingerprintSource: 'fallback',
+  };
+}
+
 export function normalizeSpatialResponse(
   res: SpatialRuleCheckResponse,
   runOptions?: SpatialRuleCheckRunOptions,
@@ -803,12 +829,12 @@ export function normalizeSpatialResponse(
     warnings: [],
     precise: normalizePreciseStats(r.precise, r.violation_total),
     relation: resolveSpatialRuleRelation(r.id, r.relation),
-    violations: (r.violations ?? []).map((v, idx) => {
+    violations: assignFallbackRuleFingerprints((r.violations ?? []).map((v, idx) => {
       const srcRef = v.highlight_refnos?.[0] ?? String(v.source.refno);
       const tgtRef = v.highlight_refnos?.[1] ?? String(v.target.refno);
       const accuracy = normalizeAccuracy(v.accuracy);
       const basis = accuracy === 'exact' ? '网格精算；' : accuracy === 'aabb' && precise ? '包围盒估算；' : '';
-      return {
+      return withResolvedFingerprint({
         key: `spatial:${r.id}:${idx}:${srcRef}:${tgtRef}`,
         engine: 'spatial' as const,
         ruleId: r.id,
@@ -828,8 +854,8 @@ export function normalizeSpatialResponse(
         exactSurfaceMm: v.exact_surface_mm,
         copyNamed: v.copy_named === true || undefined,
         detail: `${v.source.noun} ${srcRef} ↔ ${v.target.noun} ${tgtRef} 实测 ${v.measured_mm.toFixed(1)} ${r.unit}（${basis}规范 ${r.requirement}，阈值 ${v.threshold_mm.toFixed(1)} ${r.unit}）`,
-      };
-    }),
+      }, v.fingerprint);
+    })),
   }));
   const cappedFromRules = mappedResults.reduce((acc, r) => acc + (r.precise?.capped ?? 0), 0);
   const precisePairsCapped = res.precise_pairs_capped ?? cappedFromRules;
@@ -896,9 +922,9 @@ export function normalizeBranResponse(res: BranRuleCheckResponse): UnifiedRuleCh
       violationTotal: r.violation_total,
       truncated: r.truncated,
       warnings: r.warnings ?? [],
-      violations: (r.violations ?? []).map((v, idx) =>
+      violations: assignFallbackRuleFingerprints((r.violations ?? []).map((v, idx) =>
         toUnifiedBranViolation(r, v, `bran:${r.id}:${idx}:${v.source.refno}:${v.target.refno}`, res.branch_refno),
-      ),
+      )),
     })),
   };
 }
@@ -926,7 +952,7 @@ export function normalizeBranRunAllResponse(res: BranRunAllResponse): UnifiedRul
       violationTotal: r.violation_total,
       truncated: r.truncated,
       warnings: [],
-      violations: (r.violations ?? []).map((v, idx) => ({
+      violations: assignFallbackRuleFingerprints((r.violations ?? []).map((v, idx) => ({
         ...toUnifiedBranViolation(
           r,
           v,
@@ -934,7 +960,7 @@ export function normalizeBranRunAllResponse(res: BranRunAllResponse): UnifiedRul
           v.branch_refno,
         ),
         branchRefno: normalizeRuleRefnoToken(v.branch_refno),
-      })),
+      }))),
     })),
   };
 }
@@ -945,9 +971,9 @@ function toUnifiedBranViolation(
   key: string,
   branchRefno: string,
 ): UnifiedRuleViolation {
-  return {
+  return withResolvedFingerprint({
     key,
-    engine: 'bran',
+    engine: 'bran' as const,
     ruleId: rule.id,
     issue: rule.issue,
     discipline: rule.discipline,
@@ -960,9 +986,10 @@ function toUnifiedBranViolation(
     marginMm: v.margin_mm,
     unit: rule.unit,
     severity: normalizeSeverity(v.severity),
+    branchRefno: normalizeRuleRefnoToken(branchRefno) || undefined,
     highlightRefnos: resolveBranHighlightRefnos(v, branchRefno),
     detail: v.detail,
-  };
+  }, v.fingerprint);
 }
 
 export function normalizeRoomResponse(res: RoomRuleCheckResponse): UnifiedRuleCheckBatchResult {
@@ -999,9 +1026,9 @@ export function normalizeRoomResponse(res: RoomRuleCheckResponse): UnifiedRuleCh
       violationTotal: r.violation_total,
       truncated: r.truncated,
       warnings: [],
-      violations: (r.violations ?? []).map((v, idx) => ({
+      violations: assignFallbackRuleFingerprints((r.violations ?? []).map((v, idx) => withResolvedFingerprint({
         key: `rooms:${r.id}:${idx}:${v.room_num}`,
-        engine: 'rooms',
+        engine: 'rooms' as const,
         ruleId: r.id,
         issue: r.issue,
         discipline: r.discipline,
@@ -1015,10 +1042,10 @@ export function normalizeRoomResponse(res: RoomRuleCheckResponse): UnifiedRuleCh
         marginMm: v.margin_mm,
         unit: r.unit,
         hasColumn: v.has_column,
-        severity: 'violation',
+        severity: 'violation' as const,
         highlightRefnos: (v.highlight_refnos ?? []).map(normalizeRuleRefnoToken).filter(Boolean),
         detail: v.detail,
-      })),
+      }, v.fingerprint))),
     })),
   };
 }
@@ -1041,9 +1068,9 @@ export function normalizeAttrResponse(res: AttrRuleCheckResponse): UnifiedRuleCh
       violationTotal: r.violation_total,
       truncated: r.truncated,
       warnings: [],
-      violations: (r.violations ?? []).map((v, idx) => ({
+      violations: assignFallbackRuleFingerprints((r.violations ?? []).map((v, idx) => withResolvedFingerprint({
         key: `attrs:${r.id}:${idx}:${v.source_refno}:${v.target_refno ?? ''}`,
-        engine: 'attrs',
+        engine: 'attrs' as const,
         ruleId: r.id,
         issue: r.issue,
         discipline: r.discipline,
@@ -1055,11 +1082,11 @@ export function normalizeAttrResponse(res: AttrRuleCheckResponse): UnifiedRuleCh
         measuredMm: v.measured_mm,
         thresholdMm: v.threshold_mm,
         unit: r.unit,
-        severity: 'violation',
+        severity: 'violation' as const,
         highlightColor: normalizeHighlightColor(v.highlight_color),
         highlightRefnos: (v.highlight_refnos ?? []).map(normalizeRuleRefnoToken).filter(Boolean),
         detail: v.detail,
-      })),
+      }, v.fingerprint))),
     })),
   };
 }

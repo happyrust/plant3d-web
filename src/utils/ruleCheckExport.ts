@@ -1,3 +1,4 @@
+import { resolveViolationFingerprint } from './ruleCheckBaseline';
 import { hasViolationDisplayMetrics, resolveRuleViolationUnit } from './ruleCheckResultView';
 
 import type {
@@ -77,6 +78,7 @@ const CSV_HEADERS = [
   '网格外表面距(mm)',
   '所在BRAN',
   '复制副本',
+  '指纹',
 ] as const;
 
 function formatNumber(n?: number): string {
@@ -126,6 +128,7 @@ export function buildRuleCheckCsv(violations: UnifiedRuleViolation[]): string {
       formatNumber(v.exactSurfaceMm),
       v.branchRefno ?? '',
       v.copyNamed ? '是' : '',
+      resolveViolationFingerprint(v).fingerprint,
     ];
     lines.push(row.map(escapeCsvCell).join(','));
   }
@@ -177,8 +180,11 @@ export function buildRuleCheckJson(payload: RuleCheckExportPayload): string {
     violations: payload.violations.map((v) => {
       const showMetrics = hasViolationDisplayMetrics(v)
         || (v.measuredMm === undefined && (v.thresholdMm !== undefined || v.marginMm !== undefined));
+      const resolvedFp = resolveViolationFingerprint(v);
       return {
         ...v,
+        fingerprint: resolvedFp.fingerprint,
+        fingerprintSource: resolvedFp.source,
         unit: showMetrics ? resolveRuleViolationUnit(v) : undefined,
       };
     }),
