@@ -640,4 +640,26 @@ describe('SpatialComputePanel · 行与三维标注联动', () => {
     expect(warningsEl!.textContent).toContain('vertical_nouns');
     expect(warningsEl!.textContent).toContain('FLOOR');
   });
+
+  it('精算或估算距离超过查询半径时显示「超出半径」徽标，未超出时不显示', async () => {
+    const response = {
+      ...nounGroupedResponse,
+      nearest_by_group: [
+        { group: 'WALL', nouns: ['WALL'], candidates: [candidate('24381_1', 'WALL', 9767.7)] },
+        { group: 'SCTN', nouns: ['SCTN'], candidates: [candidate('24381_3', 'SCTN', 830)] },
+      ],
+    };
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response(JSON.stringify(response), { status: 200 })));
+    mounted = mountPanel();
+    const { host } = mounted;
+    const store = useSpatialCompute();
+    store.setActiveScenario('branNearestClearance');
+    store.scenarios.branNearestClearance.searchRadius = '5000';
+    await store.submitScenario('branNearestClearance');
+    await nextTick();
+
+    const rows = host.querySelectorAll<HTMLElement>('[data-testid="bran-result-row"]');
+    expect(rows[0]?.querySelector('[data-testid="bran-exceeds-radius-badge"]')?.textContent).toContain('超出半径');
+    expect(rows[1]?.querySelector('[data-testid="bran-exceeds-radius-badge"]')).toBeNull();
+  });
 });

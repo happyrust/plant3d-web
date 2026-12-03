@@ -463,6 +463,55 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
     expect(store.currentScenarioState.value.annotationCandidates.find(item => item.targetGroup === 'WALL')?.index).toBe(1);
   });
 
+  it('keeps rows whose refined exact distance exceeds queried radius and marks exceedsRadius', async () => {
+    const farExactResponse = {
+      ...surfaceResponse(),
+      result: {
+        distance_mm: 9767.7,
+        intersects: false,
+        witness: 'closest-points',
+        source_leaf_refno: '24381/145019',
+        source_point: { x: 0, y: 0, z: 0 },
+        target_point: { x: 9767.7, y: 0, z: 0 },
+      },
+    };
+    const inRadiusResponse = {
+      ...surfaceResponse(),
+      result: {
+        distance_mm: 4999.9,
+        intersects: false,
+        witness: 'closest-points',
+        source_leaf_refno: '24381/145019',
+        source_point: { x: 0, y: 0, z: 0 },
+        target_point: { x: 4999.9, y: 0, z: 0 },
+      },
+    };
+    vi.stubGlobal('fetch', vi.fn()
+      .mockImplementationOnce(async () => freshNounGroupedResponse())
+      .mockImplementationOnce(async () => new Response(JSON.stringify(farExactResponse), { status: 200 }))
+      .mockImplementationOnce(async () => new Response(JSON.stringify(inRadiusResponse), { status: 200 })));
+    const store = createSpatialComputeStore();
+    store.scenarios.branNearestClearance.searchRadius = '5000';
+    await store.submitScenario();
+    expect(store.currentScenarioState.value.resultRows[0]?.exceedsRadius).toBe(false);
+
+    await store.refineBranCandidate('WALL:24381_1');
+    const farRow = store.currentScenarioState.value.resultRows.find((r) => r.candidateKey === 'WALL:24381_1');
+    expect(farRow?.distanceMm).toBe(9767.7);
+    expect(farRow?.exceedsRadius).toBe(true);
+
+    await store.refineBranCandidate('COLU:24381_2');
+    const inRadiusRow = store.currentScenarioState.value.resultRows.find((r) => r.candidateKey === 'COLU:24381_2');
+    expect(inRadiusRow?.exceedsRadius).toBe(false);
+
+    const snap = store.captureSnapshot() as Record<string, unknown>;
+    expect(snap.queriedRadius).toBe(5000);
+    const { queriedRadius: _legacyOmit, ...legacySnap } = snap;
+    const restored = createSpatialComputeStore();
+    restored.prepareSnapshotRestore(legacySnap)();
+    expect(restored.scenarios.branNearestClearance.resultRows.find((r) => r.candidateKey === 'WALL:24381_1')?.exceedsRadius).toBe(true);
+  });
+
   it.each(['placeholder', 'invalid-distance', 'invalid-point', 'too-large-error', 'no-result'])('retains estimates when refinement returns %s', async (reason) => {
     const response = surfaceResponse();
     if (reason === 'placeholder') response.result.witness = 'aabb-overlap-center';

@@ -450,6 +450,10 @@
                     {{ formatDistanceMm(row.distanceMm) }}
                   </span>
                   <span v-if="row.intersects" class="inline-flex shrink-0 rounded bg-amber-100 px-1 py-0.5 align-middle text-[10px] font-bold text-amber-700">相交?</span>
+                  <span v-if="row.exceedsRadius"
+                    data-testid="bran-exceeds-radius-badge"
+                    :title="computeState.queriedRadius ? `当前精算或估算净距超出查询半径 (${computeState.queriedRadius} mm)` : '净距超出当前查询半径'"
+                    class="inline-flex shrink-0 rounded bg-amber-100 px-1 py-0.5 align-middle text-[10px] font-bold text-amber-800">超出半径</span>
                   <span v-if="isBranRowTargetMissing(row)" class="shrink-0 rounded bg-rose-50 px-1 py-0.5 text-[10px] font-medium text-rose-700">所测构件已不在场景中</span>
                   <span class="truncate">{{ row.label || '-' }}</span>
                 </div>

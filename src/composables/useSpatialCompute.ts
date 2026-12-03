@@ -42,6 +42,8 @@ export type SpatialComputeResultRow = {
   drawn?: boolean;
   /** BRAN 净距：包围盒估算相交（可能只是盒比实体大，建议精算纠正） */
   intersects?: boolean;
+  /** BRAN 净距：当前距离超出当次查询半径（常见于估计 0mm、精算后真实净距 > radius） */
+  exceedsRadius?: boolean;
 };
 
 /**
@@ -88,6 +90,7 @@ type SpatialComputeScenarioState = {
   warnings: string[];
   refiningKeys: string[];
   queriedSourceRefno: string;
+  queriedRadius: number | null;
   suppoRefno: string;
   tolerance: string;
   suppoType: string;
@@ -185,6 +188,7 @@ const DEFAULT_STATE_BY_SCENARIO: Record<
     | 'warnings'
     | 'refiningKeys'
     | 'queriedSourceRefno'
+    | 'queriedRadius'
   >
 > = {
   branNearestClearance: {
@@ -226,6 +230,7 @@ function createScenarioState(key: SpatialComputeScenarioKey): SpatialComputeScen
     warnings: [],
     refiningKeys: [],
     queriedSourceRefno: '',
+    queriedRadius: null,
   };
 }
 
@@ -241,6 +246,7 @@ function clearScenarioResults(state: SpatialComputeScenarioState): void {
   state.warnings = [];
   state.refiningKeys = [];
   state.queriedSourceRefno = '';
+  state.queriedRadius = null;
 }
 
 /**
@@ -341,12 +347,17 @@ function toBranResultRow(
   candidate: BranNearestClearanceCandidate,
   drawn: boolean,
   provenance: BranClearanceProvenance | undefined,
+  queriedRadius: number | null,
 ): SpatialComputeResultRow {
   const segment = candidate.parallel
     ? ''
     : candidate.nearest?.source_segment_refno
       ? `${provenance?.method === 'sampled-object' ? '点选' : 'segment'} ${candidate.nearest.source_segment_refno}${candidate.nearest.source_segment_order != null ? `#${candidate.nearest.source_segment_order}` : ''}`
       : '';
+  const exceedsRadius = queriedRadius !== null
+    && Number.isFinite(queriedRadius)
+    && Number.isFinite(candidate.distance_mm)
+    && candidate.distance_mm > queriedRadius + 1e-3;
   return {
     refno: candidate.refno,
     noun: candidate.noun,
@@ -357,6 +368,7 @@ function toBranResultRow(
     candidateKey: branCandidateKey(group, candidate),
     drawn,
     intersects: candidate.intersects === true,
+    exceedsRadius,
     label: [
       candidate.intersects ? '相交' : '',
       candidate.vertical === true ? '垂直高差' : '',
@@ -380,7 +392,7 @@ function applyBranSelection(state: SpatialComputeScenarioState): void {
   state.resultRows = visibleGroups.flatMap((group) =>
     group.candidates.map((candidate) => {
       const key = branCandidateKey(group.group, candidate);
-      return toBranResultRow(group.group, candidate, drawn.has(key), state.candidateProvenance[key]);
+      return toBranResultRow(group.group, candidate, drawn.has(key), state.candidateProvenance[key], state.queriedRadius);
     }),
   );
   state.annotationCandidates = visibleGroups.flatMap((group) =>
@@ -504,7 +516,7 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
     return cloneResultSnapshot({ coordinateSpace: 'e3d-world-mm',
       inputs: { suppoRefno: state.suppoRefno, structureCategory: state.structureCategory, structuralAngleDeg: state.structuralAngleDeg,
         searchRadius: state.searchRadius, targetNouns: state.targetNouns, verticalNouns: state.verticalNouns, excludeNouns: state.excludeNouns },
-      queriedSourceRefno: state.queriedSourceRefno, branGroups: state.branGroups, nounFacets: state.nounFacets,
+      queriedSourceRefno: state.queriedSourceRefno, queriedRadius: state.queriedRadius, branGroups: state.branGroups, nounFacets: state.nounFacets,
       drawnCandidateKeys: state.drawnCandidateKeys, candidateProvenance: state.candidateProvenance,
       excludedSelfMembers: state.excludedSelfMembers, warnings: state.warnings,
       autoFollowSelection: autoFollowSelection.value,
@@ -531,6 +543,7 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
     // 2026-10-17 新增两格：旧快照没有按缺省读，有就必须合型（开关布尔 / 半径 1–100000 mm）
     if (data.autoFollowSelection !== undefined && typeof data.autoFollowSelection !== 'boolean') throw new Error('BRAN净距保存格式无效');
     if (data.rangeDistanceMm !== undefined && (!Number.isFinite(data.rangeDistanceMm) || (data.rangeDistanceMm as number) < 1 || (data.rangeDistanceMm as number) > 100000)) throw new Error('BRAN净距保存格式无效');
+    if (data.queriedRadius !== undefined && data.queriedRadius !== null && (typeof data.queriedRadius !== 'number' || !Number.isFinite(data.queriedRadius) || data.queriedRadius < 0)) throw new Error('BRAN净距保存格式无效');
     const groups = normalizeBranNearestGroups(data.branGroups as BranNearestClearanceGroupResult[]);
     const pointValid = (point: unknown) => {
       const p = point as { x?: unknown; y?: unknown; z?: unknown } | null;
@@ -567,6 +580,9 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
         || !Number.isFinite(facet.count) || facet.count < 0 || !groups.some(group => group.group === facet.noun))) throw new Error('BRAN净距类型筛选无效');
     Object.assign(state, inputs);
     state.queriedSourceRefno = data.queriedSourceRefno;
+    const legacyRadius = Number(inputs.searchRadius);
+    state.queriedRadius = (data.queriedRadius as number | null | undefined)
+      ?? (Number.isFinite(legacyRadius) && legacyRadius > 0 ? legacyRadius : null);
     state.branGroups = groups;
     state.nounFacets = facets;
     state.drawnCandidateKeys = (data.drawnCandidateKeys as string[]).filter(key => keys.has(key));
@@ -712,6 +728,8 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
       }
       state.branGroups = normalizeBranNearestGroups(branResponse.nearest_by_group);
       state.queriedSourceRefno = refno;
+      const resolvedRadius = branResponse.resolved_filters?.radius;
+      state.queriedRadius = typeof resolvedRadius === 'number' && Number.isFinite(resolvedRadius) ? resolvedRadius : radius;
       state.warnings = [...(branResponse.warnings ?? []), ...contractWarnings, ...unappliedVerticalWarnings];
       state.nounFacets = buildBranNounFacets(state.branGroups, branResponse.noun_counts);
       state.drawnCandidateKeys = defaultDrawnCandidateKeys(state.branGroups);
