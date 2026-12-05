@@ -5,7 +5,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const checkDocLinks = process.argv.includes('--check-doc-links');
 const problems = [];
 
 function fail(message) {
@@ -127,7 +126,7 @@ function checkSkillMap() {
 
 function checkAgentDocLinks() {
   const repoPathRe = /^(?:CONTEXT\.md|package\.json|eslint\.config\.js|vite\.config\.ts|(?:src|scripts|e2e|docs|deploy|\.agents|\.github)\/[^\s`<>*…{}|]+)$/;
-  for (const name of ['AGENTS.md', 'CLAUDE.md']) {
+  for (const name of ['AGENTS.md', 'CONTEXT.md']) {
     const docPath = path.join(repoRoot, name);
     if (!fs.existsSync(docPath)) continue;
     const text = fs.readFileSync(docPath, 'utf8');
@@ -153,9 +152,7 @@ checkTypeCheckBaselineZero();
 checkTrackedSecurityAndArtifacts(tracked);
 checkNamingConventions();
 checkSkillMap();
-if (checkDocLinks) {
-  checkAgentDocLinks();
-}
+checkAgentDocLinks();
 
 if (problems.length > 0) {
   console.error(problems.map((p) => `✗ ${p}`).join('\n'));

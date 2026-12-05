@@ -62,7 +62,7 @@
 | 层 | 命令 | 覆盖 | 需要 |
 |---|---|---|---|
 | 单元 | `npx vitest run src/components/review src/composables/useReview src/api/reviewApi` | 面板、状态库、接口封装的逻辑。后端全是替身 | 无 |
-| 双胞胎面板 | `AGENTS.md`「提交与 Pull Request 规范」里列的 5 个文件 | 改 `ReviewPanel.vue` 或 `DesignerCommentHandlingPanel.vue` 时必跑的回归守护 | 无 |
+| 双胞胎面板 | `npm run test:review:twins` | 改 `ReviewPanel.vue` 或 `DesignerCommentHandlingPanel.vue` 时必跑的回归守护 | 无 |
 | 草稿隔离 e2e | `npx @playwright/test test e2e/review-u0-task-isolation.spec.ts --config=playwright.novideo.config.ts` | 本机草稿按任务、用户、轮次隔离 | 端口 3101 空闲，本机 Chrome |
 | 活体旅程 | 本技能的 `drive landing` 与 `drive acceptance` | 嵌入页落地、建单、证据、流转、批注处理 | 后端 |
 | 真实 PMS 链路 | `npx tsx scripts/pms-chrome-devtools-flow.ts`，环境变量见 `docs/verification/pms-3d-review-integration-e2e.md` | 从 PMS 登录到校核的整条链路 | `PMS_E2E_PASSWORD`、`PMS_EMBEDDED_SITE_SUBSTRING` |
@@ -76,60 +76,3 @@
 - 服务重启后的数据保留。本技能不重启后端，要在能重启的环境里另做。
 - 仿 PMS 调试页 `pms-review-simulator.html`：`scripts/pms-simulator-bootstrap.ts`。
 - 内部流程模式下的任务列表与提交、驳回按钮。前端构建缺省是外部流程模式，这些入口在页面上不出现。
-
-## 实跑记录
-
-2026-11-29，前端提交 `a0f47b64`，Windows，本机 Chrome 156。证据在跑这两轮的那台机器的 `tmp/verify-plant3d-web/<runId>/evidence/` 下，不入库。
-
-第一轮 `20261129-120518-6bcb`，联调后端 0.1.56，校审库起始为空：
-
-| 配方 | 结果 |
-|---|---|
-| `drive acceptance tc1` | 20/20 步通过 |
-| `drive acceptance tc2` | 33/33 步通过 |
-| `drive acceptance resave` | 23/23 步通过 |
-| 校审工作台（JH） | 通过 |
-| 已批准的单（PZ） | 通过 |
-| 重开后是干净的（JH） | 通过 |
-| 批注单停在本单上，从 Ribbon 进（SJ） | 通过 |
-| 坏链接（JH） | 通过 |
-| 轮询刷新（JH，40 秒内 3 次） | 通过 |
-| 批注单停在本单上，从浮层进（SJ） | 未通过：钩子注入的批注没有构件绑定，页面上没有浮层。改在服务器的单上跑 |
-| `cleanup` | 4 张测试单软删除，后端回到 0 张单，证据 12 个目录保留 |
-
-第二轮 `20261129-122826-0ff7`，服务器 0.1.44，只读：
-
-| 配方 | 单据 | 结果 |
-|---|---|---|
-| 已保存的单（SJ） | `FORM-9BFD56B32A40` | 通过 |
-| 退回的单（SJ） | `FORM-A8E072CC9AF4` | 通过 |
-| 批注单停在本单上，从浮层进（SJ） | `FORM-CB658BB5921A` | 通过 |
-| 校审工作台加轮询（JH） | `FORM-2E20E443DFCD` | 通过 |
-| 不带 `--allow-writes` 执行 `drive acceptance tc1` | 无 | 按预期拒绝，退出码 2 |
-
-同一天在同一个检出上跑的前三层：
-
-| 层 | 结果 |
-|---|---|
-| 单元 | 57 个文件，667 条通过 |
-| 双胞胎面板 | 5 个文件，145 条通过 |
-| 草稿隔离 e2e | 5 条通过。其中一条原先对相机坐标做逐位相等比较，末位浮点抖动使它必红，已改成按 1e-6 比较 |
-
-真实 PMS 链路和「还没有入图的功能」里的各项没有跑过。
-
-2026-12-01，主干 `e6d25fc8`（0.2.13），Windows，本机 Chrome 156。补测轮 `20261201-110603-a5a3`，联调后端 0.1.56。验收基线的后端是 0.1.57，换版后要用同样的命令重跑。证据在跑这一轮的那台机器的 `tmp/verify-plant3d-web/20261201-110603-a5a3/evidence/` 下，不入库。
-
-| 配方 | 结果 | 证据目录 |
-|---|---|---|
-| `drive supplement attachments` | 5 项全部 VERIFIED | `12-supplement-attachments` |
-| `drive supplement annotations` | 13 项里 11 项 VERIFIED，B6、B12 为 NOT VERIFIED | `13-supplement-annotations` |
-| `drive supplement comments` | 5 项里 4 项 VERIFIED，C4 为 NOT VERIFIED | `14-supplement-comments` |
-| `drive supplement approver` | 3 项全部 VERIFIED | `15-supplement-approver` |
-| `drive supplement softdelete` | 2 项全部 VERIFIED | `16-supplement-softdelete` |
-| `drive supplement cloud` | 5 项全部 VERIFIED | `17-supplement-cloud` |
-
-不通过的三项是两个产品问题，现象写在对应功能文件的 Gotchas 里：点标高和高差证据不出现在批注详情的「测量证据」里（#228）；重开后编辑评论，页面不显示新内容（#229）。另外打开校审页时有 7 个网格文件和 `model-display.config.json` 的请求返回 404，模型照常显示，原因没有查。
-
-把这两个问题的修复（#231、#232）在本地合到主干上之后，六条用例 33 项全部 VERIFIED，轮次 `20261201-121203-75e8`。
-
-同一天还在 r13 发布包的前端源码 `9419b8a3`（分支 `cursor/r13-frontend-source-a3de`，不含 #211）上跑过，轮次 `20261201-093803-5575`：33 项里 29 项 VERIFIED。除上面三项外，B13 在 7 次运行中有 5 次不通过，原因写在批注那个功能文件的 Gotchas 里；主干上 3 次运行 B13 都通过。把 `ad221181` 和两个修复的提交挑到 `9419b8a3` 上之后，六条用例 33 项全部 VERIFIED，轮次 `20261201-122618-6fa6`。
