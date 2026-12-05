@@ -56,6 +56,7 @@ import {
   runBranLoadPlan,
   type AppliedShowGroup,
 } from '@/components/dock_panels/multiBranLoadPlan';
+import { bindViewerRightClickMenu } from '@/components/dock_panels/viewerRightClickGesture';
 import { resolveViewerToolbarSelection } from '@/components/dock_panels/viewerToolbarSelection';
 import ModelGenerationDialog from '@/components/model-generation/ModelGenerationDialog.vue';
 import PipeDistanceDrawer from '@/components/pipe-distance/PipeDistanceDrawer.vue';
@@ -1389,6 +1390,7 @@ let offGizmoEvents: (() => void) | null = null;
 let offDocPointerDown: (() => void) | null = null;
 let offKeydown: (() => void) | null = null;
 let offAnnotationInteraction: (() => void) | null = null;
+let offViewerRightClickMenu: (() => void) | null = null;
 let offAnnotationVectorTextRebuilt: (() => void) | null = null;
 let annotationVectorTextRebuildCount = 0;
 
@@ -2704,8 +2706,6 @@ function attachPicking() {
   };
 
   const onDown = (e: PointerEvent) => {
-    // 右键按下记下起点：右键拖拽（平移/旋转）后 contextmenu 照样派发，构件右键菜单按位移阈值忽略
-    if (e.button === 2) rightButtonDownPos = { x: e.clientX, y: e.clientY };
     // 工具模式开启时，交由 tools（版本对比分屏进入时已把工具模式收成 none，分屏里的点击同样走这里记起点）
     if (store.toolMode.value && store.toolMode.value !== 'none') return;
     if (e.button !== 0) return;
@@ -3357,16 +3357,12 @@ function closeMeasurementContextMenu(): void {
 
 /** 构件右键菜单（plant-ui 视口右键「查看所属房间」对应入口）：GPU 拾取命中构件才弹。 */
 const objectContextMenu = ref<{ x: number; y: number; refno: string } | null>(null);
-let rightButtonDownPos: { x: number; y: number } | null = null;
 
 function closeObjectContextMenu(): void {
   objectContextMenu.value = null;
 }
 
-function openSceneObjectContextMenu(ev: MouseEvent, canvas: HTMLCanvasElement, container: HTMLElement): void {
-  // 右键拖拽（平移/旋转）后 contextmenu 也照发：位移超阈值就不弹菜单
-  if (rightButtonDownPos
-    && Math.hypot(ev.clientX - rightButtonDownPos.x, ev.clientY - rightButtonDownPos.y) > 6) return;
+function openSceneObjectContextMenu(ev: PointerEvent, canvas: HTMLCanvasElement, container: HTMLElement): void {
   const sel = selectionControllerRef.value;
   if (!sel) return;
   const rect = canvas.getBoundingClientRect();
@@ -3381,10 +3377,8 @@ function openSceneObjectContextMenu(ev: MouseEvent, canvas: HTMLCanvasElement, c
     })
     : null;
   const refno = resolvedObjectId ? parseRefnoFromObjectId(resolvedObjectId) : null;
-  // 没命中构件：不拦事件，让批注等其它 contextmenu 订阅者照常处理
   if (!refno) return;
-  ev.preventDefault();
-  ev.stopImmediatePropagation();
+  closeMeasurementContextMenu();
   const containerRect = container.getBoundingClientRect();
   objectContextMenu.value = {
     x: Math.min(ev.clientX - containerRect.left, Math.max(0, containerRect.width - 180)),
@@ -3409,8 +3403,8 @@ function onObjectMenuViewProperties(): void {
   ensurePanelAndActivate('properties');
 }
 
-/** 右键测量尺寸图形（canvas contextmenu + dimension hitTest）打开菜单；否则构件右键弹「关联房间 / 属性」。 */
-function onViewerContextMenu(ev: MouseEvent): void {
+/** 右键测量尺寸图形（dimension hitTest）打开菜单；否则构件右键弹「关联房间 / 属性」。 */
+function openViewerContextMenuAt(ev: PointerEvent): void {
   const system = viewerContext.dimensionSystem.value;
   const canvas = mainCanvas.value;
   const container = containerRef.value;
@@ -3436,8 +3430,7 @@ function onViewerContextMenu(ev: MouseEvent): void {
     ?.resolveMeasurementIdFromDimensionId(dimensionId) ?? null;
   if (!measurementId) return;
 
-  ev.preventDefault();
-  ev.stopImmediatePropagation();
+  closeObjectContextMenu();
   system.viewport.setSelection(dimensionId);
   const containerRect = container.getBoundingClientRect();
   measurementContextMenu.value = {
@@ -4071,7 +4064,11 @@ onMounted(async () => {
   const container = containerRef.value;
   if (!canvas || !container) return;
 
-  canvas.addEventListener('contextmenu', onViewerContextMenu, true);
+  offViewerRightClickMenu?.();
+  offViewerRightClickMenu = bindViewerRightClickMenu({
+    canvas,
+    onContextMenuClick: openViewerContextMenuAt,
+  });
 
   initError.value = null;
   needsRender = true;
@@ -5941,8 +5938,10 @@ onUnmounted(() => {
   dimensionHoverTooltip.value = null;
   mainCanvas.value?.removeEventListener('pointermove', onDimensionHoverPointerMove, true);
   mainCanvas.value?.removeEventListener('pointerleave', onDimensionHoverPointerLeave, true);
-  mainCanvas.value?.removeEventListener('contextmenu', onViewerContextMenu, true);
+  offViewerRightClickMenu?.();
+  offViewerRightClickMenu = null;
   closeMeasurementContextMenu();
+  closeObjectContextMenu();
   if (rafId !== null) {
     window.cancelAnimationFrame(rafId);
     rafId = null;
