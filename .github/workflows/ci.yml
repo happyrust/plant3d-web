@@ -32,7 +32,11 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=4096
         run: npm run type-check
-      - name: eslint（源码范围，不带 --fix）
-        run: npx eslint src e2e scripts --ext .vue,.js,.mjs,.ts
+      - name: check-invariants
+        run: npm run check:invariants
+      - name: eslint（源码范围，只读检查）
+        run: npm run lint
       - name: vitest
         run: npx vitest run
+      - name: review twins regression
+        run: npm run test:review:twins

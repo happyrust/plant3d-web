@@ -121,6 +121,7 @@ scripts/*
 !scripts/verify-gen-model-v1.ps1
 !scripts/type-check.mjs
 !scripts/type-check-baseline.txt
+!scripts/check-repo-invariants.mjs
 !scripts/build-offline-release.mjs
 !scripts/build-offline-patch.ps1
 !scripts/build-offline-patch-maker.ps1
