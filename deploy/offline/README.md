@@ -92,7 +92,7 @@ plant3d-web-patch-maker.exe --source 旧版目录 --target 新版目录 [--outpu
 
 1. 解压 ZIP。
 2. 运行 `start.bat`；默认 `BACKEND_MODE=integrated`，介质出厂为 `rocksdb`（external，写在 `backend/DbOption.toml` 的 `store_mode`），无需先运行 `config.bat`。
-3. 脚本读取 `backend/DbOption.toml`，同步 nginx 配置；external 档先检查 `v_ip:v_port` 上的服务版本是 SurrealDB 2.x 才放行，再启动后端与 nginx。
+3. 脚本读取 `backend/DbOption.toml`，同步 nginx 配置；external 档先检查 `v_ip:v_port` 上的服务版本是 SurrealDB 3.x 才放行，再启动后端与 nginx。
 4. 首次启动自动打开后端 `/setup.html`，第①步填写 E3D 项目路径、主项目与 MDB；第②步可选存储介质（外部库 external / 内存库 memory，默认 external）；第③步统一设置后端监听地址、前端端口与兼容端口。
 5. 点击「保存并重启」：配置写入 `backend/DbOption.toml` 并备份，校验并重载包内 nginx，自动重启后端。兼容端口填 `0` 可关闭；端口重复或已占用时会报错，不停止其他实例。
 6. 完成初始化后可分别进入 plant-ui 和 plant3d-web。以后也可通过后端或前端的 `/setup.html` 修改配置；一体化模式不再从 `deploy.env` 读取端口。
@@ -113,7 +113,7 @@ plant3d-web-patch-maker.exe --source 旧版目录 --target 新版目录 [--outpu
 
 介质分两档，分层裁决：`config/deploy.env` 的 `STORE_MODE`（运维 pin）> `backend/DbOption.toml` 的 `store_mode`（向导第②步持久化的选择）> 默认 `rocksdb`。
 
-- **外部库 external（`rocksdb`，出厂默认）**：数据活过重启。`start.bat` 先检查 `v_ip:v_port` 上是否有可连的 SurrealDB——对已监听的服务只做版本检查（`/version` 主版本须为 2，即本仓 fork 2.1.x；官方 3.x 拒绝），版本 OK 即放行，不强求是哪个路径下的 exe。指向本机回环且未监听时，脚本找自报 2.x 的 `surreal.exe`（`--with-surreal` 变体的 `bin\surreal.exe` 或 PATH）自动起一台，数据落 `backend\.surreal\ams`；找不到则报错，需现场先起库或把 `v_ip:v_port` 指向已在跑的实例。指向外机时只探测、由现场自己保证库在跑。
+- **外部库 external（`rocksdb`，出厂默认）**：数据活过重启。`start.bat` 先检查 `v_ip:v_port` 上是否有可连的 SurrealDB——对已监听的服务只做版本检查（`/version` 主版本须为 3，即本仓 SurrealDB 3.3.5），版本 OK 即放行，不强求是哪个路径下的 exe。指向本机回环且未监听时，脚本找自报 3.x 的 `surreal.exe`（`--with-surreal` 变体的 `bin\surreal.exe` 或 PATH）自动起一台，数据落 `backend\.surreal\ams`；找不到则报错，需现场先起库或把 `v_ip:v_port` 指向已在跑的实例。指向外机时只探测、由现场自己保证库在跑。
 - **内存库 memory（`mem`，嵌入进程）**：库在后端进程里，重启即清空。向导第②步选它即写入 `store_mode`；或在 `deploy.env` 里写 `STORE_MODE=mem` 作运维 pin。mem 档不需要 SurrealDB，地址两格不用填。
 
 包默认不含 SurrealDB 二进制。现场数据目录不应覆盖在升级包内。

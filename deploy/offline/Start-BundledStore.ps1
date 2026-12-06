@@ -1,8 +1,8 @@
 ﻿# 一体化启动的前置：external（rocksdb）档要确保 backend\DbOption.toml 里 v_ip:v_port 上有
-# 一台可连的 SurrealDB 2.x。介质分层：deploy.env 的 STORE_MODE pin > DbOption.toml 的
+# 一台可连的 SurrealDB 3.x（3.3.5）。介质分层：deploy.env 的 STORE_MODE pin > DbOption.toml 的
 # store_mode（向导持久化）> 默认；mem 档不用库，直接放行。rocks 档下只读配置文件：
-#   - 已监听 → 对正在跑的服务查 /version，主版本 2 放行（现场自管的库不强求包内 exe）；
-#   - 未监听且指向回环 → 找可用的 surreal.exe（包内 bin\、PATH），二进制自报 2.x 才用，
+#   - 已监听 → 对正在跑的服务查 /version，主版本 3 放行（现场自管的库不强求包内 exe）；
+#   - 未监听且指向回环 → 找可用的 surreal.exe（包内 bin\、PATH），二进制自报 3.x 才用，
 #     用 rocksdb:<backend>\.surreal\ams 起一台并记 surreal-process.json 供 stop.bat 停；
 #   - 未监听且指向外机 → 只警告放行，连不上由后端自己报。
 # 离线包默认不含 bin\surreal.exe——现场那台就是来源。
@@ -28,7 +28,7 @@ $portMatch = [regex]::Match($text, '(?m)^\s*v_port\s*=\s*"?(\d+)"?')
 $vPort = if ($portMatch.Success) { [int]$portMatch.Groups[1].Value } else { 0 }
 # 与 Start-Surreal.ps1 同一纪律：v_port=0 是出厂「未设置」哨兵，回落 8010。
 if ($vPort -le 0) { $vPort = 8010 }
-$requiredMajor = 2
+$requiredMajor = 3
 $logRoot = Join-Path $backend 'logs'
 
 function Test-StorePort {
@@ -64,7 +64,7 @@ if (-not $loopback) {
     exit 0
 }
 
-# 找一个自报 2.x 的 surreal.exe：包内（--with-surreal 变体或旧包）优先，PATH 兜底。
+# 找一个自报 3.x 的 surreal.exe：包内（--with-surreal 变体或旧包）优先，PATH 兜底。
 $candidates = @()
 $bundled = Join-Path $backend 'bin\surreal.exe'
 if (Test-Path -LiteralPath $bundled) { $candidates += $bundled }
@@ -78,16 +78,13 @@ foreach ($candidate in $candidates) {
     if ($match.Success -and [int]$match.Groups[1].Value -eq $requiredMajor) { $exe = $candidate; break }
 }
 if (-not $exe) {
-    throw ("No SurrealDB on {0}:{1} and no usable surreal {2}.x binary found (package ships no bin\surreal.exe; PATH has none). Install/start the repo fork 2.1.x, or repoint v_ip:v_port to a running instance." -f $vIp, $vPort, $requiredMajor)
+    throw ("No SurrealDB on {0}:{1} and no usable surreal {2}.x binary found (package ships no bin\surreal.exe; PATH has none). Install/start SurrealDB 3.3.5, or repoint v_ip:v_port to a running instance." -f $vIp, $vPort, $requiredMajor)
 }
-# 与 Start-Surreal.ps1 同一条纪律：响应缓冲置 0，否则 Windows 上每次顺序 RPC 加 ~15ms。
-if ([string]::IsNullOrEmpty($env:SURREAL_WEBSOCKET_RESPONSE_BUFFER_SIZE)) {
-    $env:SURREAL_WEBSOCKET_RESPONSE_BUFFER_SIZE = '0'
-}
+# 保留 SurrealDB 3.3.5 默认 SURREAL_DATASTORE_SYNC_DATA=every（零断电丢数；高并发写入按需设 200ms）。
 New-Item -ItemType Directory -Force $logRoot | Out-Null
 $log = Join-Path $logRoot ('surreal-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
 $datastore = 'rocksdb:' + (Join-Path $backend '.surreal\ams')
-$redirected = '/c ""{0}" start --user root --pass root --bind "{1}" "{2}" 1>"{3}" 2>&1"' -f $exe, ('127.0.0.1:' + $vPort), $datastore, $log
+$redirected = '/c ""{0}" start --allow-all --user root --pass root --bind "{1}" "{2}" 1>"{3}" 2>&1"' -f $exe, ('127.0.0.1:' + $vPort), $datastore, $log
 Start-Process -FilePath $env:ComSpec -ArgumentList $redirected -WorkingDirectory $backend -WindowStyle Hidden
 
 $deadline = (Get-Date).AddSeconds($TimeoutSeconds)

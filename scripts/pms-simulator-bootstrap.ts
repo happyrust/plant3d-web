@@ -553,7 +553,7 @@ async function ensureSurreal(artifactDir: string): Promise<{ started: boolean; p
     name: 'surreal',
     cwd: config.backendRepoRoot,
     command: config.surrealBinary,
-    args: ['start', '--log', 'info', '--user', config.surrealUser, '--pass', config.surrealPassword, '--bind', config.surrealBind, storagePath],
+    args: ['start', '--allow-all', '--log', 'info', '--user', config.surrealUser, '--pass', config.surrealPassword, '--bind', config.surrealBind, storagePath],
     logPath,
   });
   await waitForTcpPort('127.0.0.1', port, BACKEND_HEALTH_TIMEOUT_MS, `SurrealDB 未在 127.0.0.1:${port} 就绪，详见 ${logPath}`);
