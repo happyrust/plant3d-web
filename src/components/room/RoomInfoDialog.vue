@@ -31,7 +31,10 @@ const memberships = computed(() => roomInfo.memberships.value);
 const emptyText = computed(() => {
   const result = roomInfo.lookup.value;
   if (!result) return '';
-  return roomInfo.emptyStatusText(result.calculationStatus, result.roomMembership);
+  return roomInfo.emptyStatusText(result.calculationStatus, result.roomMembership, {
+    reason: result.reason,
+    settledReason: result.settledReason,
+  });
 });
 
 const focusedRoom = computed(() => roomInfo.focusedRoom.value);
@@ -140,6 +143,7 @@ function onHeaderPointerDown(e: PointerEvent) {
                 <DoorOpen :class="cn('h-3.5 w-3.5 shrink-0', focusedRoom === m.roomRefno ? 'text-primary' : 'text-muted-foreground')" />
                 <span class="shrink-0 font-medium text-foreground">{{ m.roomNum ?? '—' }}</span>
                 <span v-if="i === 0" class="shrink-0 rounded bg-success-subtle px-1 text-[10px] text-success">主归属</span>
+                <span v-if="m.viaMember" class="shrink-0 rounded bg-muted px-1 text-[10px] text-muted-foreground">经子件</span>
                 <span class="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">
                   {{ m.roomRefno ? (roomInfo.roomOptionOf(m.roomRefno)?.name ?? '') : '面板不在册（陈旧边）' }}
                 </span>
