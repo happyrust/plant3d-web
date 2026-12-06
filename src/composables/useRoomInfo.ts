@@ -80,16 +80,28 @@ function normalizeRefno(refno: string): string {
 }
 
 /** `calculation_status` 的字面意思 → 给用户看的一句（memberships 为空时才有意义）。 */
-function emptyStatusText(status: string, roomMembership: boolean): string {
-  if (!roomMembership) return '服务端未开启房间归属计算（room_membership=false）';
+function emptyStatusText(
+  status: string,
+  roomMembership: boolean,
+  detail?: { reason?: string | null; settledReason?: string | null },
+): string {
+  if (status !== 'ready_empty' && status !== 'computed') {
+    const serverReason =
+      status === 'not_computed'
+        ? detail?.settledReason?.trim() || detail?.reason?.trim()
+        : detail?.reason?.trim() || detail?.settledReason?.trim();
+    if (serverReason) return serverReason;
+  }
   switch (status) {
     case 'computed':
     case 'ready_empty': return '该构件算过归属，不属于任何房间';
-    case 'not_computed': return '该构件还没参与归属计算（可能还没生成过模型）';
+    case 'not_computed': return roomMembership ? '该构件还没参与归属计算（可能还没生成过模型）' : '服务端未开启房间归属计算（room_membership=false）';
     case 'disabled': return '服务端未开启房间归属计算';
+    case 'unsupported':
+    case 'unavailable': return '当前构建不支持房间归属计算';
     case 'initializing': return '房间模型正在就绪，稍后再试';
     case 'failed': return '房间模型构建失败';
-    default: return `归属查询状态：${status}`;
+    default: return roomMembership ? `归属查询状态：${status}` : '服务端未开启房间归属计算（room_membership=false）';
   }
 }
 
