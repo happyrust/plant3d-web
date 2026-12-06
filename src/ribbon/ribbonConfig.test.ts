@@ -168,4 +168,16 @@ describe('RIBBON_TABS', () => {
       expect.arrayContaining(['treeSource.direct', 'treeSource.db']),
     );
   });
+
+  it('视图菜单提供二维图纸面板入口', async () => {
+    vi.resetModules();
+    window.history.replaceState({}, '', '/?output_project=AvevaMarineSample');
+
+    const { RIBBON_TABS } = await import('./ribbonConfig');
+    const viewTab = RIBBON_TABS.find((tab) => tab.id === 'view');
+    const draftGroup = viewTab?.groups.find((group) => group.id === 'view.panel.draft');
+
+    expect(draftGroup?.label).toBe('二维图纸');
+    expect(collectCommandIds([viewTab!])).toContain('panel.draft');
+  });
 });

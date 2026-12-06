@@ -6,6 +6,7 @@ import { DockviewVue, type DockviewReadyEvent, themeLight } from 'dockview-vue';
 import type { ReviewTask } from '@/types/auth';
 
 import { authVerifyToken, clearAuthToken, setAuthToken } from '@/api/reviewApi';
+import { openDraftViewerSplit } from '@/components/dock_panels/draftPanelLayout';
 import { openReviewAttachmentSplit } from '@/components/dock_panels/reviewAttachmentPreviewLayout';
 import { restoreEmbedWorkbenchContext } from '@/components/review/embedContextRestore';
 import { restoreEmbedFormSnapshotContext } from '@/components/review/embedFormSnapshotRestore';
@@ -640,6 +641,7 @@ function createDefaultLayout(dockApi: DockApi) {
   closePanelIfExists(dockApi, 'console');
   closePanelIfExists(dockApi, 'modelVersionCompare');
   closePanelIfExists(dockApi, 'reviewAttachmentPreview');
+  closePanelIfExists(dockApi, 'draftViewer');
   closePanelIfExists(dockApi, 'spatialCompute');
   closePanelIfExists(dockApi, 'ruleCheck');
   closePanelIfExists(dockApi, 'incrementRecords');
@@ -735,6 +737,7 @@ function createEmbedFocusedLayout(
     'resubmissionTasks',
     'modelVersionCompare',
     'reviewAttachmentPreview',
+    'draftViewer',
     'materialConfig',
     'spatialCompute',
     'ruleCheck',
@@ -983,6 +986,16 @@ function ensurePanel(panelId: string) {
         : undefined,
     });
   }
+  if (normalizedPanelId === 'draftViewer') {
+    return addPanelSafely(dockApi, {
+      id: 'draftViewer',
+      component: 'DraftPanel',
+      title: '二维图纸',
+      position: viewerPanel
+        ? { referencePanel: viewerPanel, direction: 'right' }
+        : undefined,
+    });
+  }
   if (normalizedPanelId === 'console') {
     return addPanelSafely(dockApi, {
       id: 'console',
@@ -1076,6 +1089,23 @@ function openReviewAttachmentPreviewPanel() {
   );
   if (!opened && !isPanelOpenDeferred('reviewAttachmentPreview')) {
     warnPanelOpenSkipped('reviewAttachmentPreview', 'panel open returned empty');
+  }
+}
+
+function openDraftViewerPanel() {
+  const dockApi = api.value;
+  if (!dockApi) {
+    console.warn('[DockLayout] openDraftViewerPanel: dockApi is null');
+    return;
+  }
+
+  onPanelOpened('draftViewer');
+  const opened = openDraftViewerSplit(
+    dockApi,
+    () => ensurePanel('draftViewer'),
+  );
+  if (!opened && !isPanelOpenDeferred('draftViewer')) {
+    warnPanelOpenSkipped('draftViewer', 'panel open returned empty');
   }
 }
 
@@ -1449,6 +1479,9 @@ function handleRibbonCommand(commandId: string) {
       return;
     case 'panel.reviewAttachmentPreview':
       openReviewAttachmentPreviewPanel();
+      return;
+    case 'panel.draft':
+      openDraftViewerPanel();
       return;
 
     // zone toggle commands
