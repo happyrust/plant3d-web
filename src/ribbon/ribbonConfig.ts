@@ -73,6 +73,13 @@ const ALL_RIBBON_TABS: RibbonTabConfig[] = [
         ],
       },
       {
+        id: 'view.panel.draft',
+        label: '二维图纸',
+        items: [
+          { kind: 'button', id: 'panel.draft', label: '二维图纸', icon: 'file_text', commandId: 'panel.draft' },
+        ],
+      },
+      {
         id: 'view.panel.manager',
         label: '管理',
         items: [

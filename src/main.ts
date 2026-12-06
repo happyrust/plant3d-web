@@ -16,6 +16,7 @@ import AnnotationStylePanelDock from '@/components/dock_panels/AnnotationStylePa
 import ConsolePanelDock from '@/components/dock_panels/ConsolePanelDock.vue';
 import DesignerCommentHandlingPanelDock from '@/components/dock_panels/DesignerCommentHandlingPanelDock.vue';
 import DesignerTaskListPanelDock from '@/components/dock_panels/DesignerTaskListPanelDock.vue';
+import DraftPanelDock from '@/components/dock_panels/DraftPanelDock.vue';
 import DtxMaterialConfigPanelDock from '@/components/dock_panels/DtxMaterialConfigPanelDock.vue';
 import HydraulicPanelDock from '@/components/dock_panels/HydraulicPanelDock.vue';
 import IncrementRecordsPanelDock from '@/components/dock_panels/IncrementRecordsPanelDock.vue';
@@ -58,6 +59,7 @@ app.component('DesignerTaskListPanel', DesignerTaskListPanelDock);
 app.component('DesignerCommentHandlingPanel', DesignerCommentHandlingPanelDock);
 app.component('ModelVersionComparePanel', ModelVersionComparePanelDock);
 app.component('ReviewAttachmentPreviewPanel', ReviewAttachmentPreviewPanelDock);
+app.component('DraftPanel', DraftPanelDock);
 app.component('ConsolePanel', ConsolePanelDock);
 app.component('SpatialComputePanel', SpatialComputePanelDock);
 app.component('RuleCheckPanel', RuleCheckPanelDock);
