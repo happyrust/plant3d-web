@@ -25,6 +25,7 @@ const TREE: DatacenterDeleteTreeResponse = {
   unassigned: 2,
   superseded: 1,
   unassigned_superseded: 0,
+  nouns: ['BRAN', 'EQUI'],
   sites: [
     {
       site_refno: '24381/2',
@@ -83,18 +84,18 @@ const PAGE: DatacenterDeletesResponse = {
 };
 
 describe('genModelV1DatacenterDeleteTree / genModelV1DatacenterDeletes 的查询串', () => {
-  it('树只带 dbnum / reason；分页按 ZONE 时 refno 转成 a/b', async () => {
+  it('树带 dbnum / reason / q / noun；分页按 ZONE 时 refno 转成 a/b', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse(TREE));
-    await genModelV1DatacenterDeleteTree({ dbnum: 7997, reason: 'renamed' }, { baseUrl: BASE, fetchImpl });
+    await genModelV1DatacenterDeleteTree({ dbnum: 7997, reason: 'renamed', q: '/C-CO', noun: 'BRAN' }, { baseUrl: BASE, fetchImpl });
     const treeUrl = new URL(String(fetchImpl.mock.calls[0]![0]));
     expect(treeUrl.pathname).toBe('/api/v1/datacenter/deletes/tree');
-    expect(Object.fromEntries(treeUrl.searchParams)).toEqual({ dbnum: '7997', reason: 'renamed' });
+    expect(Object.fromEntries(treeUrl.searchParams)).toEqual({ dbnum: '7997', reason: 'renamed', q: '/C-CO', noun: 'BRAN' });
 
     const pageFetch = vi.fn<typeof fetch>(async () => jsonResponse(PAGE));
-    await genModelV1DatacenterDeletes({ zoneRefno: '24381_5', start: 200, limit: 200 }, { baseUrl: BASE, fetchImpl: pageFetch });
+    await genModelV1DatacenterDeletes({ zoneRefno: '24381_5', q: '/C-CO', noun: 'BRAN', start: 200, limit: 200 }, { baseUrl: BASE, fetchImpl: pageFetch });
     const pageUrl = new URL(String(pageFetch.mock.calls[0]![0]));
     expect(pageUrl.pathname).toBe('/api/v1/datacenter/deletes');
-    expect(Object.fromEntries(pageUrl.searchParams)).toEqual({ zone_refno: '24381/5', start: '200', limit: '200' });
+    expect(Object.fromEntries(pageUrl.searchParams)).toEqual({ zone_refno: '24381/5', q: '/C-CO', noun: 'BRAN', start: '200', limit: '200' });
   });
 
   it('「未归属区域」带 unassigned=true、不带 zone_refno，并透传 superseded 过滤', async () => {

@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import {
   extractNameDiffBatches,
+  extractNameDiffNouns,
   filterNameDiffRowsLocally,
+  filterNameDiffUnitsLocally,
   formatNameDiffBaseline,
   formatNameDiffChangeBrief,
   formatNameDiffRef,
@@ -163,6 +165,17 @@ describe('nameDiffFormat', () => {
     const filtered = filterNameDiffRowsLocally([row(), renumbered], { search: '8000/9', renumberedOnly: true });
     expect(filtered).toHaveLength(1);
     expect(filtered[0]!.name).toBe('/EQ-A');
+
+    // 同名不同类型：按 noun 过滤同时作用于行和单元汇总
+    const sameNameBran = row({ name: '/C-CO-1R341-B', noun: 'BRAN', new_refno: '8000/20' });
+    const sameNameEqui = row({ name: '/C-CO-1R341-B', noun: 'EQUI', new_refno: '8000/21' });
+    expect(filterNameDiffRowsLocally([sameNameBran, sameNameEqui], { search: '1R341', renumberedOnly: false, noun: 'EQUI' })).toHaveLength(1);
+    expect(filterNameDiffRowsLocally([sameNameBran, sameNameEqui], { search: '1R341', renumberedOnly: false, noun: 'EQUI' })[0]!.new_refno).toBe('8000/21');
+
+    expect(extractNameDiffNouns({ ...report, rows: [sameNameBran, sameNameEqui] })).toEqual(['BRAN', 'EQUI']);
+    const mixedUnits = [report.units[0]!, { ...report.units[1]!, noun: 'EQUI' }];
+    const unitFiltered = filterNameDiffUnitsLocally(mixedUnits, { search: '', renumberedOnly: false, noun: 'EQUI' });
+    expect(unitFiltered).toMatchObject({ total: 2, matched: 1 });
 
     expect(nameDiffTargetRefno({ category: 'modified', old_refno: '8000/1', new_refno: '8000/9' })).toBe('8000/9');
     expect(nameDiffTargetRefno({ category: 'deleted', old_refno: '8000/1', new_refno: null })).toBeNull();

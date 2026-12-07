@@ -188,6 +188,9 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
     siteCount: 0,
   });
   const supersededFilter = ref<PendingDeletesSupersededFilter>('all');
+  const searchQuery = ref('');
+  const nounFilter = ref('');
+  const availableNouns = ref<string[]>([]);
   const nodesById = shallowRef<Record<string, PendingDeleteNode>>({});
   const rootIds = ref<string[]>([]);
   const expandedIds = ref<Set<string>>(new Set());
@@ -200,11 +203,29 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
   let treeGeneration = 0;
   let unitsGeneration = 0;
 
-  function activeRecordFilter(): DeliveryDeleteFilter {
-    if (supersededFilter.value === 'superseded') return { ...baseFilter, superseded: true };
-    if (supersededFilter.value === 'active') return { ...baseFilter, superseded: false };
-    return { ...baseFilter };
+  function activeTreeFilter(): DeliveryDeleteFilter {
+    const q = searchQuery.value.trim();
+    const noun = nounFilter.value.trim();
+    return {
+      ...baseFilter,
+      ...(q ? { q } : {}),
+      ...(noun ? { noun } : {}),
+    };
   }
+
+  function activeRecordFilter(): DeliveryDeleteFilter {
+    const treeFilter = activeTreeFilter();
+    if (supersededFilter.value === 'superseded') return { ...treeFilter, superseded: true };
+    if (supersededFilter.value === 'active') return { ...treeFilter, superseded: false };
+    return treeFilter;
+  }
+
+  const hasActiveFilter = computed(
+    () =>
+      supersededFilter.value !== 'all'
+      || searchQuery.value.trim() !== ''
+      || nounFilter.value.trim() !== '',
+  );
 
   function setLoading(id: string, loading: boolean) {
     const next = new Set(loadingIds.value);
@@ -228,9 +249,14 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
     loadingIds.value = new Set();
     errorById.value = new Map();
     try {
-      const tree = await source().tree(baseFilter);
+      const tree = await source().tree(activeTreeFilter());
       if (treeSeq !== treeGeneration) return;
       unitsGeneration += 1;
+      if (tree.nouns && tree.nouns.length > 0) {
+        availableNouns.value = tree.nouns;
+      } else if (!nounFilter.value && !searchQuery.value.trim()) {
+        availableNouns.value = [];
+      }
       const built = buildPendingDeleteNodes(tree);
       nodesById.value = built.nodes;
       rootIds.value = built.rootIds;
@@ -358,6 +384,37 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
     }
   }
 
+  /** 按位号 / refno 关键字整树搜索（重取树计数并同步重取已展开分组）。 */
+  function setSearchQuery(nextQuery: string): Promise<void> {
+    const trimmed = nextQuery.trim();
+    if (searchQuery.value === trimmed) return Promise.resolve();
+    searchQuery.value = trimmed;
+    return loadTree(true);
+  }
+
+  /** 按类型过滤整树（重取树计数并同步重取已展开分组）。 */
+  function setNounFilter(nextNoun: string): Promise<void> {
+    const normalized = nextNoun.trim().toUpperCase();
+    if (nounFilter.value === normalized) return Promise.resolve();
+    nounFilter.value = normalized;
+    return loadTree(true);
+  }
+
+  /** 清空接替、类型与关键字筛选，回到全量待删除树。 */
+  function clearFilters(): Promise<void> {
+    const hadServerFilter = searchQuery.value !== '' || nounFilter.value !== '';
+    searchQuery.value = '';
+    nounFilter.value = '';
+    if (hadServerFilter) {
+      supersededFilter.value = 'all';
+      return loadTree(true);
+    }
+    if (supersededFilter.value !== 'all') {
+      setSupersededFilter('all');
+    }
+    return Promise.resolve();
+  }
+
   /** 「加载更多」：接着这一组已取到的位置取下一页。 */
   function loadMore(groupId: string): Promise<void> {
     const page = pages.value.get(groupId);
@@ -441,6 +498,10 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
   return {
     status,
     supersededFilter,
+    searchQuery,
+    nounFilter,
+    availableNouns,
+    hasActiveFilter,
     nodesById,
     rootIds,
     expandedIds,
@@ -451,6 +512,9 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
     loadUnits,
     loadMore,
     setSupersededFilter,
+    setSearchQuery,
+    setNounFilter,
+    clearFilters,
     toggleExpand,
     selectRow,
     isNodeLoading,

@@ -214,8 +214,8 @@ test('增量记录「按名称」：批次切换、提资读取清单、类别�
           row_counts: { added: 0, deleted: 0, modified: 0, unchanged: 1 },
         }],
         rows,
-        duplicates: [],
-        same_name_elsewhere: [],
+        duplicates: [{ name: '/DUP-N', noun: 'BRAN', side: 'target', refnos: ['8000/31', '8000/32'] }],
+        same_name_elsewhere: [{ name: '/ELSE-N', noun: 'EQUI', dbnum: 8001, refno: '8001/5' }],
         skipped: { unnamed: 4, auto_named: 2, unnamed_units: 1 },
         truncated: !cat && cursor !== '100',
         next_cursor: !cat && cursor !== '100' ? '100' : null,
@@ -251,6 +251,17 @@ test('增量记录「按名称」：批次切换、提资读取清单、类别�
   // 展开属性变更明细
   await page.getByTestId('name-diff-row').nth(1).click();
   await expect(page.getByTestId('name-diff-row-detail')).toContainText('DESC 由 "" 改为 "CHANGED"');
+
+  // 按类型（noun）筛选 + 展开底部诊断检查 [noun]
+  await page.getByTestId('name-diff-noun-filter').selectOption('BOX');
+  await expect(page.getByTestId('name-diff-row')).toHaveCount(1);
+  await expect(page.getByTestId('name-diff-row').first()).toContainText('/BOX-A1');
+  await page.getByTestId('name-diff-noun-filter').selectOption('');
+  await expect(page.getByTestId('name-diff-row')).toHaveCount(2);
+
+  await page.getByTestId('name-diff-extras').locator('button').click();
+  await expect(page.getByTestId('name-diff-extras')).toContainText('/DUP-N [BRAN]');
+  await expect(page.getByTestId('name-diff-extras')).toContainText('/ELSE-N [EQUI]');
 
   // 仅看换号
   await page.getByTestId('name-diff-renumbered-only').check();
@@ -292,38 +303,51 @@ test('模型树「待删除」页签：显示已被接替计数与徽标，支�
 
   await setupBaseOfflineRoutes(page);
 
-  await page.route('**/api/v1/datacenter/deletes/tree**', (route) =>
-    route.fulfill({
+  const treeRequests: URL[] = [];
+  await page.route('**/api/v1/datacenter/deletes/tree**', (route) => {
+    const url = new URL(route.request().url());
+    treeRequests.push(url);
+    const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
+    const noun = (url.searchParams.get('noun') ?? '').trim().toUpperCase();
+    const allItems = [
+      { name: '/A-OLD', type: 'BRAN', refno: '24381/31', superseded: true },
+      { name: '/B-OLD', type: 'EQUI', refno: '24381/32', superseded: false },
+    ].filter((r) => (!q || r.name.toLowerCase().includes(q) || r.refno.includes(q)) && (!noun || r.type === noun));
+    const sup = allItems.filter((r) => r.superseded).length;
+    return route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
-        total: 2,
+        total: allItems.length,
         unassigned: 0,
-        superseded: 1,
+        superseded: sup,
         unassigned_superseded: 0,
-        sites: [{
+        nouns: ['BRAN', 'EQUI'],
+        sites: allItems.length === 0 ? [] : [{
           site_refno: '24381/2',
           site_name: '/1PTU-PIPE',
           site_deleted: false,
-          count: 2,
-          superseded_count: 1,
+          count: allItems.length,
+          superseded_count: sup,
           zones: [{
             zone_refno: '24381/5',
             zone_name: '/1PTU-PIPE-Z1',
             zone_deleted: false,
-            count: 2,
-            superseded_count: 1,
+            count: allItems.length,
+            superseded_count: sup,
           }],
         }],
       }),
-    }),
-  );
+    });
+  });
 
   const pageRequests: URL[] = [];
   await page.route('**/api/v1/datacenter/deletes?*', (route) => {
     const url = new URL(route.request().url());
     pageRequests.push(url);
     const superseded = url.searchParams.get('superseded');
+    const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
+    const noun = (url.searchParams.get('noun') ?? '').trim().toUpperCase();
     const items = [
       {
         refno: '24381/31',
@@ -353,7 +377,11 @@ test('模型树「待删除」页签：显示已被接替计数与徽标，支�
         superseded: false,
         superseded_by: null,
       },
-    ].filter((row) => superseded === null || String(row.superseded) === superseded);
+    ].filter((row) =>
+      (superseded === null || String(row.superseded) === superseded)
+      && (!q || row.name.toLowerCase().includes(q) || row.refno.includes(q))
+      && (!noun || row.type === noun),
+    );
 
     return route.fulfill({
       status: 200,
@@ -386,6 +414,19 @@ test('模型树「待删除」页签：显示已被接替计数与徽标，支�
   await page.getByTestId('pending-deletes-filter-superseded').click();
   expect(pageRequests.at(-1)?.searchParams.get('superseded')).toBe('true');
   await expect(page.getByTestId('pending-deletes-superseded')).toHaveCount(1);
+
+  // 切回全部，按类型与位号关键字整树搜索，并测零结果清空筛选
+  await page.getByTestId('pending-deletes-filter-all').click();
+  await page.getByTestId('pending-deletes-noun-filter').selectOption('EQUI');
+  expect(treeRequests.at(-1)?.searchParams.get('noun')).toBe('EQUI');
+  await expect(page.getByTestId('pending-deletes-status')).toContainText('共 1 条待删除');
+
+  await page.getByTestId('pending-deletes-search').fill('NO-MATCH');
+  await page.getByTestId('pending-deletes-search').press('Enter');
+  await expect(page.getByTestId('pending-deletes-empty')).toBeVisible();
+  await expect(page.getByTestId('pending-deletes-toolbar')).toBeVisible();
+  await page.getByTestId('pending-deletes-clear-filters').click();
+  await expect(page.getByTestId('pending-deletes-status')).toContainText('共 2 条待删除');
 
   expect(pageErrors).toEqual([]);
 });
