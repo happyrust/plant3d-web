@@ -13,7 +13,10 @@ import {
   Maximize2,
   Minus,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
+  SlidersHorizontal,
   Sun,
   X,
 } from 'lucide-vue-next';
@@ -41,6 +44,7 @@ const props = defineProps<{
   selectedElement: DraftHitMeta | null;
   globalSelectedRefno: string | null;
   canPopout: boolean;
+  sidebarCollapsed: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -48,12 +52,16 @@ const emit = defineEmits<{
   'toggle-layer': [layerId: string];
   'set-all-layers': [visible: boolean];
   'select-element': [meta: DraftHitMeta | null];
+  'inspect-properties': [refno: string];
   'jump-to-3d': [refno: string];
+  'toggle-sidebar': [];
   popout: [];
 }>();
 
+const shellEl = ref<HTMLElement | null>(null);
 const viewportEl = ref<HTMLDivElement | null>(null);
 const svgHostEl = ref<HTMLDivElement | null>(null);
+const layerMenuContainerEl = ref<HTMLDivElement | null>(null);
 const layerMenuOpen = ref(false);
 const diagDrawerOpen = ref(false);
 
@@ -104,6 +112,28 @@ const rawOpenUrl = computed(() => {
   return buildDraftSvgUrl(visibleDetail.value.refno, { theme: props.theme });
 });
 
+function isTextEntryTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') {
+    return false;
+  }
+  const elem = target as { tagName?: unknown; isContentEditable?: unknown; type?: unknown };
+  if (elem.isContentEditable === true) {
+    return true;
+  }
+  if (typeof elem.tagName !== 'string') {
+    return false;
+  }
+  const tag = elem.tagName.toLowerCase();
+  if (tag === 'textarea' || tag === 'select') {
+    return true;
+  }
+  if (tag === 'input') {
+    const type = typeof elem.type === 'string' ? elem.type.toLowerCase() : '';
+    return type !== 'checkbox' && type !== 'radio' && type !== 'button';
+  }
+  return false;
+}
+
 function fitToViewport(): void {
   const vp = viewportEl.value;
   if (!vp || !activeSvgRoot) return;
@@ -124,7 +154,7 @@ function resetOneToOne(): void {
 
 function stepZoom(factor: number): void {
   const vp = viewportEl.value;
-  if (!vp) return;
+  if (!vp || !activeSvgRoot) return;
   transform.value = zoomAtPoint(
     transform.value,
     factor,
@@ -154,7 +184,11 @@ function scheduleSuppressClickReset(): void {
 }
 
 function onPointerDown(event: PointerEvent): void {
-  if (event.button !== 0 || !viewportEl.value) return;
+  if ((event.button !== 0 && event.button !== 1) || !viewportEl.value) return;
+  if (event.button === 1) {
+    event.preventDefault();
+  }
+  shellEl.value?.focus({ preventScroll: true });
   dragPointerId = event.pointerId;
   dragStartX = event.clientX;
   dragStartY = event.clientY;
@@ -216,6 +250,60 @@ function onStageDblClick(event: MouseEvent): void {
   if (meta?.refno) {
     emit('select-element', meta);
     emit('jump-to-3d', meta.refno);
+    return;
+  }
+  if (!meta) {
+    fitToViewport();
+  }
+}
+
+function onDocumentPointerDown(event: PointerEvent): void {
+  if (!layerMenuOpen.value) return;
+  const container = layerMenuContainerEl.value;
+  if (container && !event.composedPath().includes(container)) {
+    layerMenuOpen.value = false;
+  }
+}
+
+function onShellKeyDown(event: KeyboardEvent): void {
+  if (isTextEntryTarget(event.target)) {
+    return;
+  }
+
+  if (event.key === 'Escape') {
+    if (layerMenuOpen.value) {
+      event.stopPropagation();
+      layerMenuOpen.value = false;
+      return;
+    }
+    if (diagDrawerOpen.value) {
+      event.stopPropagation();
+      diagDrawerOpen.value = false;
+      return;
+    }
+    if (props.selectedElement) {
+      event.stopPropagation();
+      emit('select-element', null);
+    }
+    return;
+  }
+
+  if (!visibleDetail.value) {
+    return;
+  }
+
+  if (event.key === '+' || event.key === '=') {
+    event.preventDefault();
+    stepZoom(1.2);
+  } else if (event.key === '-') {
+    event.preventDefault();
+    stepZoom(1 / 1.2);
+  } else if (event.key === '0' || event.key === 'f' || event.key === 'F') {
+    event.preventDefault();
+    fitToViewport();
+  } else if (event.key === '1') {
+    event.preventDefault();
+    resetOneToOne();
   }
 }
 
@@ -234,7 +322,7 @@ function mountDetailSvg(): void {
   const detail = props.detail;
   if (!detail?.svg || props.error) return;
 
-  const svgEl = sanitizeDraftSvg(detail.svg, document);
+  const svgEl = sanitizeDraftSvg(detail.svg, host.ownerDocument);
   if (!svgEl) {
     svgParseError.value = '图纸 SVG 内容解析失败或格式无效';
     return;
@@ -272,12 +360,24 @@ watch(
 
 watch(
   () => props.selectedElement,
-  (elem) => applyHighlight(elem ? elem.refno : null),
+  (elem) => applyHighlight(elem ? elem.refno : props.globalSelectedRefno),
 );
 
 watch(
   () => props.globalSelectedRefno,
-  (refno) => applyHighlight(refno),
+  (refno) => applyHighlight(props.selectedElement ? props.selectedElement.refno : refno),
+);
+
+watch(
+  layerMenuOpen,
+  (open, _prev, onCleanup) => {
+    if (!open) return;
+    const ownerDoc = shellEl.value?.ownerDocument ?? document;
+    ownerDoc.addEventListener('pointerdown', onDocumentPointerDown, true);
+    onCleanup(() => {
+      ownerDoc.removeEventListener('pointerdown', onDocumentPointerDown, true);
+    });
+  },
 );
 
 onMounted(() => {
@@ -305,92 +405,114 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="draft-canvas-shell">
+  <section ref="shellEl"
+    tabindex="-1"
+    class="draft-canvas-shell"
+    data-testid="draft-canvas-shell"
+    @keydown="onShellKeyDown">
     <header class="draft-toolbar">
       <div class="toolbar-left">
+        <button class="tool-btn"
+          type="button"
+          :title="sidebarCollapsed ? '展开图纸列表' : '收起图纸列表'"
+          data-testid="draft-toggle-sidebar"
+          @click="emit('toggle-sidebar')">
+          <PanelLeftOpen v-if="sidebarCollapsed"
+            class="w-3.5 h-3.5" />
+          <PanelLeftClose v-else
+            class="w-3.5 h-3.5" />
+        </button>
+
         <template v-if="visibleDetail">
           <span class="sheet-badge">{{ visibleDetail.name }}</span>
-          <span class="refno-badge font-mono">{{ visibleDetail.refno }}</span>
-          <span class="dims-badge font-mono">
+          <span class="refno-badge font-mono tabular-nums">{{ visibleDetail.refno }}</span>
+          <span class="dims-badge font-mono tabular-nums">
             {{ Math.round(visibleDetail.width_mm) }}×{{ Math.round(visibleDetail.height_mm) }} mm
           </span>
         </template>
         <span v-else
-          class="text-xs text-slate-400">
+          class="text-xs text-muted-foreground">
           请选择左侧图纸
         </span>
       </div>
 
       <div class="toolbar-right">
         <div class="segmented"
-          title="切换图纸底色">
+          title="切换图纸底色"
+          data-testid="draft-theme-switch">
           <button class="seg-btn"
             type="button"
-            :class="theme === 'cad_dark' ? 'active' : ''"
-            @click="emit('update:theme', 'cad_dark')">
-            <Moon class="w-3.5 h-3.5" />
-            <span>CAD 深色</span>
-          </button>
-          <button class="seg-btn"
-            type="button"
-            :class="theme === 'light' ? 'active' : ''"
+            :class="theme === 'light' ? 'is-active' : ''"
+            data-testid="draft-theme-light"
             @click="emit('update:theme', 'light')">
             <Sun class="w-3.5 h-3.5" />
             <span>白底</span>
+          </button>
+          <button class="seg-btn"
+            type="button"
+            :class="theme === 'cad_dark' ? 'is-active' : ''"
+            data-testid="draft-theme-dark"
+            @click="emit('update:theme', 'cad_dark')">
+            <Moon class="w-3.5 h-3.5" />
+            <span>CAD 深色</span>
           </button>
         </div>
 
         <div class="zoom-group">
           <button class="tool-btn"
             type="button"
-            title="缩小"
+            title="缩小 (-)"
             :disabled="!visibleDetail"
             @click="stepZoom(1 / 1.2)">
             <Minus class="w-3.5 h-3.5" />
           </button>
-          <span class="zoom-readout font-mono">{{ zoomPercent }}%</span>
+          <span class="zoom-readout font-mono tabular-nums">{{ zoomPercent }}%</span>
           <button class="tool-btn"
             type="button"
-            title="放大"
+            title="放大 (+)"
             :disabled="!visibleDetail"
             @click="stepZoom(1.2)">
             <Plus class="w-3.5 h-3.5" />
           </button>
           <button class="tool-btn"
             type="button"
-            title="适应窗口"
+            title="适应窗口 (0 / F)"
             :disabled="!visibleDetail"
             @click="fitToViewport">
             <Maximize2 class="w-3.5 h-3.5" />
           </button>
           <button class="tool-btn font-mono text-[11px]"
             type="button"
-            title="实际尺寸 1:1"
+            title="实际尺寸 1:1 (1)"
             :disabled="!visibleDetail"
             @click="resetOneToOne">
             1:1
           </button>
         </div>
 
-        <div class="relative">
-          <button class="tool-btn"
+        <div ref="layerMenuContainerEl"
+          class="relative">
+          <button class="tool-btn is-bordered"
             type="button"
+            :class="layerMenuOpen ? 'is-open' : ''"
             :disabled="!visibleDetail"
+            data-testid="draft-layer-toggle"
             @click="layerMenuOpen = !layerMenuOpen">
             <Layers class="w-3.5 h-3.5" />
-            <span>图层 ({{ visibleLayerCount }}/{{ totalLayerCount }})</span>
+            <span class="tabular-nums">图层 ({{ visibleLayerCount }}/{{ totalLayerCount }})</span>
           </button>
           <div v-if="layerMenuOpen && visibleDetail"
-            class="layer-popover">
+            class="layer-popover"
+            data-testid="draft-layer-popover">
             <div class="layer-popover-head">
               <span>图层可见性</span>
               <div class="flex gap-2 text-[11px]">
-                <button class="text-sky-400 hover:underline"
+                <button class="popover-link text-brand"
                   type="button"
                   @click="emit('set-all-layers', true)">
                   全显
                 </button>
-                <button class="text-slate-400 hover:underline"
+                <button class="popover-link text-muted-foreground"
                   type="button"
                   @click="emit('set-all-layers', false)">
                   全隐
@@ -400,19 +522,20 @@ onBeforeUnmount(() => {
             <label v-for="layer in visibleDetail.layers"
               :key="layer.id"
               class="layer-row">
-              <input type="checkbox"
+              <input class="layer-checkbox"
+                type="checkbox"
                 :checked="layerVisibility[layer.id] ?? layer.visible"
                 @change="emit('toggle-layer', layer.id)" />
               <span class="truncate flex-1">{{ layer.name }}</span>
-              <span class="font-mono text-[10px] text-slate-400">{{ layer.item_count }}</span>
+              <span class="font-mono text-[10px] text-muted-foreground tabular-nums">{{ layer.item_count }}</span>
             </label>
           </div>
         </div>
 
         <button v-if="visibleDetail && (visibleDetail.check || visibleDetail.warnings.length > 0)"
-          class="tool-btn"
+          class="status-btn"
           type="button"
-          :class="totalMismatches > 0 || visibleDetail.warnings.length > 0 ? 'text-amber-300' : 'text-emerald-300'"
+          :class="totalMismatches > 0 || visibleDetail.warnings.length > 0 ? 'is-warning' : 'is-success'"
           @click="diagDrawerOpen = !diagDrawerOpen">
           <AlertTriangle v-if="totalMismatches > 0 || visibleDetail.warnings.length > 0"
             class="w-3.5 h-3.5" />
@@ -455,17 +578,20 @@ onBeforeUnmount(() => {
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
-      @pointercancel="onPointerUp">
+      @pointercancel="onPointerUp"
+      @auxclick.prevent>
       <div v-if="loading"
         class="loading-overlay">
-        <Loader2 class="w-6 h-6 animate-spin text-sky-400" />
+        <Loader2 class="w-6 h-6 animate-spin text-brand" />
         <span>正在解析图纸与 GW 图形...</span>
       </div>
 
       <div v-if="displayError"
-        class="center-message is-error">
-        <AlertTriangle class="w-5 h-5" />
-        <span>{{ displayError }}</span>
+        class="center-message">
+        <div class="error-card">
+          <AlertTriangle class="w-5 h-5 shrink-0" />
+          <span>{{ displayError }}</span>
+        </div>
       </div>
 
       <div v-else-if="!detail && !loading"
@@ -492,7 +618,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <div v-if="visibleDetail.check"
-          class="diag-metrics font-mono">
+          class="diag-metrics font-mono tabular-nums">
           <span>位置核对: {{ visibleDetail.check.positions_checked }} (偏差 {{ visibleDetail.check.position_mismatches }})</span>
           <span>文本核对: {{ visibleDetail.check.texts_checked }} (解析 {{ visibleDetail.check.texts_resolved }}, 偏差 {{ visibleDetail.check.text_mismatches }})</span>
         </div>
@@ -507,15 +633,16 @@ onBeforeUnmount(() => {
 
       <div v-if="selectedElement && visibleDetail"
         class="element-inspector"
+        data-testid="draft-element-inspector"
         @pointerdown.stop>
         <div class="inspector-meta">
           <span class="noun-chip">{{ selectedElement.noun ?? 'ELEM' }}</span>
           <span v-if="selectedElement.name"
-            class="font-medium text-slate-100">
+            class="font-medium text-foreground truncate max-w-[160px]">
             {{ selectedElement.name }}
           </span>
           <span v-if="selectedElement.refno"
-            class="font-mono text-sky-300">
+            class="font-mono text-muted-foreground tabular-nums">
             {{ selectedElement.refno }}
           </span>
           <span v-if="selectedElement.text"
@@ -525,15 +652,24 @@ onBeforeUnmount(() => {
         </div>
         <div class="inspector-actions">
           <button v-if="selectedElement.refno"
+            class="inspector-secondary-btn"
+            type="button"
+            data-testid="draft-inspect-properties"
+            @click="emit('inspect-properties', selectedElement.refno)">
+            <SlidersHorizontal class="w-3.5 h-3.5" />
+            <span>属性</span>
+          </button>
+          <button v-if="selectedElement.refno"
             class="jump-btn"
             type="button"
+            data-testid="draft-jump-3d"
             @click="emit('jump-to-3d', selectedElement.refno)">
             <Crosshair class="w-3.5 h-3.5" />
             <span>定位到三维</span>
           </button>
           <button class="icon-close"
             type="button"
-            title="关闭选中"
+            title="关闭选中 (Esc)"
             @click="emit('select-element', null)">
             <X class="w-3.5 h-3.5" />
           </button>
@@ -550,8 +686,9 @@ onBeforeUnmount(() => {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: #0d1117;
-  color: #e2e8f0;
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  outline: none;
 }
 
 .draft-toolbar {
@@ -560,8 +697,8 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 8px;
   padding: 6px 10px;
-  background: #141820;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  background: hsl(var(--background));
+  border-bottom: 1px solid hsl(var(--border));
   flex-wrap: wrap;
 }
 
@@ -569,32 +706,32 @@ onBeforeUnmount(() => {
 .toolbar-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
 .sheet-badge {
   font-size: 12px;
   font-weight: 600;
-  color: #f8fafc;
+  color: hsl(var(--foreground));
 }
 
 .refno-badge,
 .dims-badge {
   padding: 2px 6px;
   border-radius: 4px;
-  background: rgba(148, 163, 184, 0.14);
+  background: hsl(var(--muted));
   font-size: 11px;
-  color: #94a3b8;
+  color: hsl(var(--muted-foreground));
 }
 
 .segmented,
 .zoom-group {
   display: inline-flex;
   align-items: center;
-  background: #0f131a;
-  border: 1px solid rgba(148, 163, 184, 0.2);
-  border-radius: 5px;
+  background: hsl(var(--muted) / 0.6);
+  border: 1px solid hsl(var(--border));
+  border-radius: 6px;
   padding: 2px;
   gap: 2px;
 }
@@ -603,24 +740,42 @@ onBeforeUnmount(() => {
 .tool-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
   padding: 4px 7px;
+  border: 0;
   border-radius: 4px;
+  background: transparent;
+  font-family: inherit;
   font-size: 11px;
-  color: #cbd5e1;
+  font-weight: 500;
+  color: hsl(var(--muted-foreground));
   text-decoration: none;
-  transition: background-color 0.12s, color 0.12s;
+  cursor: pointer;
+  transition: background-color 0.12s, color 0.12s, box-shadow 0.12s;
+}
+
+.tool-btn.is-bordered {
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+}
+
+.tool-btn.is-open {
+  background: hsl(var(--muted));
+  color: hsl(var(--foreground));
 }
 
 .seg-btn:hover,
 .tool-btn:hover:not(:disabled) {
-  background: rgba(148, 163, 184, 0.16);
-  color: #ffffff;
+  background: hsl(var(--muted));
+  color: hsl(var(--foreground));
 }
 
-.seg-btn.active {
-  background: rgba(56, 189, 248, 0.2);
-  color: #7dd3fc;
+.seg-btn.is-active {
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
 }
 
 .tool-btn:disabled {
@@ -628,11 +783,40 @@ onBeforeUnmount(() => {
   cursor: not-allowed;
 }
 
+.status-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: filter 0.12s;
+}
+
+.status-btn.is-warning {
+  background: hsl(var(--warning-subtle));
+  border: 1px solid hsl(var(--warning) / 0.35);
+  color: hsl(var(--warning));
+}
+
+.status-btn.is-success {
+  background: hsl(var(--success-subtle));
+  border: 1px solid hsl(var(--success) / 0.35);
+  color: hsl(var(--success));
+}
+
+.status-btn:hover {
+  filter: brightness(0.97);
+}
+
 .zoom-readout {
-  min-width: 44px;
+  min-width: 42px;
   text-align: center;
   font-size: 11px;
-  color: #94a3b8;
+  color: hsl(var(--muted-foreground));
 }
 
 .layer-popover {
@@ -643,10 +827,11 @@ onBeforeUnmount(() => {
   max-height: 300px;
   overflow-y: auto;
   z-index: 30;
-  background: #161b24;
-  border: 1px solid rgba(148, 163, 184, 0.25);
-  border-radius: 7px;
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+  background: hsl(var(--popover));
+  color: hsl(var(--popover-foreground));
+  border: 1px solid hsl(var(--border));
+  border-radius: 8px;
+  box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.14), 0 4px 10px -4px rgba(15, 23, 42, 0.08);
   padding: 8px;
 }
 
@@ -656,17 +841,39 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   padding-bottom: 6px;
   margin-bottom: 6px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  border-bottom: 1px solid hsl(var(--border));
   font-size: 11px;
   font-weight: 600;
+}
+
+.popover-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.popover-link:hover {
+  text-decoration: underline;
 }
 
 .layer-row {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 4px 2px;
+  padding: 4px;
+  border-radius: 4px;
   font-size: 12px;
+  cursor: pointer;
+}
+
+.layer-row:hover {
+  background: hsl(var(--muted) / 0.7);
+}
+
+.layer-checkbox {
+  accent-color: hsl(var(--brand));
   cursor: pointer;
 }
 
@@ -682,12 +889,12 @@ onBeforeUnmount(() => {
   cursor: grabbing;
 }
 
-.draft-viewport.theme-dark {
-  background: #10141b;
+.draft-viewport.theme-white {
+  background: hsl(var(--muted));
 }
 
-.draft-viewport.theme-white {
-  background: #e5e7eb;
+.draft-viewport.theme-dark {
+  background: #0f172a;
 }
 
 .draft-stage {
@@ -698,8 +905,12 @@ onBeforeUnmount(() => {
   will-change: transform;
 }
 
-.draft-stage :deep(svg) {
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+.draft-viewport.theme-white .draft-stage :deep(svg) {
+  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.1), 0 0 0 1px rgba(15, 23, 42, 0.08);
+}
+
+.draft-viewport.theme-dark .draft-stage :deep(svg) {
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
 }
 
 .draft-viewport.theme-white :deep([data-role="surround"]) {
@@ -810,7 +1021,11 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
-.draft-stage :deep(.draft-selected) {
+.draft-viewport.theme-white .draft-stage :deep(.draft-selected) {
+  filter: drop-shadow(0 0 1.5px #ea580c) drop-shadow(0 0 3px rgba(234, 88, 12, 0.7));
+}
+
+.draft-viewport.theme-dark .draft-stage :deep(.draft-selected) {
   filter: drop-shadow(0 0 1.5px #f59e0b) drop-shadow(0 0 3px #f59e0b);
 }
 
@@ -824,18 +1039,38 @@ onBeforeUnmount(() => {
   justify-content: center;
   gap: 10px;
   font-size: 13px;
-  color: #94a3b8;
+  color: hsl(var(--muted-foreground));
   pointer-events: none;
   z-index: 15;
 }
 
-.loading-overlay {
-  background: rgba(15, 19, 26, 0.55);
+.draft-viewport.theme-white .loading-overlay {
+  background: rgba(255, 255, 255, 0.78);
+  color: #0f172a;
+  backdrop-filter: blur(2px);
 }
 
-.center-message.is-error {
-  color: #fca5a5;
-  background: rgba(13, 17, 23, 0.92);
+.draft-viewport.theme-dark .loading-overlay {
+  background: rgba(15, 23, 42, 0.6);
+  color: #e2e8f0;
+  backdrop-filter: blur(2px);
+}
+
+.draft-viewport.theme-dark .center-message {
+  color: #94a3b8;
+}
+
+.error-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 480px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: hsl(var(--danger-subtle));
+  border: 1px solid hsl(var(--danger) / 0.35);
+  color: hsl(var(--danger));
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
 }
 
 .diag-drawer {
@@ -846,12 +1081,14 @@ onBeforeUnmount(() => {
   max-height: 240px;
   overflow-y: auto;
   z-index: 25;
-  background: rgba(20, 24, 32, 0.94);
-  border: 1px solid rgba(148, 163, 184, 0.25);
-  border-radius: 7px;
-  padding: 8px 10px;
+  background: hsl(var(--popover) / 0.96);
+  color: hsl(var(--popover-foreground));
+  border: 1px solid hsl(var(--border));
+  border-radius: 8px;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.14), 0 4px 10px -4px rgba(15, 23, 42, 0.08);
+  padding: 10px 12px;
   font-size: 11px;
-  color: #e2e8f0;
 }
 
 .diag-head {
@@ -866,13 +1103,13 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  color: #cbd5e1;
+  color: hsl(var(--muted-foreground));
 }
 
 .diag-warnings {
   margin: 6px 0 0;
   padding-left: 16px;
-  color: #fcd34d;
+  color: hsl(var(--warning));
 }
 
 .element-inspector {
@@ -882,14 +1119,17 @@ onBeforeUnmount(() => {
   max-width: calc(100% - 24px);
   z-index: 20;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 6px 12px;
   padding: 7px 10px;
-  background: rgba(20, 24, 32, 0.94);
-  border: 1px solid rgba(56, 189, 248, 0.4);
-  border-radius: 7px;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4);
+  background: hsl(var(--popover) / 0.96);
+  color: hsl(var(--popover-foreground));
+  border: 1px solid hsl(var(--border));
+  border-radius: 8px;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.14), 0 4px 10px -4px rgba(15, 23, 42, 0.08);
   font-size: 12px;
 }
 
@@ -903,8 +1143,8 @@ onBeforeUnmount(() => {
 .noun-chip {
   padding: 1px 6px;
   border-radius: 4px;
-  background: rgba(56, 189, 248, 0.18);
-  color: #7dd3fc;
+  background: hsl(var(--brand-subtle));
+  color: hsl(var(--brand));
   font-size: 10px;
   font-weight: 600;
   font-family: var(--font-mono, monospace);
@@ -912,7 +1152,7 @@ onBeforeUnmount(() => {
 
 .inspector-text {
   max-width: 240px;
-  color: #94a3b8;
+  color: hsl(var(--muted-foreground));
 }
 
 .inspector-actions {
@@ -922,30 +1162,61 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
-.jump-btn {
+.inspector-secondary-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   padding: 4px 8px;
-  border-radius: 5px;
-  background: #0284c7;
-  color: #ffffff;
+  border-radius: 6px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  font-family: inherit;
   font-size: 11px;
   font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s;
+}
+
+.inspector-secondary-btn:hover {
+  background: hsl(var(--muted));
+}
+
+.jump-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: opacity 0.12s;
 }
 
 .jump-btn:hover {
-  background: #0369a1;
+  opacity: 0.9;
 }
 
 .icon-close {
-  padding: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
   border-radius: 4px;
-  color: #94a3b8;
+  background: transparent;
+  color: hsl(var(--muted-foreground));
+  cursor: pointer;
 }
 
 .icon-close:hover {
-  color: #f8fafc;
-  background: rgba(148, 163, 184, 0.18);
+  color: hsl(var(--foreground));
+  background: hsl(var(--muted));
 }
 </style>
