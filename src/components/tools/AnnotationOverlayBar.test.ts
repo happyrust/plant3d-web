@@ -299,6 +299,81 @@ describe('AnnotationOverlayBar', () => {
     host = null;
   });
 
+  it('版本对比状态下点选 / 框选目标不进入拾取，给出提示，并能一步退出对比（#213）', async () => {
+    vi.doMock('@/composables/useDockApi', () => ({
+      ensurePanelAndActivate: vi.fn(),
+    }));
+    vi.doMock('@/composables/useReviewStore', () => ({
+      useReviewStore: () => ({
+        currentTask: ref(null),
+      }),
+    }));
+    vi.doMock('@/composables/useUserStore', () => ({
+      useUserStore: () => ({
+        currentUser: ref({ id: 'reviewer-1', role: 'reviewer', name: 'R' }),
+      }),
+    }));
+
+    let host: HTMLDivElement | null = document.createElement('div');
+    document.body.appendChild(host);
+
+    const [
+      { default: AnnotationOverlayBar },
+      { useToolStore },
+      { useViewerContext },
+      { MODEL_UNIT_VERSION_COMPARE_EVENT },
+    ] = await Promise.all([
+      import('./AnnotationOverlayBar.vue'),
+      import('@/composables/useToolStore'),
+      import('@/composables/useViewerContext'),
+      import('@/utils/modelUnitVersionCompare'),
+    ]);
+
+    const store = useToolStore() as any;
+    store.clearAll();
+    store.setToolMode('annotation_cloud');
+    const viewerContext = useViewerContext();
+    viewerContext.modelUnitCompareActive.value = true;
+    const compareEvents: unknown[] = [];
+    const onCompareEvent = (event: Event) => compareEvents.push((event as CustomEvent).detail);
+    window.addEventListener(MODEL_UNIT_VERSION_COMPARE_EVENT, onCompareEvent);
+
+    const app = createApp(AnnotationOverlayBar, {
+      tools: {
+        ready: ref(true), statusText: ref('云线批注'),
+        flyToAnnotation: vi.fn(), removeAnnotation: vi.fn(),
+        flyToCloudAnnotation: vi.fn(), flyToRectAnnotation: vi.fn(),
+        removeCloudAnnotation: vi.fn(), removeRectAnnotation: vi.fn(),
+        selectionStore: { selectedRefnos: ref([]) },
+      },
+    });
+    app.mount(host);
+    await nextTick();
+
+    for (const testid of ['annotation-cloud-target-pick', 'annotation-cloud-target-box']) {
+      (host.querySelector(`[data-testid="${testid}"]`) as HTMLButtonElement).click();
+      await nextTick();
+      expect(store.toolMode.value).toBe('annotation_cloud');
+      expect(host.querySelector('[data-testid="annotation-cloud-target-compare-hint"]')).toBeTruthy();
+    }
+
+    (host.querySelector('[data-testid="annotation-cloud-target-exit-compare"]') as HTMLButtonElement).click();
+    await nextTick();
+    expect(compareEvents).toEqual([{ action: 'close' }]);
+
+    viewerContext.modelUnitCompareActive.value = false;
+    await nextTick();
+    expect(host.querySelector('[data-testid="annotation-cloud-target-compare-hint"]')).toBeNull();
+    (host.querySelector('[data-testid="annotation-cloud-target-pick"]') as HTMLButtonElement).click();
+    await nextTick();
+    expect(store.toolMode.value).toBe('pick_refno');
+
+    window.removeEventListener(MODEL_UNIT_VERSION_COMPARE_EVENT, onCompareEvent);
+    app.unmount();
+    host.remove();
+    host = null;
+  });
+
   it('选择层级切换会改变点选/框选的 noun 过滤（元件=[] / 分支=[BRAN]）', async () => {
     vi.doMock('@/composables/useDockApi', () => ({
       ensurePanelAndActivate: vi.fn(),

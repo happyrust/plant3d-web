@@ -31,6 +31,7 @@ import ReviewClearanceConflictNotice from './ReviewClearanceConflictNotice.vue';
 import ReviewModelVersionSelector from './ReviewModelVersionSelector.vue';
 import {
   confirmCurrentDataSafely,
+  getReviewConfirmRestoreBlockReason,
   resolveReviewEvidenceSaveErrorMessage,
 } from './reviewPanelActions';
 import {
@@ -116,12 +117,22 @@ const confirmedRecordsRestorer = createConfirmedRecordsRestorer({
   skipClearOnEmpty: true,
 });
 const restoreError = confirmedRecordsRestorer.restoreError;
+watch(
+  restoreError,
+  (message) => {
+    reviewStore.setConfirmedRecordsRestoreError?.(message);
+  },
+  { immediate: true, flush: 'sync' },
+);
 const clearanceConflictActions = createReviewClearanceConflictActions({
   resolve: action => reviewStore.resolveClearanceSnapshotConflict?.(action) ?? false,
   undo: () => reviewStore.restoreClearanceSnapshotBackup?.() ?? false,
   recompare: () => reviewStore.reopenClearanceSnapshotConflict?.() ?? false,
 }, confirmedRecordsRestorer);
-onUnmounted(confirmedRecordsRestorer.cancelPendingRestore);
+onUnmounted(() => {
+  confirmedRecordsRestorer.cancelPendingRestore();
+  reviewStore.setConfirmedRecordsRestoreError?.(null);
+});
 
 // U0 草稿 scope（sj 侧）：与 ReviewPanel 共用同一份同步，任务 / 用户一变就切本机草稿容器；
 // 两个面板在 dock 里同时开着时各登记一次，最后一个卸载才回到旧作用域。
@@ -296,6 +307,8 @@ const hasUnmatchedExternalEntry = computed(() => {
 });
 
 const {
+  currentDraftConfirmPayload,
+  confirmedSnapshotPayload,
   unsavedConfirmPayload,
   hasUnsavedChanges,
   hasPendingConfirmation,
@@ -305,6 +318,12 @@ const {
   confirmedRecords: () => currentTaskConfirmedRecords.value,
 });
 const hasUnsavedPendingData = hasUnsavedChanges;
+const confirmRestoreBlockReason = computed(() => getReviewConfirmRestoreBlockReason({
+  restoreError: restoreError.value ?? reviewStore.confirmedRecordsRestoreError?.value ?? null,
+  hasUnresolvedClearanceConflict: Boolean(reviewStore.clearanceSnapshotConflict?.value),
+  currentDraft: currentDraftConfirmPayload.value,
+  confirmedSnapshot: confirmedSnapshotPayload.value,
+}));
 const unsavedAnnotationCount = computed(() => (
   unsavedConfirmPayload.value.annotations.length
   + unsavedConfirmPayload.value.cloudAnnotations.length
@@ -312,17 +331,24 @@ const unsavedAnnotationCount = computed(() => (
   + unsavedConfirmPayload.value.obbAnnotations.length
 ));
 const unsavedMeasurementCount = computed(() => unsavedConfirmPayload.value.measurements.length);
-const canConfirmCurrentData = computed(() => hasUnsavedPendingData.value && hasPendingConfirmation.value);
+const canConfirmCurrentData = computed(() => (
+  !confirmRestoreBlockReason.value
+  && hasUnsavedPendingData.value
+  && hasPendingConfirmation.value
+));
 // 单据上没有任何用户证据可确认时，「确认」永远点不了；不放行流转就会两头卡死（后端批注检查仍会把关）
 const hasNothingToConfirm = computed(() => !hasDraftEvidence.value);
 const canResubmitTask = computed(() => (
   !!currentTask.value
   && !hasUnsavedPendingData.value
+  && !confirmRestoreBlockReason.value
   && (currentTaskConfirmedRecords.value.length > 0 || hasNothingToConfirm.value)
 ));
-const confirmDisabledReason = computed(() => (
-  canConfirmCurrentData.value || confirmSaving.value ? null : '没有未确认的改动'
-));
+const confirmDisabledReason = computed(() => {
+  if (confirmSaving.value) return null;
+  if (confirmRestoreBlockReason.value) return confirmRestoreBlockReason.value;
+  return canConfirmCurrentData.value ? null : '没有未确认的改动';
+});
 const resubmitDisabledReason = computed(() => {
   if (!currentTask.value || resubmitting.value) return null;
   if (hasUnsavedPendingData.value) {
@@ -552,9 +578,7 @@ async function confirmCurrentData() {
       hasPendingData: canConfirmCurrentData.value,
       payload: buildConfirmRecord(confirmNote.value),
       addConfirmedRecord: reviewStore.addConfirmedRecord,
-      clearDraftData: () => {
-        toolStore.clearAll();
-      },
+      clearDraftData: () => {},
       resetNote: () => {
         confirmNote.value = '';
       },
@@ -908,10 +932,7 @@ onMounted(() => {
               :task-key="currentTask?.id ?? activeReviewFormId"
               :subtitle="currentTask?.title ?? `单据 ${activeReviewFormId || '—'}`"
               :measurements="toolStore.measurements.value"
-              :xeokit-measurements="[
-                ...toolStore.xeokitDistanceMeasurements.value,
-                ...toolStore.xeokitAngleMeasurements.value,
-              ]"
+              :xeokit-measurements="toolStore.allXeokitMeasurements.value"
               :can-edit-item="canEditWorkspaceItem"
               :allow-review-actions="!!currentTask"
               :saving-severity-keys="savingSeverityKeys"

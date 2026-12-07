@@ -1,13 +1,26 @@
-import { Box3, Vector3 } from 'three';
+import { Box3, Vector3, type Scene } from 'three';
 
-import type { DTXLayer } from '@/utils/three/dtx';
-import type { DTXSelectionController } from '@/utils/three/dtx';
+import {
+  clampCivilTranslucentOpacity,
+  DEFAULT_CIVIL_TRANSLUCENCY_CONFIG,
+  isCivilTranslucentElement,
+  resolveCivilTranslucentRoles,
+  resolveEffectiveDtxOpacity,
+  type CivilTranslucencyConfig,
+  type CivilTranslucentRole,
+} from './civilTranslucency';
+import { CivilTranslucencyOverlay } from './CivilTranslucencyOverlay';
+
+import type { DTXLayer, DTXSelectionController } from '@/utils/three/dtx';
 import type { DtxViewer } from '@/viewer/dtx/DtxViewer';
 
 import { tryGetDbnumByRefno } from '@/composables/useDbMetaInfo';
 import {
   clearDtxTubeSegmentOverrides,
+  findNounByRefnoAcrossAllDbnos,
+  findOwnerNounByRefnoAcrossAllDbnos,
   hasDtxDbnoCache,
+  listLoadedRefnosMatchingAcrossAllDbnos,
   markDtxTubeSegmentsHidden,
   resolveDtxObjectIdsByRefno,
   resolveDtxObjectIdsByUnitRefno,
@@ -60,6 +73,35 @@ export function computeFlyToPositionFromAabb(
   return { position, target: center };
 }
 
+export type CivilElementMeta = {
+  noun: string | null;
+  ownerNoun: string | null;
+};
+
+export type CivilTranslucencySnapshot = {
+  config: CivilTranslucencyConfig;
+  activeObjectCount: number;
+  activeObjectIds: string[];
+  selectedCount: number;
+  globalCount: number;
+};
+
+function parseRefnoFromObjectId(objectId: string): string {
+  if (objectId.startsWith('o:')) {
+    const parts = objectId.split(':');
+    const raw = parts.length >= 3 ? String(parts[1] ?? '').trim() : '';
+    if (raw) return raw;
+  }
+  return objectId;
+}
+
+function matricesEqual16(a: Float64Array, b: readonly number[]): boolean {
+  for (let i = 0; i < 16; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 type CompatObjectState = {
   id: string
   visible: boolean
@@ -85,11 +127,10 @@ export class DtxCompatScene {
   private _fallbackIndexObjectCount = 0;
   /** 兜底索引建到的最后一个对象：图层里对象被拿掉过（重载 / 加载中叫停）就对不上，索引整个重建 */
   private _fallbackIndexLastObjectId: string | null = null;
-  private _xrayOriginalOpacityByObjectId = new Map<string, number>();
+  private _baseOpacityByObjectId = new Map<string, number>();
+  private _appliedOpacityByObjectId = new Map<string, number>();
   private _xrayDimOpacity = 0.2;
   private _focusKeepRefnos = new Set<string>();
-  private _focusOriginalOpacityByObjectId = new Map<string, number>();
-  private _focusCurrentDimmedOpacityByObjectId = new Map<string, number>();
   private _focusDimOpacity = 0.2;
   private _autoFocusTransparencyEnabled = false;
   private _focusSyncRafId: number | null = null;
@@ -97,10 +138,38 @@ export class DtxCompatScene {
   private _measurementXrayKeepRefnos: Set<string> | null = null;
   private _measurementXrayDimOpacity = 0.2;
 
-  constructor(options: { dtxLayer: DTXLayer; selection?: DTXSelectionController | null; onDirty?: (() => void) | null }) {
+  private _resolveCivilElementMeta: (refno: string) => CivilElementMeta;
+  private _listLoadedCivilRefnos: () => string[];
+  private _civilConfig: CivilTranslucencyConfig = { ...DEFAULT_CIVIL_TRANSLUCENCY_CONFIG };
+  private _civilActiveRolesByObjectId = new Map<string, CivilTranslucentRole>();
+  private _civilOverlay: CivilTranslucencyOverlay | null = null;
+  private _civilOverlayVisible = true;
+  private _civilOverlayRevision = 0;
+  private _lastSyncedVisibilityRevision = -1;
+  private _lastSyncedGlobalMatrix = new Float64Array(16);
+
+  constructor(options: {
+    dtxLayer: DTXLayer
+    selection?: DTXSelectionController | null
+    onDirty?: (() => void) | null
+    threeScene?: Scene | null
+    resolveCivilElementMeta?: (refno: string) => CivilElementMeta
+    listLoadedCivilRefnos?: () => string[]
+  }) {
     this._dtxLayer = options.dtxLayer;
     this._selection = options.selection ?? null;
     this._onDirty = options.onDirty ?? null;
+    this._resolveCivilElementMeta = options.resolveCivilElementMeta ?? ((refno) => ({
+      noun: findNounByRefnoAcrossAllDbnos(refno),
+      ownerNoun: findOwnerNounByRefnoAcrossAllDbnos(refno),
+    }));
+    this._listLoadedCivilRefnos = options.listLoadedCivilRefnos ?? (() => (
+      listLoadedRefnosMatchingAcrossAllDbnos((meta) => isCivilTranslucentElement(meta))
+    ));
+    if (options.threeScene) {
+      this._civilOverlay = new CivilTranslucencyOverlay(this._civilConfig.opacity);
+      this._civilOverlay.attach(options.threeScene, this._dtxLayer.getGlobalModelMatrix());
+    }
   }
 
   get objectIds(): string[] {
@@ -249,6 +318,9 @@ export class DtxCompatScene {
     }
     // refno 级动作是权威：整条 BRAN 的对象都照它走了，名下直段的逐段隐藏（对象级覆盖）随之作废
     clearDtxTubeSegmentOverrides(refnos);
+    if (objectIdsToApply.size > 0) {
+      this._reconcileTransparencies({ objectIds: objectIdsToApply });
+    }
     this._onDirty?.();
   }
 
@@ -334,6 +406,7 @@ export class DtxCompatScene {
       this._selection.clearSelection();
     }
     if (changed) {
+      this._reconcileTransparencies({ refnos });
       this.syncFocusTransparencyFromSelection();
     }
     this._onDirty?.();
@@ -348,7 +421,8 @@ export class DtxCompatScene {
     this.ensureRefnos(refnos, { computeAabb: false });
 
     if (xrayed) {
-      this.clearFocusTransparency();
+      this._cancelFocusTransparencySync();
+      this._focusKeepRefnos.clear();
     }
 
     for (const refno of refnos) {
@@ -356,14 +430,16 @@ export class DtxCompatScene {
       if (st) st.xrayed = xrayed;
     }
 
-    this._applyXrayToRefnos(refnos);
-
     if (this._hasXRayedObjects()) {
+      this._reconcileTransparencies({ refnos });
       this._onDirty?.();
     } else if (this._measurementXrayKeepRefnos && this._measurementXrayKeepRefnos.size > 0) {
       this._flushFocusTransparencySync();
+    } else if (this._autoFocusTransparencyEnabled && this.selectedObjectIds.length > 0) {
+      this._flushFocusTransparencySync();
     } else {
-      this.syncFocusTransparencyFromSelection();
+      this._reconcileTransparencies({ refnos });
+      this._onDirty?.();
     }
   }
 
@@ -411,13 +487,17 @@ export class DtxCompatScene {
     if (toHide.size > 0) this._dtxLayer.setObjectsVisible(Array.from(toHide), false);
     if (toShow.size > 0) this._dtxLayer.setObjectsVisible(Array.from(toShow), true);
     clearDtxTubeSegmentOverrides(visibilityTouched);
-    this._applyXrayToRefnos(refnos);
 
     if (this._selection) {
       if (toSelect.size > 0) this._selection.select(Array.from(toSelect), true);
     }
 
-    this.replayFocusTransparency(refnos);
+    if (!this._hasXRayedObjects() && this._measurementXraySeedRefnos && this._measurementXrayKeepRefnos) {
+      const expanded = this._expandKeepRefnosWithSubtree(this._measurementXraySeedRefnos);
+      this._measurementXrayKeepRefnos = expanded;
+      this._focusKeepRefnos = new Set(expanded);
+    }
+    this._reconcileTransparencies({ refnos });
 
     this._onDirty?.();
   }
@@ -484,7 +564,7 @@ export class DtxCompatScene {
 
     this.ensureRefnos(uniqueKeepRefnos, { computeAabb: false });
     this._focusKeepRefnos = new Set(uniqueKeepRefnos);
-    this._applyFocusTransparencyToRefnos(this.getLoadedRefnos(), { partial: false });
+    this._reconcileTransparencies({ full: true });
     this._onDirty?.();
   }
 
@@ -496,34 +576,120 @@ export class DtxCompatScene {
       const expanded = this._expandKeepRefnosWithSubtree(this._measurementXraySeedRefnos);
       this._measurementXrayKeepRefnos = expanded;
       this._focusKeepRefnos = new Set(expanded);
-      this._applyFocusTransparencyToRefnos(uniqueRefnos, {
-        partial: true,
-        dimOpacity: this._measurementXrayDimOpacity,
-      });
+      this._reconcileTransparencies({ refnos: uniqueRefnos });
       return;
     }
     if (this._focusKeepRefnos.size === 0) return;
-    this._applyFocusTransparencyToRefnos(uniqueRefnos, { partial: true });
+    this._reconcileTransparencies({ refnos: uniqueRefnos });
   }
 
   reapplyFocusTransparency(): void {
-    if (this._hasXRayedObjects()) return;
-    if (this._measurementXrayKeepRefnos && this._measurementXrayKeepRefnos.size > 0) {
+    this.reapplyTransparencyState();
+  }
+
+  /**
+   * 主题重刷等直接改写材质调色板后调用：清掉缓存的基线不透明度，按当前状态重新落盘全部透明度覆盖与土建玻璃壳体。
+   */
+  reapplyTransparencyState(options?: { objectIds?: Iterable<string> }): void {
+    if (!this._hasXRayedObjects() && this._measurementXrayKeepRefnos && this._measurementXrayKeepRefnos.size > 0) {
       this._focusKeepRefnos = new Set(this._measurementXrayKeepRefnos);
-      this._focusOriginalOpacityByObjectId.clear();
-      this._focusCurrentDimmedOpacityByObjectId.clear();
-      this._applyFocusTransparencyToRefnos(this.getLoadedRefnos(), {
-        partial: false,
-        dimOpacity: this._measurementXrayDimOpacity,
-      });
+    }
+
+    if (options?.objectIds) {
+      const scopedIds = Array.from(options.objectIds);
+      for (const objectId of scopedIds) {
+        this._baseOpacityByObjectId.delete(objectId);
+        this._appliedOpacityByObjectId.delete(objectId);
+      }
+      this._reconcileTransparencies({ objectIds: scopedIds });
       this._onDirty?.();
       return;
     }
-    if (this._focusKeepRefnos.size === 0) return;
-    this._focusOriginalOpacityByObjectId.clear();
-    this._focusCurrentDimmedOpacityByObjectId.clear();
-    this._applyFocusTransparencyToRefnos(this.getLoadedRefnos(), { partial: false });
+
+    for (const objectId of Array.from(this._baseOpacityByObjectId.keys())) {
+      const current = this._dtxLayer.getObjectOpacity(objectId);
+      const applied = this._appliedOpacityByObjectId.get(objectId);
+      if (current === null || applied === undefined || Math.abs(current - applied) > 1e-6) {
+        this._baseOpacityByObjectId.delete(objectId);
+        this._appliedOpacityByObjectId.delete(objectId);
+      }
+    }
+    this._reconcileTransparencies({ full: true });
     this._onDirty?.();
+  }
+
+  setCivilTranslucencyConfig(patch: Partial<CivilTranslucencyConfig>): void {
+    const next: CivilTranslucencyConfig = {
+      globalEnabled: patch.globalEnabled ?? this._civilConfig.globalEnabled,
+      selectedEnabled: patch.selectedEnabled ?? this._civilConfig.selectedEnabled,
+      opacity:
+        typeof patch.opacity === 'number'
+          ? clampCivilTranslucentOpacity(patch.opacity)
+          : this._civilConfig.opacity,
+    };
+    const roleRuleChanged =
+      next.globalEnabled !== this._civilConfig.globalEnabled
+      || next.selectedEnabled !== this._civilConfig.selectedEnabled;
+    const opacityChanged = Math.abs(next.opacity - this._civilConfig.opacity) > 1e-6;
+    this._civilConfig = next;
+    if (opacityChanged) {
+      this._civilOverlay?.setOpacity(next.opacity);
+    }
+    if (roleRuleChanged) {
+      this._reconcileTransparencies({ objectIds: [] });
+    }
+    if (roleRuleChanged || opacityChanged) {
+      this._onDirty?.();
+    }
+  }
+
+  getCivilTranslucencyConfig(): CivilTranslucencyConfig {
+    return { ...this._civilConfig };
+  }
+
+  setCivilTranslucencyOverlayVisible(visible: boolean): void {
+    if (this._civilOverlayVisible === visible) return;
+    this._civilOverlayVisible = visible;
+    this._civilOverlay?.setVisible(visible);
+    this._reconcileTransparencies({ objectIds: [] });
+    this._onDirty?.();
+  }
+
+  isCivilTranslucentObject(objectId: string): boolean {
+    return this._civilActiveRolesByObjectId.has(objectId);
+  }
+
+  get civilTranslucencyRevision(): number {
+    return this._civilOverlayRevision;
+  }
+
+  getCivilTranslucencySnapshot(): CivilTranslucencySnapshot {
+    let selectedCount = 0;
+    let globalCount = 0;
+    for (const role of this._civilActiveRolesByObjectId.values()) {
+      if (role === 'selected') selectedCount++;
+      else globalCount++;
+    }
+    return {
+      config: { ...this._civilConfig },
+      activeObjectCount: this._civilActiveRolesByObjectId.size,
+      activeObjectIds: Array.from(this._civilActiveRolesByObjectId.keys()),
+      selectedCount,
+      globalCount,
+    };
+  }
+
+  syncCivilTranslucencyOnVisibilityChange(): boolean {
+    const visRev = this._dtxLayer.visibilityRevision;
+    const globalMat = this._dtxLayer.getGlobalModelMatrix();
+    const matrixChanged = !matricesEqual16(this._lastSyncedGlobalMatrix, globalMat.elements);
+    if (visRev === this._lastSyncedVisibilityRevision && !matrixChanged) {
+      return false;
+    }
+    this._lastSyncedVisibilityRevision = visRev;
+    this._lastSyncedGlobalMatrix.set(globalMat.elements);
+    this._reconcileTransparencies({ objectIds: [] });
+    return true;
   }
 
   /**
@@ -556,7 +722,7 @@ export class DtxCompatScene {
       && Array.from(expanded).every((refno) => this._measurementXrayKeepRefnos!.has(refno));
     this._measurementXraySeedRefnos = uniqueSeeds;
     this._measurementXrayDimOpacity = nextOpacity;
-    if (sameOpacity && sameKeep && (this._hasXRayedObjects() || this._focusOriginalOpacityByObjectId.size > 0)) {
+    if (sameOpacity && sameKeep && (this._hasXRayedObjects() || this._appliedOpacityByObjectId.size > 0)) {
       return;
     }
 
@@ -566,10 +732,7 @@ export class DtxCompatScene {
     this._cancelFocusTransparencySync();
     this.ensureRefnos(Array.from(expanded), { computeAabb: false });
     this._focusKeepRefnos = new Set(expanded);
-    this._applyFocusTransparencyToRefnos(this.getLoadedRefnos(), {
-      partial: false,
-      dimOpacity: this._measurementXrayDimOpacity,
-    });
+    this._reconcileTransparencies({ full: true });
     this._onDirty?.();
   }
 
@@ -587,12 +750,9 @@ export class DtxCompatScene {
 
   clearFocusTransparency(): void {
     this._cancelFocusTransparencySync();
+    if (this._focusKeepRefnos.size === 0 && this._appliedOpacityByObjectId.size === 0) return;
     this._focusKeepRefnos.clear();
-    if (this._focusOriginalOpacityByObjectId.size === 0) return;
-    this._restoreTrackedObjectOpacities(
-      this._focusOriginalOpacityByObjectId,
-      Array.from(this._focusOriginalOpacityByObjectId.keys()),
-    );
+    this._reconcileTransparencies({ full: true });
     this._onDirty?.();
   }
 
@@ -606,15 +766,13 @@ export class DtxCompatScene {
 
   private _flushFocusTransparencySync(): void {
     if (this._hasXRayedObjects()) {
-      this.clearFocusTransparency();
+      this._focusKeepRefnos.clear();
+      this._reconcileTransparencies({ full: true });
       return;
     }
     if (this._measurementXrayKeepRefnos && this._measurementXrayKeepRefnos.size > 0) {
       this._focusKeepRefnos = new Set(this._measurementXrayKeepRefnos);
-      this._applyFocusTransparencyToRefnos(this.getLoadedRefnos(), {
-        partial: false,
-        dimOpacity: this._measurementXrayDimOpacity,
-      });
+      this._reconcileTransparencies({ full: true });
       this._onDirty?.();
       return;
     }
@@ -642,130 +800,163 @@ export class DtxCompatScene {
     return false;
   }
 
-  private _applyXrayToRefnos(refnos: string[]): void {
-    if (!refnos || refnos.length === 0) return;
+  private _isCivilRefno(refno: string): boolean {
+    return isCivilTranslucentElement(this._resolveCivilElementMeta(refno));
+  }
 
-    const toDim = new Set<string>();
-    const toRestore = new Set<string>();
-
-    for (const refno of refnos) {
-      const st = this.objects[refno];
-      if (!st) continue;
-
-      const objectIds = this._getDtxObjectIds(refno);
-      if (objectIds.length === 0) continue;
-
-      if (st.xrayed) {
-        for (const objectId of objectIds) {
-          if (!this._xrayOriginalOpacityByObjectId.has(objectId)) {
-            const originalOpacity = this._dtxLayer.getObjectOpacity(objectId);
-            if (originalOpacity !== null) {
-              this._xrayOriginalOpacityByObjectId.set(objectId, originalOpacity);
-            }
-          }
-          toDim.add(objectId);
+  private _computeDesiredCivilRoles(): Map<string, CivilTranslucentRole> {
+    if (!this._civilOverlayVisible || (!this._civilConfig.globalEnabled && !this._civilConfig.selectedEnabled)) {
+      return new Map();
+    }
+    const selectedForCivil: string[] = [];
+    const selectedSet = new Set<string>();
+    for (const rawSelected of this.selectedObjectIds) {
+      const selected = toRefnoKey(rawSelected);
+      if (!selected) continue;
+      const selectedIsCivil = this._isCivilRefno(selected);
+      if (selectedIsCivil && !selectedSet.has(selected)) {
+        selectedSet.add(selected);
+        selectedForCivil.push(selected);
+      }
+      for (const child of this.getSubtreeRefnos([selected])) {
+        if ((selectedIsCivil || this._isCivilRefno(child)) && !selectedSet.has(child)) {
+          selectedSet.add(child);
+          selectedForCivil.push(child);
         }
+      }
+    }
+
+    const rolesByRefno = resolveCivilTranslucentRoles({
+      config: this._civilConfig,
+      loadedCivilRefnos: this._civilConfig.globalEnabled ? this._listLoadedCivilRefnos() : [],
+      selectedRefnos: selectedForCivil,
+      isCivilRefno: (refno) => selectedSet.has(refno) || this._isCivilRefno(refno),
+    });
+
+    const rolesByObjectId = new Map<string, CivilTranslucentRole>();
+    for (const [refno, role] of rolesByRefno.entries()) {
+      for (const objectId of this._getDtxObjectIds(refno)) {
+        if (!this._dtxLayer.hasObject(objectId) || !this._dtxLayer.isObjectVisible(objectId)) continue;
+        const prev = rolesByObjectId.get(objectId);
+        if (prev === 'selected') continue;
+        rolesByObjectId.set(objectId, role);
+      }
+    }
+    return rolesByObjectId;
+  }
+
+  private _reconcileTransparencies(scope?: { refnos?: Iterable<string>; objectIds?: Iterable<string>; full?: boolean }): void {
+    const prevCivilObjectIds = Array.from(this._civilActiveRolesByObjectId.keys());
+    const desiredCivilRoles = this._computeDesiredCivilRoles();
+
+    let civilSetChanged = desiredCivilRoles.size !== this._civilActiveRolesByObjectId.size;
+    if (!civilSetChanged) {
+      for (const objectId of desiredCivilRoles.keys()) {
+        if (!this._civilActiveRolesByObjectId.has(objectId)) {
+          civilSetChanged = true;
+          break;
+        }
+      }
+    }
+
+    this._civilActiveRolesByObjectId = desiredCivilRoles;
+    this._civilOverlay?.sync(this._dtxLayer, desiredCivilRoles);
+    if (civilSetChanged) {
+      this._civilOverlayRevision++;
+      this._selection?.refreshOutline();
+    }
+
+    const candidates = new Set<string>();
+    const isFull = scope?.full === true || (!scope?.refnos && !scope?.objectIds);
+    if (isFull) {
+      for (const objectId of this._dtxLayer.getAllObjectIds()) {
+        if (objectId) candidates.add(objectId);
+      }
+      for (const objectId of this._baseOpacityByObjectId.keys()) {
+        candidates.add(objectId);
+      }
+    } else {
+      for (const objectId of prevCivilObjectIds) candidates.add(objectId);
+      for (const objectId of desiredCivilRoles.keys()) candidates.add(objectId);
+      for (const objectId of scope?.objectIds ?? []) {
+        if (objectId) candidates.add(objectId);
+      }
+      for (const refno of scope?.refnos ?? []) {
+        for (const objectId of this._getDtxObjectIds(refno)) {
+          candidates.add(objectId);
+        }
+      }
+    }
+
+    const hasAnyExplicitXray = this._hasXRayedObjects();
+    const measurementXrayActive =
+      !hasAnyExplicitXray && !!this._measurementXrayKeepRefnos && this._measurementXrayKeepRefnos.size > 0;
+    const focusTransparencyActive =
+      !hasAnyExplicitXray && !measurementXrayActive && this._focusKeepRefnos.size > 0;
+
+    const groupedByOpacity = new Map<number, string[]>();
+    const restoredKeys: string[] = [];
+
+    for (const objectId of candidates) {
+      if (!this._dtxLayer.hasObject(objectId)) {
+        this._baseOpacityByObjectId.delete(objectId);
+        this._appliedOpacityByObjectId.delete(objectId);
         continue;
       }
 
-      for (const objectId of objectIds) {
-        if (this._xrayOriginalOpacityByObjectId.has(objectId)) {
-          toRestore.add(objectId);
+      let baseOpacity = this._baseOpacityByObjectId.get(objectId);
+      const hadBaseOpacity = baseOpacity !== undefined;
+      if (baseOpacity === undefined) {
+        const current = this._dtxLayer.getObjectOpacity(objectId);
+        if (current === null) continue;
+        baseOpacity = current;
+      }
+
+      const refno = parseRefnoFromObjectId(objectId);
+      const civilActive = desiredCivilRoles.has(objectId);
+      const targetOpacity = resolveEffectiveDtxOpacity({
+        baseOpacity,
+        civilTranslucentActive: civilActive,
+        hasAnyExplicitXray,
+        explicitXrayed: this.objects[refno]?.xrayed === true,
+        explicitXrayDimOpacity: this._xrayDimOpacity,
+        measurementXrayActive,
+        measurementXrayKept: this._measurementXrayKeepRefnos?.has(refno) ?? false,
+        measurementXrayDimOpacity: this._measurementXrayDimOpacity,
+        focusTransparencyActive,
+        focusKept: this._focusKeepRefnos.has(refno),
+        focusDimOpacity: this._focusDimOpacity,
+      });
+
+      const prevApplied = this._appliedOpacityByObjectId.get(objectId) ?? baseOpacity;
+      if (Math.abs(prevApplied - targetOpacity) > 1e-6) {
+        const batch = groupedByOpacity.get(targetOpacity);
+        if (batch) batch.push(objectId);
+        else groupedByOpacity.set(targetOpacity, [objectId]);
+      }
+
+      if (Math.abs(targetOpacity - baseOpacity) <= 1e-6 && !civilActive) {
+        if (hadBaseOpacity) {
+          restoredKeys.push(objectId);
         }
-      }
-    }
-
-    if (toRestore.size > 0) {
-      this._restoreTrackedObjectOpacities(this._xrayOriginalOpacityByObjectId, Array.from(toRestore));
-    }
-    if (toDim.size > 0) {
-      this._dtxLayer.setObjectsOpacity(Array.from(toDim), this._xrayDimOpacity, { keepColorOverride: true });
-    }
-  }
-
-  private _applyFocusTransparencyToRefnos(
-    refnos: string[],
-    options?: { partial?: boolean; dimOpacity?: number },
-  ): void {
-    if (!refnos || refnos.length === 0) {
-      this._restoreTrackedObjectOpacities(this._focusOriginalOpacityByObjectId, Array.from(this._focusOriginalOpacityByObjectId.keys()));
-      return;
-    }
-
-    const partial = options?.partial === true;
-    const targetDimOpacity =
-      typeof options?.dimOpacity === 'number' && Number.isFinite(options.dimOpacity)
-        ? Math.min(1, Math.max(0, options.dimOpacity))
-        : this._focusDimOpacity;
-    const dimObjectIds = new Set<string>();
-    const newlyDimmedIds: string[] = [];
-    for (const refno of refnos) {
-      const objectIds = this._getDtxObjectIds(refno);
-      if (objectIds.length === 0) continue;
-
-      if (this._focusKeepRefnos.has(refno)) {
-        this._restoreTrackedObjectOpacities(this._focusOriginalOpacityByObjectId, objectIds);
-        continue;
-      }
-
-      for (const objectId of objectIds) {
-        if (!this._focusOriginalOpacityByObjectId.has(objectId)) {
-          const originalOpacity = this._dtxLayer.getObjectOpacity(objectId);
-          if (originalOpacity !== null) {
-            this._focusOriginalOpacityByObjectId.set(objectId, originalOpacity);
-          }
-        }
-        dimObjectIds.add(objectId);
-        // 差量跳过：已处于相同目标半透明度的对象不重复发 GPU 更新
-        const prevDimmed = this._focusCurrentDimmedOpacityByObjectId.get(objectId);
-        if (prevDimmed === undefined || Math.abs(prevDimmed - targetDimOpacity) > 1e-6) {
-          newlyDimmedIds.push(objectId);
-          this._focusCurrentDimmedOpacityByObjectId.set(objectId, targetDimOpacity);
-        }
-      }
-    }
-
-    if (!partial) {
-      const toRestore: string[] = [];
-      for (const objectId of this._focusOriginalOpacityByObjectId.keys()) {
-        if (!dimObjectIds.has(objectId)) {
-          toRestore.push(objectId);
-        }
-      }
-      if (toRestore.length > 0) {
-        this._restoreTrackedObjectOpacities(this._focusOriginalOpacityByObjectId, toRestore);
-      }
-    }
-
-    if (newlyDimmedIds.length > 0) {
-      this._dtxLayer.setObjectsOpacity(newlyDimmedIds, targetDimOpacity, { keepColorOverride: true });
-    }
-  }
-
-  private _restoreTrackedObjectOpacities(store: Map<string, number>, objectIds: string[]): void {
-    if (!objectIds || objectIds.length === 0 || store.size === 0) return;
-    const grouped = new Map<number, string[]>();
-    for (const objectId of objectIds) {
-      const originalOpacity = store.get(objectId);
-      if (originalOpacity === undefined) continue;
-      const list = grouped.get(originalOpacity);
-      if (list) {
-        list.push(objectId);
       } else {
-        grouped.set(originalOpacity, [objectId]);
+        if (!hadBaseOpacity) {
+          this._baseOpacityByObjectId.set(objectId, baseOpacity);
+        }
+        this._appliedOpacityByObjectId.set(objectId, targetOpacity);
       }
     }
 
-    for (const [opacity, ids] of grouped.entries()) {
+    for (const [opacity, ids] of groupedByOpacity.entries()) {
       this._dtxLayer.setObjectsOpacity(ids, opacity, { keepColorOverride: true });
     }
-
-    for (const objectId of objectIds) {
-      store.delete(objectId);
-      if (store === this._focusOriginalOpacityByObjectId) {
-        this._focusCurrentDimmedOpacityByObjectId.delete(objectId);
-      }
+    for (const key of restoredKeys) {
+      this._baseOpacityByObjectId.delete(key);
+      this._appliedOpacityByObjectId.delete(key);
     }
+
+    this._lastSyncedVisibilityRevision = this._dtxLayer.visibilityRevision;
+    this._lastSyncedGlobalMatrix.set(this._dtxLayer.getGlobalModelMatrix().elements);
   }
 
   getAABB(refnos: string[]): Aabb6 | null {
@@ -851,20 +1042,42 @@ export class DtxCompatScene {
   }
 
   clear(): void {
+    this._cancelFocusTransparencySync();
     this._measurementXraySeedRefnos = null;
     this._measurementXrayKeepRefnos = null;
-    this.clearFocusTransparency();
-    if (this._xrayOriginalOpacityByObjectId.size > 0) {
-      this._restoreTrackedObjectOpacities(
-        this._xrayOriginalOpacityByObjectId,
-        Array.from(this._xrayOriginalOpacityByObjectId.keys()),
-      );
+    this._focusKeepRefnos.clear();
+    if (this._baseOpacityByObjectId.size > 0) {
+      const grouped = new Map<number, string[]>();
+      for (const [objectId, baseOpacity] of this._baseOpacityByObjectId.entries()) {
+        if (!this._dtxLayer.hasObject(objectId)) continue;
+        const applied = this._appliedOpacityByObjectId.get(objectId);
+        if (applied !== undefined && Math.abs(applied - baseOpacity) <= 1e-6) continue;
+        const batch = grouped.get(baseOpacity);
+        if (batch) batch.push(objectId);
+        else grouped.set(baseOpacity, [objectId]);
+      }
+      for (const [opacity, ids] of grouped.entries()) {
+        this._dtxLayer.setObjectsOpacity(ids, opacity, { keepColorOverride: true });
+      }
     }
+    this._baseOpacityByObjectId.clear();
+    this._appliedOpacityByObjectId.clear();
+    if (this._civilActiveRolesByObjectId.size > 0) {
+      this._civilActiveRolesByObjectId.clear();
+      this._civilOverlayRevision++;
+    }
+    this._civilOverlay?.clear();
     for (const id of Object.keys(this.objects)) {
       delete this.objects[id];
     }
     this._selection?.clearSelection();
     this._onDirty?.();
+  }
+
+  dispose(): void {
+    this._cancelFocusTransparencySync();
+    this._civilOverlay?.dispose();
+    this._civilOverlay = null;
   }
 }
 
@@ -906,6 +1119,7 @@ export class DtxCompatViewer {
       dtxLayer: this.__dtxLayer,
       selection: this.__dtxSelection,
       onDirty: this.requestRender,
+      threeScene: this.__dtxViewer.scene,
     });
 
     const flyToImpl = (

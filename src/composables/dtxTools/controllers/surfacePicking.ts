@@ -9,13 +9,32 @@ import { getCanvasPos, parseRefnoFromDtxObjectId } from '../geometry';
 import type { DtxToolsContext } from '../context';
 import type { PickRefnoRayHit } from '../pickCandidates';
 
+import { resolvePickThroughCivilHit } from '@/viewer/dtx/civilTranslucency';
+
 export function createSurfacePicker(ctx: DtxToolsContext) {
   function pickSurfacePoint(canvas: HTMLCanvasElement, e: PointerEvent): { entityId: string; worldPos: Vector3; objectId: string } | null {
     const sel = ctx.selectionRef.value;
     if (!sel) return null;
     const pos = getCanvasPos(canvas, e);
-    const hit = sel.pickPoint(pos);
-    if (!hit) return null;
+    const primaryHit = sel.pickPoint(pos);
+    if (!primaryHit) return null;
+
+    let hit = primaryHit;
+    const compat = ctx.compatViewerRef.value;
+    const isCivilTranslucentObject = (objectId: string) =>
+      Boolean(compat?.scene?.isCivilTranslucentObject?.(objectId));
+    if (isCivilTranslucentObject(primaryHit.objectId) && typeof sel.pickPoints === 'function') {
+      const rayHits = sel.pickPoints(pos);
+      const resolvedObjectId = resolvePickThroughCivilHit({
+        primaryHit,
+        isCivilTranslucentObject,
+        queryRayHits: () => rayHits,
+      });
+      if (resolvedObjectId && resolvedObjectId !== primaryHit.objectId) {
+        hit = rayHits.find((item) => item.objectId === resolvedObjectId) ?? primaryHit;
+      }
+    }
+
     const refno = parseRefnoFromDtxObjectId(hit.objectId) || hit.objectId;
     return { entityId: refno, worldPos: hit.point.clone(), objectId: hit.objectId };
   }

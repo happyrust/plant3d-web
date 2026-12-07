@@ -21,15 +21,15 @@ const modeOptions: {
   {
     id: 'pbr',
     label: 'web 标准',
-    tagline: '默认 · 专业配色',
-    description: 'three.js 物理材质，按显示主题给管道 / 设备 / 结构上专业色；选中品红整体染色 + 粉色描边。',
+    tagline: '默认',
+    description: '物理材质与专业配色，选中高亮描边。',
     swatch: 'linear-gradient(135deg, #38bdf8 0%, #f472b6 55%, #facc15 100%)',
   },
   {
     id: 'sgl',
     label: 'E3D 外观',
-    tagline: 'AVEVA E3D 3.1 · SGL 复刻',
-    description: '复刻 E3D 三维视图的画法：单头灯 + 灰度环境反射、黑色边线、HBAO 伪阴影、灰→白渐变背景、4× 抗锯齿；元素一色 lightgrey，选中按 E3D 染色（CE yellow、其余 white，无描边）。',
+    tagline: 'AVEVA E3D 3.1',
+    description: '仿 E3D 视图，支持边线、伪阴影、渐变背景与抗锯齿。',
     swatch: 'linear-gradient(180deg, #9f9f9f 0%, #f2f2f2 100%)',
   },
 ];
@@ -84,7 +84,7 @@ const urlHint = computed(() => {
     <div class="space-y-2 rounded-md border border-border p-3">
       <div class="text-xs font-medium uppercase tracking-wide text-muted-foreground">三维查看器外观</div>
       <p class="text-xs leading-5 text-muted-foreground">
-        切换后立即生效并记住选择（同一浏览器下次打开沿用）；版本分屏对比时暂不套用 E3D 外观。
+        切换后自动保存，版本分屏时不生效。
       </p>
       <div class="grid gap-3">
         <button v-for="opt in modeOptions"
@@ -121,7 +121,7 @@ const urlHint = computed(() => {
       :class="isSgl ? '' : 'opacity-60'">
       <legend class="px-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">E3D 预设</legend>
       <p class="text-xs leading-5 text-muted-foreground">
-        两台不同口径的 E3D 3.1。切预设会把光照常量与下面四个开关一起换到该预设的出厂位。
+        切换预设会重置下方后处理开关。
       </p>
       <div class="grid gap-2">
         <label v-for="preset in presetOptions"
@@ -152,7 +152,7 @@ const urlHint = computed(() => {
       :class="isSgl ? '' : 'opacity-60'">
       <legend class="px-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">后处理效果</legend>
       <p class="text-xs leading-5 text-muted-foreground">
-        对应 sglDx11 的四个视图开关，可在预设之上单独覆盖。{{ presetSummary }}。
+        {{ presetSummary }}。
       </p>
       <div class="grid gap-2">
         <label v-for="toggle in RENDER_LOOK_EFFECT_TOGGLES"
@@ -185,17 +185,9 @@ const urlHint = computed(() => {
     </fieldset>
 
     <!-- 说明 -->
-    <div class="space-y-1 rounded-md border border-dashed border-border bg-muted/30 p-3 text-xs leading-5 text-muted-foreground">
-      <div>
-        开 E3D 外观时显示主题自动切到「E3D 出厂」（全 lightgrey）并记住之前的主题，关掉时切回；开着时手动换主题不受影响。
-      </div>
-      <div>
-        当前设置对应的 URL 参数（贴到地址栏可复现，仅本次生效、不落盘）：
-        <code class="rounded bg-background px-1" data-testid="render-mode-url-hint">{{ urlHint }}</code>
-      </div>
-      <div>
-        技术细节见 <code class="rounded bg-background px-1">docs/rendering/e3d-sgl-look-prototype.md</code>。
-      </div>
+    <div class="rounded-md border border-dashed border-border bg-muted/30 px-3 py-2 text-xs leading-5 text-muted-foreground">
+      URL 参数：
+      <code class="rounded bg-background px-1" data-testid="render-mode-url-hint">{{ urlHint }}</code>
     </div>
   </div>
 </template>

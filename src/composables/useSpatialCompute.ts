@@ -590,7 +590,11 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
     state.drawnCandidateKeys = (data.drawnCandidateKeys as string[]).filter(key => keys.has(key));
     state.candidateProvenance = Object.fromEntries([...keys].map(key => [key, { ...(provenance[key] ?? SERVER_BRAN_CLEARANCE_PROVENANCE), status: 'stale' }]));
     state.excludedSelfMembers = data.excludedSelfMembers;
-    state.warnings = [...data.warnings as string[], '已恢复本机结果，模型版本未核实；请重新查询或精算后验收。'];
+    const restoredWarning = '已恢复本机结果，模型版本未核实；请重新查询或精算后验收。';
+    const rawWarnings = data.warnings as string[];
+    state.warnings = rawWarnings.includes(restoredWarning)
+      ? [...rawWarnings]
+      : [...rawWarnings, restoredWarning];
     state.responseText = '已恢复本机结果，待重算';
     applyBranSelection(state);
     const restoredAutoFollow = data.autoFollowSelection === true;

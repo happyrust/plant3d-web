@@ -267,4 +267,33 @@ describe('DTXSelectionController', () => {
       edgeThickness: 1.4,
     });
   });
+
+  it('setOutlineFilter 仅对非土建对象生成 Outline 并支持刷新重算', () => {
+    const scene = new Scene();
+    const geometry = createQuadGeometry();
+    const container = document.createElement('div');
+    Object.defineProperty(container, 'getBoundingClientRect', {
+      value: () => ({ width: 800, height: 600, left: 0, top: 0 }),
+    });
+
+    const controller = new DTXSelectionController({
+      dtxLayer: createMockDtxLayer(geometry),
+      scene,
+      camera: new PerspectiveCamera(),
+      renderer: {} as any,
+      container,
+      enableOutline: true,
+      highlightMode: 'outline',
+    });
+
+    const civilIds = new Set(['o:wall:0']);
+    controller.setOutlineFilter((id) => !civilIds.has(id));
+    controller.select(['o:wall:0', 'o:pipe:0']);
+
+    expect(outlineHelpers[0]?.getOutlinedObjects()).toEqual(['o:pipe:0']);
+
+    civilIds.clear();
+    controller.refreshOutline();
+    expect(outlineHelpers[0]?.getOutlinedObjects()).toEqual(['o:wall:0', 'o:pipe:0']);
+  });
 });

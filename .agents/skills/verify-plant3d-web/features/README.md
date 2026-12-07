@@ -26,6 +26,7 @@
 - 只读配方的证据是 `result.json`、`api.json` 和截图。`result.json` 里的 `checks` 全为 `true` 才算通过。
 - 写入用例的证据是 `<时间戳>-report.json`、逐步截图和 `stdout.log`。汇总行写着「N/N 步通过」才算通过。
 - 写入要有第二个视角的读回。写入用例每一步之后都用 `workflow/sync` 的 `query`、批注状态或流转历史读回。
+- 补测用例的证据是 `result.json`、逐步截图和 `stdout.log`。汇总行的 NOT VERIFIED 和 INCONCLUSIVE 都是 0 才算通过。
 - 每份证据连同 `runId`、功能编号和所走的入口一起报告。
 - 走不到的入口，报告尝试过的命令和缺的前提。
 - 没走的入口不要算作通过别的入口验证过。
@@ -49,6 +50,11 @@
 - [设计处理退回的批注](./designer-annotation-handling.md) 覆盖退回、标「已修改」、重提、校对同意，以及批注单停在本单上。
 - [流程流转](./workflow-moves.md) 覆盖外部流程模式下的送审、同意、驳回、批准，以及终态重开。
 - [中心线净距自动测量](./centerline-clearance-auto-measure.md) 覆盖选中 BRAN / 管件自动触发中心线净距查询、请求参数契约、`bran-clearance` 三维尺寸登记与 `vertical_nouns` 未生效提示。
+- [附件类型与上限](./attachment-types-and-limits.md) 覆盖 DWG、DXF、Excel、图片上传，一张单 10 个文件和单个文件 50 MB 的上限。
+- [批注种类、测量证据与批注表格](./annotation-kinds-and-evidence.md) 覆盖在模型上点选建文字、矩形批注，点标高、高差、角度证据，表格的错误类型、筛选与导出 CSV。
+- [评论往复与清空确认记录](./comments-and-record-clear.md) 覆盖评论回复，重开后的编辑和删除，清空本人在当前节点的确认记录。
+- [云线截图与未关联元素的历史批注](./cloud-screenshot-and-unbound.md) 覆盖在模型上点选画云线、重拍、自动截图失败与补拍，以及设计人员查看未关联元素的历史批注。
+- [批准节点确认与单据软删](./approver-confirm-and-soft-delete.md) 覆盖批准人员在批准节点加批注并确认，以及软删接口。
 
 ## 各层自动化在哪
 
@@ -57,7 +63,7 @@
 | 层 | 命令 | 覆盖 | 需要 |
 |---|---|---|---|
 | 单元 | `npx vitest run src/components/review src/composables/useReview src/api/reviewApi` | 面板、状态库、接口封装的逻辑。后端全是替身 | 无 |
-| 双胞胎面板 | `AGENTS.md`「提交与 Pull Request 规范」里列的 5 个文件 | 改 `ReviewPanel.vue` 或 `DesignerCommentHandlingPanel.vue` 时必跑的回归守护 | 无 |
+| 双胞胎面板 | `npm run test:review:twins` | 改 `ReviewPanel.vue` 或 `DesignerCommentHandlingPanel.vue` 时必跑的回归守护 | 无 |
 | 草稿隔离 e2e | `npx @playwright/test test e2e/review-u0-task-isolation.spec.ts --config=playwright.novideo.config.ts` | 本机草稿按任务、用户、轮次隔离 | 端口 3101 空闲，本机 Chrome |
 | 活体旅程 | 本技能的 `drive landing` 与 `drive acceptance` | 嵌入页落地、建单、证据、流转、批注处理 | 后端 |
 | 真实 PMS 链路 | `npx tsx scripts/pms-chrome-devtools-flow.ts`，环境变量见 `docs/verification/pms-3d-review-integration-e2e.md` | 从 PMS 登录到校核的整条链路 | `PMS_E2E_PASSWORD`、`PMS_EMBEDDED_SITE_SUBSTRING` |
@@ -66,47 +72,8 @@
 
 这些功能有现成的脚本或用例，但还没有按上面的格式写成功能文件，也没有在本技能下驱动过。
 
-- 附件上传与 Word、PDF 预览：`scripts/verify-review-word-preview.mjs`、`scripts/verify-pms-simulator-doc-preview.mjs`。
-- 批注下的讨论（评论）：单元测试 `src/components/review/ReviewCommentsTimeline.test.ts`。
+- Word、PDF 预览：`scripts/verify-review-word-preview.mjs`、`scripts/verify-pms-simulator-doc-preview.mjs`。附件的类型与上限已经入图，预览还没有。
+- 「构件→墙净距」和管间净距的结果随确认记录保存，以及「下载本机备份」。要先加载墙和第二根管道的模型，还没有做。
+- 服务重启后的数据保留。本技能不重启后端，要在能重启的环境里另做。
 - 仿 PMS 调试页 `pms-review-simulator.html`：`scripts/pms-simulator-bootstrap.ts`。
 - 内部流程模式下的任务列表与提交、驳回按钮。前端构建缺省是外部流程模式，这些入口在页面上不出现。
-
-## 实跑记录
-
-2026-11-29，前端提交 `a0f47b64`，Windows，本机 Chrome 156。证据在跑这两轮的那台机器的 `tmp/verify-plant3d-web/<runId>/evidence/` 下，不入库。
-
-第一轮 `20261129-120518-6bcb`，联调后端 0.1.56，校审库起始为空：
-
-| 配方 | 结果 |
-|---|---|
-| `drive acceptance tc1` | 20/20 步通过 |
-| `drive acceptance tc2` | 33/33 步通过 |
-| `drive acceptance resave` | 23/23 步通过 |
-| 校审工作台（JH） | 通过 |
-| 已批准的单（PZ） | 通过 |
-| 重开后是干净的（JH） | 通过 |
-| 批注单停在本单上，从 Ribbon 进（SJ） | 通过 |
-| 坏链接（JH） | 通过 |
-| 轮询刷新（JH，40 秒内 3 次） | 通过 |
-| 批注单停在本单上，从浮层进（SJ） | 未通过：钩子注入的批注没有构件绑定，页面上没有浮层。改在服务器的单上跑 |
-| `cleanup` | 4 张测试单软删除，后端回到 0 张单，证据 12 个目录保留 |
-
-第二轮 `20261129-122826-0ff7`，服务器 0.1.44，只读：
-
-| 配方 | 单据 | 结果 |
-|---|---|---|
-| 已保存的单（SJ） | `FORM-9BFD56B32A40` | 通过 |
-| 退回的单（SJ） | `FORM-A8E072CC9AF4` | 通过 |
-| 批注单停在本单上，从浮层进（SJ） | `FORM-CB658BB5921A` | 通过 |
-| 校审工作台加轮询（JH） | `FORM-2E20E443DFCD` | 通过 |
-| 不带 `--allow-writes` 执行 `drive acceptance tc1` | 无 | 按预期拒绝，退出码 2 |
-
-同一天在同一个检出上跑的前三层：
-
-| 层 | 结果 |
-|---|---|
-| 单元 | 57 个文件，667 条通过 |
-| 双胞胎面板 | 5 个文件，145 条通过 |
-| 草稿隔离 e2e | 5 条通过。其中一条原先对相机坐标做逐位相等比较，末位浮点抖动使它必红，已改成按 1e-6 比较 |
-
-真实 PMS 链路和「还没有入图的功能」里的各项没有跑过。

@@ -183,6 +183,7 @@ import {
   computeDistanceMeasurementResult,
   getMeasurementPointElevation,
 } from '@/utils/xeokitMeasurementFormat';
+import { resolvePickThroughCivilHit } from '@/viewer/dtx/civilTranslucency';
 
 /**
  * E3D `gphmeasure.setPerpendicularMeasure`：ARC 未设 → `!!alert.warning('Cannot draw dimension line.
@@ -2872,19 +2873,41 @@ export function useXeokitMeasurementTools(options: {
       || store.toolMode.value === 'xeokit_measure_elevation_delta';
   }
 
-  function pickModelSurfacePoint(canvas: HTMLCanvasElement, e: PointerEvent): PickHit | null {
+  function pickSurfaceHitWithCivilPickThrough(pos: Vector2) {
     const selection = selectionRef.value;
-    if (selection) {
-      const hit = selection.pickPoint(getCanvasPos(canvas, e));
-      if (hit) {
-        return {
-          entityId: hit.objectId,
-          objectId: hit.objectId,
-          worldPos: hit.point.clone(),
-          source: 'mesh_pick_point',
-          ...(hit.triangle ? { triangle: hit.triangle } : {}),
-        };
-      }
+    if (!selection) return null;
+    const primaryHit = selection.pickPoint(pos);
+    if (!primaryHit) return null;
+
+    const compat = options.compatViewerRef?.value ?? null;
+    const isCivilTranslucentObject = (objectId: string) =>
+      Boolean(compat?.scene?.isCivilTranslucentObject?.(objectId));
+    if (!isCivilTranslucentObject(primaryHit.objectId) || typeof selection.pickPoints !== 'function') {
+      return primaryHit;
+    }
+
+    const rayHits = selection.pickPoints(pos);
+    const resolvedObjectId = resolvePickThroughCivilHit({
+      primaryHit,
+      isCivilTranslucentObject,
+      queryRayHits: () => rayHits,
+    });
+    if (resolvedObjectId && resolvedObjectId !== primaryHit.objectId) {
+      return rayHits.find((item) => item.objectId === resolvedObjectId) ?? primaryHit;
+    }
+    return primaryHit;
+  }
+
+  function pickModelSurfacePoint(canvas: HTMLCanvasElement, e: PointerEvent): PickHit | null {
+    const hit = pickSurfaceHitWithCivilPickThrough(getCanvasPos(canvas, e));
+    if (hit) {
+      return {
+        entityId: hit.objectId,
+        objectId: hit.objectId,
+        worldPos: hit.point.clone(),
+        source: 'mesh_pick_point',
+        ...(hit.triangle ? { triangle: hit.triangle } : {}),
+      };
     }
 
     return null;
@@ -3179,10 +3202,9 @@ export function useXeokitMeasurementTools(options: {
     canvas: HTMLCanvasElement,
     screen: Readonly<{ x: number; y: number }>,
   ): readonly MeasurementViewerSnapCandidate[] {
-    const selection = selectionRef.value;
     // DTXSelectionController.pickPoint 收 Vector2；直接 new Vector2(x, y) 与传字面量 {x,y}
     // 在实现里只读 .x/.y，等价。
-    const picked = selection?.pickPoint(new Vector2(screen.x, screen.y)) ?? null;
+    const picked = pickSurfaceHitWithCivilPickThrough(new Vector2(screen.x, screen.y));
     const base: PickHit | null = picked
       ? {
         entityId: picked.objectId,

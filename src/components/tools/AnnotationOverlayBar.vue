@@ -37,6 +37,7 @@ import {
   useToolStore,
 } from '@/composables/useToolStore';
 import { useUserStore } from '@/composables/useUserStore';
+import { useViewerContext } from '@/composables/useViewerContext';
 import {
   ANNOTATION_SEVERITY_VALUES,
   canEditAnnotationSeverity,
@@ -44,6 +45,7 @@ import {
   type AnnotationSeverity,
   UserRole,
 } from '@/types/auth';
+import { MODEL_UNIT_VERSION_COMPARE_EVENT } from '@/utils/modelUnitVersionCompare';
 
 /** 云线闸门被拦下的步骤，由 useDtxTools 外发，用于把对应步骤闪红 */
 type CloudGateBlock = { step: 'target' | 'anchor'; at: number };
@@ -294,7 +296,23 @@ function cloudLevelNounFilter(): string[] {
   return store.cloudTargetLevel.value === 'branch' ? ['BRAN'] : [];
 }
 
+const viewerContext = useViewerContext();
+/** 版本对比状态下点过点选 / 框选：拾取只问当前模型，选不中对比里的构件，先提示退出对比。 */
+const cloudTargetPickBlocked = ref(false);
+const showCloudTargetCompareHint = computed(() => cloudTargetPickBlocked.value && viewerContext.modelUnitCompareActive.value);
+watch(() => viewerContext.modelUnitCompareActive.value, (active) => {
+  if (!active) cloudTargetPickBlocked.value = false;
+});
+
+function exitCompareForCloudTargets(): void {
+  window.dispatchEvent(new CustomEvent(MODEL_UNIT_VERSION_COMPARE_EVENT, { detail: { action: 'close' } }));
+}
+
 function startCloudTargetPick(mode: 'point' | 'box'): void {
+  if (viewerContext.modelUnitCompareActive.value) {
+    cloudTargetPickBlocked.value = true;
+    return;
+  }
   cloudTargetPicking.value = true;
   const start = mode === 'box' ? store.startBoxPickRefno : store.startPickRefno;
   start(cloudLevelNounFilter(), resumeCloudCreation, () => resumeCloudCreation());
@@ -1041,6 +1059,17 @@ onUnmounted(() => {
               :disabled="store.cloudTargetRefnos.value.length === 0"
               @click="store.clearCloudTargetRefnos">
               清空
+            </button>
+          </div>
+          <div v-if="showCloudTargetCompareHint"
+            data-testid="annotation-cloud-target-compare-hint"
+            class="mt-2 flex items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] text-amber-800">
+            <span>正在看历史版本对比，点选、框选只认当前模型，选不中对比里的构件。先退出对比再选目标。</span>
+            <button type="button"
+              data-testid="annotation-cloud-target-exit-compare"
+              class="ml-auto shrink-0 rounded border border-amber-400 px-2 py-0.5 hover:bg-amber-100"
+              @click="exitCompareForCloudTargets">
+              退出对比
             </button>
           </div>
           <div v-if="store.cloudTargetRefnos.value.length > 0" class="mt-2 flex max-h-24 flex-wrap gap-1 overflow-auto">

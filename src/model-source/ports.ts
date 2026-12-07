@@ -752,6 +752,91 @@ export type PbsSource = {
   refnos(id: string, options?: { signal?: AbortSignal }): Promise<PbsRefnoListing>;
 };
 
+/** 交付删除记录的原因：交付单元自身被删 / 自身改了位号。 */
+export type DeliveryDeleteReason = 'deleted' | 'renamed';
+
+/** 交付删除记录一行（CONTEXT「交付删除记录」）：这个单元曾以 `name` 发布到中台，该位号还没从中台删掉。 */
+export type DeliveryDeleteRecord = {
+  /** 交付单元，本仓内部键 `a_b` */
+  refno: string;
+  /** 要在中台删掉的那个位号（改前位号，E3D `NAME` 原文含首位 `/`） */
+  name: string;
+  /** 交付单元 noun */
+  type: string;
+  /** 所属 ZONE `a_b`；owner 链上找不到 ZONE 为 null */
+  zoneRefno: string | null;
+  dbnum: number;
+  sesno: number;
+  /** 发生那一版的 RFC3339 时刻；读不到为 null */
+  sesnoTime: string | null;
+  reason: DeliveryDeleteReason | (string & {});
+  /** 名称口径（gen-model #138）：已被同库同名同类型的真实名字新单元接替 */
+  superseded: boolean;
+  /** 接替它的新单元内部键 `a_b`；未接替为 null */
+  supersededBy: string | null;
+};
+
+export type DeliveryDeleteZone = {
+  /** `a_b` */
+  zoneRefno: string;
+  zoneName: string | null;
+  /** ZONE 已删（墓碑，名字是删前的） */
+  zoneDeleted: boolean;
+  count: number;
+  supersededCount: number;
+};
+
+export type DeliveryDeleteSite = {
+  /** `a_b`；null = 这一组 ZONE 认不出所属 SITE */
+  siteRefno: string | null;
+  siteName: string | null;
+  siteDeleted: boolean;
+  count: number;
+  supersededCount: number;
+  zones: DeliveryDeleteZone[];
+};
+
+/** 按 SITE → ZONE 的待删计数；`total = Σ sites[].count + unassigned`。 */
+export type DeliveryDeleteTree = {
+  total: number;
+  /** 找不到所属 ZONE 的记录数（「未归属区域」） */
+  unassigned: number;
+  superseded: number;
+  unassignedSuperseded: number;
+  sites: DeliveryDeleteSite[];
+};
+
+export type DeliveryDeleteFilter = {
+  dbnum?: number;
+  reason?: DeliveryDeleteReason;
+  superseded?: boolean;
+};
+
+/** 单元一级取哪一组：某个 ZONE（`a_b`），或「未归属区域」。 */
+export type DeliveryDeleteScope = { zoneRefno: string } | { unassigned: true };
+
+export type DeliveryDeletePage = {
+  items: DeliveryDeleteRecord[];
+  /** 这一组过滤后的总数 */
+  total: number;
+  start: number;
+  hasMore: boolean;
+};
+
+/**
+ * 交付删除记录（gen-model `GET /api/v1/datacenter/deletes{,/tree}`，spec §4.14 / §4.14.1；模型中心「待删除节点」页签，gen-model #94）。
+ * 树只给 SITE → ZONE 的计数，单元一级按 ZONE / 未归属区域分页取；两者带同一个 `filter`，计数与展开出来的行同一口径。
+ */
+export type DeliveryDeleteSource = {
+  tree(filter?: DeliveryDeleteFilter, options?: { signal?: AbortSignal }): Promise<DeliveryDeleteTree>;
+  records(
+    scope: DeliveryDeleteScope,
+    page: { start: number; limit: number },
+    filter?: DeliveryDeleteFilter,
+    options?: { signal?: AbortSignal },
+  ): Promise<DeliveryDeletePage>;
+};
+
 export type ModelSource = {
   readonly kind: ModelSourceKind;
   readonly tree: TreeSource;
@@ -762,4 +847,5 @@ export type ModelSource = {
   readonly spatial: SpatialSource;
   readonly versions: ModelVersionSource;
   readonly pbs: PbsSource;
+  readonly deliveryDeletes: DeliveryDeleteSource;
 };

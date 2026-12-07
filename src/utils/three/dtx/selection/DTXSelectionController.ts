@@ -81,6 +81,7 @@ export class DTXSelectionController extends EventEmitter {
   private _gpuPicker: GPUPicker;
   private _highlightMode: 'outline' | 'overlay' | 'both';
   private _outlineStyle: OutlineStyle | undefined;
+  private _outlineFilter: ((objectId: string) => boolean) | null = null;
 
   constructor(options: DTXSelectionControllerOptions) {
     super();
@@ -170,6 +171,19 @@ export class DTXSelectionController extends EventEmitter {
 
   setOutlineEnabled(enabled: boolean): void {
     this._outlineHelper?.setEnabled(enabled);
+  }
+
+  setOutlineFilter(filter: ((objectId: string) => boolean) | null): void {
+    this._outlineFilter = filter;
+    this.refreshOutline();
+  }
+
+  refreshOutline(): void {
+    if (this._highlightMode !== 'outline' && this._highlightMode !== 'both') return;
+    if (!this._outlineHelper) return;
+    const selected = this._selectionManager.getSelected();
+    const filtered = this._outlineFilter ? selected.filter(this._outlineFilter) : selected;
+    this._outlineHelper.setOutlinedObjects(filtered);
   }
 
   hasOutline(): boolean {
@@ -266,9 +280,7 @@ export class DTXSelectionController extends EventEmitter {
     // 参考 AiosPrepackViewer.vue 的做法
 
     this._selectionManager.on('selectionChanged', (event) => {
-      if (this._highlightMode === 'outline' || this._highlightMode === 'both') {
-        this._outlineHelper?.setOutlinedObjects(event.selected);
-      }
+      this.refreshOutline();
       if (this._highlightMode === 'overlay' || this._highlightMode === 'both') {
         this._overlayHighlighter?.setHighlightedObjects(event.selected);
       }

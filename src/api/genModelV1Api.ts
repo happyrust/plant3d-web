@@ -2526,6 +2526,124 @@ export function isGenModelV1RouteMissing(error: unknown): boolean {
   return isGenModelV1ApiError(error) && (error.status === 404 || error.status === 405) && !error.hasEnvelope;
 }
 
+// ---- 交付删除记录（spec §4.14 / §4.14.1；模型中心「待删除节点」页签，gen-model #94）----
+
+export type DatacenterDeleteReasonDto = 'deleted' | 'renamed';
+
+/** `GET /api/v1/datacenter/deletes` 的一行：交付单元被删 / 改了位号，那个旧位号还没从中台删掉 */
+export type DatacenterDeleteRowDto = {
+  /** `a/b` */
+  refno: string;
+  /** 要在中台删掉的那个位号（改前位号，E3D `NAME` 原文含首位 `/`） */
+  name: string;
+  /** 交付单元 noun（`BRAN` / `SUPPO` / `EQUI` / `HANG` …） */
+  type: string;
+  /** `a/b`；owner 链上找不到 ZONE 为 null */
+  zone_refno: string | null;
+  dbnum: number;
+  sesno: number;
+  /** RFC3339（增量落的是 UTC）；读不到为 null */
+  sesno_time: string | null;
+  reason: DatacenterDeleteReasonDto | (string & {});
+  published: boolean;
+  published_status: string | null;
+  /** 名称口径（gen-model #138）：同库已存在同名同类型的真实名字新单元，不再向中台推送删除 */
+  superseded?: boolean;
+  /** 接替它的新单元 refno（`a/b`）；未被接替时为 null / undefined */
+  superseded_by?: string | null;
+};
+
+export type DatacenterDeletesResponse = {
+  items: DatacenterDeleteRowDto[];
+  /** 过滤后的总行数（不分页） */
+  total: number;
+  start: number;
+  /** 实际生效的页大小 */
+  limit: number;
+  has_more: boolean;
+};
+
+export type DatacenterDeleteTreeZoneDto = {
+  /** `a/b` */
+  zone_refno: string;
+  zone_name: string | null;
+  /** ZONE 在 `pe` 里已软删（墓碑行，名字是删前的） */
+  zone_deleted: boolean;
+  count: number;
+  /** 本 ZONE 下已被同名新单元接替的条数（gen-model #138） */
+  superseded_count?: number;
+};
+
+export type DatacenterDeleteTreeSiteDto = {
+  /** `a/b`；null = 这一组 ZONE 认不出所属 SITE（排在最后） */
+  site_refno: string | null;
+  site_name: string | null;
+  site_deleted: boolean;
+  count: number;
+  /** 本 SITE 下已被同名新单元接替的条数（gen-model #138） */
+  superseded_count?: number;
+  zones: DatacenterDeleteTreeZoneDto[];
+};
+
+/** `GET /api/v1/datacenter/deletes/tree`：`total = Σ sites[].count + unassigned` */
+export type DatacenterDeleteTreeResponse = {
+  total: number;
+  /** owner 链上找不到 ZONE 的行数（「未归属区域」） */
+  unassigned: number;
+  /** 已被同名新单元接替的总条数（gen-model #138） */
+  superseded?: number;
+  /** 「未归属区域」里已被接替的条数（gen-model #138） */
+  unassigned_superseded?: number;
+  sites: DatacenterDeleteTreeSiteDto[];
+};
+
+export type GenModelV1DatacenterDeleteFilter = {
+  dbnum?: number;
+  reason?: DatacenterDeleteReasonDto;
+  /** 名称口径（gen-model #138）：只要已被接替（true）/ 未接替（false） */
+  superseded?: boolean;
+};
+
+/** 按 SITE → ZONE 计数（spec §4.14.1）。单元一级用 `genModelV1DatacenterDeletes` 按 ZONE / 未归属区域分页取。 */
+export function genModelV1DatacenterDeleteTree(
+  req: GenModelV1DatacenterDeleteFilter = {},
+  options?: GenModelV1RequestOptions,
+): Promise<DatacenterDeleteTreeResponse> {
+  return genModelV1Fetch<DatacenterDeleteTreeResponse>('/api/v1/datacenter/deletes/tree', {
+    ...options,
+    query: { dbnum: req.dbnum, reason: req.reason, superseded: req.superseded },
+  });
+}
+
+export type GenModelV1DatacenterDeletesRequest = GenModelV1DatacenterDeleteFilter & {
+  /** `a_b` / `a/b`：只要这个 ZONE 的行；与 `unassigned` 二选一 */
+  zoneRefno?: string;
+  /** 只要找不到所属 ZONE 的行（「未归属区域」） */
+  unassigned?: boolean;
+  start?: number;
+  /** 缺省 500、上限 5000（服务端夹） */
+  limit?: number;
+};
+
+/** 交付删除记录分页（spec §4.14），行序 `dbnum, sesno, name, id`。 */
+export function genModelV1DatacenterDeletes(
+  req: GenModelV1DatacenterDeletesRequest,
+  options?: GenModelV1RequestOptions,
+): Promise<DatacenterDeletesResponse> {
+  return genModelV1Fetch<DatacenterDeletesResponse>('/api/v1/datacenter/deletes', {
+    ...options,
+    query: {
+      zone_refno: req.zoneRefno ? toV1Refno(req.zoneRefno) : undefined,
+      unassigned: req.unassigned ? true : undefined,
+      dbnum: req.dbnum,
+      reason: req.reason,
+      superseded: req.superseded,
+      start: req.start,
+      limit: req.limit,
+    },
+  });
+}
+
 // ---------------------------------------------------------------------------
 // 模型版本时间轴的三条只读路由（spec `model-version-timeline-scrub`；后端 spec §4.15）
 //
@@ -3865,4 +3983,195 @@ export function genModelV1MeshUrl(geoHash: string, baseUrl?: string, lod: 0 | 1 
   const url = baseUrl !== undefined ? joinUrl(baseUrl, path) : buildGenModelV1Url(path);
   // lod=1：生成时多产的显示用粗网格，没有就 404（前端负缓存，继续用原网格）
   return lod === 1 ? `${url}${url.includes('?') ? '&' : '?'}lod=1` : url;
+}
+
+// ---------------------------------------------------------------------------
+// 名称口径增量对比（ADR-098，gen-model #133 / #134 / #136 / #137；spec §4.17）
+// ---------------------------------------------------------------------------
+
+/** `GET /api/v1/name-diff` 整库冷算默认留 120 s 预算（服务端 spawn_blocking 按会话扫描）。 */
+export const NAME_DIFF_TIMEOUT_MS = 120_000;
+
+export type NameDiffCategoryDto = 'added' | 'deleted' | 'modified' | 'unchanged';
+
+export type NameDiffChangeKindDto = 'attr' | 'member' | 'order' | 'parent_moved' | 'moved' | 'ref';
+
+export type NameDiffChangeDto = {
+  kind: NameDiffChangeKindDto | (string & {});
+  attr?: string | null;
+  member_index?: number | null;
+  from?: string | null;
+  to?: string | null;
+  text: string;
+};
+
+export type NameDiffUnitRefDto = {
+  refno: string;
+  noun: string;
+  name: string;
+};
+
+export type NameDiffMovedFromDto = {
+  owner: string | null;
+  unit: NameDiffUnitRefDto | null;
+};
+
+export type NameDiffRowDto = {
+  name: string;
+  noun: string;
+  category: NameDiffCategoryDto;
+  old_refno: string | null;
+  new_refno: string | null;
+  renumbered: boolean;
+  never_published: boolean;
+  unit: NameDiffUnitRefDto | null;
+  unit_scope?: 'no_unit' | 'unit_unnamed' | (string & {}) | null;
+  changes: NameDiffChangeDto[];
+  changes_truncated: boolean;
+  renamed_from?: string | null;
+  renamed_to?: string | null;
+  moved_from?: NameDiffMovedFromDto | null;
+  noun_changed?: boolean;
+};
+
+export type NameDiffUnitRowCountsDto = {
+  added: number;
+  deleted: number;
+  modified: number;
+  unchanged: number;
+};
+
+export type NameDiffUnitDto = {
+  refno: string;
+  noun: string;
+  name: string;
+  category: NameDiffCategoryDto;
+  old_refno: string | null;
+  new_refno: string | null;
+  renumbered: boolean;
+  never_published: boolean;
+  renamed_from: string | null;
+  renamed_to: string | null;
+  baseline_sesno: number | null;
+  baseline_source: string | null;
+  baseline_problem: string | null;
+  superseded_refno: string | null;
+  changes: string[];
+  row_counts: NameDiffUnitRowCountsDto;
+};
+
+export type NameDiffReadManifestRefDto = {
+  repo: string;
+  commit: string;
+  path: string;
+};
+
+export type NameDiffRulesEchoDto = {
+  auto_name_prefixes: string[];
+  pure_metadata: 'stamps_only' | 'manifest' | (string & {});
+  read_manifest: NameDiffReadManifestRefDto | null;
+};
+
+export type NameDiffCountsDto = {
+  added: number;
+  deleted: number;
+  modified: number;
+  unchanged: number;
+  renumbered: number;
+  never_published: number;
+};
+
+export type NameDiffDuplicateDto = {
+  name: string;
+  side: 'base' | 'target' | (string & {});
+  refnos: string[];
+};
+
+export type NameDiffSameNameElsewhereDto = {
+  name: string;
+  dbnum: number;
+  refno: string;
+};
+
+export type NameDiffSkippedDto = {
+  unnamed: number;
+  auto_named: number;
+  unnamed_units: number;
+};
+
+export type NameDiffStatsDto = {
+  base_elements: number;
+  target_elements: number;
+  candidates: number;
+  compared: number;
+  index_diff_ms: number;
+  scan_ms: number;
+  compare_ms: number;
+  baseline_groups: number;
+  non_unit_version_records: number;
+};
+
+export type NameDiffReportDto = {
+  dbnum: number;
+  baseline: 'sessions' | 'published' | (string & {});
+  a: number | null;
+  target_sesno: number;
+  rules: NameDiffRulesEchoDto;
+  counts: NameDiffCountsDto;
+  units: NameDiffUnitDto[];
+  rows: NameDiffRowDto[];
+  duplicates: NameDiffDuplicateDto[];
+  same_name_elsewhere: NameDiffSameNameElsewhereDto[];
+  skipped: NameDiffSkippedDto;
+  truncated: boolean;
+  next_cursor: string | null;
+  elapsed_ms: number;
+  stats: NameDiffStatsDto;
+  warnings?: string[];
+};
+
+export type GenModelV1NameDiffRequest = {
+  dbnum: number;
+  /** 显式两会话入口的基准会话号（须与 `b` 同给，且不得与 `from` 同给） */
+  a?: number;
+  /** 批次窗口入口的起点会话号（须与 `b` 同给，不得与 `a` 同给） */
+  from?: number;
+  /** 显式 / 窗口入口的目标会话号；均不给则为「以上一次提资为基准」的缺省入口 */
+  b?: number;
+  /** 范围节点（`a_b` / `a/b`） */
+  refnos?: string[];
+  categories?: NameDiffCategoryDto[];
+  unchanged?: 'renumbered' | 'all' | 'none';
+  rows?: boolean;
+  limit?: number;
+  cursor?: string;
+};
+
+/**
+ * `GET /api/v1/name-diff`（ADR-098）：按 E3D `NAME` 原文配对构件、不看参考号；只读不落库。
+ */
+export function genModelV1NameDiff(
+  req: GenModelV1NameDiffRequest,
+  options?: GenModelV1RequestOptions,
+): Promise<NameDiffReportDto> {
+  const scopeList = (req.refnos ?? [])
+    .map((token) => token.trim())
+    .filter(Boolean)
+    .map(toV1Refno);
+  return genModelV1Fetch<NameDiffReportDto>('/api/v1/name-diff', {
+    ...options,
+    timeoutMs: options?.timeoutMs ?? NAME_DIFF_TIMEOUT_MS,
+    query: {
+      dbnum: req.dbnum,
+      a: req.a,
+      from: req.from,
+      b: req.b,
+      refno: scopeList.length > 0 ? scopeList.join(',') : undefined,
+      category: req.categories && req.categories.length > 0 ? req.categories.join(',') : undefined,
+      unchanged: req.unchanged,
+      rows: req.rows === undefined ? undefined : req.rows ? '1' : '0',
+      limit: req.limit,
+      cursor: req.cursor,
+    },
+  });
 }

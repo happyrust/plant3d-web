@@ -86,6 +86,35 @@ describe('createCommentThreadStore', () => {
     expect(present(store.getThread(buildCommentThreadKey('text', 'a-1'))?.entries[0], 'thread entry').createdAt).toBe(5);
   });
 
+  it('upsertComment 只改内容（编号、创建时间、顺序都不变）也算变化，读回的是新内容', () => {
+    const store = createCommentThreadStore();
+    store.upsertComment(makeComment({ commentId: 'c-1', annotationId: 'a-1', createdAt: 1, content: '原文' }));
+
+    const listener = vi.fn();
+    store.subscribe(listener);
+
+    expect(
+      store.upsertComment(makeComment({ commentId: 'c-1', annotationId: 'a-1', createdAt: 1, content: '已改' })).changed,
+    ).toBe(true);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(present(store.getThread(buildCommentThreadKey('text', 'a-1'))?.entries[0], 'thread entry').content).toBe('已改');
+  });
+
+  it('setThreadComments 同一批评论只改内容也算变化（后端同步回来的编辑）', () => {
+    const store = createCommentThreadStore();
+    const key = buildCommentThreadKey('text', 'a-1');
+    store.setThreadComments(key, [makeComment({ commentId: 'c-1', annotationId: 'a-1', createdAt: 1, content: '原文' })]);
+
+    const listener = vi.fn();
+    store.subscribe(listener);
+
+    expect(
+      store.setThreadComments(key, [makeComment({ commentId: 'c-1', annotationId: 'a-1', createdAt: 1, content: '已改' })]).changed,
+    ).toBe(true);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(present(store.getThread(key)?.entries[0], 'thread entry').content).toBe('已改');
+  });
+
   it('upsertComment keeps the same commentId isolated by formId and taskId', () => {
     const store = createCommentThreadStore();
     store.upsertComment(makeComment({

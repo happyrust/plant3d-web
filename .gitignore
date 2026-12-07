@@ -97,6 +97,9 @@ e2e/*
 !e2e/multi-bran-show-refno.spec.ts
 !e2e/mbd-label-overlap.spec.ts
 !e2e/rule-check-workbench.spec.ts
+!e2e/name-keyed-increment.spec.ts
+!e2e/name-keyed-increment-live-ams.spec.ts
+!e2e/rule-check-live-ams.spec.ts
 scripts/*
 !scripts/p0-live-smoke.mjs
 !scripts/run-dimension-browser-perf.mjs
@@ -119,6 +122,7 @@ scripts/*
 !scripts/verify-gen-model-v1.ps1
 !scripts/type-check.mjs
 !scripts/type-check-baseline.txt
+!scripts/check-repo-invariants.mjs
 !scripts/build-offline-release.mjs
 !scripts/build-offline-patch.ps1
 !scripts/build-offline-patch-maker.ps1

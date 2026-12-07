@@ -306,7 +306,8 @@ function validatePipeSnapshot(data: Record<string, unknown>): () => void {
       && (typeof data.pipeRowMinCommonMm !== 'number' || !Number.isFinite(data.pipeRowMinCommonMm) || data.pipeRowMinCommonMm <= 0))
     || (data.pipeRowBothMetrics !== undefined && typeof data.pipeRowBothMetrics !== 'boolean')
     || (data.pipeRowShowKeyPoints !== undefined && typeof data.pipeRowShowKeyPoints !== 'boolean')
-    || (data.minDistance !== null && (typeof data.minDistance !== 'number' || !Number.isFinite(data.minDistance) || data.minDistance < 0))) throw new Error('管间结果格式无效');
+    || (data.minDistance !== null && data.minDistance !== undefined
+      && (typeof data.minDistance !== 'number' || !Number.isFinite(data.minDistance) || data.minDistance < 0))) throw new Error('管间结果格式无效');
   const legacyResults = (data.results as PipeDistanceResult[]).map(result => {
     if (!result || typeof result.id !== 'string' || typeof result.pipeA !== 'string' || typeof result.pipeB !== 'string'
       || !result.pipeA || !result.pipeB || result.pipeA === result.pipeB || !Number.isFinite(result.distance) || result.distance < 0
@@ -323,7 +324,7 @@ function validatePipeSnapshot(data: Record<string, unknown>): () => void {
   if (new Set(migrated.map(record => record.id)).size !== migrated.length) throw new Error('管间结果标识重复');
   const legacyHidden = new Set(data.hiddenIds as string[]);
   const activeIndex = typeof data.activeIndex === 'number' && Number.isInteger(data.activeIndex) ? data.activeIndex : null;
-  const minDistance = data.minDistance as number | null;
+  const minDistance = typeof data.minDistance === 'number' ? data.minDistance : null;
   const annotations = data.showAnnotations;
   const distanceLimit = data.maxDistance;
   const angleLimit = data.maxAngle;

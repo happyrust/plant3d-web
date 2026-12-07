@@ -37,4 +37,17 @@ describe('measurementDisplay', () => {
       target: { entityId: '24381_145020' },
     })).toBe('起点 24381/145018 -> 拐点 24381/145019 -> 终点 24381/145020');
   });
+
+  it('formats elevation measurement paths: one point for point elevation, two for elevation delta', () => {
+    expect(formatMeasurementPath({
+      kind: 'elevation_point',
+      point: { entityId: 'ptset:24381_145035#24' },
+    })).toBe('测点 ptset:24381_145035#24');
+
+    expect(formatMeasurementPath({
+      kind: 'elevation_delta',
+      origin: { entityId: '24381_145035' },
+      target: { entityId: '24381_145031' },
+    })).toBe('起点 24381/145035 -> 终点 24381/145031');
+  });
 });

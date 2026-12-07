@@ -488,4 +488,48 @@ describe('useReviewStore', () => {
     expect(pre.ok).toBe(true);
     expect(store.currentTask.value?.id).toBe('task-new');
   });
+
+  it('applyPolledReviewTask keeps currentTask reference when node, status, and returnReason are unchanged (#211)', async () => {
+    const { useReviewStore } = await import('./useReviewStore');
+    const store = useReviewStore();
+    await store.setCurrentTask({
+      id: 'task-poll-stable',
+      formId: 'FORM-POLL-STABLE',
+      title: '轮询不变任务',
+      description: '',
+      modelName: 'Demo',
+      status: 'in_review',
+      priority: 'medium',
+      requesterId: 'SJ',
+      requesterName: 'SJ',
+      checkerId: 'JH',
+      checkerName: 'JH',
+      approverId: 'SH',
+      approverName: 'SH',
+      components: [],
+      attachments: [],
+      createdAt: 1710000000000,
+      updatedAt: 1710000000000,
+      currentNode: 'jd',
+    } as never);
+
+    const before = store.currentTask.value;
+    expect(before).not.toBeNull();
+
+    store.applyPolledReviewTask({
+      id: 'task-poll-stable',
+      currentNode: 'jd',
+      status: 'in_review',
+    });
+    expect(store.currentTask.value).toBe(before);
+
+    store.applyPolledReviewTask({
+      id: 'task-poll-stable',
+      currentNode: 'sh',
+      status: 'in_review',
+    });
+    expect(store.currentTask.value).not.toBe(before);
+    expect(store.currentTask.value?.currentNode).toBe('sh');
+    expect(store.currentTask.value?.status).toBe('in_review');
+  });
 });

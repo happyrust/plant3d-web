@@ -3,9 +3,9 @@ import { computed } from 'vue';
 import {
   buildReviewConfirmSnapshotPayload,
   buildReviewConfirmSnapshotPayloadFromRecords,
-  buildReviewEvidenceSnapshotKey,
   buildUnsavedReviewEvidencePayload,
   hasReviewEvidenceData,
+  hasUnsavedReviewEvidenceChanges,
 } from '@/components/review/reviewPanelActions';
 import { useAnnotationDraftSession } from '@/composables/useAnnotationDraftSession';
 import { useReviewStore, type ConfirmedRecord } from '@/composables/useReviewStore';
@@ -60,8 +60,10 @@ export function useReviewConfirmSession(options: {
   ));
 
   const hasUnsavedChanges = computed(() => (
-    buildReviewEvidenceSnapshotKey(currentDraftConfirmPayload.value)
-    !== buildReviewEvidenceSnapshotKey(confirmedSnapshotPayload.value)
+    hasUnsavedReviewEvidenceChanges(
+      currentDraftConfirmPayload.value,
+      confirmedSnapshotPayload.value,
+    )
   ));
 
   const hasPendingConfirmation = computed(() => (

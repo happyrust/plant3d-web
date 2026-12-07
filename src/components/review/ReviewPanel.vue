@@ -49,6 +49,7 @@ import {
   canReturnAtCurrentNode,
   canSubmitAtCurrentNode,
   confirmCurrentDataSafely,
+  getReviewConfirmRestoreBlockReason,
   getSubmitActionLabel,
   getWorkflowSubmitBridgeAction,
   hasSubmitBlockingReviewConfirmPayloadData,
@@ -181,12 +182,22 @@ const confirmedRecordsRestorer = createConfirmedRecordsRestorer({
 });
 const lastRestoredSceneKey = confirmedRecordsRestorer.lastRestoredSceneKey;
 const restoreError = confirmedRecordsRestorer.restoreError;
+watch(
+  restoreError,
+  (message) => {
+    reviewStore.setConfirmedRecordsRestoreError?.(message);
+  },
+  { immediate: true, flush: 'sync' },
+);
 const clearanceConflictActions = createReviewClearanceConflictActions({
   resolve: action => reviewStore.resolveClearanceSnapshotConflict?.(action) ?? false,
   undo: () => reviewStore.restoreClearanceSnapshotBackup?.() ?? false,
   recompare: () => reviewStore.reopenClearanceSnapshotConflict?.() ?? false,
 }, confirmedRecordsRestorer);
-onUnmounted(confirmedRecordsRestorer.cancelPendingRestore);
+onUnmounted(() => {
+  confirmedRecordsRestorer.cancelPendingRestore();
+  reviewStore.setConfirmedRecordsRestoreError?.(null);
+});
 
 const embedLandingState = ref<EmbedLandingState | null>(null);
 const persistedEmbedParams = ref(readPersistedEmbedModeParams());
@@ -1050,19 +1061,28 @@ async function syncTaskToViewer(newTask: ReviewTask, seq: number): Promise<void>
 
 // 任务 UI 状态立即切换；依赖 Viewer 的加载/过滤在后台完成，不能用固定等待
 // 阻塞校审记录、流转按钮和附件等首屏内容。
-watch(currentTask, (newTask) => {
-  const viewerSyncSeq = ++taskViewerSyncSeq;
-  selectedTaskComponentRefno.value = null;
-  lastRestoredSceneKey.value = null;
+// 同任务且构件清单未变时（例如轮询收到节点/状态变化）只刷新流程与批注状态，
+// 不重飞相机也不强行重放确认记录，避免打断用户视角与进行中的测量（#211）。
+watch(currentTask, (newTask, oldTask) => {
+  const sameTask = Boolean(newTask && oldTask && newTask.id === oldTask.id);
+  const componentsChanged = collectTaskComponentRefnos(newTask ?? null).join('|')
+    !== collectTaskComponentRefnos(oldTask ?? null).join('|');
+  const needsViewerSync = !sameTask || componentsChanged;
 
-  if (newTask && newTask.components.length > 0) {
-    void syncTaskToViewer(newTask, viewerSyncSeq);
-  } else {
-    // 清除任务时清除过滤
-    clearModelFilter();
+  if (needsViewerSync) {
+    const viewerSyncSeq = ++taskViewerSyncSeq;
+    selectedTaskComponentRefno.value = null;
+    lastRestoredSceneKey.value = null;
+
+    if (newTask && newTask.components.length > 0) {
+      void syncTaskToViewer(newTask, viewerSyncSeq);
+    } else {
+      // 清除任务时清除过滤
+      clearModelFilter();
+    }
+
+    void restoreConfirmedRecordsIntoScene(true);
   }
-
-  void restoreConfirmedRecordsIntoScene(true);
 
   if (newTask) {
     showSubmitDialog.value = false;
@@ -1210,13 +1230,18 @@ const {
   hasUnsavedChanges,
   buildConfirmRecord,
   captureReceiptStamp,
-  shouldClearDraftAfterConfirm,
   isReceiptCurrent,
 } = useReviewConfirmSession({
   confirmedRecords: () => currentTaskConfirmedRecords.value,
 });
 const pendingMeasurementCount = computed(() => currentDraftConfirmPayload.value.measurements.length);
 const hasUnsavedPendingData = hasUnsavedChanges;
+const confirmRestoreBlockReason = computed(() => getReviewConfirmRestoreBlockReason({
+  restoreError: restoreError.value ?? reviewStore.confirmedRecordsRestoreError?.value ?? null,
+  hasUnresolvedClearanceConflict: Boolean(reviewStore.clearanceSnapshotConflict?.value),
+  currentDraft: currentDraftConfirmPayload.value,
+  confirmedSnapshot: confirmedSnapshotPayload.value,
+}));
 const submitBlockingConfirmPayload = computed(() => (
   buildSubmitBlockingReviewConfirmPayload(
     currentDraftConfirmPayload.value,
@@ -1231,23 +1256,22 @@ const confirmError = ref<string | null>(null);
 
 async function confirmCurrentData() {
   if (confirmSaving.value || !hasUnsavedPendingData.value) return;
+  if (confirmRestoreBlockReason.value) {
+    confirmError.value = confirmRestoreBlockReason.value;
+    return;
+  }
 
   confirmSaving.value = true;
   confirmError.value = null;
-  // U0 回执守卫：POST /records 期间用户可能切到别的任务——清草稿 / 回放 / 重拉状态都不能落到别的任务上
+  // U0 回执守卫：POST /records 期间用户可能切到别的任务——回放 / 重拉状态都不能落到别的任务上
   const confirmStamp = captureReceiptStamp();
   try {
     const saved = await confirmCurrentDataSafely({
       hasPendingData: hasUnsavedPendingData.value,
       payload: buildConfirmRecord(confirmNote.value),
       addConfirmedRecord: reviewStore.addConfirmedRecord,
-      clearDraftData: () => {
-        // 仍在出发时的任务里才清内存；已切到别的任务就不动它的草稿——原任务容器里那些刚确认的条目
-        // 与服务端记录同 id，下次回到它时分层恢复会用已确认层覆盖，不会重复。
-        if (shouldClearDraftAfterConfirm(confirmStamp)) {
-          toolStore.clearAll();
-        }
-      },
+      // 保存成功时内存里即刚保存的那一份；不先 clearAll，避免后续回放因净距冲突/版本校验中断时把页面批注清空。
+      clearDraftData: () => {},
       resetNote: () => {
         confirmNote.value = '';
       },
@@ -2040,7 +2064,8 @@ function handleAnnotationQueueCompleted() {
           <button type="button"
             data-command="review.confirm"
             class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 text-xs text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
-            :disabled="!hasUnsavedPendingData || confirmSaving"
+            :disabled="!hasUnsavedPendingData || confirmSaving || Boolean(confirmRestoreBlockReason)"
+            :title="confirmRestoreBlockReason ?? undefined"
             @click="confirmCurrentData">
             <CheckCircle class="h-3.5 w-3.5" />
             {{ confirmSaving ? '保存中...' : hasUnsavedPendingData ? '确认当前数据' : '已保存' }}
@@ -2125,10 +2150,7 @@ function handleAnnotationQueueCompleted() {
         :task-key="currentTask?.id ?? activeReviewFormId"
         :subtitle="currentTask?.title ?? null"
         :measurements="toolStore.measurements.value"
-        :xeokit-measurements="[
-          ...toolStore.xeokitDistanceMeasurements.value,
-          ...toolStore.xeokitAngleMeasurements.value,
-        ]"
+        :xeokit-measurements="toolStore.allXeokitMeasurements.value"
         :can-edit-item="canEditWorkspaceItem"
         :resolve-action-task-id="resolveAnnotationActionTaskId"
         :saving-severity-keys="savingSeverityKeys"

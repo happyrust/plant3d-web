@@ -289,6 +289,40 @@ export default tseslint.config(
     }
   },
   {
+    // 尺寸域纯模块层禁止反向依赖上层 composables/components（保留 2 处历史适配器白名单，禁止新增）
+    files: [
+      'src/dimension/domain/**/*.ts',
+      'src/dimension/kernel/**/*.ts',
+      'src/dimension/ports/**/*.ts',
+      'src/dimension/services/**/*.ts',
+      'src/dimension/adapters/**/*.ts'
+    ],
+    ignores: [
+      'src/dimension/**/*.test.ts',
+      'src/dimension/**/*.spec.ts',
+      'src/dimension/adapters/branExternalDimensions.ts',
+      'src/dimension/adapters/dtxDimensionSnapPort.ts'
+    ],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: [
+                '@/composables',
+                '@/composables/**',
+                '@/components',
+                '@/components/**'
+              ],
+              message: 'Dimension domain/kernel/ports/services/adapters must stay independent from "@/composables" and "@/components" (even type-only imports); define structural types at the port/adapter boundary.'
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
     files: [
       'src/api/**/*.ts',
       'src/benchmark/**/*.ts',

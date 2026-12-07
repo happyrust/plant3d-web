@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { BoxGeometry, Matrix4 } from 'three';
+import { BoxGeometry, Matrix4, Scene } from 'three';
 
 import { computeFlyToPositionFromAabb, DtxCompatScene } from './DtxCompatViewer';
 
@@ -13,6 +13,9 @@ const {
   resolveDtxTubeObjectIdsByKeysMock,
   markDtxTubeSegmentsHiddenMock,
   clearDtxTubeSegmentOverridesMock,
+  findNounByRefnoAcrossAllDbnosMock,
+  findOwnerNounByRefnoAcrossAllDbnosMock,
+  listLoadedRefnosMatchingAcrossAllDbnosMock,
   tryGetDbnumByRefnoMock,
 } = vi.hoisted(() => ({
   hasDtxDbnoCacheMock: vi.fn(),
@@ -21,6 +24,9 @@ const {
   resolveDtxTubeObjectIdsByKeysMock: vi.fn(),
   markDtxTubeSegmentsHiddenMock: vi.fn(),
   clearDtxTubeSegmentOverridesMock: vi.fn(),
+  findNounByRefnoAcrossAllDbnosMock: vi.fn(),
+  findOwnerNounByRefnoAcrossAllDbnosMock: vi.fn(),
+  listLoadedRefnosMatchingAcrossAllDbnosMock: vi.fn(),
   tryGetDbnumByRefnoMock: vi.fn(),
 }));
 
@@ -32,6 +38,9 @@ vi.mock('@/composables/useDbnoInstancesDtxLoader', () => ({
   resolveDtxTubeObjectIdsByKeys: resolveDtxTubeObjectIdsByKeysMock,
   markDtxTubeSegmentsHidden: markDtxTubeSegmentsHiddenMock,
   clearDtxTubeSegmentOverrides: clearDtxTubeSegmentOverridesMock,
+  findNounByRefnoAcrossAllDbnos: findNounByRefnoAcrossAllDbnosMock,
+  findOwnerNounByRefnoAcrossAllDbnos: findOwnerNounByRefnoAcrossAllDbnosMock,
+  listLoadedRefnosMatchingAcrossAllDbnos: listLoadedRefnosMatchingAcrossAllDbnosMock,
 }));
 
 vi.mock('@/composables/useDbMetaInfo', () => ({
@@ -50,6 +59,12 @@ describe('DtxCompatScene', () => {
     resolveDtxTubeObjectIdsByKeysMock.mockReturnValue([]);
     markDtxTubeSegmentsHiddenMock.mockReset();
     clearDtxTubeSegmentOverridesMock.mockReset();
+    findNounByRefnoAcrossAllDbnosMock.mockReset();
+    findNounByRefnoAcrossAllDbnosMock.mockReturnValue(null);
+    findOwnerNounByRefnoAcrossAllDbnosMock.mockReset();
+    findOwnerNounByRefnoAcrossAllDbnosMock.mockReturnValue(null);
+    listLoadedRefnosMatchingAcrossAllDbnosMock.mockReset();
+    listLoadedRefnosMatchingAcrossAllDbnosMock.mockReturnValue([]);
     tryGetDbnumByRefnoMock.mockReset();
     tryGetDbnumByRefnoMock.mockReturnValue(100);
   });
@@ -351,5 +366,258 @@ describe('DtxCompatScene', () => {
     scene.setMeasurementXrayKeepRefnos(['100_2'], { dimOpacity: 0.2 });
     const dimmedCalls = spy.mock.calls.filter((call) => call[1] === 0.2);
     expect(dimmedCalls).toEqual([[['o:100_1:0'], 0.2, { keepColorOverride: true }]]);
+  });
+
+  describe('civil translucency mode', () => {
+    function setupCivilLayer() {
+      const threeScene = new Scene();
+      const layer = new DTXLayer({ maxVertices: 512, maxIndices: 1024, maxObjects: 16 });
+      layer.addGeometry('box', new BoxGeometry(1, 1, 1));
+      layer.addObject('o:100_1:0', 'box', new Matrix4());
+      layer.addObject('o:100_2:0', 'box', new Matrix4().makeTranslation(2, 0, 0));
+      layer.addObject('o:100_3:0', 'box', new Matrix4().makeTranslation(4, 0, 0));
+      layer.addObject('o:100_4:0', 'box', new Matrix4().makeTranslation(6, 0, 0));
+      layer.setObjectMaterial('o:100_1:0', { opacity: 0.45 });
+
+      const nouns: Record<string, string> = {
+        '100_1': 'PANE',
+        '100_2': 'WALL',
+        '100_3': 'FLOOR',
+        '100_4': 'VALV',
+      };
+      const selection = {
+        select: vi.fn(),
+        deselect: vi.fn(),
+        clearSelection: vi.fn(),
+        refreshOutline: vi.fn(),
+      } as any;
+
+      const scene = new DtxCompatScene({
+        dtxLayer: layer,
+        selection,
+        threeScene,
+        resolveCivilElementMeta: (refno) => ({ noun: nouns[refno] ?? null, ownerNoun: null }),
+        listLoadedCivilRefnos: () => ['100_1', '100_2', '100_3'],
+      });
+      return { threeScene, layer, selection, scene, nouns };
+    }
+
+    it('selecting civil PANE/WALL turns it translucent in overlay and deselecting restores original opacity', () => {
+      const { threeScene, layer, selection, scene } = setupCivilLayer();
+
+      scene.setObjectsSelected(['100_1', '100_2'], true);
+      expect(layer.getObjectOpacity('o:100_1:0')).toBe(0);
+      expect(layer.getObjectOpacity('o:100_2:0')).toBe(0);
+      expect(layer.isObjectVisible('o:100_1:0')).toBe(true);
+      expect(scene.isCivilTranslucentObject('o:100_1:0')).toBe(true);
+      expect(scene.isCivilTranslucentObject('o:100_2:0')).toBe(true);
+      expect(scene.getCivilTranslucencySnapshot()).toMatchObject({
+        activeObjectCount: 2,
+        selectedCount: 2,
+        globalCount: 0,
+      });
+      const overlayRoot = threeScene.getObjectByName('CivilTranslucencyOverlayRoot');
+      expect(overlayRoot?.children).toHaveLength(4);
+      expect(selection.refreshOutline).toHaveBeenCalled();
+
+      scene.setObjectsSelected(['100_1', '100_2'], false);
+      expect(layer.getObjectOpacity('o:100_1:0')).toBeCloseTo(0.45, 5);
+      expect(layer.getObjectOpacity('o:100_2:0')).toBeCloseTo(1, 5);
+      expect(scene.getCivilTranslucencySnapshot().activeObjectCount).toBe(0);
+      expect(overlayRoot?.children).toHaveLength(0);
+    });
+
+    it('selecting non-civil VALV keeps DTX opaque and skips civil overlay', () => {
+      const { layer, scene } = setupCivilLayer();
+      scene.setObjectsSelected(['100_4'], true);
+
+      expect(layer.getObjectOpacity('o:100_4:0')).toBeCloseTo(1, 5);
+      expect(scene.isCivilTranslucentObject('o:100_4:0')).toBe(false);
+      expect(scene.getCivilTranslucencySnapshot().activeObjectCount).toBe(0);
+    });
+
+    it('toggles global civil translucency and promotes selected civil objects cleanly', () => {
+      const { layer, scene } = setupCivilLayer();
+
+      scene.setCivilTranslucencyConfig({ globalEnabled: true });
+      expect(layer.getObjectOpacity('o:100_1:0')).toBe(0);
+      expect(layer.getObjectOpacity('o:100_2:0')).toBe(0);
+      expect(layer.getObjectOpacity('o:100_3:0')).toBe(0);
+      expect(layer.getObjectOpacity('o:100_4:0')).toBeCloseTo(1, 5);
+      expect(scene.getCivilTranslucencySnapshot()).toMatchObject({
+        activeObjectCount: 3,
+        globalCount: 3,
+        selectedCount: 0,
+      });
+
+      scene.setObjectsSelected(['100_2'], true);
+      expect(scene.getCivilTranslucencySnapshot()).toMatchObject({
+        activeObjectCount: 3,
+        globalCount: 2,
+        selectedCount: 1,
+      });
+
+      scene.setCivilTranslucencyConfig({ globalEnabled: false });
+      expect(layer.getObjectOpacity('o:100_1:0')).toBeCloseTo(0.45, 5);
+      expect(layer.getObjectOpacity('o:100_3:0')).toBeCloseTo(1, 5);
+      expect(layer.getObjectOpacity('o:100_2:0')).toBe(0);
+      expect(scene.getCivilTranslucencySnapshot()).toMatchObject({
+        activeObjectCount: 1,
+        globalCount: 0,
+        selectedCount: 1,
+      });
+    });
+
+    it('preserves civil translucency across focus transparency, explicit xray, measurement xray, and theme reapply', () => {
+      const { layer, scene } = setupCivilLayer();
+
+      scene.setObjectsSelected(['100_2'], true);
+      scene.setAutoFocusTransparencyEnabled(true, { dimOpacity: 0.25 });
+      scene.syncFocusTransparencyFromSelection({ immediate: true });
+      expect(layer.getObjectOpacity('o:100_2:0')).toBe(0);
+      expect(layer.getObjectOpacity('o:100_4:0')).toBeCloseTo(0.25, 2);
+
+      scene.setObjectsXRayed(['100_4'], true);
+      expect(layer.getObjectOpacity('o:100_2:0')).toBe(0);
+      expect(layer.getObjectOpacity('o:100_4:0')).toBeCloseTo(0.2, 2);
+      scene.setObjectsXRayed(['100_4'], false);
+      expect(layer.getObjectOpacity('o:100_2:0')).toBe(0);
+      expect(layer.getObjectOpacity('o:100_4:0')).toBeCloseTo(0.25, 2);
+
+      scene.setMeasurementXrayKeepRefnos(['100_4'], { dimOpacity: 0.15 });
+      expect(layer.getObjectOpacity('o:100_2:0')).toBe(0);
+      expect(layer.getObjectOpacity('o:100_3:0')).toBeCloseTo(0.15, 2);
+      expect(layer.getObjectOpacity('o:100_4:0')).toBeCloseTo(1, 5);
+
+      scene.clearMeasurementXray();
+      scene.setAutoFocusTransparencyEnabled(false);
+      layer.setObjectMaterial('o:100_1:0', { opacity: 1.0 });
+      scene.reapplyTransparencyState();
+      expect(layer.getObjectOpacity('o:100_2:0')).toBe(0);
+      scene.setObjectsSelected(['100_2'], false);
+      expect(layer.getObjectOpacity('o:100_1:0')).toBeCloseTo(1, 5);
+    });
+
+    it('removes hidden civil objects from overlay and handles direct setAllVisible via syncCivilTranslucencyOnVisibilityChange', () => {
+      const { threeScene, layer, scene } = setupCivilLayer();
+      scene.setCivilTranslucencyConfig({ globalEnabled: true });
+      expect(scene.getCivilTranslucencySnapshot().activeObjectCount).toBe(3);
+
+      scene.setObjectsVisible(['100_2'], false);
+      expect(scene.isCivilTranslucentObject('o:100_2:0')).toBe(false);
+      expect(scene.getCivilTranslucencySnapshot().activeObjectCount).toBe(2);
+
+      layer.setAllVisible(false);
+      expect(scene.syncCivilTranslucencyOnVisibilityChange()).toBe(true);
+      expect(scene.getCivilTranslucencySnapshot().activeObjectCount).toBe(0);
+      expect(threeScene.getObjectByName('CivilTranslucencyOverlayRoot')?.children).toHaveLength(0);
+
+      layer.setObjectVisible('o:100_3:0', true);
+      expect(scene.syncCivilTranslucencyOnVisibilityChange()).toBe(true);
+      expect(scene.isCivilTranslucentObject('o:100_3:0')).toBe(true);
+    });
+
+    it('applies global translucency to incrementally loaded civil objects and selected civil subtrees', () => {
+      const { layer, scene, nouns } = setupCivilLayer();
+      scene.setCivilTranslucencyConfig({ globalEnabled: true });
+
+      layer.addObject('o:100_5:0', 'box', new Matrix4().makeTranslation(8, 0, 0));
+      nouns['100_5'] = 'STWALL';
+      const loaded = ['100_1', '100_2', '100_3', '100_5'];
+      const compatScene = new DtxCompatScene({
+        dtxLayer: layer,
+        threeScene: new Scene(),
+        resolveCivilElementMeta: (refno) => ({ noun: nouns[refno] ?? null, ownerNoun: null }),
+        listLoadedCivilRefnos: () => loaded,
+      });
+      compatScene.setCivilTranslucencyConfig({ globalEnabled: true });
+      layer.addObject('o:100_6:0', 'box', new Matrix4().makeTranslation(10, 0, 0));
+      nouns['100_6'] = 'GWALL';
+      loaded.push('100_6');
+      compatScene.applyStateToRefnos(['100_6']);
+      expect(compatScene.isCivilTranslucentObject('o:100_6:0')).toBe(true);
+      expect(layer.getObjectOpacity('o:100_6:0')).toBe(0);
+
+      layer.addObject('o:100_11:0', 'box', new Matrix4().makeTranslation(12, 0, 0));
+      nouns['100_10'] = 'WALL';
+      resolveDtxRefnosByUnitRefnoMock.mockImplementation((_db: number, unit: string) => (
+        unit === '100_10' ? ['100_11'] : []
+      ));
+      scene.setObjectsSelected(['100_10'], true);
+      expect(scene.isCivilTranslucentObject('o:100_11:0')).toBe(true);
+      expect(layer.getObjectOpacity('o:100_11:0')).toBe(0);
+    });
+
+    it('clear() restores tracked opacities and clears civil overlay even when globalEnabled is true', () => {
+      const { threeScene, layer, scene } = setupCivilLayer();
+      scene.setCivilTranslucencyConfig({ globalEnabled: true });
+      expect(scene.getCivilTranslucencySnapshot().activeObjectCount).toBe(3);
+
+      scene.clear();
+      expect(scene.getCivilTranslucencySnapshot().activeObjectCount).toBe(0);
+      expect(threeScene.getObjectByName('CivilTranslucencyOverlayRoot')?.children).toHaveLength(0);
+      expect(layer.getObjectOpacity('o:100_1:0')).toBeCloseTo(0.45, 5);
+      expect(layer.getObjectOpacity('o:100_2:0')).toBeCloseTo(1, 5);
+    });
+
+    it('selecting a non-civil item does not scan unrelated loaded objects', () => {
+      const { layer, scene } = setupCivilLayer();
+      const getOpacitySpy = vi.spyOn(layer, 'getObjectOpacity');
+      getOpacitySpy.mockClear();
+
+      scene.setObjectsSelected(['100_4'], true);
+      expect(getOpacitySpy).toHaveBeenCalledTimes(1);
+      expect(getOpacitySpy).toHaveBeenCalledWith('o:100_4:0');
+    });
+
+    it('restores DTX opacities while suspended by split compare and re-applies glass overlay on exit', () => {
+      const { threeScene, layer, scene } = setupCivilLayer();
+      scene.setCivilTranslucencyConfig({ globalEnabled: true });
+      const overlayRoot = threeScene.getObjectByName('CivilTranslucencyOverlayRoot');
+
+      expect(layer.getObjectOpacity('o:100_1:0')).toBe(0);
+      expect(layer.getObjectOpacity('o:100_2:0')).toBe(0);
+      expect(overlayRoot?.children).toHaveLength(6);
+
+      scene.setCivilTranslucencyOverlayVisible(false);
+      expect(overlayRoot?.visible).toBe(false);
+      expect(layer.getObjectOpacity('o:100_1:0')).toBeCloseTo(0.45, 5);
+      expect(layer.getObjectOpacity('o:100_2:0')).toBeCloseTo(1, 5);
+      expect(scene.isCivilTranslucentObject('o:100_2:0')).toBe(false);
+
+      scene.setCivilTranslucencyOverlayVisible(true);
+      expect(overlayRoot?.visible).toBe(true);
+      expect(layer.getObjectOpacity('o:100_1:0')).toBe(0);
+      expect(layer.getObjectOpacity('o:100_2:0')).toBe(0);
+      expect(scene.isCivilTranslucentObject('o:100_2:0')).toBe(true);
+    });
+
+    it('preserves untouched civil object baseOpacity on scoped and unscoped reapplyTransparencyState', () => {
+      const { layer, scene } = setupCivilLayer();
+      scene.setObjectsSelected(['100_1', '100_2'], true);
+      expect(layer.getObjectOpacity('o:100_1:0')).toBe(0);
+      expect(layer.getObjectOpacity('o:100_2:0')).toBe(0);
+
+      // Theme change updates 100_1 to 0.8 while leaving 100_2 untouched at DTX applied 0
+      layer.setObjectMaterial('o:100_1:0', { opacity: 0.8 });
+      scene.reapplyTransparencyState({ objectIds: ['o:100_1:0'] });
+      expect(layer.getObjectOpacity('o:100_1:0')).toBe(0);
+
+      scene.reapplyTransparencyState();
+      scene.setObjectsSelected(['100_1', '100_2'], false);
+      expect(layer.getObjectOpacity('o:100_1:0')).toBeCloseTo(0.8, 5);
+      expect(layer.getObjectOpacity('o:100_2:0')).toBeCloseTo(1, 5);
+    });
+
+    it('skips subtree traversal when both civil translucency toggles are disabled', () => {
+      const { scene } = setupCivilLayer();
+      scene.setCivilTranslucencyConfig({ globalEnabled: false, selectedEnabled: false });
+      const subtreeSpy = vi.spyOn(scene, 'getSubtreeRefnos');
+      subtreeSpy.mockClear();
+
+      scene.setObjectsSelected(['100_2'], true);
+      expect(subtreeSpy).not.toHaveBeenCalled();
+      expect(scene.getCivilTranslucencySnapshot().activeObjectCount).toBe(0);
+    });
   });
 });

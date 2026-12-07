@@ -1,0 +1,318 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
+import { expect, test, type Page } from '@playwright/test';
+
+import {
+  normalizeSpatialResponse,
+  type AttrRuleCheckResponse,
+  type BranRunAllResponse,
+  type RoomRuleCheckResponse,
+  type SpatialRuleCheckResponse,
+} from '../src/api/ruleCheckApi';
+
+import type { RuleCheckExportPayload } from '../src/utils/ruleCheckExport';
+
+/**
+ * 三维规范校验工作台真机联调端到端验收（happyrust/plant3d-web#207 + happyrust/gen-model#410）。
+ *
+ * 默认离线 CI 下自动跳过；设置环境变量 `RULE_CHECK_LIVE_URL=http://127.0.0.1:8032`
+ * 时，Playwright 通过前端原生 `?gm_backend=` 参数驱动真实 Chrome 直连在线 `aios-database`
+ * （AvevaMarineSample），逐条验证 #207 的四项验收口径并留存真机截图。
+ *
+ * 注意：运行时请指定独立 `PLAYWRIGHT_PORT`（如 `3117`）与 `VITE_BACKEND_URL=http://127.0.0.1:8032`，
+ * 避免 `reuseExistingServer` 复用到本机其它工作树残留的旧版 Vite 实例。
+ */
+
+const LIVE_URL = process.env.RULE_CHECK_LIVE_URL?.replace(/\/+$/, '') ?? '';
+const SCREENSHOT_DIR = process.env.RULE_CHECK_SCREENSHOT_DIR ?? '';
+const AMS_HVAC_SITE_SCOPE = '24381/46775';
+
+test.use({
+  video: 'off',
+  viewport: { width: 1480, height: 940 },
+});
+
+test.afterEach(async ({ page }) => {
+  await page.goto('about:blank').catch(() => {});
+});
+
+async function saveScreenshotIfConfigured(page: Page, filename: string): Promise<void> {
+  if (!SCREENSHOT_DIR) return;
+  await fs.mkdir(SCREENSHOT_DIR, { recursive: true });
+  await page.screenshot({
+    path: path.join(SCREENSHOT_DIR, filename),
+    fullPage: false,
+  });
+}
+
+async function ensureSettingsOpen(page: Page): Promise<void> {
+  const settings = page.getByTestId('rule-check-settings');
+  if (await settings.isVisible()) return;
+  await page.getByTestId('rule-check-settings-summary').click();
+  await expect(settings).toBeVisible();
+}
+
+async function openLiveRuleCheckWorkbench(page: Page): Promise<string[]> {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  const targetUrl = `/?output_project=AvevaMarineSample&gm_backend=${encodeURIComponent(LIVE_URL)}`;
+  await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('[title="三维校审导航"]').first()).toBeVisible({ timeout: 30_000 });
+
+  await page.getByRole('tab', { name: '空间计算' }).or(page.getByText('空间计算', { exact: true })).first().click();
+  await page.getByRole('button', { name: /规范校验/ }).first().click();
+
+  await expect(page.getByTestId('rule-check-total-count')).toHaveText('143 条', { timeout: 25_000 });
+  await ensureSettingsOpen(page);
+  return pageErrors;
+}
+
+test.describe('AvevaMarineSample 真机联调端到端验收 (#207)', () => {
+  test.skip(!LIVE_URL, '未设置 RULE_CHECK_LIVE_URL，跳过真机联调 E2E');
+
+  test('加载真机 143 条规则与 #419 关系徽标，并不勾精确复核验证默认空间净距行为', async ({ page }) => {
+    test.setTimeout(180_000);
+    const pageErrors = await openLiveRuleCheckWorkbench(page);
+
+    // 验证四引擎真实目录计数（82 + 19 + 21 + 21 = 143）及 #419 等价/相近关系徽标
+    const settings = page.getByTestId('rule-check-settings');
+    await expect(settings).toContainText('82');
+    await expect(settings).toContainText('19');
+    await expect(settings).toContainText('21');
+
+    const relationBadges = page.getByTestId('rule-check-catalog-relation');
+    await expect(relationBadges.first()).toBeVisible();
+    const relationTexts = await relationBadges.allTextContents();
+    expect(relationTexts.some((t) => t.includes('≡ layout-023'))).toBe(true);
+    expect(relationTexts.some((t) => t.includes('≈ hyd-001-2'))).toBe(true);
+
+    // 切到「空间净距」引擎，填入 AMS 真实 SITE /1CAM-HVACHB（24381/46775），保持「精确复核」默认关闭
+    await settings.getByRole('button', { name: /空间净距/ }).click();
+    await expect(page.getByTestId('rule-check-precise-input')).not.toBeChecked();
+    await page.getByTestId('rule-check-site-zone-scope-input').fill(AMS_HVAC_SITE_SCOPE);
+
+    const spatialRespPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/v1/rule-check/run') && res.status() === 200,
+      { timeout: 120_000 },
+    );
+    await page.getByTestId('rule-check-run-btn').click();
+    const spatialResp = await spatialRespPromise;
+    const liveRun = (await spatialResp.json()) as SpatialRuleCheckResponse;
+
+    await expect(page.getByTestId('rule-check-overview')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('rule-check-progress')).toHaveCount(0, { timeout: 30_000 });
+
+    // 默认未开精确复核：不显示精确复核汇总行，也不渲染「精算 / 估算」口径徽标
+    expect(liveRun.precise ?? false).toBe(false);
+    await expect(page.getByTestId('rule-check-precise-summary')).toHaveCount(0);
+    await expect(page.getByTestId('rule-check-accuracy-badge')).toHaveCount(0);
+    expect(await page.getByTestId('rule-check-violation-row').count()).toBeGreaterThan(0);
+
+    await saveScreenshotIfConfigured(page, '01-live-ams-default-spatial.png');
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('勾选精确复核跑真机空间净距：结果行带「精算」标记，概览与分组头统计精确对齐', async ({ page }) => {
+    test.setTimeout(180_000);
+    const pageErrors = await openLiveRuleCheckWorkbench(page);
+
+    const settings = page.getByTestId('rule-check-settings');
+    await settings.getByRole('button', { name: /空间净距/ }).click();
+    await page.getByTestId('rule-check-site-zone-scope-input').fill(AMS_HVAC_SITE_SCOPE);
+    await page.getByTestId('rule-check-precise-toggle').click();
+    await expect(page.getByTestId('rule-check-precise-input')).toBeChecked();
+
+    const spatialRespPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/v1/rule-check/run') && res.url().includes('precise=1') && res.status() === 200,
+      { timeout: 140_000 },
+    );
+    await page.getByTestId('rule-check-run-btn').click();
+    const spatialResp = await spatialRespPromise;
+    const liveRun = (await spatialResp.json()) as SpatialRuleCheckResponse;
+    const normalized = normalizeSpatialResponse(liveRun, { precise: true, scope: [AMS_HVAC_SITE_SCOPE] });
+
+    await expect(page.getByTestId('rule-check-precise-summary')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('rule-check-progress')).toHaveCount(0, { timeout: 30_000 });
+
+    expect(liveRun.precise).toBe(true);
+    const refinable = normalized.results.filter((r) => r.precise?.refinable);
+    expect(refinable.length).toBeGreaterThan(0);
+    const stats = refinable.reduce(
+      (acc, r) => ({
+        aabbFindings: acc.aabbFindings + r.precise!.aabbFindings,
+        cleared: acc.cleared + r.precise!.cleared,
+        dedupMerged: acc.dedupMerged + r.precise!.dedupMerged,
+        kept: acc.kept + r.precise!.kept,
+      }),
+      { aabbFindings: 0, cleared: 0, dedupMerged: 0, kept: 0 },
+    );
+
+    // 验证 #422 闭环公式：aabbFindings === cleared + dedupMerged + kept
+    expect(stats.aabbFindings).toBe(stats.cleared + stats.dedupMerged + stats.kept);
+
+    // 概览统计行与后端汇总数字逐项一致
+    const summaryText = (await page.getByTestId('rule-check-precise-summary').textContent()) ?? '';
+    expect(summaryText).toContain(`估算 ${stats.aabbFindings}`);
+    expect(summaryText).toContain(`精算剔除 ${stats.cleared}`);
+    expect(summaryText).toContain(`保留 ${stats.kept}`);
+    if (stats.dedupMerged > 0) {
+      expect(summaryText).toContain(`合并 ${stats.dedupMerged}`);
+    }
+
+    // 结果行必须出现「精算」徽标
+    const accuracyBadges = await page.getByTestId('rule-check-accuracy-badge').allTextContents();
+    expect(accuracyBadges.length).toBeGreaterThan(0);
+    expect(accuracyBadges.some((b) => b.trim() === '精算')).toBe(true);
+
+    // 切到「按规则分组」视图，核对组头精算剔除统计与后端逐规则返回精确一致
+    await page.getByTestId('rule-check-group-toggle-btn').click();
+    await expect(page.getByTestId('rule-check-violation-group').first()).toBeVisible();
+
+    const groupPreciseLabels = await page.getByTestId('rule-check-group-precise').allTextContents();
+    expect(groupPreciseLabels.length).toBeGreaterThan(0);
+
+    for (const ruleRes of liveRun.results) {
+      const p = ruleRes.precise;
+      if (!p?.refinable) continue;
+      const merged = p.dedup_merged ?? 0;
+      const kept = p.kept ?? ruleRes.violation_total;
+      expect(p.aabb_findings).toBe(p.cleared + merged + kept);
+      if (ruleRes.violation_total > 0 && !ruleRes.relation?.is_secondary) {
+        expect(
+          groupPreciseLabels.some(
+            (t) => t.includes(`估算 ${p.aabb_findings}`) && t.includes(`精算剔除 ${p.cleared}`) && t.includes(`保留 ${kept}`),
+          ),
+        ).toBe(true);
+      }
+    }
+
+    await saveScreenshotIfConfigured(page, '02-live-ams-precise-grouped.png');
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('BRAN 选「全项目」跑真机全量汇总，且违规行展示所在 BRAN', async ({ page }) => {
+    test.setTimeout(120_000);
+    const pageErrors = await openLiveRuleCheckWorkbench(page);
+
+    const settings = page.getByTestId('rule-check-settings');
+    await settings.getByRole('button', { name: /BRAN/ }).click();
+    await page.getByTestId('rule-check-bran-scope-all').click();
+
+    const branRespPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/v1/rule-check/bran/run-all') && res.status() === 200,
+      { timeout: 90_000 },
+    );
+    await page.getByTestId('rule-check-run-btn').click();
+    const branResp = await branRespPromise;
+    const branRun = (await branResp.json()) as BranRunAllResponse;
+
+    await expect(page.getByTestId('rule-check-bran-all-summary')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('rule-check-progress')).toHaveCount(0, { timeout: 30_000 });
+
+    expect(branRun.brans_total).toBeGreaterThan(1000);
+    expect(branRun.brans_failed).toBe(0);
+
+    // 验证概览区「全项目 BRAN」汇总行与后端一致（含 #416 缺依赖库拆分）
+    const branSummaryText = (await page.getByTestId('rule-check-bran-all-summary').textContent()) ?? '';
+    expect(branSummaryText).toContain('全项目 BRAN');
+    expect(branSummaryText).toContain(`已检 ${branRun.brans_checked} / ${branRun.brans_total} 根`);
+    expect(branSummaryText).toContain('读取失败 0 根');
+    if ((branRun.brans_missing_db ?? 0) > 0) {
+      expect(branSummaryText).toContain(`缺依赖库 ${branRun.brans_missing_db} 根`);
+    }
+
+    // 验证违规行展示所在 BRAN（`BRAN <branchRefno>`）
+    const rows = page.getByTestId('rule-check-violation-row');
+    expect(await rows.count()).toBeGreaterThan(0);
+    const firstRowText = (await rows.first().textContent()) ?? '';
+    expect(firstRowText).toMatch(/BRAN\s+\d+[/_]\d+/);
+
+    // 点开首条违规详情，确认「所在 BRAN」与「说明」完整呈现
+    await rows.first().click();
+    await expect(page.getByTestId('rule-check-violation-details')).toContainText('BRAN ');
+
+    await saveScreenshotIfConfigured(page, '03-live-ams-bran-run-all.png');
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('房间语义引擎跑真机全量房间，展示诊断信息并支持 JSON 导出', async ({ page }) => {
+    test.setTimeout(120_000);
+    const pageErrors = await openLiveRuleCheckWorkbench(page);
+
+    const settings = page.getByTestId('rule-check-settings');
+    await settings.getByRole('button', { name: /房间语义/ }).click();
+
+    const roomsRespPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/v1/rule-check/rooms/run') && res.status() === 200,
+      { timeout: 90_000 },
+    );
+    await page.getByTestId('rule-check-run-btn').click();
+    const roomsResp = await roomsRespPromise;
+    const roomsRun = (await roomsResp.json()) as RoomRuleCheckResponse;
+
+    await expect(page.getByTestId('rule-check-overview')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('rule-check-progress')).toHaveCount(0, { timeout: 30_000 });
+    expect(roomsRun.rules_run).toBe(21);
+    expect(roomsRun.diagnostics?.rooms_total ?? roomsRun.room_count).toBeGreaterThan(0);
+
+    const totalRoomViolations = roomsRun.results.reduce((sum, r) => sum + r.violation_total, 0);
+    if (totalRoomViolations === 0) {
+      await expect(page.getByTestId('rule-check-room-diagnostics')).toBeVisible({ timeout: 15_000 });
+    } else {
+      expect(await page.getByTestId('rule-check-violation-row').count()).toBeGreaterThan(0);
+    }
+
+    const [jsonDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('rule-check-export-json-btn').click(),
+    ]);
+    const jsonPath = await jsonDownload.path();
+    expect(jsonPath).toBeTruthy();
+    const exported = JSON.parse(await fs.readFile(jsonPath!, 'utf-8')) as RuleCheckExportPayload;
+    expect(exported.batches.some((b) => b.engine === 'rooms')).toBe(true);
+    if (roomsRun.diagnostics) {
+      expect(exported.summary.roomDiagnostics?.roomsTotal).toBe(roomsRun.diagnostics.rooms_total);
+    }
+
+    await saveScreenshotIfConfigured(page, '04-live-ams-rooms.png');
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('属性与火灾分区引擎跑真机全量校验并支持 JSON 导出', async ({ page }) => {
+    test.setTimeout(150_000);
+    const pageErrors = await openLiveRuleCheckWorkbench(page);
+
+    const settings = page.getByTestId('rule-check-settings');
+    await settings.getByRole('button', { name: /属性/ }).click();
+
+    const attrsRespPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/v1/rule-check/attrs/run') && res.status() === 200,
+      { timeout: 120_000 },
+    );
+    await page.getByTestId('rule-check-run-btn').click();
+    const attrsResp = await attrsRespPromise;
+    const attrsRun = (await attrsResp.json()) as AttrRuleCheckResponse;
+
+    await expect(page.getByTestId('rule-check-overview')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('rule-check-progress')).toHaveCount(0, { timeout: 30_000 });
+    expect(attrsRun.rules_run).toBe(21);
+    const attrTotal = attrsRun.results.reduce((sum, r) => sum + r.violation_total, 0);
+    expect(attrTotal).toBeGreaterThan(0);
+    expect(await page.getByTestId('rule-check-violation-row').count()).toBeGreaterThan(0);
+
+    const [jsonDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('rule-check-export-json-btn').click(),
+    ]);
+    const jsonPath = await jsonDownload.path();
+    expect(jsonPath).toBeTruthy();
+    const exported = JSON.parse(await fs.readFile(jsonPath!, 'utf-8')) as RuleCheckExportPayload;
+    expect(exported.batches.some((b) => b.engine === 'attrs')).toBe(true);
+    expect(exported.summary.totalReported).toBeGreaterThan(0);
+
+    await saveScreenshotIfConfigured(page, '05-live-ams-attrs.png');
+    expect(pageErrors).toEqual([]);
+  });
+});
