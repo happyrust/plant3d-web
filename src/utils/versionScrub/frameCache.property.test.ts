@@ -310,7 +310,8 @@ describe('frameCache 属性测试', () => {
                   expect(r.effects).toEqual([]);
                 }
                 state = r.state;
-                checkStep(r.effects, expected, protect, true);
+                // sharedFrom 不在缓存时这一步不生效、也不淘汰：此前因受保护而超限、随后又被解除保护的键会留到下一次写入或 trim
+                checkStep(r.effects, expected, protect, prev.frames.has(from));
                 break;
               }
               case 'touch': {
@@ -354,7 +355,21 @@ describe('frameCache 属性测试', () => {
           expect(freeCount.size).toBe(created.size);
         },
       ),
-      { numRuns: 100 },
+      {
+        numRuns: 100,
+        examples: [
+          // CI 随机到的反例（seed 1689558225）：受保护的键超限留存，解除保护后跟一次不生效的 putShared
+          [
+            [
+              { kind: 'protect', keyIdxs: [7] },
+              { kind: 'put', keyIdx: 7, geometryKey: null, snap: undefined },
+              { kind: 'protect', keyIdxs: [] },
+              { kind: 'putShared', keyIdx: 0, fromIdx: 0, snap: undefined },
+            ],
+            0,
+          ],
+        ],
+      },
     );
   });
 });
