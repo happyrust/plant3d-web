@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue';
+import { computed, effectScope, ref, watch, type Ref } from 'vue';
 
 import type {
   DraftSheetDetail,
@@ -14,6 +14,7 @@ import {
 } from '@/api/draftApi';
 import { GenModelV1ApiError } from '@/api/genModelV1Api';
 import { normalizeDraftRefno } from '@/components/draft/draftViewport';
+import { ensurePanelAndActivate } from '@/composables/useDockApi';
 import { setGlobalSelectedRefno, useSelectionStore } from '@/composables/useSelectionStore';
 import { showModelByRefnosWithAck } from '@/composables/useViewerContext';
 import { emitToast } from '@/ribbon/toastBus';
@@ -34,13 +35,61 @@ const sheetDetail = ref<DraftSheetDetail | null>(null);
 const detailLoading = ref(false);
 const detailError = ref<string | null>(null);
 
-const theme = ref<DraftTheme>('cad_dark');
+const DRAFT_THEME_STORAGE_KEY = 'plant3d-web:draft-paper-theme';
+
+function readStoredDraftTheme(): DraftTheme {
+  if (typeof window === 'undefined') {
+    return 'light';
+  }
+  try {
+    const raw = window.localStorage.getItem(DRAFT_THEME_STORAGE_KEY);
+    if (raw === 'cad_dark' || raw === 'light') {
+      return raw;
+    }
+  } catch {
+    // ignore storage errors in restricted contexts
+  }
+  return 'light';
+}
+
+function writeStoredDraftTheme(nextTheme: DraftTheme): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    window.localStorage.setItem(DRAFT_THEME_STORAGE_KEY, nextTheme);
+  } catch {
+    // ignore storage errors in restricted contexts
+  }
+}
+
+const theme = ref<DraftTheme>(readStoredDraftTheme());
 const checkEnabled = ref(true);
 const layerVisibility = ref<Record<string, boolean>>({});
 const selectedElement = ref<DraftHitMeta | null>(null);
 
 let sheetsAbort: AbortController | null = null;
 let detailAbort: AbortController | null = null;
+let selectionSyncBound = false;
+
+function ensureSelectionSync(globalSelectedRefno: Ref<string | null>): void {
+  if (selectionSyncBound) {
+    return;
+  }
+  selectionSyncBound = true;
+  const scope = effectScope(true);
+  scope.run(() => {
+    watch(globalSelectedRefno, (next) => {
+      if (!selectedElement.value) {
+        return;
+      }
+      const normalized = normalizeDraftRefno(next).refno;
+      if (normalized !== selectedElement.value.refno) {
+        selectedElement.value = null;
+      }
+    });
+  });
+}
 
 function isAbortError(err: unknown): boolean {
   if (err instanceof DOMException && err.name === 'AbortError') {
@@ -51,6 +100,7 @@ function isAbortError(err: unknown): boolean {
 
 export function useDraftStore() {
   const { selectedRefno: globalSelectedRefno } = useSelectionStore();
+  ensureSelectionSync(globalSelectedRefno);
 
   const ownerOptions = computed(() => {
     const seen = new Set<string>();
@@ -178,6 +228,7 @@ export function useDraftStore() {
 
   function setTheme(nextTheme: DraftTheme): void {
     theme.value = nextTheme;
+    writeStoredDraftTheme(nextTheme);
   }
 
   async function toggleCheckEnabled(): Promise<void> {
@@ -211,6 +262,15 @@ export function useDraftStore() {
     if (meta?.refno) {
       setGlobalSelectedRefno(meta.refno);
     }
+  }
+
+  function openPropertiesForElement(rawRefno: string | null | undefined): void {
+    const normalized = normalizeDraftRefno(rawRefno);
+    if (!normalized.refno) {
+      return;
+    }
+    setGlobalSelectedRefno(normalized.refno);
+    ensurePanelAndActivate('properties');
   }
 
   async function jumpTo3D(rawRefno: string | null | undefined): Promise<void> {
@@ -266,6 +326,7 @@ export function useDraftStore() {
     toggleLayer,
     setAllLayersVisible,
     selectElement,
+    openPropertiesForElement,
     jumpTo3D,
   };
 }

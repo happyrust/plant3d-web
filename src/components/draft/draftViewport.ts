@@ -50,7 +50,7 @@ export function normalizeDraftRefno(raw: string | null | undefined): {
   }
   const w0 = match[1];
   const w1 = match[2];
-  if (w0 === '0') {
+  if (w0 === '0' || w1 === '0') {
     return { refno: null, refnoKey: null };
   }
   return {
@@ -188,7 +188,8 @@ export function sanitizeDraftSvg(rawSvg: string, targetDoc: Document = document)
         el.removeAttribute(attr.name);
         continue;
       }
-      if ((name === 'href' || name === 'xlink:href') && !isSafeSvgHref(attr.value)) {
+      const isHrefAttr = name === 'href' || name === 'xlink:href' || attr.localName.toLowerCase() === 'href';
+      if (isHrefAttr && !isSafeSvgHref(attr.value)) {
         el.removeAttribute(attr.name);
       }
     }

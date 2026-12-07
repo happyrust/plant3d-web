@@ -23,6 +23,8 @@ describe('draftViewport', () => {
       refnoKey: '17496_10',
     });
     expect(normalizeDraftRefno('0/10')).toEqual({ refno: null, refnoKey: null });
+    expect(normalizeDraftRefno('10/0')).toEqual({ refno: null, refnoKey: null });
+    expect(normalizeDraftRefno('0/0')).toEqual({ refno: null, refnoKey: null });
     expect(normalizeDraftRefno('bad')).toEqual({ refno: null, refnoKey: null });
   });
 

@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue';
 
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   FileText,
@@ -9,6 +10,7 @@ import {
   Loader2,
   RefreshCw,
   Search,
+  X,
 } from 'lucide-vue-next';
 
 import type { DraftSheetListItem } from '@/api/draftApi';
@@ -25,38 +27,67 @@ const props = defineProps<{
   searchQuery: string;
   ownerFilter: string;
   ownerOptions: string[];
+  collapsed: boolean;
 }>();
 
 const emit = defineEmits<{
   'update:searchQuery': [value: string];
   'update:ownerFilter': [value: string];
+  'update:collapsed': [value: boolean];
   select: [refno: string];
   refresh: [];
 }>();
 
-const collapsed = ref(false);
+const collapsedOwners = ref<Set<string>>(new Set());
 const groupedSheets = computed(() => groupSheetsByOwner(props.sheets));
+const hasActiveFilters = computed(
+  () => props.searchQuery.trim().length > 0 || props.ownerFilter.trim().length > 0,
+);
 
 function onSearchInput(event: Event): void {
   const input = event.target as HTMLInputElement;
   emit('update:searchQuery', input.value);
 }
 
+function clearSearch(): void {
+  emit('update:searchQuery', '');
+}
+
+function clearAllFilters(): void {
+  emit('update:searchQuery', '');
+  emit('update:ownerFilter', '');
+}
+
 function onOwnerChange(event: Event): void {
   const select = event.target as HTMLSelectElement;
   emit('update:ownerFilter', select.value);
+}
+
+function toggleOwnerGroup(ownerName: string): void {
+  const next = new Set(collapsedOwners.value);
+  if (next.has(ownerName)) {
+    next.delete(ownerName);
+  } else {
+    next.add(ownerName);
+  }
+  collapsedOwners.value = next;
+}
+
+function isOwnerCollapsed(ownerName: string): boolean {
+  return collapsedOwners.value.has(ownerName);
 }
 </script>
 
 <template>
   <aside class="draft-sidebar"
-    :class="collapsed ? 'collapsed' : ''">
+    :class="collapsed ? 'is-collapsed' : ''"
+    data-testid="draft-sheet-sidebar">
     <div v-if="collapsed"
       class="draft-sidebar-rail">
       <button class="rail-btn"
         type="button"
         title="展开图纸列表"
-        @click="collapsed = false">
+        @click="emit('update:collapsed', false)">
         <ChevronRight class="w-4 h-4" />
       </button>
       <span class="rail-label">图纸 ({{ total }})</span>
@@ -65,9 +96,9 @@ function onOwnerChange(event: Event): void {
     <template v-else>
       <div class="sidebar-header">
         <div class="sidebar-title">
-          <FileText class="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          <FileText class="w-3.5 h-3.5 text-brand shrink-0" />
           <span>图纸列表</span>
-          <span class="count-pill">{{ sheets.length }}/{{ total }}</span>
+          <span class="count-pill tabular-nums">{{ sheets.length }}/{{ total }}</span>
         </div>
         <div class="sidebar-actions">
           <button class="icon-btn"
@@ -80,8 +111,8 @@ function onOwnerChange(event: Event): void {
           </button>
           <button class="icon-btn"
             type="button"
-            title="折叠列表"
-            @click="collapsed = true">
+            title="折叠图纸列表"
+            @click="emit('update:collapsed', true)">
             <ChevronLeft class="w-3.5 h-3.5" />
           </button>
         </div>
@@ -95,6 +126,13 @@ function onOwnerChange(event: Event): void {
             placeholder="搜索图名 / 标题 / refno..."
             :value="searchQuery"
             @input="onSearchInput" />
+          <button v-if="searchQuery"
+            class="search-clear-btn"
+            type="button"
+            title="清空搜索"
+            @click="clearSearch">
+            <X class="w-3 h-3" />
+          </button>
         </div>
         <select class="owner-select"
           :value="ownerFilter"
@@ -120,48 +158,64 @@ function onOwnerChange(event: Event): void {
       <div class="sidebar-list">
         <div v-if="loading && sheets.length === 0"
           class="empty-state">
-          <Loader2 class="w-5 h-5 animate-spin text-sky-400" />
+          <Loader2 class="w-5 h-5 animate-spin text-brand" />
           <span>正在加载 PADD 图纸...</span>
         </div>
 
         <div v-else-if="groupedSheets.length === 0"
           class="empty-state">
           <span>没有匹配的二维图纸</span>
+          <button v-if="hasActiveFilters"
+            class="reset-filter-btn"
+            type="button"
+            @click="clearAllFilters">
+            清空筛选
+          </button>
         </div>
 
         <div v-for="group in groupedSheets"
           v-else
           :key="group.ownerName"
           class="sheet-group">
-          <div class="group-header">
-            <span class="truncate">{{ group.ownerName }}</span>
-            <span class="group-count">{{ group.items.length }}</span>
-          </div>
-          <button v-for="sheet in group.items"
-            :key="sheet.refno"
+          <button class="group-header"
             type="button"
-            class="sheet-item"
-            :class="selectedRefno === sheet.refno ? 'active' : ''"
-            :data-sheet-refno="sheet.refno"
-            @click="emit('select', sheet.refno)">
-            <div class="sheet-row-top">
-              <span class="sheet-name truncate">{{ sheet.name }}</span>
-              <span v-if="sheet.has_picture"
-                class="gw-badge"
-                title="包含 GW 矢量图元">
-                <ImageIcon class="w-2.5 h-2.5" />
-                GW
-              </span>
-            </div>
-            <div class="sheet-row-sub">
-              <span class="font-mono">{{ sheet.refno }}</span>
-              <span>{{ Math.round(sheet.width_mm) }}×{{ Math.round(sheet.height_mm) }}</span>
-            </div>
-            <div v-if="sheet.title"
-              class="sheet-row-title truncate">
-              {{ sheet.title }}
-            </div>
+            @click="toggleOwnerGroup(group.ownerName)">
+            <ChevronRight v-if="isOwnerCollapsed(group.ownerName)"
+              class="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
+            <ChevronDown v-else
+              class="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
+            <span class="truncate flex-1 text-left">{{ group.ownerName }}</span>
+            <span class="group-count tabular-nums">{{ group.items.length }}</span>
           </button>
+
+          <div v-if="!isOwnerCollapsed(group.ownerName)"
+            class="group-items">
+            <button v-for="sheet in group.items"
+              :key="sheet.refno"
+              type="button"
+              class="sheet-item"
+              :class="selectedRefno === sheet.refno ? 'is-active' : ''"
+              :data-sheet-refno="sheet.refno"
+              @click="emit('select', sheet.refno)">
+              <div class="sheet-row-top">
+                <span class="sheet-name truncate">{{ sheet.name }}</span>
+                <span v-if="sheet.has_picture"
+                  class="gw-badge"
+                  title="包含 GW 矢量图元">
+                  <ImageIcon class="w-2.5 h-2.5" />
+                  GW
+                </span>
+              </div>
+              <div class="sheet-row-sub">
+                <span class="font-mono tabular-nums">{{ sheet.refno }}</span>
+                <span class="tabular-nums">{{ Math.round(sheet.width_mm) }}×{{ Math.round(sheet.height_mm) }}</span>
+              </div>
+              <div v-if="sheet.title"
+                class="sheet-row-title truncate">
+                {{ sheet.title }}
+              </div>
+            </button>
+          </div>
         </div>
       </div>
     </template>
@@ -170,22 +224,23 @@ function onOwnerChange(event: Event): void {
 
 <style scoped>
 .draft-sidebar {
-  width: 264px;
-  min-width: 220px;
-  max-width: 320px;
+  width: 248px;
+  min-width: 210px;
+  max-width: 300px;
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: #141820;
-  border-right: 1px solid rgba(148, 163, 184, 0.16);
-  color: #e2e8f0;
+  background: hsl(var(--background));
+  border-right: 1px solid hsl(var(--border));
+  color: hsl(var(--foreground));
   user-select: none;
   flex-shrink: 0;
 }
 
-.draft-sidebar.collapsed {
-  width: 32px;
-  min-width: 32px;
+.draft-sidebar.is-collapsed {
+  width: 34px;
+  min-width: 34px;
+  background: hsl(var(--muted) / 0.35);
 }
 
 .draft-sidebar-rail {
@@ -193,24 +248,32 @@ function onOwnerChange(event: Event): void {
   flex-direction: column;
   align-items: center;
   padding: 8px 0;
-  gap: 12px;
+  gap: 10px;
 }
 
 .rail-btn {
-  padding: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
   border-radius: 4px;
-  color: #94a3b8;
+  background: transparent;
+  color: hsl(var(--muted-foreground));
+  cursor: pointer;
+  transition: color 0.15s, background-color 0.15s;
 }
 
 .rail-btn:hover {
-  color: #f8fafc;
-  background: rgba(148, 163, 184, 0.15);
+  color: hsl(var(--foreground));
+  background: hsl(var(--muted));
 }
 
 .rail-label {
   writing-mode: vertical-rl;
   font-size: 11px;
-  color: #94a3b8;
+  color: hsl(var(--muted-foreground));
   letter-spacing: 0.08em;
 }
 
@@ -219,7 +282,7 @@ function onOwnerChange(event: Event): void {
   align-items: center;
   justify-content: space-between;
   padding: 8px 10px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  border-bottom: 1px solid hsl(var(--border));
 }
 
 .sidebar-title {
@@ -228,14 +291,16 @@ function onOwnerChange(event: Event): void {
   gap: 6px;
   font-size: 12px;
   font-weight: 600;
+  color: hsl(var(--foreground));
 }
 
 .count-pill {
   padding: 1px 6px;
   border-radius: 999px;
-  background: rgba(56, 189, 248, 0.14);
-  color: #7dd3fc;
+  background: hsl(var(--muted));
+  color: hsl(var(--muted-foreground));
   font-size: 10px;
+  font-weight: 500;
   font-family: var(--font-mono, monospace);
 }
 
@@ -246,15 +311,22 @@ function onOwnerChange(event: Event): void {
 }
 
 .icon-btn {
-  padding: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
   border-radius: 4px;
-  color: #94a3b8;
+  background: transparent;
+  color: hsl(var(--muted-foreground));
+  cursor: pointer;
   transition: color 0.15s, background-color 0.15s;
 }
 
 .icon-btn:hover:not(:disabled) {
-  color: #f8fafc;
-  background: rgba(148, 163, 184, 0.16);
+  color: hsl(var(--foreground));
+  background: hsl(var(--muted));
 }
 
 .icon-btn:disabled {
@@ -267,7 +339,8 @@ function onOwnerChange(event: Event): void {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  border-bottom: 1px solid hsl(var(--border));
+  background: hsl(var(--muted) / 0.25);
 }
 
 .search-box {
@@ -279,7 +352,7 @@ function onOwnerChange(event: Event): void {
 .search-icon {
   position: absolute;
   left: 8px;
-  color: #64748b;
+  color: hsl(var(--muted-foreground));
   pointer-events: none;
 }
 
@@ -288,44 +361,72 @@ function onOwnerChange(event: Event): void {
   width: 100%;
   height: 28px;
   font-size: 12px;
-  color: #e2e8f0;
-  background: #0f131a;
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  border-radius: 5px;
+  font-family: inherit;
+  color: hsl(var(--foreground));
+  background: hsl(var(--background));
+  border: 1px solid hsl(var(--input));
+  border-radius: 6px;
   outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
 
 .search-input {
-  padding: 0 8px 0 26px;
+  padding: 0 26px;
+}
+
+.search-input::placeholder {
+  color: hsl(var(--muted-foreground));
+}
+
+.search-clear-btn {
+  position: absolute;
+  right: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: hsl(var(--muted-foreground));
+  cursor: pointer;
+}
+
+.search-clear-btn:hover {
+  background: hsl(var(--muted));
+  color: hsl(var(--foreground));
 }
 
 .owner-select {
   padding: 0 8px;
+  cursor: pointer;
 }
 
 .search-input:focus,
 .owner-select:focus {
-  border-color: #38bdf8;
+  border-color: hsl(var(--brand));
+  box-shadow: 0 0 0 2px hsl(var(--brand) / 0.14);
 }
 
 .state-banner {
   margin: 8px 10px 0;
   padding: 7px 9px;
-  border-radius: 5px;
+  border-radius: 6px;
   font-size: 11px;
   line-height: 1.4;
 }
 
 .state-banner.is-error {
-  background: rgba(239, 68, 68, 0.14);
-  border: 1px solid rgba(239, 68, 68, 0.35);
-  color: #fca5a5;
+  background: hsl(var(--danger-subtle));
+  border: 1px solid hsl(var(--danger) / 0.35);
+  color: hsl(var(--danger));
 }
 
 .state-banner.is-warn {
-  background: rgba(245, 158, 11, 0.14);
-  border: 1px solid rgba(245, 158, 11, 0.35);
-  color: #fcd34d;
+  background: hsl(var(--warning-subtle));
+  border: 1px solid hsl(var(--warning) / 0.35);
+  color: hsl(var(--warning));
 }
 
 .sidebar-list {
@@ -342,50 +443,86 @@ function onOwnerChange(event: Event): void {
   gap: 8px;
   padding: 28px 12px;
   font-size: 12px;
-  color: #94a3b8;
+  color: hsl(var(--muted-foreground));
   text-align: center;
 }
 
+.reset-filter-btn {
+  padding: 4px 10px;
+  border-radius: 5px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.reset-filter-btn:hover {
+  background: hsl(var(--muted));
+}
+
 .sheet-group {
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
 .group-header {
+  width: 100%;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  gap: 5px;
   padding: 4px 6px;
-  font-size: 10px;
+  border: 0;
+  border-radius: 5px;
+  background: hsl(var(--muted) / 0.55);
+  font-size: 11px;
   font-weight: 600;
-  color: #64748b;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  color: hsl(var(--foreground));
+  cursor: pointer;
+  transition: background-color 0.12s;
+}
+
+.group-header:hover {
+  background: hsl(var(--muted));
 }
 
 .group-count {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: hsl(var(--background));
+  color: hsl(var(--muted-foreground));
+  font-size: 10px;
+  font-weight: 500;
   font-family: var(--font-mono, monospace);
+}
+
+.group-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 4px;
 }
 
 .sheet-item {
   width: 100%;
   text-align: left;
   padding: 6px 8px;
-  border-radius: 5px;
+  border-radius: 6px;
   border: 1px solid transparent;
+  background: transparent;
   display: flex;
   flex-direction: column;
   gap: 2px;
+  cursor: pointer;
   transition: background-color 0.12s, border-color 0.12s;
 }
 
 .sheet-item:hover {
-  background: rgba(148, 163, 184, 0.1);
+  background: hsl(var(--muted) / 0.65);
 }
 
-.sheet-item.active {
-  background: rgba(56, 189, 248, 0.15);
-  border-color: rgba(56, 189, 248, 0.45);
+.sheet-item.is-active {
+  background: hsl(var(--brand-subtle));
+  border-color: hsl(var(--brand) / 0.45);
 }
 
 .sheet-row-top {
@@ -398,7 +535,12 @@ function onOwnerChange(event: Event): void {
 .sheet-name {
   font-size: 12px;
   font-weight: 500;
-  color: #f1f5f9;
+  color: hsl(var(--foreground));
+}
+
+.sheet-item.is-active .sheet-name {
+  color: hsl(var(--brand));
+  font-weight: 600;
 }
 
 .gw-badge {
@@ -406,11 +548,11 @@ function onOwnerChange(event: Event): void {
   align-items: center;
   gap: 2px;
   padding: 1px 4px;
-  border-radius: 3px;
+  border-radius: 4px;
   font-size: 9px;
   font-weight: 600;
-  color: #6ee7b7;
-  background: rgba(16, 185, 129, 0.15);
+  color: hsl(var(--success));
+  background: hsl(var(--success-subtle));
   flex-shrink: 0;
 }
 
@@ -419,11 +561,11 @@ function onOwnerChange(event: Event): void {
   align-items: center;
   justify-content: space-between;
   font-size: 10px;
-  color: #94a3b8;
+  color: hsl(var(--muted-foreground));
 }
 
 .sheet-row-title {
   font-size: 11px;
-  color: #cbd5e1;
+  color: hsl(var(--muted-foreground));
 }
 </style>
