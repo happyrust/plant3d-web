@@ -201,6 +201,8 @@ describe('ruleCheckExport', () => {
         accuracy: 'exact',
         exactSurfaceMm: 52.1,
         copyNamed: true,
+        fingerprint: 'v1:0123456789abcdef01234567',
+        fingerprintSource: 'server',
       },
       {
         key: 'k4',
@@ -219,9 +221,9 @@ describe('ruleCheckExport', () => {
       },
     ]);
     const lines = csv.slice(1).trim().split('\r\n');
-    expect(lines[0]!.endsWith('详情,口径,网格外表面距(mm),所在BRAN,复制副本')).toBe(true);
-    expect(lines[1]!.endsWith('净距不足,网格精算,52.1,,是')).toBe(true);
-    expect(lines[2]!.endsWith('直管段不足,,,24381_145018,')).toBe(true);
+    expect(lines[0]!.endsWith('详情,口径,网格外表面距(mm),所在BRAN,复制副本,指纹')).toBe(true);
+    expect(lines[1]!.endsWith('净距不足,网格精算,52.1,,是,v1:0123456789abcdef01234567')).toBe(true);
+    expect(lines[2]!.endsWith('直管段不足,,,24381_145018,,legacy:bran:hyd-007:24381_145018::24381_145031|ELBO 24381_145031->ELBO 24381_145034')).toBe(true);
   });
 
   it('builds structured schema v1 JSON report and formats timestamp', () => {
@@ -285,12 +287,30 @@ describe('ruleCheckExport', () => {
           },
         },
       ],
-      violations: [],
+      violations: [
+        {
+          key: 'json-fallback-1',
+          engine: 'spatial',
+          ruleId: 'LAY-001',
+          issue: 178,
+          discipline: '布置',
+          title: '净距',
+          requirement: '>=300mm',
+          sourceLabel: 'PIPE 24381_10',
+          targetLabel: 'WALL 24381_20',
+          unit: 'mm',
+          severity: 'violation',
+          highlightRefnos: ['24381_10', '24381_20'],
+          detail: '实测 50mm',
+        },
+      ],
     });
     const parsed = JSON.parse(jsonText);
     expect(parsed.schemaVersion).toBe(1);
     expect(parsed.exportedAt).toBe('2026-11-22T14:00:00.000Z');
     expect(parsed.summary.firezones).toBe(1);
+    expect(parsed.violations[0].fingerprint).toContain('legacy:spatial:');
+    expect(parsed.violations[0].fingerprintSource).toBe('fallback');
     expect(parsed.batches[0]).toMatchObject({
       scopeApplied: ['24381/46775'],
       preciseStatus: 'partial',

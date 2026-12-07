@@ -80,6 +80,17 @@ describe('RuleCheckPanel', () => {
   let app: ReturnType<typeof createApp> | null = null;
 
   beforeEach(() => {
+    const map = new Map<string, string>();
+    const memoryStorage: Storage = {
+      get length() { return map.size; },
+      clear: () => map.clear(),
+      getItem: (k: string) => map.get(k) ?? null,
+      key: (i: number) => Array.from(map.keys())[i] ?? null,
+      removeItem: (k: string) => { map.delete(k); },
+      setItem: (k: string, v: string) => { map.set(k, v); },
+    };
+    vi.stubGlobal('localStorage', memoryStorage);
+    Object.defineProperty(window, 'localStorage', { value: memoryStorage, configurable: true });
     resetRuleCheckStore();
     resetRuleCheckOverlayStore();
     host = document.createElement('div');
@@ -1898,5 +1909,343 @@ describe('RuleCheckPanel', () => {
     await flushUi();
     expect(host.querySelector('[data-testid="rule-check-all-passed"]')).toBeNull();
     expect(host.querySelector('[data-testid="rule-check-incomplete-summary"]')?.textContent).toContain('本次校验未全部完成');
+  });
+
+  it('saves baseline, highlights new violations, filters diff statuses, and views resolved items including zero-violation reruns (M2-1)', async () => {
+    fetchAllRuleCatalogsMock.mockResolvedValue({
+      rules: [
+        { engine: 'spatial', id: 'LAY-189', issue: 189, discipline: '布置', title: '净距规则', requirement: '>=500mm' },
+        { engine: 'rooms', id: 'ROOM-001', issue: 401, discipline: '暖通', title: '机柜房间', requirement: '须归属房间' },
+      ],
+      warnings: [],
+    });
+    runAttrRuleCheckMock.mockResolvedValue({ tree_state: 'ready', rules_run: 0, elapsed_ms: 1, warnings: [], results: [] });
+
+    runSpatialRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      rules_run: 1,
+      elapsed_ms: 4,
+      warnings: [],
+      results: [
+        {
+          id: 'LAY-189',
+          issue: 189,
+          discipline: '布置',
+          title: '净距规则',
+          requirement: '>=500mm',
+          unit: 'mm',
+          source_items: 2,
+          target_items: 2,
+          violation_total: 1,
+          truncated: false,
+          violations: [
+            {
+              fingerprint: 'v1:111111111111111111111111',
+              source: { refno: '24381_10', noun: 'PIPE' },
+              target: { refno: '24381_11', noun: 'WALL' },
+              measured_mm: 200,
+              threshold_mm: 500,
+              margin_mm: -300,
+              highlight_refnos: ['24381_10', '24381_11'],
+            },
+          ],
+        },
+      ],
+    });
+    runRoomRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      room_count: 1,
+      rules_run: 1,
+      elapsed_ms: 3,
+      warnings: [],
+      results: [
+        {
+          id: 'ROOM-001',
+          issue: 401,
+          discipline: '暖通',
+          title: '机柜房间',
+          requirement: '须归属房间',
+          unit: '项',
+          rooms_checked: 1,
+          violation_total: 1,
+          truncated: false,
+          violations: [
+            {
+              fingerprint: 'v1:222222222222222222222222',
+              room_num: 'R101',
+              source_refnos: ['24381_50'],
+              target_refnos: [],
+              measured_mm: 1,
+              threshold_mm: 0,
+              margin_mm: -1,
+              has_column: false,
+              highlight_refnos: ['24381_50'],
+              detail: '机柜未绑定房间',
+            },
+          ],
+        },
+      ],
+    });
+
+    app = createApp({ render: () => h(RuleCheckPanel) });
+    app.mount(host);
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
+    await flushUi();
+    expect(host.querySelectorAll('[data-testid="rule-check-violation-row"]')).toHaveLength(2);
+
+    // Save current 2 violations as baseline
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-set-baseline-btn"]')!.click();
+    await flushUi();
+    expect(host.querySelector('[data-testid="rule-check-baseline-bar"]')?.textContent).toContain('基线 2 项');
+    expect(host.querySelector('[data-testid="rule-check-diff-filter-added"]')?.textContent).toContain('+0');
+    expect(host.querySelectorAll('[data-testid="rule-check-violation-new-badge"]')).toHaveLength(0);
+
+    // Rerun: ROOM-001 resolved, LAY-189 (24381_10) unchanged, LAY-189 (24381_99) newly added
+    runSpatialRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      rules_run: 1,
+      elapsed_ms: 5,
+      warnings: [],
+      results: [
+        {
+          id: 'LAY-189',
+          issue: 189,
+          discipline: '布置',
+          title: '净距规则',
+          requirement: '>=500mm',
+          unit: 'mm',
+          source_items: 2,
+          target_items: 2,
+          violation_total: 2,
+          truncated: false,
+          violations: [
+            {
+              fingerprint: 'v1:111111111111111111111111',
+              source: { refno: '24381_10', noun: 'PIPE' },
+              target: { refno: '24381_11', noun: 'WALL' },
+              measured_mm: 240,
+              threshold_mm: 500,
+              margin_mm: -260,
+              highlight_refnos: ['24381_10', '24381_11'],
+            },
+            {
+              fingerprint: 'v1:333333333333333333333333',
+              source: { refno: '24381_99', noun: 'PIPE' },
+              target: { refno: '24381_11', noun: 'WALL' },
+              measured_mm: 110,
+              threshold_mm: 500,
+              margin_mm: -390,
+              highlight_refnos: ['24381_99', '24381_11'],
+            },
+          ],
+        },
+      ],
+    });
+    runRoomRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      room_count: 1,
+      rules_run: 1,
+      elapsed_ms: 2,
+      warnings: [],
+      results: [
+        {
+          id: 'ROOM-001',
+          issue: 401,
+          discipline: '暖通',
+          title: '机柜房间',
+          requirement: '须归属房间',
+          unit: '项',
+          rooms_checked: 1,
+          violation_total: 0,
+          truncated: false,
+          violations: [],
+        },
+      ],
+    });
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
+    await flushUi();
+
+    expect(host.querySelector('[data-testid="rule-check-diff-filter-added"]')?.textContent).toContain('+1');
+    expect(host.querySelector('[data-testid="rule-check-diff-filter-unchanged"]')?.textContent).toContain('1');
+    expect(host.querySelector('[data-testid="rule-check-diff-filter-resolved"]')?.textContent).toContain('-1');
+    expect(host.querySelectorAll('[data-testid="rule-check-violation-new-badge"]')).toHaveLength(1);
+
+    // Filter to added-only
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-diff-filter-added"]')!.click();
+    await flushUi();
+    const addedRows = host.querySelectorAll('[data-testid="rule-check-violation-row"]');
+    expect(addedRows).toHaveLength(1);
+    expect(addedRows[0]!.textContent).toContain('24381_99');
+
+    // View resolved list (while current violations still exist -> toolbar and footer hide cleanly)
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-diff-filter-resolved"]')!.click();
+    await flushUi();
+    expect(host.querySelectorAll('[data-testid="rule-check-resolved-row"]')).toHaveLength(1);
+    expect(host.querySelector('[data-testid="rule-check-resolved-list"]')?.textContent).toContain('ROOM-001');
+    expect(host.querySelector('[data-testid="rule-check-result-toolbar"]')).toBeNull();
+    expect(host.querySelector('[data-testid="rule-check-result-footer"]')).toBeNull();
+
+    // Rerun with 0 violations total: resolved view remains reachable even without current violations
+    runSpatialRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      rules_run: 1,
+      elapsed_ms: 2,
+      warnings: [],
+      results: [
+        {
+          id: 'LAY-189',
+          issue: 189,
+          discipline: '布置',
+          title: '净距规则',
+          requirement: '>=500mm',
+          unit: 'mm',
+          source_items: 2,
+          target_items: 2,
+          violation_total: 0,
+          truncated: false,
+          violations: [],
+        },
+      ],
+    });
+    runRoomRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      room_count: 1,
+      rules_run: 1,
+      elapsed_ms: 2,
+      warnings: [],
+      results: [
+        {
+          id: 'ROOM-001',
+          issue: 401,
+          discipline: '暖通',
+          title: '机柜房间',
+          requirement: '须归属房间',
+          unit: '项',
+          rooms_checked: 1,
+          violation_total: 0,
+          truncated: false,
+          violations: [],
+        },
+      ],
+    });
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
+    await flushUi();
+    expect(host.querySelector('[data-testid="rule-check-all-passed"]')).not.toBeNull();
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-view-resolved-btn"]')!.click();
+    await flushUi();
+    expect(host.querySelector('[data-testid="rule-check-all-passed"]')).toBeNull();
+    expect(host.querySelectorAll('[data-testid="rule-check-resolved-row"]')).toHaveLength(2);
+
+    // Clear baseline
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-clear-baseline-btn"]')!.click();
+    await flushUi();
+    expect(host.querySelector('[data-testid="rule-check-baseline-bar"]')).toBeNull();
+
+    // Verify quota/storage error surfaces visible notice even without a saved snapshot
+    const setItemSpy = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    });
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-set-baseline-btn"]')!.click();
+    await flushUi();
+    expect(host.querySelector('[data-testid="rule-check-baseline-notice"]')?.textContent).toContain('存储空间');
+    setItemSpy.mockRestore();
+  });
+
+  it('keeps baseline counts synchronized when secondary exact-duplicate spatial rules are folded (M2-1)', async () => {
+    fetchAllRuleCatalogsMock.mockResolvedValue({
+      rules: [
+        {
+          engine: 'spatial',
+          id: 'layout-022',
+          issue: 199,
+          discipline: '布置',
+          title: '孔板定向净距（主）',
+          requirement: '>=300mm',
+          relation: { kind: 'exact', peerId: 'layout-023', isSecondary: false, note: '主条' },
+        },
+        {
+          engine: 'spatial',
+          id: 'layout-023',
+          issue: 200,
+          discipline: '布置',
+          title: '孔板定向净距（等价）',
+          requirement: '>=300mm',
+          relation: { kind: 'exact', peerId: 'layout-022', isSecondary: true, note: '等价从条' },
+        },
+      ],
+      warnings: [],
+    });
+    runAttrRuleCheckMock.mockResolvedValue({ tree_state: 'ready', rules_run: 0, elapsed_ms: 1, warnings: [], results: [] });
+    runSpatialRuleCheckMock.mockResolvedValueOnce({
+      tree_state: 'ready',
+      rules_run: 2,
+      elapsed_ms: 5,
+      warnings: [],
+      results: [
+        {
+          id: 'layout-022',
+          issue: 199,
+          discipline: '布置',
+          title: '孔板定向净距（主）',
+          requirement: '>=300mm',
+          unit: 'mm',
+          source_items: 2,
+          target_items: 2,
+          violation_total: 1,
+          truncated: false,
+          violations: [
+            {
+              fingerprint: 'v1:444444444444444444444444',
+              source: { refno: '24381_1', noun: 'PIPE' },
+              target: { refno: '24381_2', noun: 'OLET' },
+              measured_mm: 50,
+              threshold_mm: 300,
+              margin_mm: -250,
+              highlight_refnos: ['24381_1', '24381_2'],
+            },
+          ],
+        },
+        {
+          id: 'layout-023',
+          issue: 200,
+          discipline: '布置',
+          title: '孔板定向净距（等价）',
+          requirement: '>=300mm',
+          unit: 'mm',
+          source_items: 2,
+          target_items: 2,
+          violation_total: 1,
+          truncated: false,
+          violations: [
+            {
+              fingerprint: 'v1:555555555555555555555555',
+              source: { refno: '24381_1', noun: 'PIPE' },
+              target: { refno: '24381_2', noun: 'OLET' },
+              measured_mm: 50,
+              threshold_mm: 300,
+              margin_mm: -250,
+              highlight_refnos: ['24381_1', '24381_2'],
+            },
+          ],
+        },
+      ],
+    });
+
+    app = createApp({ render: () => h(RuleCheckPanel) });
+    app.mount(host);
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
+    await flushUi();
+    expect(host.querySelectorAll('[data-testid="rule-check-violation-row"]')).toHaveLength(1);
+
+    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-set-baseline-btn"]')!.click();
+    await flushUi();
+    expect(host.querySelector('[data-testid="rule-check-baseline-bar"]')?.textContent).toContain('基线 1 项');
+    expect(host.querySelector('[data-testid="rule-check-diff-filter-all"]')?.textContent).toContain('1');
   });
 });

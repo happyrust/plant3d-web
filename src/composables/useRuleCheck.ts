@@ -24,6 +24,17 @@ import {
   type UnifiedRuleResult,
   type UnifiedRuleViolation,
 } from '@/api/ruleCheckApi';
+import {
+  buildBaselineSnapshot,
+  buildBaselineStorageKey,
+  clearRuleCheckBaseline,
+  diffViolationsAgainstBaseline,
+  loadRuleCheckBaseline,
+  saveRuleCheckBaseline,
+  type RuleCheckBaselineDiffResult,
+  type RuleCheckBaselineSnapshot,
+  type RuleCheckDiffFilter,
+} from '@/utils/ruleCheckBaseline';
 
 export type RuleCheckEngineFilter = 'all' | RuleCheckEngine;
 
@@ -94,6 +105,11 @@ function createInitialState() {
     runElapsedMs: 0,
     lastRunAt: null as number | null,
     activeViolationKey: null as string | null,
+    foldExactDuplicates: true,
+    baselineStorageKey: buildBaselineStorageKey(),
+    baselineSnapshot: null as RuleCheckBaselineSnapshot | null,
+    diffFilter: 'all' as RuleCheckDiffFilter,
+    baselineNotice: null as string | null,
   };
 }
 
@@ -184,6 +200,48 @@ export function useRuleCheck() {
   const allViolations = computed<UnifiedRuleViolation[]>(() =>
     state.results.flatMap((r) => r.violations),
   );
+
+  const canonicalFoldedSecondaryRuleKeys = computed(() => {
+    const folded = new Set<string>();
+    if (!state.foldExactDuplicates) return folded;
+    const ruleKeySet = new Set(state.results.map((r) => `${r.engine}:${r.id}`));
+    for (const r of state.results) {
+      if (
+        r.relation?.kind === 'exact'
+        && r.relation.isSecondary
+        && ruleKeySet.has(`${r.engine}:${r.relation.peerId}`)
+      ) {
+        folded.add(`${r.engine}:${r.id}`);
+      }
+    }
+    return folded;
+  });
+
+  const baselineSourceResults = computed(() =>
+    canonicalFoldedSecondaryRuleKeys.value.size > 0
+      ? state.results.filter((r) => !canonicalFoldedSecondaryRuleKeys.value.has(`${r.engine}:${r.id}`))
+      : state.results,
+  );
+
+  const baselineSourceViolations = computed<UnifiedRuleViolation[]>(() =>
+    baselineSourceResults.value.flatMap((r) => r.violations),
+  );
+
+  const baselineDiff = computed<RuleCheckBaselineDiffResult | null>(() => {
+    if (!state.baselineSnapshot) return null;
+    const completedEngines = new Set(
+      state.engineRuns.filter((run) => run.status === 'done').map((run) => run.engine),
+    );
+    const executedRuleKeys = new Set(
+      baselineSourceResults.value
+        .filter((r) => completedEngines.has(r.engine))
+        .map((r) => `${r.engine}:${r.id}`),
+    );
+    return diffViolationsAgainstBaseline(baselineSourceViolations.value, state.baselineSnapshot, {
+      completedEngines,
+      executedRuleKeys,
+    });
+  });
 
   const summaryStats = computed(() => {
     let violations = 0;
@@ -369,6 +427,7 @@ export function useRuleCheck() {
     state.runElapsedMs = 0;
     state.runStartedAt = null;
     state.activeViolationKey = null;
+    state.baselineNotice = null;
     planWarnings = [];
   }
 
@@ -562,6 +621,7 @@ export function useRuleCheck() {
     acquireController(controller);
     state.running = true;
     state.runError = null;
+    state.baselineNotice = null;
     state.runWarnings = [...built.warnings];
     state.batches = [];
     state.results = [];
@@ -637,6 +697,47 @@ export function useRuleCheck() {
     }
   }
 
+  function initBaseline(project?: string | null, mdb?: string | null): void {
+    const key = buildBaselineStorageKey(project, mdb);
+    if (key === state.baselineStorageKey) {
+      if (state.baselineSnapshot === null) {
+        state.baselineSnapshot = loadRuleCheckBaseline(key);
+      }
+      return;
+    }
+    state.baselineStorageKey = key;
+    state.baselineSnapshot = loadRuleCheckBaseline(key);
+    state.diffFilter = 'all';
+    state.baselineNotice = null;
+  }
+
+  function saveCurrentAsBaseline(scopeSummary = ''): boolean {
+    const snapshot = buildBaselineSnapshot(baselineSourceViolations.value, {
+      scopeSummary,
+      results: baselineSourceResults.value,
+    });
+    const outcome = saveRuleCheckBaseline(state.baselineStorageKey, snapshot);
+    if (!outcome.ok) {
+      state.baselineNotice = outcome.message;
+      return false;
+    }
+    state.baselineSnapshot = snapshot;
+    state.diffFilter = 'all';
+    state.baselineNotice = null;
+    return true;
+  }
+
+  function clearBaseline(): void {
+    clearRuleCheckBaseline(state.baselineStorageKey);
+    state.baselineSnapshot = null;
+    state.diffFilter = 'all';
+    state.baselineNotice = null;
+  }
+
+  function setDiffFilter(filter: RuleCheckDiffFilter): void {
+    state.diffFilter = filter;
+  }
+
   return {
     state,
     filteredCatalog,
@@ -644,6 +745,7 @@ export function useRuleCheck() {
     engineCounts,
     disciplineCounts,
     allViolations,
+    baselineDiff,
     summaryStats,
     loadCatalogs,
     toggleRuleSelection,
@@ -656,5 +758,9 @@ export function useRuleCheck() {
     cancelRun,
     runChecks,
     retryEngine,
+    initBaseline,
+    saveCurrentAsBaseline,
+    clearBaseline,
+    setDiffFilter,
   };
 }

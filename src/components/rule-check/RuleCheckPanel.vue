@@ -66,6 +66,13 @@ import {
 import { useSelectionStore } from '@/composables/useSelectionStore';
 import { useSpatialQuery } from '@/composables/useSpatialQuery';
 import { useViewerContext } from '@/composables/useViewerContext';
+import { getOutputProjectFromUrl, onCurrentProjectPathChange } from '@/lib/currentProject';
+import {
+  resolveViolationFingerprint,
+  type RuleCheckBaselineDiffCounts,
+  type RuleCheckDiffFilter,
+  type RuleCheckViolationDiffStatus,
+} from '@/utils/ruleCheckBaseline';
 import {
   buildRuleCheckCsv,
   buildRuleCheckJson,
@@ -94,6 +101,7 @@ const {
   engineCounts,
   disciplineCounts,
   allViolations,
+  baselineDiff,
   summaryStats,
   loadCatalogs,
   toggleRuleSelection,
@@ -106,6 +114,10 @@ const {
   cancelRun,
   runChecks,
   retryEngine,
+  initBaseline,
+  saveCurrentAsBaseline,
+  clearBaseline,
+  setDiffFilter,
 } = ruleCheck;
 
 const selectionStore = useSelectionStore();
@@ -144,6 +156,38 @@ const ACCURACY_OPTIONS: { key: RuleCheckResultAccuracyFilter; label: string }[] 
   { key: 'aabb', label: '估算' },
 ];
 
+const DIFF_FILTER_ITEMS: {
+  key: RuleCheckDiffFilter;
+  label: string;
+  formatCount: (c: RuleCheckBaselineDiffCounts) => string;
+  countClass: (c: RuleCheckBaselineDiffCounts) => string;
+}[] = [
+  {
+    key: 'all',
+    label: '当前',
+    formatCount: (c) => String(c.currentTotal),
+    countClass: () => 'text-foreground',
+  },
+  {
+    key: 'added',
+    label: '新增',
+    formatCount: (c) => `+${c.added}`,
+    countClass: (c) => (c.added > 0 ? 'font-semibold text-rose-700' : 'text-muted-foreground'),
+  },
+  {
+    key: 'unchanged',
+    label: '存量',
+    formatCount: (c) => String(c.unchanged),
+    countClass: () => 'text-foreground/80',
+  },
+  {
+    key: 'resolved',
+    label: '已消除',
+    formatCount: (c) => `-${c.resolved}`,
+    countClass: (c) => (c.resolved > 0 ? 'font-semibold text-emerald-700' : 'text-muted-foreground'),
+  },
+];
+
 const BRAN_SCOPE_OPTIONS: { key: RuleCheckBranScope; label: string }[] = [
   { key: 'single', label: '单根' },
   { key: 'all', label: '全项目' },
@@ -168,7 +212,12 @@ const resultAccuracyFilter = ref<RuleCheckResultAccuracyFilter>('all');
 const resultDisciplines = ref<string[]>([]);
 const onlyRuleKey = ref<string | null>(null);
 const copyOnly = ref(false);
-const foldExactDuplicates = ref(true);
+const foldExactDuplicates = computed({
+  get: () => state.foldExactDuplicates,
+  set: (v: boolean) => {
+    state.foldExactDuplicates = v;
+  },
+});
 const resultKeyword = ref('');
 const groupByRule = ref(false);
 const collapsedGroups = ref<string[]>([]);
@@ -398,10 +447,33 @@ const relationByRule = computed(() => {
   return map;
 });
 
+function diffStatusForViolation(v: UnifiedRuleViolation): RuleCheckViolationDiffStatus | undefined {
+  if (!baselineDiff.value) return undefined;
+  const { fingerprint } = resolveViolationFingerprint(v);
+  return baselineDiff.value.statusByFingerprint[fingerprint];
+}
+
+const diffBaseViolations = computed(() => {
+  if (!baselineDiff.value || state.diffFilter === 'all' || state.diffFilter === 'resolved') {
+    return activeBaseViolations.value;
+  }
+  return activeBaseViolations.value.filter((v) => diffStatusForViolation(v) === state.diffFilter);
+});
+
+const filteredResolvedEntries = computed(() => {
+  const entries = baselineDiff.value?.resolvedEntries ?? [];
+  const kw = resultKeyword.value.trim().toLowerCase();
+  if (!kw) return entries;
+  return entries.filter((e) =>
+    [e.ruleId, e.title, e.discipline, e.sourceLabel, e.targetLabel, e.roomNum ?? '', e.detail, e.fingerprint]
+      .some((field) => field.toLowerCase().includes(kw)),
+  );
+});
+
 const resultSeverityCounts = computed(() => countViolationsByResultSeverity(activeBaseViolations.value));
 
 const visibleViolations = computed(() =>
-  filterRuleViolations(activeBaseViolations.value, {
+  filterRuleViolations(diffBaseViolations.value, {
     severity: resultSeverityFilter.value,
     keyword: resultKeyword.value,
     accuracy: resultAccuracyFilter.value,
@@ -459,11 +531,20 @@ const isResultFiltered = computed(
     || resultDisciplines.value.length > 0
     || onlyRuleKey.value !== null
     || copyOnly.value
+    || state.diffFilter === 'added'
+    || state.diffFilter === 'unchanged'
     || resultKeyword.value.trim().length > 0,
 );
 
 const activeFilterChips = computed(() => {
   const chips: { key: string; label: string; clear: () => void }[] = [];
+  if (state.diffFilter === 'added' || state.diffFilter === 'unchanged') {
+    chips.push({
+      key: 'diff',
+      label: state.diffFilter === 'added' ? '基线：仅看新增' : '基线：仅看存量',
+      clear: () => setDiffFilter('all'),
+    });
+  }
   if (resultSeverityFilter.value !== 'all') {
     chips.push({
       key: 'severity',
@@ -587,9 +668,13 @@ watch(
   { immediate: true },
 );
 
+let stopProjectWatcher: (() => void) | null = null;
+
 onBeforeUnmount(() => {
   if (clockTimer) clearInterval(clockTimer);
   if (clearArmTimer) clearTimeout(clearArmTimer);
+  stopProjectWatcher?.();
+  stopProjectWatcher = null;
 });
 
 watch(visibleViolations, () => {
@@ -597,7 +682,23 @@ watch(visibleViolations, () => {
   groupLimits.value = {};
 });
 
+function resolveBaselineIdentity(projectOverride?: string | null): { project?: string; mdb?: string } {
+  const fromProject = projectOverride?.trim() || getOutputProjectFromUrl() || undefined;
+  if (typeof window === 'undefined') return { project: fromProject };
+  const params = new URLSearchParams(window.location.search);
+  const project = fromProject
+    ?? (params.get('output_project') ?? params.get('project_id') ?? params.get('project') ?? undefined);
+  const mdb = params.get('mdb') ?? params.get('output_mdb') ?? undefined;
+  return { project, mdb };
+}
+
 onMounted(() => {
+  const identity = resolveBaselineIdentity();
+  initBaseline(identity.project, identity.mdb);
+  stopProjectWatcher = onCurrentProjectPathChange((nextProject) => {
+    const nextIdentity = resolveBaselineIdentity(nextProject);
+    initBaseline(nextIdentity.project, nextIdentity.mdb);
+  });
   if (!state.catalogLoaded && !state.catalogLoading) {
     void loadCatalogs();
   }
@@ -742,6 +843,7 @@ function moveActive(delta: number) {
 }
 
 function handleListKeydown(event: KeyboardEvent) {
+  if (state.diffFilter === 'resolved') return;
   const tag = (event.target as HTMLElement | null)?.tagName ?? '';
   if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -781,6 +883,17 @@ function clearAllFilters() {
   onlyRuleKey.value = null;
   copyOnly.value = false;
   resultKeyword.value = '';
+  setDiffFilter('all');
+}
+
+function formatBaselineClock(iso: string): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return iso;
+  return new Date(ms).toLocaleTimeString('zh-CN', { hour12: false });
+}
+
+function handleSaveBaseline() {
+  saveCurrentAsBaseline(settingsSummary.value);
 }
 
 function resetResultView() {
@@ -1457,7 +1570,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
         <div v-if="state.batches.length > 0 || (!state.running && hasEngineRuns)"
           data-testid="rule-check-overview"
           class="space-y-2 px-3 pb-2 pt-2.5">
-          <div class="flex items-center gap-1.5">
+          <div class="flex flex-wrap items-center gap-1.5">
             <span class="shrink-0 text-[13px] font-semibold">本次结果</span>
             <span v-if="state.running" class="truncate text-[11px] text-muted-foreground">陆续并入中…</span>
             <span v-else
@@ -1468,6 +1581,22 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
             </span>
             <span class="flex-1" />
             <template v-if="state.results.length > 0">
+              <button type="button"
+                data-testid="rule-check-set-baseline-btn"
+                class="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-border bg-background px-2 text-[11px] hover:bg-muted disabled:opacity-50"
+                :disabled="state.running"
+                title="将本次校验结果保存为本地基线，用于后续对比新增与已消除项"
+                @click="handleSaveBaseline()">
+                设为基线
+              </button>
+              <button v-if="state.baselineSnapshot"
+                type="button"
+                data-testid="rule-check-clear-baseline-btn"
+                class="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-border bg-background px-2 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                title="清除本地保存的基线快照"
+                @click="clearBaseline()">
+                清除基线
+              </button>
               <button type="button"
                 data-testid="rule-check-export-csv-btn"
                 class="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-border bg-background px-2 text-[11px] hover:bg-muted"
@@ -1601,6 +1730,57 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
             <span class="min-w-0">{{ truncatedNotice }}</span>
           </div>
 
+          <div v-if="state.baselineSnapshot"
+            data-testid="rule-check-baseline-bar"
+            class="space-y-1 rounded-md border border-border/80 bg-muted/30 px-2 py-1.5 text-[11px]">
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span class="font-medium text-foreground" :title="state.baselineSnapshot.scopeSummary || undefined">已设基线</span>
+              <span class="font-mono tabular-nums text-muted-foreground">
+                基线 {{ baselineDiff?.counts.baselineTotal ?? state.baselineSnapshot.totalCount }} 项 · {{ formatBaselineClock(state.baselineSnapshot.createdAt) }}
+              </span>
+              <span v-if="state.baselineSnapshot.truncated || truncatedResults.length > 0"
+                data-testid="rule-check-baseline-truncated-note"
+                class="text-amber-800">
+                含截断引擎，新增/已消除仅反映返回窗口
+              </span>
+              <span v-if="!state.running && baselineDiff && baselineDiff.counts.uncompared > 0"
+                data-testid="rule-check-baseline-uncompared-note"
+                class="text-muted-foreground">
+                另有 {{ baselineDiff.counts.uncompared }} 项来自本次未运行或未完成引擎，不计入已消除
+              </span>
+            </div>
+            <div v-if="state.results.length > 0 && baselineDiff"
+              class="flex flex-wrap items-center gap-1"
+              role="group"
+              aria-label="按基线差分筛选">
+              <button v-for="item in DIFF_FILTER_ITEMS"
+                :key="item.key"
+                type="button"
+                :data-testid="`rule-check-diff-filter-${item.key}`"
+                class="inline-flex h-6 items-center gap-1 rounded border px-2 text-[11px] transition-colors"
+                :class="
+                  state.diffFilter === item.key
+                    ? 'border-foreground/50 bg-background font-semibold text-foreground shadow-sm'
+                    : 'border-border bg-background/60 text-foreground/80 hover:bg-background'
+                "
+                :aria-pressed="state.diffFilter === item.key"
+                @click="setDiffFilter(item.key)">
+                <span>{{ item.label }}</span>
+                <span class="font-mono tabular-nums" :class="item.countClass(baselineDiff.counts)">
+                  {{ item.formatCount(baselineDiff.counts) }}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div v-if="state.baselineNotice"
+            data-testid="rule-check-baseline-notice"
+            role="alert"
+            aria-live="polite"
+            class="rounded-md bg-amber-50 px-2 py-1 text-[11px] text-amber-900">
+            {{ state.baselineNotice }}
+          </div>
+
           <div v-if="!state.running" class="flex justify-end">
             <button type="button"
               data-testid="rule-check-clear-results-btn"
@@ -1613,7 +1793,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
         </div>
 
         <!-- 结果工具条（吸顶）：搜索 + 筛选托盘 + 视图切换 + 三维着色 -->
-        <div v-if="activeBaseViolations.length > 0"
+        <div v-if="activeBaseViolations.length > 0 && state.diffFilter !== 'resolved'"
           data-testid="rule-check-result-toolbar"
           class="sticky top-0 z-10 space-y-1.5 border-y border-border bg-background px-3 py-1.5">
           <div class="flex items-center gap-1.5">
@@ -1827,7 +2007,52 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
           <div class="text-[11px] text-muted-foreground">{{ settingsSummary }}</div>
         </div>
         <template v-else>
-          <div v-if="!state.running && allViolations.length === 0 && onlyViolationsFilter && displayedSummaryStats.uncheckedRules === 0 && failedRuns.length === 0 && cancelledRuns.length === 0"
+          <div v-if="baselineDiff && state.diffFilter === 'resolved'"
+            data-testid="rule-check-resolved-list"
+            class="divide-y divide-border">
+            <div class="flex items-center justify-between bg-emerald-50/70 px-3 py-1.5 text-[11px]">
+              <span class="font-medium text-emerald-900">
+                已较基线消除 {{ filteredResolvedEntries.length }} 项
+              </span>
+              <button type="button"
+                data-testid="rule-check-resolved-back-btn"
+                class="text-primary hover:underline"
+                @click="setDiffFilter('all')">
+                返回当前违规
+              </button>
+            </div>
+            <div v-if="filteredResolvedEntries.length === 0" class="py-8 text-center text-muted-foreground">
+              本次没有较基线消除的违规项
+            </div>
+            <div v-for="entry in filteredResolvedEntries"
+              :key="entry.fingerprint"
+              data-testid="rule-check-resolved-row"
+              class="flex items-start gap-2 px-3 py-2">
+              <span class="mt-1 h-2 w-2 shrink-0 rounded-full bg-emerald-600" aria-hidden="true" />
+              <div class="min-w-0 flex-1 space-y-0.5">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="shrink-0 font-mono text-[12px] font-semibold text-foreground">{{ entry.ruleId }}</span>
+                  <span class="min-w-0 flex-1 truncate text-[12px] text-muted-foreground" :title="entry.title">{{ entry.title }}</span>
+                  <span class="shrink-0 rounded border border-emerald-200 bg-emerald-50 px-1 text-[10px] font-medium text-emerald-700">已消除</span>
+                  <span class="ml-auto max-w-[170px] shrink-0 truncate font-mono text-[10px] text-muted-foreground" :title="entry.fingerprint">{{ entry.fingerprint }}</span>
+                </div>
+                <div class="truncate text-[11px] text-foreground/80">
+                  {{ entry.roomNum ? `${entry.roomNum} · ` : '' }}{{ entry.sourceLabel }}{{ entry.targetLabel ? ` ↔ ${entry.targetLabel}` : '' }}
+                </div>
+                <div v-if="entry.detail" class="truncate text-[11px] text-muted-foreground">{{ entry.detail }}</div>
+              </div>
+              <button v-if="entry.highlightRefnos.length > 0"
+                type="button"
+                data-testid="rule-check-resolved-focus-btn"
+                title="定位原构件"
+                aria-label="定位原构件"
+                class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border bg-background text-muted-foreground hover:border-primary hover:text-primary"
+                @click="focusRefnos(entry.highlightRefnos)">
+                <Crosshair class="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+          <div v-else-if="!state.running && allViolations.length === 0 && onlyViolationsFilter && displayedSummaryStats.uncheckedRules === 0 && failedRuns.length === 0 && cancelledRuns.length === 0"
             data-testid="rule-check-all-passed"
             class="flex flex-col items-center gap-1.5 px-6 py-8 text-center">
             <span class="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-50">
@@ -1837,9 +2062,18 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
             <div class="text-[12px] text-muted-foreground">
               用时 {{ formatRuleCheckDuration(state.runElapsedMs) }}<template v-if="preciseSummary"> · 精确复核剔除 {{ preciseSummary.cleared }} 项误报</template>
             </div>
-            <button type="button" class="text-[12px] font-medium text-primary hover:underline" @click="onlyViolationsFilter = false">
-              查看通过的规则
-            </button>
+            <div class="flex items-center gap-3">
+              <button type="button" class="text-[12px] font-medium text-primary hover:underline" @click="onlyViolationsFilter = false">
+                查看通过的规则
+              </button>
+              <button v-if="baselineDiff && baselineDiff.counts.resolved > 0"
+                type="button"
+                data-testid="rule-check-view-resolved-btn"
+                class="text-[12px] font-medium text-emerald-700 hover:underline"
+                @click="setDiffFilter('resolved')">
+                查看已消除 {{ baselineDiff.counts.resolved }} 项
+              </button>
+            </div>
           </div>
           <div v-else-if="!state.running && allViolations.length === 0 && onlyViolationsFilter && displayedSummaryStats.uncheckedRules > 0"
             data-testid="rule-check-unchecked-summary"
@@ -1951,6 +2185,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
                   :show-rule="false"
                   :precise-run="preciseSummary !== null"
                   :overlay-applying="overlayState.applying"
+                  :diff-status="diffStatusForViolation(v)"
                   @select="handleSelectViolation"
                   @focus="focusViolation"
                   @isolate="handleIsolateViolation"
@@ -1977,6 +2212,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
               :show-rule="true"
               :precise-run="preciseSummary !== null"
               :overlay-applying="overlayState.applying"
+              :diff-status="diffStatusForViolation(v)"
               @select="handleSelectViolation"
               @focus="focusViolation"
               @isolate="handleIsolateViolation"
@@ -2023,7 +2259,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
       </div>
 
       <!-- 键盘浏览提示 -->
-      <div v-if="allViolations.length > 0"
+      <div v-if="allViolations.length > 0 && state.diffFilter !== 'resolved'"
         data-testid="rule-check-result-footer"
         class="flex items-center gap-1.5 border-t border-border bg-muted/30 px-3 py-1 text-[11px] text-foreground/70">
         <kbd class="rounded border border-border bg-background px-1 font-mono text-[11px]">↑↓</kbd>切换

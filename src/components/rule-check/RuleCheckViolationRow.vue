@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, ref } from 'vue';
 import { ArrowLeftRight, Check, Copy, Crosshair, Funnel, ScanEye } from 'lucide-vue-next';
 
 import type { UnifiedRuleViolation } from '@/api/ruleCheckApi';
+import type { RuleCheckViolationDiffStatus } from '@/utils/ruleCheckBaseline';
 
 import {
   hasViolationDisplayMetrics,
@@ -22,6 +23,8 @@ const props = defineProps<{
   preciseRun: boolean;
   /** 三维叠加正在异步装载中，避免重复隔离点击重入。 */
   overlayApplying?: boolean;
+  /** 若存在本地基线：标示本次为新增或存量违规。 */
+  diffStatus?: RuleCheckViolationDiffStatus;
 }>();
 
 const emit = defineEmits<{
@@ -146,6 +149,11 @@ onBeforeUnmount(() => {
           class="shrink-0 rounded border px-1.5 text-[11px] font-medium"
           :class="severity.badge">{{ severity.label }}</span>
         <span class="flex-1" />
+        <span v-if="diffStatus === 'added'"
+          data-testid="rule-check-violation-new-badge"
+          class="shrink-0 rounded border border-rose-300 bg-rose-50 px-1 text-[10px] font-semibold text-rose-700">
+          新增
+        </span>
         <span v-if="accuracyBadge"
           data-testid="rule-check-accuracy-badge"
           class="shrink-0 rounded border px-1.5 text-[11px] font-medium"
