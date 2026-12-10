@@ -1,6 +1,6 @@
 /**
  * 模型树「房间」页签的节点模型（ADR 0068；plan `docs/plans/2026-09-20-spatial-room-hierarchy-tree-plan.md` §4.5，2026-09-21 改法）：
- * 根是 `GET /spatial/rooms` 的在册房间平铺一层；展开一间房把 `rooms/{refno}/tree` 那棵 房间 → 专业 → 最小交付单元类型 → 单元 → 构件
+ * 根是 `GET /spatial/rooms` 的在册房间按「厂房 → 楼层 → 房间」三级分组（缺省归入 `未知厂房` / `未知楼层`）；展开一间房把 `rooms/{refno}/tree` 那棵 房间 → 专业 → 最小交付单元类型 → 单元 → 构件
  * （专业下另有「其他构件」按 noun 分）展成带 parent / children 的节点表，行组件沿用 `ModelTreeRow`（`name` / `type` / `refno`）。
  *
  * 节点 id：`room:<房间 refno>`、`spec:<房间>:<spec_value>`、`utype:<房间>:<spec_value>:<NOUN>`、`others:<房间>:<spec_value>`、
@@ -25,7 +25,34 @@ import type {
 import { countPhrase, formatTubeLength, treeNodeLeavesInline, tubeKey, tubeLabel } from '@/composables/spatialTree';
 import { getSpecValueName } from '@/types/spec';
 
-export type RoomTreeNodeKind = 'room' | 'spec' | 'unitType' | 'unit' | 'others' | 'otherNoun' | 'element' | 'tube';
+export type RoomTreeNodeKind = 'building' | 'floor' | 'room' | 'spec' | 'unitType' | 'unit' | 'others' | 'otherNoun' | 'element' | 'tube';
+
+export const UNKNOWN_BUILDING = '未知厂房';
+export const UNKNOWN_FLOOR = '未知楼层';
+
+export type ParsedRoomGroup = {
+  building: string;
+  floor: string;
+};
+
+/**
+ * 按房间号里的第一个点号（`.` 或 `·`）分割：点号前为厂房，点号后前两个 ASCII 数字为楼层；
+ * 任一段缺失或格式不符时分别回退为 `未知厂房` / `未知楼层`，保证所有房间都挂在「厂房 → 楼层 → 房间」下。
+ */
+export function parseRoomNumGroup(roomNum: string): ParsedRoomGroup {
+  const trimmed = roomNum.trim();
+  const dotIdx = trimmed.search(/[·.]/);
+  if (dotIdx < 0) {
+    return { building: UNKNOWN_BUILDING, floor: UNKNOWN_FLOOR };
+  }
+  const building = trimmed.slice(0, dotIdx).trim() || UNKNOWN_BUILDING;
+  const after = trimmed.slice(dotIdx + 1).trim();
+  const floorMatch = after.match(/^(\d{2})/);
+  return {
+    building,
+    floor: floorMatch ? floorMatch[1]! : UNKNOWN_FLOOR,
+  };
+}
 
 export type RoomTreeNode = {
   id: string;
@@ -57,6 +84,15 @@ export type RoomTreeNode = {
 
 export const ROOM_NODE_PREFIX = 'room:';
 
+export function buildingNodeId(building: string): string {
+  return `bldg:${encodeURIComponent(building)}`;
+}
+export function floorNodeId(building: string, floor: string): string {
+  return `floor:${encodeURIComponent(building)}:${encodeURIComponent(floor)}`;
+}
+export function isGroupContainerKind(kind: RoomTreeNodeKind | undefined): boolean {
+  return kind === 'building' || kind === 'floor';
+}
 export function roomNodeId(roomRefno: string): string {
   return `${ROOM_NODE_PREFIX}${roomRefno}`;
 }
@@ -104,9 +140,10 @@ export function ancestorsOf(id: string, nodes: Record<string, RoomTreeNode>): st
   const seen = new Set<string>([id]);
   let cur = nodes[id]?.parentId ?? null;
   while (cur && !seen.has(cur)) {
+    if (!nodes[cur]) break;
     out.unshift(cur);
     seen.add(cur);
-    cur = nodes[cur]?.parentId ?? null;
+    cur = nodes[cur]!.parentId ?? null;
   }
   return out;
 }
@@ -118,20 +155,31 @@ function roomLabel(roomNum: string, name: string | null | undefined, count: numb
   return parts.filter(Boolean).join(' · ');
 }
 
+export function isRoomEmpty(room: SpatialRoomOption): boolean {
+  return room.panel_count === 0 || room.member_count === 0;
+}
+
 /**
  * 在册房间清单里的一间 → 页签根节点（树未取回：`count` null、`childrenIds` 空、`leavesInline` false 表示还要取）。
- * `panel_count === 0` 的在册房在源模型里就没有边界面板（空房壳）：成员按面板归属恒空、`rooms/{refno}/tree` 恒答不出，
- * 启动时在册清单已带这个事实——直接标成叶子（`count: 0`、`leavesInline`），不给展开钮、不发请求（2026-10-16）。
+ * `panel_count === 0` 或 `member_count === 0` 的在册房在源模型里没有有效构件：直接标成叶子（`count: 0`、`leavesInline`），
+ * 不给展开钮、不发请求（2026-10-16）。
  */
 export function roomRootNode(room: SpatialRoomOption): RoomTreeNode {
   const roomRefno = room.refno;
-  const empty = room.panel_count === 0;
+  const noPanels = room.panel_count === 0;
+  const noMembers = room.member_count === 0;
+  const empty = noPanels || noMembers;
+  const group = parseRoomNumGroup(room.room_num);
   return {
     id: roomNodeId(roomRefno),
     kind: 'room',
-    parentId: null,
+    parentId: floorNodeId(group.building, group.floor),
     childrenIds: [],
-    name: empty ? [room.room_num, room.name, '空房'].filter(Boolean).join(' · ') : roomLabel(room.room_num, room.name, null),
+    name: noPanels
+      ? [room.room_num, room.name, '空房'].filter(Boolean).join(' · ')
+      : noMembers
+        ? [room.room_num, room.name, '0 个构件'].filter(Boolean).join(' · ')
+        : roomLabel(room.room_num, room.name, null),
     type: 'ROOM',
     refno: roomRefno,
     roomRefno,
@@ -142,8 +190,110 @@ export function roomRootNode(room: SpatialRoomOption): RoomTreeNode {
       room.name,
       roomRefno,
       room.dbnum != null ? `库 ${room.dbnum}` : null,
-      empty ? '空房间（无边界面板）' : `${room.panel_count} 块面板`,
+      noPanels
+        ? '空房间（无边界面板）'
+        : noMembers
+          ? `${room.panel_count} 块面板 · 0 个构件`
+          : typeof room.member_count === 'number'
+            ? `${room.panel_count} 块面板 · ${room.member_count} 个构件`
+            : `${room.panel_count} 块面板`,
     ].filter(Boolean).join(' · '),
+  };
+}
+
+export type RoomHierarchy = {
+  /** 顶层节点 id：厂房节点（自然序，未知厂房排最后） */
+  rootIds: string[];
+  nodes: Record<string, RoomTreeNode>;
+  hasGroups: boolean;
+};
+
+function compareGroupLabel(a: string, b: string, unknownLabel?: string): number {
+  if (unknownLabel && a !== b) {
+    if (a === unknownLabel) return 1;
+    if (b === unknownLabel) return -1;
+  }
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }) || (a < b ? -1 : a > b ? 1 : 0);
+}
+
+export function compareBuildingLabel(a: string, b: string): number {
+  return compareGroupLabel(a, b, UNKNOWN_BUILDING);
+}
+
+export function compareFloorLabel(a: string, b: string): number {
+  return compareGroupLabel(a, b, UNKNOWN_FLOOR);
+}
+
+/**
+ * 把过滤后的在册房间按「厂房 → 楼层 → 房间」分组；没有厂房/楼层信息的归到 `未知厂房` / `未知楼层` 并排在末尾。
+ */
+export function buildRoomHierarchy(rooms: SpatialRoomOption[]): RoomHierarchy {
+  type FloorBucket = { floor: string; roomIds: string[] };
+  type BuildingBucket = { building: string; floors: Map<string, FloorBucket>; roomCount: number };
+
+  const buildingMap = new Map<string, BuildingBucket>();
+
+  for (const room of rooms) {
+    const group = parseRoomNumGroup(room.room_num);
+    let bBucket = buildingMap.get(group.building);
+    if (!bBucket) {
+      bBucket = { building: group.building, floors: new Map(), roomCount: 0 };
+      buildingMap.set(group.building, bBucket);
+    }
+    bBucket.roomCount += 1;
+    let fBucket = bBucket.floors.get(group.floor);
+    if (!fBucket) {
+      fBucket = { floor: group.floor, roomIds: [] };
+      bBucket.floors.set(group.floor, fBucket);
+    }
+    fBucket.roomIds.push(roomNodeId(room.refno));
+  }
+
+  const sortedBuildings = Array.from(buildingMap.values()).sort((a, b) => compareBuildingLabel(a.building, b.building));
+  const buildingIds: string[] = [];
+  const nodes: Record<string, RoomTreeNode> = {};
+
+  for (const bBucket of sortedBuildings) {
+    const bId = buildingNodeId(bBucket.building);
+    const sortedFloors = Array.from(bBucket.floors.values()).sort((a, b) => compareFloorLabel(a.floor, b.floor));
+    const floorIds: string[] = [];
+
+    for (const fBucket of sortedFloors) {
+      const fId = floorNodeId(bBucket.building, fBucket.floor);
+      floorIds.push(fId);
+      nodes[fId] = {
+        id: fId,
+        kind: 'floor',
+        parentId: bId,
+        childrenIds: fBucket.roomIds,
+        name: `${fBucket.floor} · ${fBucket.roomIds.length} 间房`,
+        type: '',
+        roomRefno: '',
+        count: null,
+        leavesInline: true,
+        title: `厂房 ${bBucket.building} · 楼层 ${fBucket.floor} · ${fBucket.roomIds.length} 间房`,
+      };
+    }
+
+    buildingIds.push(bId);
+    nodes[bId] = {
+      id: bId,
+      kind: 'building',
+      parentId: null,
+      childrenIds: floorIds,
+      name: `${bBucket.building} · ${bBucket.roomCount} 间房`,
+      type: '',
+      roomRefno: '',
+      count: null,
+      leavesInline: true,
+      title: `厂房 ${bBucket.building} · ${floorIds.length} 个楼层 · ${bBucket.roomCount} 间房`,
+    };
+  }
+
+  return {
+    rootIds: buildingIds,
+    nodes,
+    hasGroups: buildingIds.length > 0,
   };
 }
 
@@ -236,12 +386,14 @@ export function flattenRoomTree(roomRefno: string, tree: SpatialTreeResult, root
 
   const nodes: Record<string, RoomTreeNode> = {};
   const rootId = roomNodeId(roomRefno);
+  const resolvedRoomNum = room.room_num || root?.room_num || roomRefno;
+  const group = parseRoomNumGroup(root?.room_num ?? room.room_num);
   const roomNode: RoomTreeNode = {
     id: rootId,
     kind: 'room',
-    parentId: null,
+    parentId: floorNodeId(group.building, group.floor),
     childrenIds: [],
-    name: roomLabel(room.room_num || root?.room_num || roomRefno, room.name ?? root?.name ?? null, room.count, room.tube_count),
+    name: roomLabel(resolvedRoomNum, room.name ?? root?.name ?? null, room.count, room.tube_count),
     type: 'ROOM',
     refno: roomRefno,
     roomRefno,

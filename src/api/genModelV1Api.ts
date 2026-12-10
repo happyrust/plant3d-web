@@ -3050,6 +3050,8 @@ export type SpatialRoomListItem = {
   name: string | null;
   dbnum: number | null;
   panel_count: number;
+  /** 归属构件数（`member_counts=1` 下发；未请求或老服务端缺省） */
+  member_count?: number | null;
   /** 在册边界面板的 `a_b` 列表；旧服务端可能未下发 */
   panel_refnos?: string[];
 };
@@ -3203,12 +3205,20 @@ export function genModelV1SpatialNegativeNouns(options?: GenModelV1RequestOption
   return genModelV1Fetch<SpatialNegativeNounsResponse>('/api/v1/spatial/negative-nouns', options);
 }
 
+export type GenModelV1SpatialRoomsOptions = GenModelV1RequestOptions & {
+  memberCounts?: boolean;
+};
+
 /**
  * `GET /api/v1/spatial/rooms`（spec §4.13.4，ADR 0067）：在册房间清单 + 房间体制此刻的状态。
  * `status` 不是 `ready` / `degraded` 时 `rooms` 为空、`reason` 说为什么——抽屉据此整块收起房间过滤。
  */
-export function genModelV1SpatialRooms(options?: GenModelV1RequestOptions): Promise<SpatialRoomsResponse> {
-  return genModelV1Fetch<SpatialRoomsResponse>('/api/v1/spatial/rooms', options);
+export function genModelV1SpatialRooms(options?: GenModelV1SpatialRoomsOptions): Promise<SpatialRoomsResponse> {
+  const { memberCounts, ...fetchOptions } = options ?? {};
+  return genModelV1Fetch<SpatialRoomsResponse>('/api/v1/spatial/rooms', {
+    ...fetchOptions,
+    ...(memberCounts ? { query: { member_counts: 1 } } : {}),
+  });
 }
 
 // ---- 房间层级树（spec §4.13.5 / §4.13.6；ADR 0068）----

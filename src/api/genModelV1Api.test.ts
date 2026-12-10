@@ -16,6 +16,7 @@ import {
   genModelV1SpatialNearbyRefnos,
   genModelV1SpatialNearestClearance,
   genModelV1SpatialNegativeNouns,
+  genModelV1SpatialRooms,
   genModelV1SurfaceClearance,
   genModelV1PipeClearance,
   genModelV1PointToSurface,
@@ -648,6 +649,16 @@ describe('spatial/*（spec §4.13：GET，参数进 query）', () => {
     );
     await genModelV1TreeRoots({ baseUrl: BASE, fetchImpl: fetchDirect, source: 'direct' });
     expect(new URL(String(fetchDirect.mock.calls[0]![0])).searchParams.has('source')).toBe(false);
+  });
+
+  it('spatial/rooms：memberCounts=true 时通过 query 与 identity 一并拼接，无双问号', async () => {
+    const fetchImpl = fetchMockReturning(jsonResponse(200, { status: 'ready', definition_version: null, rooms: [] }));
+    await genModelV1SpatialRooms({ baseUrl: BASE, fetchImpl, identity: { project: 'P', mdb: '/ALL' }, memberCounts: true });
+    const rawUrl = String(fetchImpl.mock.calls[0]![0]);
+    expect(rawUrl.indexOf('?')).toBe(rawUrl.lastIndexOf('?'));
+    const parsed = new URL(rawUrl);
+    expect(parsed.pathname).toBe('/api/v1/spatial/rooms');
+    expect(Object.fromEntries(parsed.searchParams)).toEqual({ project: 'P', mdb: '/ALL', member_counts: '1' });
   });
 });
 

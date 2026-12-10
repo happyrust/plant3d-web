@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * 模型树「房间」页签（ADR 0068；plan `docs/plans/2026-09-20-spatial-room-hierarchy-tree-plan.md` §4.5，2026-09-21 改法）：
- * 在册房间平铺一层 + 顶部搜索框，展开一间房是服务端聚合的 房间 → 专业 → 最小交付单元类型 → 单元 → 构件。行沿用 `ModelTreeRow`，
+ * 在册房间按「厂房 → 楼层 → 房间」三级分组 + 顶部搜索与过滤栏（空房 / 厂房 / 楼层 / 重置），展开一间房是服务端聚合的 房间 → 专业 → 最小交付单元类型 → 单元 → 构件。行沿用 `ModelTreeRow`，
  * 眼睛 / 选中 / 右键（聚焦 · 隔离 · 显示 / 隐藏 · 加载模型 · 查看属性）与 PDMS 树同手势；状态在 `useRoomTree`。
  * legacy 退役（`0b2e317c`，D1）删掉的旧 ROOM 页签走的是旧后端 `/api/room-tree/*`，这里全部改吃 gen-model `/api/v1/spatial/rooms{,/{refno}/tree}`。
  */
@@ -66,8 +66,8 @@ function rowAt(index: number) {
 
 const status = computed(() => tree.rootsStatus.value);
 const searchPlaceholder = computed(() => (status.value.status === 'ready'
-  ? `搜索房间号 / 名称（在册 ${status.value.total} 间）`
-  : '搜索房间号 / 名称'));
+  ? `搜索厂房 / 楼层 / 房间号 / 名称（在册 ${status.value.total} 间）`
+  : '搜索厂房 / 楼层 / 房间号 / 名称'));
 const filteredCount = computed(() => tree.filteredRoots.value.length);
 
 /** 展开过、取树 / 补叶子失败的节点：一句原因列在树上方 */
@@ -113,6 +113,20 @@ onUnmounted(offGetWorkRooms);
 
 function onSearchInput(ev: Event) {
   tree.setFilter((ev.target as HTMLInputElement).value);
+}
+
+function onHideEmptyChange(ev: Event) {
+  tree.setHideEmpty((ev.target as HTMLInputElement).checked);
+}
+
+function onBuildingFilterChange(ev: Event) {
+  const value = (ev.target as HTMLSelectElement).value;
+  tree.setBuildingFilter(value || null);
+}
+
+function onFloorFilterChange(ev: Event) {
+  const value = (ev.target as HTMLSelectElement).value;
+  tree.setFloorFilter(value || null);
 }
 
 const TUBE_NOT_LOADED_MESSAGE = '这段直管还没装进场景：先对所属 BRAN 单元「加载模型」，再逐段显隐';
@@ -168,10 +182,31 @@ const contextNode = computed(() => (contextNodeId.value ? tree.nodesById.value[c
 const contextRefnoCount = computed(() => contextNode.value?.count ?? null);
 const contextIsElementOrUnit = computed(() => contextNode.value?.kind === 'element' || contextNode.value?.kind === 'unit');
 const contextIsTube = computed(() => contextNode.value?.kind === 'tube');
+const contextIsGroupContainer = computed(() => contextNode.value?.kind === 'building' || contextNode.value?.kind === 'floor');
 
-/** 直段行（方案 B）：title 挂两端 refno / 距离 / 所属 BRAN；眼睛是逐段的（T4），右键没有隔离 / 加载（那是单元级的事） */
-function isTubeRow(id: string): boolean {
-  return tree.nodesById.value[id]?.kind === 'tube';
+function isGroupContainerRow(id: string): boolean {
+  const kind = tree.nodesById.value[id]?.kind;
+  return kind === 'building' || kind === 'floor';
+}
+
+function rowTag(id: string): string | undefined {
+  const kind = tree.nodesById.value[id]?.kind;
+  if (kind === 'building') return '厂房';
+  if (kind === 'floor') return '楼层';
+  return undefined;
+}
+
+function rowTitle(id: string): string | undefined {
+  const node = tree.nodesById.value[id];
+  if (!node) return undefined;
+  if (node.kind === 'tube' || node.kind === 'building' || node.kind === 'floor') return node.title;
+  return undefined;
+}
+
+function toggleContextGroupExpand() {
+  const id = contextNodeId.value;
+  closeContextMenu();
+  if (id) tree.toggleExpand(id);
 }
 
 function clamp(x: number, y: number, width: number, height: number) {
@@ -326,12 +361,52 @@ defineExpose({ revealRoom });
           <RefreshCw class="h-3.5 w-3.5" />
         </button>
       </div>
+      <div class="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]" data-testid="room-tree-filters">
+        <label class="inline-flex cursor-pointer select-none items-center gap-1 text-muted-foreground hover:text-foreground"
+          title="隐藏无边界面板或 0 构件的空房间">
+          <input type="checkbox"
+            class="h-3.5 w-3.5 rounded border-input accent-primary"
+            :checked="tree.hideEmpty.value"
+            data-testid="room-tree-hide-empty"
+            @change="onHideEmptyChange" />
+          <span>过滤空房间</span>
+        </label>
+        <template v-if="tree.availableBuildings.value.length > 0">
+          <select class="h-6 rounded border border-input bg-background px-1.5 text-[11px] text-foreground"
+            :value="tree.buildingFilter.value ?? ''"
+            aria-label="筛选厂房"
+            data-testid="room-tree-building-filter"
+            @change="onBuildingFilterChange">
+            <option value="">全部厂房</option>
+            <option v-for="building in tree.availableBuildings.value" :key="building" :value="building">
+              {{ building }}
+            </option>
+          </select>
+          <select class="h-6 rounded border border-input bg-background px-1.5 text-[11px] text-foreground"
+            :value="tree.floorFilter.value ?? ''"
+            aria-label="筛选楼层"
+            data-testid="room-tree-floor-filter"
+            @change="onFloorFilterChange">
+            <option value="">全部楼层</option>
+            <option v-for="floor in tree.availableFloors.value" :key="floor" :value="floor">
+              {{ floor }}
+            </option>
+          </select>
+        </template>
+        <button v-if="tree.hasActiveFilters.value"
+          type="button"
+          class="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+          data-testid="room-tree-clear-filters"
+          @click="tree.clearFilters()">
+          重置
+        </button>
+      </div>
       <div class="mt-1 text-[11px] text-muted-foreground" data-testid="room-tree-status">
         <span v-if="status.status === 'loading'" class="inline-flex items-center gap-1"><LoaderCircle class="h-3 w-3 animate-spin" /> 正在拉取在册房间…</span>
         <span v-else-if="status.status === 'ready'">
           {{ filteredCount === status.total ? `在册 ${status.total} 间房` : `匹配 ${filteredCount} / ${status.total} 间房` }}
           <span v-if="status.reason" class="text-warning"> · {{ status.reason }}</span>
-          · 展开一间房看 专业 → 最小交付单元 → 构件
+          · 厂房 → 楼层 → 房间 → 专业 → 最小交付单元 → 构件
         </span>
         <span v-else-if="status.status === 'unavailable'" class="text-warning">{{ status.reason }}</span>
         <span v-else-if="status.status === 'error'" class="text-destructive">{{ status.reason }}</span>
@@ -357,11 +432,13 @@ defineExpose({ revealRoom });
           <ModelTreeRow v-if="rowAt(vr.index)"
             :row="rowAt(vr.index)!"
             :index="vr.index"
-            :expanded="tree.expandedIds.value.has(rowAt(vr.index)!.id)"
+            :expanded="tree.isRowExpanded(rowAt(vr.index)!.id)"
             :selected="tree.isRowSelected(rowAt(vr.index)!.id)"
             :check-state="tree.getCheckState(rowAt(vr.index)!.id)"
             :loading="tree.isNodeLoading(rowAt(vr.index)!.id)"
-            :row-title="isTubeRow(rowAt(vr.index)!.id) ? tree.nodesById.value[rowAt(vr.index)!.id]?.title : undefined"
+            :tag="rowTag(rowAt(vr.index)!.id)"
+            :hide-eye="isGroupContainerRow(rowAt(vr.index)!.id)"
+            :row-title="rowTitle(rowAt(vr.index)!.id)"
             @toggle-expand="tree.toggleExpand"
             @toggle-visible="onToggleVisible"
             @select="onSelect"
@@ -376,32 +453,39 @@ defineExpose({ revealRoom });
         data-room-tree-context-menu="true"
         :class="cn('fixed z-[9999] w-44 rounded-md border border-border bg-background p-1 shadow-md')"
         :style="{ left: `${contextMenuPos.x}px`, top: `${contextMenuPos.y}px` }">
-        <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" @click="focusNode">聚焦飞行</button>
-        <!-- 直段行（方案 B）：聚焦 + 逐段显 / 隐（T4，只动那一段直管对象）+ 查看所属 BRAN 的属性；隔离 / 加载是单元级的事，去单元行 -->
-        <template v-if="!contextIsTube">
-          <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" @click="isolateNode">隔离（XRAY 其它）</button>
-          <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" @click="clearXray">取消隔离</button>
-        </template>
-        <div class="my-1 h-px bg-border" />
-        <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" @click="showNode">显示</button>
-        <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" @click="hideNode">隐藏</button>
-        <template v-if="!contextIsTube">
-          <button type="button"
-            class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted"
-            data-testid="room-tree-load-models"
-            @click="loadNodeModels">
-            加载模型{{ contextRefnoCount !== null ? `（${contextRefnoCount} 个构件）` : '' }}
+        <template v-if="contextIsGroupContainer">
+          <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" @click="toggleContextGroupExpand">
+            {{ contextNodeId && tree.isRowExpanded(contextNodeId) ? '折叠' : '展开' }}
           </button>
         </template>
-        <template v-if="contextIsElementOrUnit || contextIsTube">
+        <template v-else>
+          <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" @click="focusNode">聚焦飞行</button>
+          <!-- 直段行（方案 B）：聚焦 + 逐段显 / 隐（T4，只动那一段直管对象）+ 查看所属 BRAN 的属性；隔离 / 加载是单元级的事，去单元行 -->
+          <template v-if="!contextIsTube">
+            <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" @click="isolateNode">隔离（XRAY 其它）</button>
+            <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" @click="clearXray">取消隔离</button>
+          </template>
           <div class="my-1 h-px bg-border" />
-          <button type="button"
-            class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted"
-            data-testid="room-tree-view-rooms"
-            @click="viewRoomInfo">
-            查看关联房间
-          </button>
-          <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" @click="viewProperties">查看属性</button>
+          <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" @click="showNode">显示</button>
+          <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" @click="hideNode">隐藏</button>
+          <template v-if="!contextIsTube">
+            <button type="button"
+              class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted"
+              data-testid="room-tree-load-models"
+              @click="loadNodeModels">
+              加载模型{{ contextRefnoCount !== null ? `（${contextRefnoCount} 个构件）` : '' }}
+            </button>
+          </template>
+          <template v-if="contextIsElementOrUnit || contextIsTube">
+            <div class="my-1 h-px bg-border" />
+            <button type="button"
+              class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted"
+              data-testid="room-tree-view-rooms"
+              @click="viewRoomInfo">
+              查看关联房间
+            </button>
+            <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" @click="viewProperties">查看属性</button>
+          </template>
         </template>
       </div>
     </Teleport>

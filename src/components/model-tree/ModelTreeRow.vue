@@ -51,6 +51,8 @@ const props = defineProps<{
   trailing?: string;
   /** 每一层缩进的像素；不传是 20。PBS 树深到十几层，用窄一点的 */
   indent?: number;
+  /** 是否隐藏行尾的显隐眼睛按钮（用于厂房/楼层等仅做分组展示的容器行） */
+  hideEye?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -460,7 +462,7 @@ onUnmounted(() => {
         {{ trailing }}
       </span>
       <!-- 眼睛；加载中是转圈。这个节点的加载能停时转圈中间有个小方块，点一下 = 停（2026-11-11）。它保持是这一行最后一个按钮 -->
-      <button v-if="!ghost" type="button" class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground focus:opacity-100 transition-opacity disabled:cursor-wait disabled:opacity-100"
+      <button v-if="!ghost && !hideEye" type="button" class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground focus:opacity-100 transition-opacity disabled:cursor-wait disabled:opacity-100"
         :class="!isVisible ? 'opacity-100 text-destructive/70' : showEyeIcon || props.loading ? 'opacity-100' : 'opacity-0'"
         :disabled="props.loading && !canStopLoading"
         :title="loadingTitle"

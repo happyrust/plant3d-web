@@ -369,13 +369,13 @@ describe('gen-model-v1 spatialSource', () => {
         throw new Error('unused');
       }),
       negativeNouns: vi.fn(async () => ({ nouns: [] })),
-      rooms: vi.fn(async () => ({
+      rooms: vi.fn(async (_opts?: { memberCounts?: boolean }) => ({
         status: 'degraded' as const,
         reason: '2 块面板没有几何',
         definition_version: 'g1',
         rooms: [
-          { refno: '17496/8516', room_num: 'A101', name: '/A101-RM', dbnum: 17496, panel_count: 6 },
-          { refno: '17496_8600', room_num: 'B202', name: null, dbnum: null, panel_count: 0 },
+          { refno: '17496/8516', room_num: 'A101', name: '/A101-RM', dbnum: 17496, panel_count: 6, member_count: 12 },
+          { refno: '17496_8600', room_num: 'B202', name: null, dbnum: null, panel_count: 0, member_count: 0 },
         ],
       })),
       roomLookup: vi.fn(async (refno: string) => ({
@@ -391,16 +391,17 @@ describe('gen-model-v1 spatialSource', () => {
       })),
     };
     const source = createGenModelV1SpatialSource({ api });
-    expect(await source.rooms()).toEqual({
+    expect(await source.rooms({ memberCounts: true })).toEqual({
       success: true,
       status: 'degraded',
       reason: '2 块面板没有几何',
       definition_version: 'g1',
       rooms: [
-        { refno: '17496_8516', room_num: 'A101', name: '/A101-RM', dbnum: 17496, panel_count: 6 },
-        { refno: '17496_8600', room_num: 'B202', name: null, dbnum: null, panel_count: 0 },
+        { refno: '17496_8516', room_num: 'A101', name: '/A101-RM', dbnum: 17496, panel_count: 6, member_count: 12 },
+        { refno: '17496_8600', room_num: 'B202', name: null, dbnum: null, panel_count: 0, member_count: 0 },
       ],
     });
+    expect(api.rooms).toHaveBeenCalledWith({ memberCounts: true });
     expect(await source.roomsOf('24381_145018')).toEqual(['17496_8516', '17496_8600']);
     expect(api.roomLookup).toHaveBeenCalledWith('24381_145018');
 

@@ -5,17 +5,25 @@ import type { SpatialRoomOption, SpatialTreeResult } from '@/api/genModelSpatial
 import {
   ancestorsOf,
   branUnitRefnosUnder,
+  buildingNodeId,
+  buildRoomHierarchy,
   elementNodeId,
   flattenRoomTree,
+  floorNodeId,
+  isGroupContainerKind,
+  isRoomEmpty,
   isRoomNodeId,
   othersNodeId,
   otherNounNodeId,
+  parseRoomNumGroup,
   pendingLeafNodesUnder,
   refnosUnder,
   roomNodeId,
   roomRefnoOfNodeId,
   roomRootNode,
   specNodeId,
+  UNKNOWN_BUILDING,
+  UNKNOWN_FLOOR,
   unitNodeId,
   unitTypeNodeId,
 } from '@/composables/roomTreeNodes';
@@ -74,7 +82,28 @@ function roomTree(overrides: Partial<SpatialTreeResult> = {}): SpatialTreeResult
 }
 
 describe('roomTreeNodes', () => {
-  it('id 编排：各层前缀带房间 refno，roomRefnoOfNodeId 能从任一层解回房间；别的 id 回 null', () => {
+  it('parseRoomNumGroup：按点号（. 或 ·）前后分割厂房与楼层；无点号或缺失段回退到 未知厂房 / 未知楼层', () => {
+    expect(parseRoomNumGroup('UJA10.30001')).toEqual({ building: 'UJA10', floor: '30' });
+    expect(parseRoomNumGroup('UJA10·30001')).toEqual({ building: 'UJA10', floor: '30' });
+    expect(parseRoomNumGroup('1UX.0101')).toEqual({ building: '1UX', floor: '01' });
+    expect(parseRoomNumGroup(' 1RX.0402A ')).toEqual({ building: '1RX', floor: '04' });
+    expect(parseRoomNumGroup('2BX.12')).toEqual({ building: '2BX', floor: '12' });
+    expect(parseRoomNumGroup('1UX.01.02')).toEqual({ building: '1UX', floor: '01' });
+    expect(parseRoomNumGroup('1UX.A')).toEqual({ building: '1UX', floor: UNKNOWN_FLOOR });
+    expect(parseRoomNumGroup('1UX.1')).toEqual({ building: '1UX', floor: UNKNOWN_FLOOR });
+    expect(parseRoomNumGroup('1UX.')).toEqual({ building: '1UX', floor: UNKNOWN_FLOOR });
+    expect(parseRoomNumGroup('R432')).toEqual({ building: UNKNOWN_BUILDING, floor: UNKNOWN_FLOOR });
+    expect(parseRoomNumGroup('L509')).toEqual({ building: UNKNOWN_BUILDING, floor: UNKNOWN_FLOOR });
+    expect(parseRoomNumGroup('.0101')).toEqual({ building: UNKNOWN_BUILDING, floor: '01' });
+    expect(parseRoomNumGroup('')).toEqual({ building: UNKNOWN_BUILDING, floor: UNKNOWN_FLOOR });
+  });
+
+  it('id 编排：各层前缀带房间 refno，roomRefnoOfNodeId 能从任一层解回房间；厂房/楼层/别的 id 回 null', () => {
+    expect(buildingNodeId('1UX')).toBe('bldg:1UX');
+    expect(floorNodeId('1UX', '01')).toBe('floor:1UX:01');
+    expect(isGroupContainerKind('building')).toBe(true);
+    expect(isGroupContainerKind('floor')).toBe(true);
+    expect(isGroupContainerKind('room')).toBe(false);
     expect(roomNodeId('24381_35580')).toBe('room:24381_35580');
     expect(specNodeId('24381_35580', 3)).toBe('spec:24381_35580:3');
     expect(unitTypeNodeId('24381_35580', 3, 'BRAN')).toBe('utype:24381_35580:3:BRAN');
@@ -85,17 +114,81 @@ describe('roomTreeNodes', () => {
     for (const id of ['room:24381_35580', 'spec:24381_35580:3', 'utype:24381_35580:3:BRAN', 'others:24381_35580:3', 'unit:24381_35580:24381_1200', 'onoun:24381_35580:3:GWALL', 'elem:24381_35580:24381_1240']) {
       expect(roomRefnoOfNodeId(id)).toBe('24381_35580');
     }
+    expect(roomRefnoOfNodeId('bldg:1UX')).toBeNull();
+    expect(roomRefnoOfNodeId('floor:1UX:01')).toBeNull();
     expect(roomRefnoOfNodeId('24381_1240')).toBeNull();
     expect(roomRefnoOfNodeId('pdms:x')).toBeNull();
     expect(isRoomNodeId('room:1_2')).toBe(true);
     expect(isRoomNodeId('spec:1_2:0')).toBe(false);
   });
 
-  it('roomRootNode：清单里的一间房 → 没计数的根（名字 房号 · 名字，type ROOM，refno 是房间自己，title 带库与面板数）', () => {
+  it('roomRootNode：带点号与无点号房间 parentId 均指向对应楼层节点', () => {
     const node = roomRootNode(ROOM);
-    expect(node).toMatchObject({ id: 'room:24381_35580', kind: 'room', parentId: null, childrenIds: [], name: 'R432 · /1RX-RM04-R432', type: 'ROOM', refno: '24381_35580', roomRefno: '24381_35580', count: null, leavesInline: false });
+    expect(node).toMatchObject({ id: 'room:24381_35580', kind: 'room', parentId: floorNodeId(UNKNOWN_BUILDING, UNKNOWN_FLOOR), childrenIds: [], name: 'R432 · /1RX-RM04-R432', type: 'ROOM', refno: '24381_35580', roomRefno: '24381_35580', count: null, leavesInline: false });
     expect(node.title).toBe('R432 · /1RX-RM04-R432 · 24381_35580 · 库 7997 · 6 块面板');
     expect(roomRootNode({ ...ROOM, name: null, dbnum: null }).name).toBe('R432');
+    expect(roomRootNode({ ...ROOM, room_num: 'UJA10.30001' }).parentId).toBe('floor:UJA10:30');
+    expect(isRoomEmpty(ROOM)).toBe(false);
+    expect(isRoomEmpty({ ...ROOM, panel_count: 0 })).toBe(true);
+    expect(isRoomEmpty({ ...ROOM, member_count: 0 })).toBe(true);
+    const noMembers = roomRootNode({ ...ROOM, room_num: 'UJA10.40009', member_count: 0 });
+    expect(noMembers.name).toBe('UJA10.40009 · /1RX-RM04-R432 · 0 个构件');
+    expect(noMembers.count).toBe(0);
+    expect(noMembers.leavesInline).toBe(true);
+    expect(noMembers.title).toContain('6 块面板 · 0 个构件');
+  });
+
+  it('buildRoomHierarchy：全量按 厂房 → 楼层 分组并自然序排列，未知厂房 / 未知楼层排最后', () => {
+    const rooms: SpatialRoomOption[] = [
+      { refno: '1_1', room_num: '10UX.0101', name: null, dbnum: 1, panel_count: 1 },
+      { refno: '1_2', room_num: 'UJA10·30001', name: null, dbnum: 1, panel_count: 1 },
+      { refno: '1_3', room_num: '1UX.1001', name: null, dbnum: 1, panel_count: 1 },
+      { refno: '1_4', room_num: '1UX.0201', name: null, dbnum: 1, panel_count: 1 },
+      { refno: '1_5', room_num: '1UX.X', name: null, dbnum: 1, panel_count: 1 },
+      { refno: '1_6', room_num: 'R432', name: null, dbnum: 1, panel_count: 1 },
+      { refno: '1_7', room_num: '.0101', name: null, dbnum: 1, panel_count: 1 },
+    ];
+    const hierarchy = buildRoomHierarchy(rooms);
+    const unknownB = buildingNodeId(UNKNOWN_BUILDING);
+    const unknownF = floorNodeId(UNKNOWN_BUILDING, UNKNOWN_FLOOR);
+    expect(hierarchy.hasGroups).toBe(true);
+    expect(hierarchy.rootIds).toEqual(['bldg:1UX', 'bldg:10UX', 'bldg:UJA10', unknownB]);
+    expect(hierarchy.nodes['bldg:1UX']).toMatchObject({
+      kind: 'building',
+      type: '',
+      name: '1UX · 3 间房',
+      childrenIds: ['floor:1UX:02', 'floor:1UX:10', floorNodeId('1UX', UNKNOWN_FLOOR)],
+      title: '厂房 1UX · 3 个楼层 · 3 间房',
+    });
+    expect(hierarchy.nodes['floor:1UX:02']).toMatchObject({
+      kind: 'floor',
+      parentId: 'bldg:1UX',
+      type: '',
+      name: '02 · 1 间房',
+      childrenIds: ['room:1_4'],
+      title: '厂房 1UX · 楼层 02 · 1 间房',
+    });
+    expect(hierarchy.nodes[unknownB]).toMatchObject({
+      kind: 'building',
+      childrenIds: [floorNodeId(UNKNOWN_BUILDING, '01'), unknownF],
+    });
+    expect(hierarchy.nodes[unknownF]).toMatchObject({
+      kind: 'floor',
+      parentId: unknownB,
+      childrenIds: ['room:1_6'],
+    });
+
+    const onlyFlat = buildRoomHierarchy([{ refno: '1_6', room_num: 'R432', name: null, dbnum: 1, panel_count: 1 }]);
+    expect(onlyFlat.hasGroups).toBe(true);
+    expect(onlyFlat.rootIds).toEqual([unknownB]);
+    expect(onlyFlat.nodes[unknownF]?.childrenIds).toEqual(['room:1_6']);
+
+    const tieRooms: SpatialRoomOption[] = [
+      { refno: '2_1', room_num: 'uja10.30001', name: null, dbnum: 1, panel_count: 1 },
+      { refno: '2_2', room_num: 'UJA10.30002', name: null, dbnum: 1, panel_count: 1 },
+    ];
+    expect(buildRoomHierarchy(tieRooms).rootIds).toEqual(['bldg:UJA10', 'bldg:uja10']);
+    expect(buildRoomHierarchy([...tieRooms].reverse()).rootIds).toEqual(['bldg:UJA10', 'bldg:uja10']);
   });
 
   it('flattenRoomTree：五层 parent / children 对得上，名字带计数，构件 / 单元的 refno 挂在 refno 上，type 给 ModelTreeRow 画图标', () => {
@@ -136,11 +229,23 @@ describe('roomTreeNodes', () => {
 
     // 节点总数：1 房 + 2 专业 + 2 单元类型 + 2 其他 + 2 单元 + 2 noun 组 + 3 构件
     expect(Object.keys(nodes)).toHaveLength(14);
-    // 每个非根节点的 parentId 都指向表里存在的节点，且出现在父的 childrenIds 里
     for (const node of Object.values(nodes)) {
-      if (!node.parentId) continue;
+      if (!node.parentId || node.kind === 'room') continue;
       expect(nodes[node.parentId]!.childrenIds).toContain(node.id);
     }
+    // 带点号房号合上厂房/楼层后祖先链闭合成完整 6 级
+    const dottedRoom: SpatialRoomOption = { ...ROOM, room_num: 'UJA10.30001' };
+    const dottedNodes = flattenRoomTree('24381_35580', roomTree(), dottedRoom)!;
+    const hierarchy = buildRoomHierarchy([dottedRoom]);
+    const fullDottedNodes = { ...hierarchy.nodes, ...dottedNodes };
+    expect(ancestorsOf('elem:24381_35580:24381_1241', fullDottedNodes)).toEqual([
+      'bldg:UJA10',
+      'floor:UJA10:30',
+      'room:24381_35580',
+      'spec:24381_35580:3',
+      'utype:24381_35580:3:BRAN',
+      'unit:24381_35580:24381_1200',
+    ]);
   });
 
   it('flattenRoomTree：响应里没有这间房回 null；rooms[] 只有别的房间时退回第一条（契约恒一条）', () => {

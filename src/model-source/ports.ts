@@ -303,6 +303,10 @@ export type SpatialSourceCapabilities = {
  *   （只含已生成过模型的构件），refno 归一 `a_b`、`spec_value` 缺省 0、`groups` 直接透传 dbnum 分组（P3）。
  * 参数里 `refno` 与 `x,y,z` 二选一由调用方保证；`page / per_page` 对 `nearbyRefnos` 无意义，适配器负责忽略。
  */
+export type SpatialRoomsRequestOptions = {
+  memberCounts?: boolean;
+};
+
 export type SpatialSource = {
   /** 按 refno 或点 + 半径查周边构件，服务端分页前排序 / 过滤；`filter_options` / `groups` 是全集口径。 */
   nearby(params: SpatialNearbyParams): Promise<SpatialNearbyResult>;
@@ -314,7 +318,7 @@ export type SpatialSource = {
    * 在册房间清单 + 房间体制此刻的状态（ADR 0067，Q4 / Q5）：抽屉打开时拉一次画可搜索下拉；`status` 不是 `ready` / `degraded`
    * 就整块收起并写 `reason`。不支持房间过滤的源（legacy）回 `{ success: true, status: 'unsupported', rooms: [] }`，不打后端。
    */
-  rooms(): Promise<SpatialRoomsResult>;
+  rooms(options?: SpatialRoomsRequestOptions): Promise<SpatialRoomsResult>;
   /**
    * 某构件所在房间的 refno（`a_b`，任一归属、按归属强弱序，去重）。两源都答得出：legacy 走旧后端 `room-tree/ancestors`
    * （房间 = `room-group:` 之前那一级），gen-model-v1 走 `POST /api/v1/query` 的 `e3d.room.lookup`。

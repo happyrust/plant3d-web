@@ -16,7 +16,7 @@
  *   `spatial_not_ready`（503）的 `isRetryable` 为真，调用方据此提示「稍后重试」；`rooms=` 给了而房间体制不可用的
  *   422 `precondition`（`detail.reason = rooms_unavailable`）折成 `success:false` + `detail.status` 那一句。
  */
-import type { SpatialRoomTreeOptions, SpatialSource, SpatialSourceCapabilities } from '../ports';
+import type { SpatialRoomTreeOptions, SpatialRoomsRequestOptions, SpatialSource, SpatialSourceCapabilities } from '../ports';
 import type {
   NegativeNounsResult,
   SpatialNearbyParams,
@@ -253,6 +253,7 @@ export function spatialRoomsToLegacyResult(resp: SpatialRoomsResponse): SpatialR
       name: room.name ?? null,
       dbnum: typeof room.dbnum === 'number' ? room.dbnum : null,
       panel_count: room.panel_count,
+      ...(typeof room.member_count === 'number' ? { member_count: room.member_count } : {}),
       ...(Array.isArray(room.panel_refnos)
         ? { panel_refnos: room.panel_refnos.map((refno) => fromV1Refno(refno)) }
         : {}),
@@ -434,12 +435,12 @@ export function createGenModelV1SpatialSource(options: GenModelV1SpatialSourceOp
       const resp = await api.negativeNouns();
       return { success: true, nouns: resp.nouns ?? [] };
     },
-    async rooms(): Promise<SpatialRoomsResult> {
+    async rooms(options?: SpatialRoomsRequestOptions): Promise<SpatialRoomsResult> {
       if (!api.rooms) {
         return { success: true, status: 'unsupported', reason: '当前服务端没有 /api/v1/spatial/rooms', definition_version: null, rooms: [] };
       }
       try {
-        return spatialRoomsToLegacyResult(await api.rooms());
+        return spatialRoomsToLegacyResult(await api.rooms(options?.memberCounts ? { memberCounts: true } : undefined));
       } catch (error) {
         // 旧构建没有这条路由（404）：房间块收起、写一句话，不当查询失败
         if (isGenModelV1ApiError(error) && error.isNotFound) {

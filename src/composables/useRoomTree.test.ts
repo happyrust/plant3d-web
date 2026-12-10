@@ -29,6 +29,7 @@ vi.mock('@/model-source', () => ({
   getModelSource: () => ({ records: recordMocks }),
 }));
 
+import { buildingNodeId, floorNodeId, UNKNOWN_BUILDING, UNKNOWN_FLOOR } from '@/composables/roomTreeNodes';
 import { useRoomTree } from '@/composables/useRoomTree';
 
 /**
@@ -141,19 +142,29 @@ beforeEach(() => {
 });
 
 describe('useRoomTree', () => {
-  it('loadRoots：在册房间按房间号自然序排（R43 < R143 < R432，字母段字典序），根节点没计数、flatRows 只有根；重复调用不重拉', async () => {
+  it('loadRoots：无点号房间归入 未知厂房 → 未知楼层，按自然序排；重复调用不重拉', async () => {
     const { source, rooms } = makeSource();
     const tree = useRoomTree({ value: null }, { source: () => source });
     expect(tree.rootsStatus.value.status).toBe('idle');
     await tree.loadRoots();
     expect(rooms).toHaveBeenCalledTimes(1);
     expect(tree.rootsStatus.value).toEqual({ status: 'ready', reason: null, total: 4 });
+    expect(tree.hasGroupedRooms.value).toBe(true);
     expect(tree.roots.value.map((room) => room.room_num)).toEqual(['L505', 'R43', 'R143', 'R432']);
+    const unknownB = buildingNodeId(UNKNOWN_BUILDING);
+    const unknownF = floorNodeId(UNKNOWN_BUILDING, UNKNOWN_FLOOR);
     expect(tree.flatRows.value).toEqual([
-      { id: 'room:24381_5062', refno: '24381_5062', name: 'L505 · /1LR-RM05-L505', type: 'ROOM', depth: 0, hasChildren: true },
-      { id: 'room:24381_9', refno: '24381_9', name: 'R43', type: 'ROOM', depth: 0, hasChildren: true },
-      { id: 'room:24381_1407', refno: '24381_1407', name: 'R143 · /1RX-RM01-R143', type: 'ROOM', depth: 0, hasChildren: true },
-      { id: 'room:24381_35580', refno: '24381_35580', name: 'R432 · /1RX-RM04-R432', type: 'ROOM', depth: 0, hasChildren: true },
+      { id: unknownB, name: '未知厂房 · 4 间房', type: '', depth: 0, hasChildren: true },
+    ]);
+    tree.toggleExpand(unknownB);
+    tree.toggleExpand(unknownF);
+    expect(tree.flatRows.value).toEqual([
+      { id: unknownB, name: '未知厂房 · 4 间房', type: '', depth: 0, hasChildren: true },
+      { id: unknownF, name: '未知楼层 · 4 间房', type: '', depth: 1, hasChildren: true },
+      { id: 'room:24381_5062', refno: '24381_5062', name: 'L505 · /1LR-RM05-L505', type: 'ROOM', depth: 2, hasChildren: true },
+      { id: 'room:24381_9', refno: '24381_9', name: 'R43', type: 'ROOM', depth: 2, hasChildren: true },
+      { id: 'room:24381_1407', refno: '24381_1407', name: 'R143 · /1RX-RM01-R143', type: 'ROOM', depth: 2, hasChildren: true },
+      { id: 'room:24381_35580', refno: '24381_35580', name: 'R432 · /1RX-RM04-R432', type: 'ROOM', depth: 2, hasChildren: true },
     ]);
     await tree.loadRoots();
     expect(rooms).toHaveBeenCalledTimes(1);
@@ -185,27 +196,162 @@ describe('useRoomTree', () => {
     expect(t4.rootsStatus.value).toEqual({ status: 'error', reason: 'boom', total: 0 });
   });
 
-  it('搜索：按房间号 / 名字 / refno（a_b 或 a/b）不分大小写过滤根，只影响 flatRows 不影响 roots', async () => {
+  it('搜索：无点号房间仍按 未知厂房 → 未知楼层 分组并按房间号 / 名字 / refno（a_b 或 a/b）过滤', async () => {
     const { source } = makeSource();
     const tree = useRoomTree({ value: null }, { source: () => source });
     await tree.loadRoots();
+    const unknownB = buildingNodeId(UNKNOWN_BUILDING);
+    const unknownF = floorNodeId(UNKNOWN_BUILDING, UNKNOWN_FLOOR);
     tree.setFilter('r43');
-    expect(tree.flatRows.value.map((row) => row.id)).toEqual(['room:24381_9', 'room:24381_35580']);
+    expect(tree.flatRows.value.map((row) => [row.id, row.depth])).toEqual([
+      [unknownB, 0],
+      [unknownF, 1],
+      ['room:24381_9', 2],
+      ['room:24381_35580', 2],
+    ]);
     tree.setFilter('RM05');
-    expect(tree.flatRows.value.map((row) => row.id)).toEqual(['room:24381_5062']);
+    expect(tree.flatRows.value.filter((row) => row.type === 'ROOM').map((row) => row.id)).toEqual(['room:24381_5062']);
     tree.setFilter('24381/1407');
-    expect(tree.flatRows.value.map((row) => row.id)).toEqual(['room:24381_1407']);
+    expect(tree.flatRows.value.filter((row) => row.type === 'ROOM').map((row) => row.id)).toEqual(['room:24381_1407']);
     tree.setFilter('zzz');
     expect(tree.flatRows.value).toEqual([]);
     expect(tree.roots.value).toHaveLength(4);
     tree.setFilter('');
-    expect(tree.flatRows.value).toHaveLength(4);
+    expect(tree.flatRows.value.map((row) => row.id)).toEqual([unknownB]);
+  });
+
+  it('带点号（. 或 ·）房号按厂房 → 楼层分组，无信息房间归入 未知厂房/未知楼层 排最后，筛选自动展开厂房/楼层并禁用显隐与选中同步', async () => {
+    const dotted = roomsResult({
+      rooms: [
+        { refno: '1_1', room_num: '10UX.0101', name: null, dbnum: 1, panel_count: 1 },
+        { refno: '1_2', room_num: '2BX.0102', name: null, dbnum: 1, panel_count: 1 },
+        { refno: '1_3', room_num: '1UX.0201', name: null, dbnum: 1, panel_count: 1 },
+        { refno: '1_4', room_num: '1UX.0101', name: null, dbnum: 1, panel_count: 1 },
+        { refno: '1_6', room_num: 'UJA10·30001', name: null, dbnum: 1, panel_count: 1 },
+        { refno: '1_5', room_num: 'R432', name: null, dbnum: 1, panel_count: 1 },
+      ],
+    });
+    const viewer = makeViewer(['1_10']);
+    const showModels = vi.fn(async (refnos: string[]) => ({ ok: refnos, fail: [], error: null }));
+    const { source, roomTree } = makeSource({ rooms: vi.fn(async () => dotted) as unknown as SpatialSource['rooms'] });
+    const tree = useRoomTree({ value: viewer }, { source: () => source, showModels });
+    await tree.loadRoots();
+
+    expect(tree.hasGroupedRooms.value).toBe(true);
+    expect(tree.flatRows.value.map((r) => [r.id, r.depth, r.name])).toEqual([
+      ['bldg:1UX', 0, '1UX · 2 间房'],
+      ['bldg:2BX', 0, '2BX · 1 间房'],
+      ['bldg:10UX', 0, '10UX · 1 间房'],
+      ['bldg:UJA10', 0, 'UJA10 · 1 间房'],
+      [buildingNodeId(UNKNOWN_BUILDING), 0, '未知厂房 · 1 间房'],
+    ]);
+
+    tree.toggleExpand('bldg:1UX');
+    expect(roomTree).not.toHaveBeenCalled();
+    expect(tree.flatRows.value.slice(0, 3).map((r) => [r.id, r.depth, r.name])).toEqual([
+      ['bldg:1UX', 0, '1UX · 2 间房'],
+      ['floor:1UX:01', 1, '01 · 1 间房'],
+      ['floor:1UX:02', 1, '02 · 1 间房'],
+    ]);
+
+    const click = { metaKey: false, ctrlKey: false, shiftKey: false } as MouseEvent;
+    expect(tree.selectByRowIndex(0, click)).toBeNull();
+    expect(tree.isRowSelected('bldg:1UX')).toBe(true);
+    await flush();
+    expect(viewer.scene.setObjectsSelected).not.toHaveBeenCalled();
+    expect(await tree.setVisible('bldg:1UX', true)).toBe('applied');
+    expect(await tree.setVisible('floor:1UX:01', false)).toBe('applied');
+    expect(await tree.collectRefnos('bldg:1UX')).toEqual([]);
+    expect(await tree.collectRefnos('floor:1UX:01')).toEqual([]);
+    expect(await tree.flyTo('bldg:1UX')).toBe(false);
+    expect(await tree.flyTo('floor:1UX:01')).toBe(false);
+    await tree.isolateXray('bldg:1UX');
+    await tree.isolateXray('floor:1UX:01');
+    expect(viewer.scene.setObjectsXRayed).not.toHaveBeenCalled();
+    expect(roomTree).not.toHaveBeenCalled();
+    expect(showModels).not.toHaveBeenCalled();
+
+    // 搜索态下点击折叠只写临时搜索折叠集，可收起再重展，且不污染搜索前的 expandedIds
+    tree.setFilter('1ux');
+    expect(tree.isRowExpanded('bldg:1UX')).toBe(true);
+    expect(tree.isRowExpanded('floor:1UX:01')).toBe(true);
+    expect(tree.isRowExpanded('bldg:2BX')).toBe(false);
+    expect(tree.flatRows.value.map((r) => [r.id, r.depth])).toEqual([
+      ['bldg:1UX', 0],
+      ['floor:1UX:01', 1],
+      ['room:1_4', 2],
+      ['floor:1UX:02', 1],
+      ['room:1_3', 2],
+    ]);
+
+    tree.toggleExpand('bldg:1UX');
+    expect(tree.isRowExpanded('bldg:1UX')).toBe(false);
+    expect(tree.expandedIds.value.has('bldg:1UX')).toBe(true);
+    expect(tree.flatRows.value.map((r) => [r.id, r.depth])).toEqual([['bldg:1UX', 0]]);
+    tree.toggleExpand('bldg:1UX');
+    expect(tree.isRowExpanded('bldg:1UX')).toBe(true);
+
+    tree.setFilter('02');
+    expect(tree.expandedIds.value.has('bldg:2BX')).toBe(false);
+    tree.toggleExpand('bldg:2BX');
+    expect(tree.isRowExpanded('bldg:2BX')).toBe(false);
+    expect(tree.expandedIds.value.has('bldg:2BX')).toBe(false);
+    expect(tree.flatRows.value.map((r) => [r.id, r.depth])).toEqual([
+      ['bldg:1UX', 0],
+      ['floor:1UX:02', 1],
+      ['room:1_3', 2],
+      ['bldg:2BX', 0],
+    ]);
+    tree.setFilter('');
+    expect(tree.isRowExpanded('bldg:1UX')).toBe(true);
+    expect(tree.isRowExpanded('bldg:2BX')).toBe(false);
+  });
+
+  it('revealRoom 与 revealRefno 对带点号房间自动展开厂房与楼层并滚到对应行', async () => {
+    const dotted = roomsResult({
+      rooms: [
+        { refno: '24381_35580', room_num: 'UJA10.30001', name: '/1LR-R-UJA10.30001', dbnum: 7997, panel_count: 6 },
+        { refno: '24381_99999', room_num: '2BX.0102', name: '/1LR-R-2BX.0102', dbnum: 7997, panel_count: 1 },
+      ],
+    });
+    const { source } = makeSource({ rooms: vi.fn(async () => dotted) as unknown as SpatialSource['rooms'] });
+    const tree = useRoomTree({ value: null }, { source: () => source });
+    await tree.loadRoots();
+    const hit = await tree.revealRoom('24381_35580');
+    expect(hit).not.toBeNull();
+    expect(tree.expandedIds.value.has('bldg:UJA10')).toBe(true);
+    expect(tree.expandedIds.value.has('floor:UJA10:30')).toBe(true);
+    expect(tree.expandedIds.value.has('room:24381_35580')).toBe(true);
+    expect(tree.flatRows.value[hit!.index]?.id).toBe('room:24381_35580');
+    expect(tree.flatRows.value[hit!.index]?.depth).toBe(2);
+
+    // 过滤到其他厂房时，revealRefno 仍能记录目标厂房与楼层祖先；清搜索后直接露出命中行
+    tree.toggleExpand('bldg:UJA10');
+    tree.toggleExpand('floor:UJA10:30');
+    tree.setFilter('2BX');
+    expect(tree.revealRefno('24381_1241')).toEqual({ id: 'elem:24381_35580:24381_1241', index: -1 });
+    expect(tree.expandedIds.value.has('bldg:UJA10')).toBe(true);
+    expect(tree.expandedIds.value.has('floor:UJA10:30')).toBe(true);
+    tree.setFilter('');
+    const clearRow = tree.flatRows.value.find((r) => r.id === 'elem:24381_35580:24381_1241');
+    expect(clearRow?.depth).toBe(6);
+
+    // 搜索态下如果用户先把匹配厂房折叠，revealRefno / revealRoom 会重新打开它
+    tree.setFilter('UJA10');
+    tree.toggleExpand('bldg:UJA10');
+    expect(tree.isRowExpanded('bldg:UJA10')).toBe(false);
+    const elemHit = tree.revealRefno('24381_1241');
+    expect(elemHit?.id).toBe('elem:24381_35580:24381_1241');
+    expect(tree.isRowExpanded('bldg:UJA10')).toBe(true);
+    expect(tree.flatRows.value[elemHit!.index]?.depth).toBe(6);
   });
 
   it('展开一间房：只取一次 roomTree，根名字带计数，五层按展开状态进 flatRows；未内联的单元 hasChildren 仍为 true、展开时按 unit= 补叶子并合进树', async () => {
     const { source, roomTree } = makeSource();
     const tree = useRoomTree({ value: null }, { source: () => source });
     await tree.loadRoots();
+    tree.toggleExpand(buildingNodeId(UNKNOWN_BUILDING));
+    tree.toggleExpand(floorNodeId(UNKNOWN_BUILDING, UNKNOWN_FLOOR));
 
     tree.toggleExpand('room:24381_35580');
     await flush();
@@ -215,13 +361,13 @@ describe('useRoomTree', () => {
     const rows = tree.flatRows.value;
     expect(rows.find((row) => row.id === 'room:24381_35580')!.name).toBe('R432 · /1RX-RM04-R432 · 5 个构件');
     // 根展开只露出专业这一层
-    expect(rows.filter((row) => row.depth === 1).map((row) => row.id)).toEqual(['spec:24381_35580:3']);
-    expect(rows.some((row) => row.depth === 2)).toBe(false);
+    expect(rows.filter((row) => row.depth === 3).map((row) => row.id)).toEqual(['spec:24381_35580:3']);
+    expect(rows.some((row) => row.depth === 4)).toBe(false);
 
     tree.toggleExpand('spec:24381_35580:3');
     tree.toggleExpand('utype:24381_35580:3:EQUI');
     const equiUnit = tree.flatRows.value.find((row) => row.id === 'unit:24381_35580:24381_7000')!;
-    expect(equiUnit).toMatchObject({ refno: '24381_7000', name: '/E1 · 3', type: 'EQUI', depth: 3, hasChildren: true });
+    expect(equiUnit).toMatchObject({ refno: '24381_7000', name: '/E1 · 3', type: 'EQUI', depth: 5, hasChildren: true });
 
     // 展开未内联的单元 → roomTree(room, undefined, { unit }) 补叶子；合进树后三条构件挂在它下面
     tree.toggleExpand('unit:24381_35580:24381_7000');
@@ -230,18 +376,18 @@ describe('useRoomTree', () => {
     expect(roomTree).toHaveBeenCalledTimes(2);
     expect(roomTree).toHaveBeenLastCalledWith('24381_35580', undefined, { unit: '24381_7000' });
     expect(tree.isNodeLoading('unit:24381_35580:24381_7000')).toBe(false);
-    const leaves = tree.flatRows.value.filter((row) => row.depth === 4);
+    const leaves = tree.flatRows.value.filter((row) => row.depth === 6);
     expect(leaves.map((row) => row.refno)).toEqual(['24381_7001', '24381_7002', '24381_1241']);
     expect(tree.nodesById.value['unit:24381_35580:24381_7000']!.leavesInline).toBe(true);
 
     // 收起再展开：不再取
     tree.toggleExpand('room:24381_35580');
-    expect(tree.flatRows.value).toHaveLength(4);
+    expect(tree.flatRows.value).toHaveLength(6);
     tree.toggleExpand('room:24381_35580');
     await flush();
     expect(roomTree).toHaveBeenCalledTimes(2);
     // 展开状态还在：专业 / EQUI / 单元都仍展开
-    expect(tree.flatRows.value.filter((row) => row.depth === 4)).toHaveLength(3);
+    expect(tree.flatRows.value.filter((row) => row.depth === 6)).toHaveLength(3);
   });
 
   it('展开一间房失败（空间范围不可用 → success:false）：根不出子节点、nodeError 有一句；再展开一次会重试', async () => {
@@ -249,10 +395,12 @@ describe('useRoomTree', () => {
     const { source } = makeSource({ roomTree: roomTree as unknown as SpatialSource['roomTree'] });
     const tree = useRoomTree({ value: null }, { source: () => source });
     await tree.loadRoots();
+    tree.toggleExpand(buildingNodeId(UNKNOWN_BUILDING));
+    tree.toggleExpand(floorNodeId(UNKNOWN_BUILDING, UNKNOWN_FLOOR));
     tree.toggleExpand('room:24381_35580');
     await flush();
     expect(tree.nodeError('room:24381_35580')).toBe('房间 24381_35580 的空间范围不可用（面板几何未就绪）');
-    expect(tree.flatRows.value).toHaveLength(4);
+    expect(tree.flatRows.value).toHaveLength(6);
     tree.toggleExpand('room:24381_35580');
     tree.toggleExpand('room:24381_35580');
     await flush();
@@ -266,6 +414,8 @@ describe('useRoomTree', () => {
     });
     const tree = useRoomTree({ value: null }, { source: () => source });
     await tree.loadRoots();
+    tree.toggleExpand(buildingNodeId(UNKNOWN_BUILDING));
+    tree.toggleExpand(floorNodeId(UNKNOWN_BUILDING, UNKNOWN_FLOOR));
     expect(tree.rootsStatus.value.total).toBe(5);
     const row = tree.flatRows.value.find((r) => r.id === 'room:24381_1280')!;
     expect(row.name).toBe('R131 · /1RX-RM01-R131 · 空房');
@@ -370,6 +520,8 @@ describe('useRoomTree', () => {
     const { source } = makeSource();
     const tree = useRoomTree({ value: viewer }, { source: () => source });
     await tree.loadRoots();
+    tree.toggleExpand(buildingNodeId(UNKNOWN_BUILDING));
+    tree.toggleExpand(floorNodeId(UNKNOWN_BUILDING, UNKNOWN_FLOOR));
     tree.toggleExpand('room:24381_35580');
     await flush();
     tree.toggleExpand('spec:24381_35580:3');
@@ -430,6 +582,8 @@ describe('useRoomTree', () => {
       tubeSegmentLoaded: (key) => loadedTubeKeys.has(key),
     });
     await tree.loadRoots();
+    tree.toggleExpand(buildingNodeId(UNKNOWN_BUILDING));
+    tree.toggleExpand(floorNodeId(UNKNOWN_BUILDING, UNKNOWN_FLOOR));
     tree.toggleExpand('room:24381_35580');
     await flush();
     tree.toggleExpand('spec:24381_35580:3');
@@ -446,7 +600,7 @@ describe('useRoomTree', () => {
       'tube:24381_35580:24381_1200#24381_1240-24381_1241#0',
     ]);
     const tubeRow = rows.find((row) => row.id === tubeId)!;
-    expect(tubeRow).toMatchObject({ type: 'TUBI', name: 'BRAN → TUBI · 142 mm', hasChildren: false, depth: 4 });
+    expect(tubeRow).toMatchObject({ type: 'TUBI', name: 'BRAN → TUBI · 142 mm', hasChildren: false, depth: 6 });
     expect(tubeRow.refno).toBeUndefined();
     expect(rows.find((row) => row.id === 'unit:24381_35580:24381_1200')!.name).toBe('/B1 · 2 · 2 段直管');
 
@@ -552,6 +706,116 @@ describe('useRoomTree', () => {
     expect(tree.rootsStatus.value.status).toBe('idle');
     await tree.loadRoots(true);
     expect(rooms).toHaveBeenCalledTimes(2);
-    expect(tree.flatRows.value).toHaveLength(4);
+    expect(rooms).toHaveBeenCalledWith({ memberCounts: true });
+    expect(tree.flatRows.value.map((r) => r.id)).toEqual([buildingNodeId(UNKNOWN_BUILDING)]);
+  });
+
+  it('过滤空房间 / 厂房 / 楼层 / 重置：对带点号与未知分组测试集过滤、级联、清无效筛选项与搜索折叠态，并在含 BRAN 房时拦截 collectSceneRefnos 容器调用', async () => {
+    const initialRooms = roomsResult({
+      rooms: [
+        { refno: '24381_5112', room_num: 'UJA10.30001', name: '/1LR-R-UJA10.30001', dbnum: 7997, panel_count: 1, member_count: 61 },
+        { refno: '24381_5052', room_num: 'UJA10.30002', name: '/1LR-R-UJA10.30002', dbnum: 7997, panel_count: 1, member_count: 15 },
+        { refno: '24381_5136', room_num: 'UJA10.40001', name: '/1LR-R-UJA10.40001', dbnum: 7997, panel_count: 1, member_count: 25 },
+        { refno: '24381_5028', room_num: 'UJA10.40009', name: '/1LR-R-UJA10.40009', dbnum: 7997, panel_count: 1, member_count: 0 },
+        { refno: '24381_5147', room_num: 'UJB20.10001', name: '/1LR-R-UJB20.10001', dbnum: 7997, panel_count: 1, member_count: 165 },
+        { refno: '24381_5096', room_num: 'UJB20.20001', name: '/1LR-R-UJB20.20001', dbnum: 7997, panel_count: 0, member_count: 0 },
+        { refno: '24381_6001', room_num: 'UJA12·30101', name: '/03UJA12-R-UJA12.30101', dbnum: 7997, panel_count: 1, member_count: 8 },
+        { refno: '24381_5110', room_num: 'L509', name: '/1LR-RM05-L509', dbnum: 7997, panel_count: 1, member_count: 61 },
+        { refno: '24381_5099', room_num: 'L574', name: '/1LR-RM05-L574', dbnum: 7997, panel_count: 1, member_count: 0 },
+      ],
+    });
+    const treePayload = r432Tree();
+    treePayload.rooms[0]!.refno = '24381_5112';
+    let currentRooms = initialRooms;
+    const { source, roomTree } = makeSource({
+      rooms: vi.fn(async () => currentRooms) as unknown as SpatialSource['rooms'],
+      roomTree: vi.fn(async () => treePayload) as unknown as SpatialSource['roomTree'],
+    });
+    const tree = useRoomTree({ value: null }, { source: () => source });
+    await tree.loadRoots();
+
+    expect(tree.availableBuildings.value).toEqual(['UJA10', 'UJA12', 'UJB20', UNKNOWN_BUILDING]);
+    expect(tree.availableFloors.value).toEqual(['10', '20', '30', '40', UNKNOWN_FLOOR]);
+    expect(tree.hasActiveFilters.value).toBe(false);
+    expect(tree.filteredRoots.value).toHaveLength(9);
+
+    // 按未知厂房 / 未知楼层筛选能单独命中默认无点号房间
+    tree.setBuildingFilter(UNKNOWN_BUILDING);
+    expect(tree.availableFloors.value).toEqual([UNKNOWN_FLOOR]);
+    expect(tree.flatRows.value.filter((r) => r.type === 'ROOM').map((r) => r.refno)).toEqual(['24381_5110', '24381_5099']);
+    tree.setBuildingFilter(null);
+
+    // 过滤空房间：排除 member_count === 0（UJA10.40009 / L574）与 panel_count === 0（UJB20.20001）
+    tree.setHideEmpty(true);
+    expect(tree.hasActiveFilters.value).toBe(true);
+    expect(tree.filteredRoots.value.map((r) => r.room_num)).not.toContain('UJA10.40009');
+    expect(tree.filteredRoots.value.map((r) => r.room_num)).not.toContain('UJB20.20001');
+    expect(tree.filteredRoots.value.map((r) => r.room_num)).not.toContain('L574');
+    expect(tree.filteredRoots.value).toHaveLength(6);
+
+    // 点击空房展开不发 roomTree HTTP
+    tree.setHideEmpty(false);
+    tree.toggleExpand('room:24381_5028');
+    await flush();
+    expect(roomTree).not.toHaveBeenCalled();
+
+    // 按楼层筛选：跨厂房筛 30 层（包含 UJA10.30001/30002 与 UJA12·30101）
+    tree.setFloorFilter('30');
+    expect(tree.flatRows.value.filter((r) => r.type === 'ROOM').map((r) => r.refno)).toEqual([
+      '24381_5112', '24381_5052', '24381_6001',
+    ]);
+
+    // 切到厂房 UJB20：原来不属 UJB20 的楼层 30 自动清空，楼层候选联动只剩 10 / 20
+    tree.setBuildingFilter('UJB20');
+    expect(tree.floorFilter.value).toBeNull();
+    expect(tree.availableFloors.value).toEqual(['10', '20']);
+    expect(tree.flatRows.value.filter((r) => r.type === 'ROOM').map((r) => r.refno)).toEqual([
+      '24381_5147', '24381_5096',
+    ]);
+
+    // 组合：厂房 UJA10 + 楼层 40 + 过滤空房间 → 只剩 UJA10.40001
+    tree.setBuildingFilter('UJA10');
+    expect(tree.availableFloors.value).toEqual(['30', '40']);
+    tree.setFloorFilter('40');
+    tree.setHideEmpty(true);
+    expect(tree.flatRows.value.map((r) => [r.id, r.depth])).toEqual([
+      ['bldg:UJA10', 0],
+      ['floor:UJA10:40', 1],
+      ['room:24381_5136', 2],
+    ]);
+
+    // revealRoom 命中被过滤条件挡住的空房时清空阻挡条件
+    const emptyHit = await tree.revealRoom('24381_5028');
+    expect(emptyHit?.id).toBe('room:24381_5028');
+    expect(tree.hideEmpty.value).toBe(false);
+    expect(tree.buildingFilter.value).toBeNull();
+    expect(tree.floorFilter.value).toBeNull();
+
+    // 含已展开 BRAN 房间时，collectSceneRefnos 对厂房/楼层容器仍直接返回 []
+    tree.toggleExpand('room:24381_5112');
+    await flush();
+    expect(await tree.collectSceneRefnos('bldg:UJA10')).toEqual([]);
+    expect(await tree.collectSceneRefnos('floor:UJA10:30')).toEqual([]);
+
+    // 重载清单后若已选厂房不再存在，自动清掉无效筛选并同步清空临时搜索折叠态
+    tree.setBuildingFilter('UJA10');
+    tree.setFloorFilter('40');
+    tree.toggleExpand('bldg:UJA10');
+    expect(tree.isRowExpanded('bldg:UJA10')).toBe(false);
+    currentRooms = roomsResult({
+      rooms: [{ refno: '24381_5147', room_num: 'UJB20.10001', name: null, dbnum: 7997, panel_count: 1, member_count: 10 }],
+    });
+    await tree.loadRoots(true);
+    expect(tree.buildingFilter.value).toBeNull();
+    expect(tree.floorFilter.value).toBeNull();
+    tree.setBuildingFilter('UJB20');
+    expect(tree.isRowExpanded('bldg:UJB20')).toBe(true);
+
+    tree.setFilter('UJB');
+    tree.setHideEmpty(true);
+    tree.clearFilters();
+    expect(tree.filterText.value).toBe('');
+    expect(tree.hideEmpty.value).toBe(false);
+    expect(tree.hasActiveFilters.value).toBe(false);
   });
 });

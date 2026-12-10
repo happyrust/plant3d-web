@@ -1,6 +1,6 @@
 /**
  * 模型树「房间」页签的状态（ADR 0068；plan `docs/plans/2026-09-20-spatial-room-hierarchy-tree-plan.md` §4.5，2026-09-21 改法）：
- * 根 = 在册房间平铺一层（`SpatialSource.rooms()`，按房间号排、顶上搜索框按房间号 / 名字 / refno 过滤），展开一间房才取
+ * 根 = 在册房间按「厂房 → 楼层 → 房间」三级分组（`SpatialSource.rooms({ memberCounts: true })`，支持关键字搜索及空房 / 厂房 / 楼层筛选），展开一间房才取
  * `SpatialSource.roomTree(refno)` 那棵 房间 → 专业 → 最小交付单元类型 → 单元 → 构件；叶子未内联（服务端超上限）的单元 / noun 组
  * 第一次展开或动作前再按 `unit=` / `other_noun=` 补一次。一间房的树取一次缓存在这里，各层从缓存切。
  *
@@ -26,8 +26,16 @@ import { sceneCompanionsOf } from '@/composables/deliveryUnitScene';
 import {
   ancestorsOf,
   branUnitRefnosUnder,
+  buildRoomHierarchy,
+  buildingNodeId,
+  compareBuildingLabel,
+  compareFloorLabel,
   flattenRoomTree,
+  floorNodeId,
+  isGroupContainerKind,
+  isRoomEmpty,
   isRoomNodeId,
+  parseRoomNumGroup,
   pendingLeafNodesUnder,
   refnosUnder,
   roomNodeId,
@@ -94,9 +102,12 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
   const roots = ref<SpatialRoomOption[]>([]);
   const rootsStatus = ref<RoomTreeRootsStatus>({ status: 'idle', reason: null, total: 0 });
   const filterText = ref('');
+  const hideEmpty = ref(false);
+  const buildingFilter = ref<string | null>(null);
+  const floorFilter = ref<string | null>(null);
 
-  /** 全部节点（各房间的树展开后合进来）；房间根在清单到手时先放一份没计数的 */
-  const nodesById = shallowRef<Record<string, RoomTreeNode>>({});
+  /** 房间级及以下节点（各房间的树展开后合进来）；房间根在清单到手时先放一份没计数的 */
+  const roomNodesById = shallowRef<Record<string, RoomTreeNode>>({});
   /** 每间房取回的整树（补叶子时 `mergeTreeLeaves` 后再展一遍） */
   const treesByRoom = new Map<string, SpatialTreeResult>();
   /** 房间树 / 叶子的取数状态：正在取的节点 id 与失败原因 */
@@ -105,6 +116,8 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
   const roomTreeLoaded = new Set<string>();
 
   const expandedIds = ref<Set<string>>(new Set());
+  /** 搜索态下用户手动收起的厂房/楼层（与 `expandedIds` 隔离，清搜索后恢复搜索前状态） */
+  const searchCollapsedIds = ref<Set<string>>(new Set());
   const selectedIds = ref<Set<string>>(new Set());
   const lastAnchorIndex = ref<number | null>(null);
   const checkStateById = ref<Map<string, CheckState>>(new Map());
@@ -140,7 +153,7 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
     const seq = ++rootsSeq;
     rootsStatus.value = { status: 'loading', reason: null, total: 0 };
     try {
-      const result = await source().rooms();
+      const result = await source().rooms({ memberCounts: true });
       if (seq !== rootsSeq) return;
       if (!result.success) {
         rootsStatus.value = { status: 'error', reason: result.error || '房间清单取数失败', total: 0 };
@@ -153,12 +166,28 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
       }
       const sorted = [...result.rooms].sort(compareRoomNum);
       roots.value = sorted;
-      const nextNodes: Record<string, RoomTreeNode> = { ...nodesById.value };
+      let pruned = false;
+      if (buildingFilter.value !== null && !availableBuildings.value.includes(buildingFilter.value)) {
+        buildingFilter.value = null;
+        pruned = true;
+      }
+      if (floorFilter.value !== null && !availableFloors.value.includes(floorFilter.value)) {
+        floorFilter.value = null;
+        pruned = true;
+      }
+      if (pruned) searchCollapsedIds.value = new Set();
+      const nextNodes: Record<string, RoomTreeNode> = { ...roomNodesById.value };
       for (const room of sorted) {
         const id = roomNodeId(room.refno);
-        if (!nextNodes[id]) nextNodes[id] = roomRootNode(room);
+        const fresh = roomRootNode(room);
+        const existing = nextNodes[id];
+        if (!existing) {
+          nextNodes[id] = fresh;
+        } else if (existing.parentId !== fresh.parentId) {
+          nextNodes[id] = { ...existing, parentId: fresh.parentId };
+        }
       }
-      nodesById.value = nextNodes;
+      roomNodesById.value = nextNodes;
       rootsStatus.value = {
         status: 'ready',
         reason: result.status === 'degraded' ? (result.reason || '房间体制降级运行') : null,
@@ -180,19 +209,88 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
     }
   }
 
+  const availableBuildings = computed<string[]>(() => {
+    const seen = new Set<string>();
+    for (const room of roots.value) {
+      seen.add(parseRoomNumGroup(room.room_num).building);
+    }
+    return Array.from(seen).sort(compareBuildingLabel);
+  });
+
+  const availableFloors = computed<string[]>(() => {
+    const seen = new Set<string>();
+    for (const room of roots.value) {
+      const group = parseRoomNumGroup(room.room_num);
+      if (buildingFilter.value !== null && group.building !== buildingFilter.value) continue;
+      seen.add(group.floor);
+    }
+    return Array.from(seen).sort(compareFloorLabel);
+  });
+
+  const hasAutoExpandFilter = computed(() => (
+    filterText.value.trim().length > 0
+    || buildingFilter.value !== null
+    || floorFilter.value !== null
+  ));
+
+  const hasActiveFilters = computed(() => hideEmpty.value || hasAutoExpandFilter.value);
+
   function setFilter(text: string) {
     filterText.value = text;
+    searchCollapsedIds.value = new Set();
+  }
+
+  function setHideEmpty(value: boolean) {
+    hideEmpty.value = value;
+  }
+
+  function setBuildingFilter(building: string | null) {
+    const trimmed = building?.trim() ?? '';
+    buildingFilter.value = trimmed.length > 0 ? trimmed : null;
+    searchCollapsedIds.value = new Set();
+    if (floorFilter.value !== null && !availableFloors.value.includes(floorFilter.value)) {
+      floorFilter.value = null;
+    }
+  }
+
+  function setFloorFilter(floor: string | null) {
+    const trimmed = floor?.trim() ?? '';
+    floorFilter.value = trimmed.length > 0 ? trimmed : null;
+    searchCollapsedIds.value = new Set();
+  }
+
+  function clearFilters() {
+    filterText.value = '';
+    hideEmpty.value = false;
+    buildingFilter.value = null;
+    floorFilter.value = null;
+    searchCollapsedIds.value = new Set();
   }
 
   const filteredRoots = computed(() => {
     const q = filterText.value.trim().toLowerCase();
-    if (!q) return roots.value;
-    return roots.value.filter((room) =>
-      room.room_num.toLowerCase().includes(q)
-      || (room.name ?? '').toLowerCase().includes(q)
-      || room.refno.includes(q)
-      || room.refno.replace('_', '/').includes(q));
+    return roots.value.filter((room) => {
+      if (hideEmpty.value && isRoomEmpty(room)) return false;
+      const group = parseRoomNumGroup(room.room_num);
+      if (buildingFilter.value !== null && group.building !== buildingFilter.value) return false;
+      if (floorFilter.value !== null && group.floor !== floorFilter.value) return false;
+      if (!q) return true;
+      return room.room_num.toLowerCase().includes(q)
+        || (room.name ?? '').toLowerCase().includes(q)
+        || room.refno.includes(q)
+        || room.refno.replace('_', '/').includes(q)
+        || group.building.toLowerCase().includes(q)
+        || group.floor.toLowerCase().includes(q);
+    });
   });
+
+  const filteredHierarchy = computed(() => buildRoomHierarchy(filteredRoots.value));
+  const hasGroupedRooms = computed(() => filteredHierarchy.value.hasGroups);
+
+  const nodesById = computed<Record<string, RoomTreeNode>>(() => ({
+    ...filteredHierarchy.value.nodes,
+    ...roomNodesById.value,
+  }));
 
   /** 正在取的房间树（refno → in-flight promise）：展开与「显示＝加载」共用同一次取数，第二个调用者等同一个结果。 */
   const roomTreeInflight = new Map<string, Promise<boolean>>();
@@ -203,7 +301,8 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
     if (roomTreeLoaded.has(roomRefno)) return true;
     // `panel_count === 0` 的在册房：启动时清单已定它没有边界面板（源模型里是空房壳），成员按面板归属恒空——
     // 不发 `rooms/{refno}/tree`（去了只会撞 404），根节点在 `roomRootNode` 已标成「0 个构件」的叶子。
-    if (roots.value.find((room) => room.refno === roomRefno)?.panel_count === 0) {
+    const targetRoom = roots.value.find((room) => room.refno === roomRefno);
+    if (targetRoom && isRoomEmpty(targetRoom)) {
       roomTreeLoaded.add(roomRefno);
       return true;
     }
@@ -243,11 +342,11 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
   /** 用新展开的节点表替换这间房的全部节点，勾选状态照父节点继承（父 unchecked 子也 unchecked，其余 checked）。 */
   function replaceRoomNodes(roomRefno: string, flattened: Record<string, RoomTreeNode>) {
     const next: Record<string, RoomTreeNode> = {};
-    for (const [id, node] of Object.entries(nodesById.value)) {
+    for (const [id, node] of Object.entries(roomNodesById.value)) {
       if (node.roomRefno !== roomRefno) next[id] = node;
     }
     Object.assign(next, flattened);
-    nodesById.value = next;
+    roomNodesById.value = next;
 
     const checks = new Map(checkStateById.value);
     const rootId = roomNodeId(roomRefno);
@@ -296,6 +395,7 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
 
   /** 节点下的全部构件 refno：先把没内联的叶子补齐（逐组，最多 `maxGroups` 组），再收。 */
   async function collectRefnos(nodeId: string, maxGroups = 64): Promise<string[]> {
+    if (isGroupContainerKind(nodesById.value[nodeId]?.kind)) return [];
     const pending = pendingLeafNodesUnder(nodeId, nodesById.value).slice(0, maxGroups);
     for (const group of pending) {
       await ensureLeaves(group.id);
@@ -303,10 +403,10 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
     return refnosUnder(nodeId, nodesById.value);
   }
 
-  /** 构件 refno → 显隐 / 隔离作用的场景 refno：+ 所属 BRAN 的整体（见 `collectSceneRefnos`）；构件行不扩。不再取数。 */
+  /** 构件 refno → 显隐 / 隔离作用的场景 refno：+ 所属 BRAN 的整体（见 `collectSceneRefnos`）；构件行和厂房/楼层容器行不扩。不再取数。 */
   function sceneRefnosFor(nodeId: string, refnos: string[]): string[] {
     const node = nodesById.value[nodeId];
-    if (!node || node.kind === 'element') return refnos;
+    if (!node || node.kind === 'element' || isGroupContainerKind(node.kind)) return refnos;
     const companions = sceneCompanions(refnos, branUnitRefnosUnder(nodeId, nodesById.value));
     if (companions.length === 0) return refnos;
     const seen = new Set(refnos);
@@ -324,14 +424,23 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
    * 构件行不扩（一个管件就是一个管件，E3D 口径）；「加载模型」不用它——加载链本来就按生成根把整条 BRAN 装进来。
    */
   async function collectSceneRefnos(nodeId: string): Promise<string[]> {
+    if (isGroupContainerKind(nodesById.value[nodeId]?.kind)) return [];
     return sceneRefnosFor(nodeId, await collectRefnos(nodeId));
   }
 
   function hasChildren(node: RoomTreeNode): boolean {
+    if (node.kind === 'building' || node.kind === 'floor') return node.childrenIds.length > 0;
     if (node.kind === 'element' || node.kind === 'tube') return false;
     if (node.kind === 'room') return node.count === null || node.count > 0 || node.childrenIds.length > 0;
     if (node.childrenIds.length > 0) return true;
     return !node.leavesInline && (node.count ?? 0) > 0;
+  }
+
+  function isRowExpanded(id: string): boolean {
+    if (hasAutoExpandFilter.value && isGroupContainerKind(nodesById.value[id]?.kind)) {
+      return !searchCollapsedIds.value.has(id);
+    }
+    return expandedIds.value.has(id);
   }
 
   const flatRows = computed<FlatRow[]>(() => {
@@ -348,14 +457,21 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
         depth,
         hasChildren: hasChildren(node),
       });
-      if (!expandedIds.value.has(id)) return;
+      if (!isRowExpanded(id)) return;
       for (const child of node.childrenIds) build(child, depth + 1);
     };
-    for (const room of filteredRoots.value) build(roomNodeId(room.refno), 0);
+    for (const rootId of filteredHierarchy.value.rootIds) build(rootId, 0);
     return out;
   });
 
   function toggleExpand(id: string) {
+    const node = nodesById.value[id];
+    if (hasAutoExpandFilter.value && isGroupContainerKind(node?.kind)) {
+      const next = new Set(searchCollapsedIds.value);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      searchCollapsedIds.value = next;
+      return;
+    }
     const set = new Set(expandedIds.value);
     if (set.has(id)) {
       set.delete(id);
@@ -364,7 +480,6 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
     }
     set.add(id);
     expandedIds.value = set;
-    const node = nodesById.value[id];
     if (!node) return;
     if (node.kind === 'room') {
       void ensureRoomTree(node.roomRefno);
@@ -406,7 +521,7 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
     const checks = checkStateById.value;
     for (const parentId of ancestorsOf(id, nodes).reverse()) {
       const parent = nodes[parentId];
-      if (!parent) break;
+      if (!parent || isGroupContainerKind(parent.kind)) break;
       let checked = 0;
       let unchecked = 0;
       let indeterminate = false;
@@ -446,6 +561,7 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
    */
   async function setVisible(id: string, visible: boolean): Promise<RoomTreeSetVisibleResult> {
     const node = nodesById.value[id];
+    if (isGroupContainerKind(node?.kind)) return 'applied';
     const key = tubeKeyOfNode(node);
     if (key) {
       const applied = sceneGraph.setTubeSegmentsVisible([key], visible);
@@ -490,6 +606,7 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
     if (previous && previous.length > 0) viewer.scene.setObjectsSelected(previous, false);
     const union = new Set<string>();
     for (const id of selectedIds.value) {
+      if (isGroupContainerKind(nodesById.value[id]?.kind)) continue;
       for (const refno of refnosUnder(id, nodesById.value)) union.add(refno);
       // 直段行：高亮它所属的 BRAN（直管挂在 BRAN 自己的 refno 上，场景里那个键就是它的直管）
       const tube = nodesById.value[id]?.tube;
@@ -539,6 +656,7 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
    * 直段行按服务端给的直段世界盒（mm → 场景坐标）飞，不要求加载。
    */
   async function flyTo(id: string): Promise<boolean> {
+    if (isGroupContainerKind(nodesById.value[id]?.kind)) return false;
     const viewer = viewerRef.value;
     if (!viewer) return false;
     const tube = nodesById.value[id]?.tube;
@@ -569,6 +687,7 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
    */
   async function isolateXray(id: string): Promise<void> {
     const node = nodesById.value[id];
+    if (isGroupContainerKind(node?.kind)) return;
     if (node?.kind === 'room') {
       await ensureRoomTree(node.roomRefno);
       const roomOption = roots.value.find((r) => r.refno === node.roomRefno);
@@ -616,7 +735,28 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
     }
     if (!hit) return null;
     const expanded = new Set(expandedIds.value);
-    for (const ancestor of ancestorsOf(hit.id, nodes)) expanded.add(ancestor);
+    const added: string[] = [];
+    for (const ancestor of ancestorsOf(hit.id, nodes)) {
+      expanded.add(ancestor);
+      added.push(ancestor);
+    }
+    const root = roots.value.find((room) => room.refno === hit!.roomRefno);
+    if (root) {
+      const group = parseRoomNumGroup(root.room_num);
+      const bId = buildingNodeId(group.building);
+      const fId = floorNodeId(group.building, group.floor);
+      expanded.add(bId);
+      expanded.add(fId);
+      added.push(bId, fId);
+    }
+    if (searchCollapsedIds.value.size > 0) {
+      const nextSearchCollapsed = new Set(searchCollapsedIds.value);
+      let changed = false;
+      for (const id of added) {
+        if (nextSearchCollapsed.delete(id)) changed = true;
+      }
+      if (changed) searchCollapsedIds.value = nextSearchCollapsed;
+    }
     expandedIds.value = expanded;
     selectedIds.value = new Set([hit.id]);
     const index = flatRows.value.findIndex((row) => row.id === hit!.id);
@@ -632,12 +772,30 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
   async function revealRoom(roomRefno: string): Promise<{ id: string; index: number } | null> {
     const key = toRefnoKey(roomRefno);
     if (rootsStatus.value.status !== 'ready') await loadRoots();
-    if (!roots.value.some((room) => room.refno === key)) return null;
-    // 过滤词把这间房挡掉时 flatRows 里根本没有行：定位前清掉，比暗中放宽过滤好懂
-    if (filterText.value && !filteredRoots.value.some((room) => room.refno === key)) filterText.value = '';
+    const target = roots.value.find((room) => room.refno === key);
+    if (!target) return null;
+    // 过滤条件把这间房挡掉时 flatRows 里根本没有行：定位前清掉，比暗中放宽过滤好懂
+    if (!filteredRoots.value.some((room) => room.refno === key)) {
+      filterText.value = '';
+      buildingFilter.value = null;
+      floorFilter.value = null;
+      if (isRoomEmpty(target)) hideEmpty.value = false;
+      searchCollapsedIds.value = new Set();
+    }
     const ok = await ensureRoomTree(key);
     const id = roomNodeId(key);
+    const group = parseRoomNumGroup(target.room_num);
     const expanded = new Set(expandedIds.value);
+    const bId = buildingNodeId(group.building);
+    const fId = floorNodeId(group.building, group.floor);
+    expanded.add(bId);
+    expanded.add(fId);
+    if (searchCollapsedIds.value.size > 0) {
+      const nextSearchCollapsed = new Set(searchCollapsedIds.value);
+      const deletedBuilding = nextSearchCollapsed.delete(bId);
+      const deletedFloor = nextSearchCollapsed.delete(fId);
+      if (deletedBuilding || deletedFloor) searchCollapsedIds.value = nextSearchCollapsed;
+    }
     expanded.add(id);
     expandedIds.value = expanded;
     selectedIds.value = new Set([id]);
@@ -662,13 +820,14 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
     rootsSeq++;
     roots.value = [];
     rootsStatus.value = { status: 'idle', reason: null, total: 0 };
-    nodesById.value = {};
+    roomNodesById.value = {};
     treesByRoom.clear();
     roomTreeLoaded.clear();
     roomTreeInflight.clear();
     loadingIds.value = new Set();
     errorById.value = new Map();
     expandedIds.value = new Set();
+    searchCollapsedIds.value = new Set();
     selectedIds.value = new Set();
     lastAnchorIndex.value = null;
     checkStateById.value = new Map();
@@ -678,13 +837,25 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
     roots,
     rootsStatus,
     filterText,
+    hideEmpty,
+    buildingFilter,
+    floorFilter,
+    availableBuildings,
+    availableFloors,
+    hasActiveFilters,
     filteredRoots,
+    hasGroupedRooms,
     nodesById,
     expandedIds,
     selectedIds,
     flatRows,
     loadRoots,
     setFilter,
+    setHideEmpty,
+    setBuildingFilter,
+    setFloorFilter,
+    clearFilters,
+    isRowExpanded,
     toggleExpand,
     ensureRoomTree,
     ensureLeaves,
