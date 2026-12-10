@@ -161,10 +161,10 @@ describe('useRoomTree', () => {
     expect(tree.flatRows.value).toEqual([
       { id: unknownB, name: '未知厂房 · 4 间房', type: '', depth: 0, hasChildren: true },
       { id: unknownF, name: '未知楼层 · 4 间房', type: '', depth: 1, hasChildren: true },
-      { id: 'room:24381_5062', refno: '24381_5062', name: 'L505 · /1LR-RM05-L505', type: 'ROOM', depth: 2, hasChildren: true },
+      { id: 'room:24381_5062', refno: '24381_5062', name: 'L505', type: 'ROOM', depth: 2, hasChildren: true },
       { id: 'room:24381_9', refno: '24381_9', name: 'R43', type: 'ROOM', depth: 2, hasChildren: true },
-      { id: 'room:24381_1407', refno: '24381_1407', name: 'R143 · /1RX-RM01-R143', type: 'ROOM', depth: 2, hasChildren: true },
-      { id: 'room:24381_35580', refno: '24381_35580', name: 'R432 · /1RX-RM04-R432', type: 'ROOM', depth: 2, hasChildren: true },
+      { id: 'room:24381_1407', refno: '24381_1407', name: 'R143', type: 'ROOM', depth: 2, hasChildren: true },
+      { id: 'room:24381_35580', refno: '24381_35580', name: 'R432', type: 'ROOM', depth: 2, hasChildren: true },
     ]);
     await tree.loadRoots();
     expect(rooms).toHaveBeenCalledTimes(1);
@@ -359,7 +359,7 @@ describe('useRoomTree', () => {
     expect(roomTree).toHaveBeenCalledWith('24381_35580');
     expect(tree.isNodeLoading('room:24381_35580')).toBe(false);
     const rows = tree.flatRows.value;
-    expect(rows.find((row) => row.id === 'room:24381_35580')!.name).toBe('R432 · /1RX-RM04-R432 · 5 个构件');
+    expect(rows.find((row) => row.id === 'room:24381_35580')!.name).toBe('R432 · 5 个构件');
     // 根展开只露出专业这一层
     expect(rows.filter((row) => row.depth === 3).map((row) => row.id)).toEqual(['spec:24381_35580:3']);
     expect(rows.some((row) => row.depth === 4)).toBe(false);
@@ -418,7 +418,7 @@ describe('useRoomTree', () => {
     tree.toggleExpand(floorNodeId(UNKNOWN_BUILDING, UNKNOWN_FLOOR));
     expect(tree.rootsStatus.value.total).toBe(5);
     const row = tree.flatRows.value.find((r) => r.id === 'room:24381_1280')!;
-    expect(row.name).toBe('R131 · /1RX-RM01-R131 · 空房');
+    expect(row.name).toBe('R131 · 空房');
     expect(row.hasChildren).toBe(false);
     tree.toggleExpand('room:24381_1280');
     await tree.setVisible('room:24381_1280', true);

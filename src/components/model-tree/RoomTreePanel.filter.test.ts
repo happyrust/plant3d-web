@@ -17,6 +17,7 @@ const mockState = vi.hoisted(() => ({
     { refno: '24381_5028', room_num: 'UJA10.40009', name: '/1LR-R-UJA10.40009', dbnum: 7997, panel_count: 1, member_count: 0 },
     { refno: '24381_5147', room_num: 'UJB20.10001', name: '/1LR-R-UJB20.10001', dbnum: 7997, panel_count: 1, member_count: 165 },
   ],
+  roomTreeResult: null as Record<string, unknown> | null,
 }));
 
 vi.mock('@tanstack/vue-virtual', async () => {
@@ -46,7 +47,7 @@ vi.mock('@/model-source', () => ({
         definition_version: 'g1',
         rooms: mockState.rooms,
       })),
-      roomTree: vi.fn(async () => ({ success: false, rooms: [], total_count: 0, candidate_count: 0, truncated_candidates: false, candidate_cap: 0, leaves_inline: true, leaf_cap: 0, leaf_count: 0, delivery_unit_types: [] })),
+      roomTree: vi.fn(async () => mockState.roomTreeResult ?? { success: false, rooms: [], total_count: 0, candidate_count: 0, truncated_candidates: false, candidate_cap: 0, leaves_inline: true, leaf_cap: 0, leaf_count: 0, delivery_unit_types: [] }),
     },
     records: { peek: () => undefined, leavesOfRoot: () => [] },
   }),
@@ -96,6 +97,7 @@ describe('RoomTreePanel 过滤控件', () => {
 
   beforeEach(() => {
     mockState.rooms = DEFAULT_ROOMS;
+    mockState.roomTreeResult = null;
     host = document.createElement('div');
     document.body.appendChild(host);
   });
@@ -133,9 +135,13 @@ describe('RoomTreePanel 过滤控件', () => {
     await flush();
     expect(host.querySelector('[data-testid="room-tree-status"]')?.textContent).toContain('匹配 1 / 4 间房');
 
-    const rowsText = Array.from(host.querySelectorAll('[data-testid="model-tree-row"]')).map((el) => el.textContent);
+    const rows = Array.from(host.querySelectorAll<HTMLElement>('[data-testid="model-tree-row"]'));
+    const rowsText = rows.map((el) => el.textContent);
     expect(rowsText.some((t) => t?.includes('UJA10.40001'))).toBe(true);
+    expect(rowsText.some((t) => t?.includes('/1LR-R-UJA10.40001'))).toBe(false);
     expect(rowsText.some((t) => t?.includes('UJA10.40009'))).toBe(false);
+    const roomRow = rows.find((el) => el.dataset.nodeType === 'ROOM' && el.textContent?.includes('UJA10.40001'));
+    expect(roomRow?.getAttribute('title')).toContain('/1LR-R-UJA10.40001');
 
     // 点击重置按钮清空全部筛选
     const clearBtn = host.querySelector<HTMLButtonElement>('[data-testid="room-tree-clear-filters"]')!;
@@ -172,5 +178,52 @@ describe('RoomTreePanel 过滤控件', () => {
     expect(host.querySelector('[data-testid="room-tree-status"]')?.textContent).toContain('匹配 1 / 2 间房');
     const filteredText = Array.from(host.querySelectorAll('[data-testid="model-tree-row"]')).map((el) => el.textContent);
     expect(filteredText.some((t) => t?.includes('未知厂房 · 1 间房'))).toBe(true);
+  });
+
+  it('按构件名称搜索命中并展开房间后，行文本只显示房号且 title 保留构件名称', async () => {
+    mockState.roomTreeResult = {
+      success: true,
+      total_count: 3,
+      candidate_count: 3,
+      truncated_candidates: false,
+      candidate_cap: 100,
+      leaves_inline: true,
+      leaf_cap: 5000,
+      leaf_count: 3,
+      delivery_unit_types: ['BRAN'],
+      rooms: [
+        {
+          refno: '24381_5136',
+          room_num: 'UJA10.40001',
+          name: null,
+          count: 3,
+          specs: [{ spec_value: 0, count: 3, unit_types: [], others: { count: 0, by_noun: [] } }],
+        },
+      ],
+    };
+    app = createApp(RoomTreePanel, { viewer: null, active: true });
+    app.mount(host);
+    await flush();
+
+    const search = host.querySelector<HTMLInputElement>('[data-testid="room-tree-search"]')!;
+    search.value = '/1LR-R-UJA10.40001';
+    search.dispatchEvent(new Event('input'));
+    await flush();
+    expect(host.querySelector('[data-testid="room-tree-status"]')?.textContent).toContain('匹配 1 / 4 间房');
+
+    const hitRow = Array.from(host.querySelectorAll<HTMLElement>('[data-testid="model-tree-row"]'))
+      .find((el) => el.dataset.nodeType === 'ROOM')!;
+    expect(hitRow.textContent).toContain('UJA10.40001');
+    expect(hitRow.textContent).not.toContain('/1LR-R-UJA10.40001');
+    expect(hitRow.getAttribute('title')).toContain('/1LR-R-UJA10.40001');
+
+    hitRow.querySelector('button')!.click();
+    await flush();
+    await flush();
+    const expandedRow = Array.from(host.querySelectorAll<HTMLElement>('[data-testid="model-tree-row"]'))
+      .find((el) => el.dataset.nodeType === 'ROOM')!;
+    expect(expandedRow.textContent).toContain('UJA10.40001 · 3 个构件');
+    expect(expandedRow.textContent).not.toContain('/1LR-R-UJA10.40001');
+    expect(expandedRow.getAttribute('title')).toContain('/1LR-R-UJA10.40001');
   });
 });

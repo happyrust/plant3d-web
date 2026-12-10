@@ -124,7 +124,7 @@ describe('roomTreeNodes', () => {
 
   it('roomRootNode：带点号与无点号房间 parentId 均指向对应楼层节点', () => {
     const node = roomRootNode(ROOM);
-    expect(node).toMatchObject({ id: 'room:24381_35580', kind: 'room', parentId: floorNodeId(UNKNOWN_BUILDING, UNKNOWN_FLOOR), childrenIds: [], name: 'R432 · /1RX-RM04-R432', type: 'ROOM', refno: '24381_35580', roomRefno: '24381_35580', count: null, leavesInline: false });
+    expect(node).toMatchObject({ id: 'room:24381_35580', kind: 'room', parentId: floorNodeId(UNKNOWN_BUILDING, UNKNOWN_FLOOR), childrenIds: [], name: 'R432', type: 'ROOM', refno: '24381_35580', roomRefno: '24381_35580', count: null, leavesInline: false });
     expect(node.title).toBe('R432 · /1RX-RM04-R432 · 24381_35580 · 库 7997 · 6 块面板');
     expect(roomRootNode({ ...ROOM, name: null, dbnum: null }).name).toBe('R432');
     expect(roomRootNode({ ...ROOM, room_num: 'UJA10.30001' }).parentId).toBe('floor:UJA10:30');
@@ -132,10 +132,16 @@ describe('roomTreeNodes', () => {
     expect(isRoomEmpty({ ...ROOM, panel_count: 0 })).toBe(true);
     expect(isRoomEmpty({ ...ROOM, member_count: 0 })).toBe(true);
     const noMembers = roomRootNode({ ...ROOM, room_num: 'UJA10.40009', member_count: 0 });
-    expect(noMembers.name).toBe('UJA10.40009 · /1RX-RM04-R432 · 0 个构件');
+    expect(noMembers.name).toBe('UJA10.40009 · 0 个构件');
     expect(noMembers.count).toBe(0);
     expect(noMembers.leavesInline).toBe(true);
     expect(noMembers.title).toContain('6 块面板 · 0 个构件');
+
+    const emptyNumNormal = roomRootNode({ ...ROOM, room_num: '' });
+    expect(emptyNumNormal.name).toBe('24381_35580');
+    expect(emptyNumNormal.title).toBe('24381_35580 · /1RX-RM04-R432 · 库 7997 · 6 块面板');
+    expect(roomRootNode({ ...ROOM, room_num: '   ', panel_count: 0 }).name).toBe('24381_35580 · 空房');
+    expect(roomRootNode({ ...ROOM, room_num: '   ', member_count: 0 }).name).toBe('24381_35580 · 0 个构件');
   });
 
   it('buildRoomHierarchy：全量按 厂房 → 楼层 分组并自然序排列，未知厂房 / 未知楼层排最后', () => {
@@ -195,8 +201,9 @@ describe('roomTreeNodes', () => {
     const nodes = flattenRoomTree('24381_35580', roomTree(), ROOM)!;
     expect(nodes).toBeTruthy();
     const root = nodes['room:24381_35580']!;
-    expect(root).toMatchObject({ kind: 'room', name: 'R432 · /1RX-RM04-R432 · 7 个构件', count: 7, type: 'ROOM', leavesInline: false });
+    expect(root).toMatchObject({ kind: 'room', name: 'R432 · 7 个构件', count: 7, type: 'ROOM', leavesInline: false });
     expect(root.childrenIds).toEqual(['spec:24381_35580:0', 'spec:24381_35580:3']);
+    expect(root.title).toContain('/1RX-RM04-R432');
     expect(root.title).toContain('放置 > 上限 5000');
 
     const spec0 = nodes['spec:24381_35580:0']!;
@@ -246,6 +253,20 @@ describe('roomTreeNodes', () => {
       'utype:24381_35580:3:BRAN',
       'unit:24381_35580:24381_1200',
     ]);
+
+    // 树响应缺 room_num / name 时，name 与 title 均回退到清单 root，双方都空则回退 refno 且不重复拼接
+    const strippedTree = roomTree();
+    strippedTree.rooms[0]!.room_num = '   ';
+    strippedTree.rooms[0]!.name = null;
+    const fallbackToRoot = flattenRoomTree('24381_35580', strippedTree, { ...ROOM, room_num: 'UJA10.30001', name: '  /1LR-RM-UJA  ' })!;
+    expect(fallbackToRoot['room:24381_35580']!.name).toBe('UJA10.30001 · 7 个构件');
+    expect(fallbackToRoot['room:24381_35580']!.title).toContain('UJA10.30001 · /1LR-RM-UJA · 24381_35580 · 7 个构件');
+
+    strippedTree.rooms[0]!.room_num = '';
+    strippedTree.rooms[0]!.name = '/1RX-RM04-R432';
+    const fallbackToRefno = flattenRoomTree('24381_35580', strippedTree, { ...ROOM, room_num: '  ' })!;
+    expect(fallbackToRefno['room:24381_35580']!.name).toBe('24381_35580 · 7 个构件');
+    expect(fallbackToRefno['room:24381_35580']!.title).toContain('24381_35580 · /1RX-RM04-R432 · 7 个构件');
   });
 
   it('flattenRoomTree：响应里没有这间房回 null；rooms[] 只有别的房间时退回第一条（契约恒一条）', () => {
@@ -302,7 +323,8 @@ describe('roomTreeNodes', () => {
     const unit = nodes[unitId]!;
     expect(unit.name).toBe('/B1 · 2 · 2 段直管');
     expect(unit.title).toContain('2 个构件 · 2 段直管');
-    expect(nodes['room:24381_35580']!.name).toBe('R432 · /1RX-RM04-R432 · 7 个构件 · 2 段直管');
+    expect(nodes['room:24381_35580']!.name).toBe('R432 · 7 个构件 · 2 段直管');
+    expect(nodes['room:24381_35580']!.title).toContain('/1RX-RM04-R432');
     expect(nodes['spec:24381_35580:3']!.title).toContain('6 个构件 · 2 段直管');
     expect(nodes['utype:24381_35580:3:BRAN']!.title).toContain('2 个构件 · 2 段直管');
     expect(nodes['utype:24381_35580:3:EQUI']!.title, '没给 tube_count 的层只说构件').toBe('EQUI · 1 个最小交付单元 · 3 个构件');

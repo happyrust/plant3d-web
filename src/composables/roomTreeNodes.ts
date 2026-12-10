@@ -148,9 +148,9 @@ export function ancestorsOf(id: string, nodes: Record<string, RoomTreeNode>): st
   return out;
 }
 
-/** 房间行的名字：房号 · 名字（· N 个构件（· M 段直管），树取回后才有）。 */
-function roomLabel(roomNum: string, name: string | null | undefined, count: number | null, tubeCount?: number): string {
-  const parts = [roomNum, name || null];
+/** 房间行的名字：仅显示房号（· N 个构件（· M 段直管），树取回后才有）；构件名称留在悬停提示与搜索中。 */
+function roomLabel(roomNum: string, count: number | null, tubeCount?: number): string {
+  const parts = [roomNum.trim()];
   if (typeof count === 'number') parts.push(countPhrase(count, tubeCount));
   return parts.filter(Boolean).join(' · ');
 }
@@ -169,6 +169,8 @@ export function roomRootNode(room: SpatialRoomOption): RoomTreeNode {
   const noPanels = room.panel_count === 0;
   const noMembers = room.member_count === 0;
   const empty = noPanels || noMembers;
+  const resolvedRoomNum = room.room_num.trim() || roomRefno;
+  const resolvedName = room.name?.trim() || null;
   const group = parseRoomNumGroup(room.room_num);
   return {
     id: roomNodeId(roomRefno),
@@ -176,19 +178,19 @@ export function roomRootNode(room: SpatialRoomOption): RoomTreeNode {
     parentId: floorNodeId(group.building, group.floor),
     childrenIds: [],
     name: noPanels
-      ? [room.room_num, room.name, '空房'].filter(Boolean).join(' · ')
+      ? [resolvedRoomNum, '空房'].filter(Boolean).join(' · ')
       : noMembers
-        ? [room.room_num, room.name, '0 个构件'].filter(Boolean).join(' · ')
-        : roomLabel(room.room_num, room.name, null),
+        ? [resolvedRoomNum, '0 个构件'].filter(Boolean).join(' · ')
+        : roomLabel(resolvedRoomNum, null),
     type: 'ROOM',
     refno: roomRefno,
     roomRefno,
     count: empty ? 0 : null,
     leavesInline: empty,
     title: [
-      room.room_num,
-      room.name,
-      roomRefno,
+      resolvedRoomNum,
+      resolvedName,
+      resolvedRoomNum === roomRefno ? null : roomRefno,
       room.dbnum != null ? `库 ${room.dbnum}` : null,
       noPanels
         ? '空房间（无边界面板）'
@@ -386,21 +388,27 @@ export function flattenRoomTree(roomRefno: string, tree: SpatialTreeResult, root
 
   const nodes: Record<string, RoomTreeNode> = {};
   const rootId = roomNodeId(roomRefno);
-  const resolvedRoomNum = room.room_num || root?.room_num || roomRefno;
+  const resolvedRoomNum = room.room_num.trim() || root?.room_num.trim() || roomRefno;
+  const resolvedName = room.name?.trim() || root?.name?.trim() || null;
   const group = parseRoomNumGroup(root?.room_num ?? room.room_num);
   const roomNode: RoomTreeNode = {
     id: rootId,
     kind: 'room',
     parentId: floorNodeId(group.building, group.floor),
     childrenIds: [],
-    name: roomLabel(resolvedRoomNum, room.name ?? root?.name ?? null, room.count, room.tube_count),
+    name: roomLabel(resolvedRoomNum, room.count, room.tube_count),
     type: 'ROOM',
     refno: roomRefno,
     roomRefno,
     count: room.count,
     leavesInline: treeNodeLeavesInline({ kind: 'room', node: room }),
-    title: [room.room_num, room.name, roomRefno, countPhrase(room.count, room.tube_count), tree.leaves_inline ? null : `构件 ${tree.leaf_count} 个放置 > 上限 ${tree.leaf_cap}，按单元展开时再取`]
-      .filter(Boolean).join(' · '),
+    title: [
+      resolvedRoomNum,
+      resolvedName,
+      resolvedRoomNum === roomRefno ? null : roomRefno,
+      countPhrase(room.count, room.tube_count),
+      tree.leaves_inline ? null : `构件 ${tree.leaf_count} 个放置 > 上限 ${tree.leaf_cap}，按单元展开时再取`,
+    ].filter(Boolean).join(' · '),
   };
   nodes[rootId] = roomNode;
 

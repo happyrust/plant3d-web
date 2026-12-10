@@ -199,7 +199,9 @@ function rowTag(id: string): string | undefined {
 function rowTitle(id: string): string | undefined {
   const node = tree.nodesById.value[id];
   if (!node) return undefined;
-  if (node.kind === 'tube' || node.kind === 'building' || node.kind === 'floor') return node.title;
+  if (node.kind === 'room' || node.kind === 'tube' || node.kind === 'building' || node.kind === 'floor') {
+    return node.title;
+  }
   return undefined;
 }
 
