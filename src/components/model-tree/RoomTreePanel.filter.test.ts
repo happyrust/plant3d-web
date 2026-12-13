@@ -3,6 +3,8 @@ import { createApp, nextTick, type App } from 'vue';
 
 import RoomTreePanel from './RoomTreePanel.vue';
 
+import { buildingNodeId, floorNodeId } from '@/composables/roomTreeNodes';
+
 const DEFAULT_ROOMS = [
   { refno: '24381_5112', room_num: 'UJA10.30001', name: '/1LR-R-UJA10.30001', dbnum: 7997, panel_count: 1, member_count: 61 },
   { refno: '24381_5136', room_num: 'UJA10.40001', name: '/1LR-R-UJA10.40001', dbnum: 7997, panel_count: 1, member_count: 25 },
@@ -95,6 +97,13 @@ describe('RoomTreePanel 过滤控件', () => {
   let host: HTMLDivElement;
   let app: App;
 
+  function expectGroup(id: string, name: string, count: number) {
+    const row = host.querySelector<HTMLElement>(`[data-testid="model-tree-row"][data-refno="${id}"]`)!;
+    expect(row.textContent).toContain(name);
+    expect(row.textContent).not.toMatch(/间房|个房间|个楼层/);
+    expect(row.title).toBe(`共计 ${count} 个房间`);
+  }
+
   beforeEach(() => {
     mockState.rooms = DEFAULT_ROOMS;
     mockState.roomTreeResult = null;
@@ -126,6 +135,8 @@ describe('RoomTreePanel 过滤控件', () => {
     await flush();
     expect(Array.from(floorSelect.options).map((o) => o.value)).toEqual(['', '30', '40']);
     expect(host.querySelector('[data-testid="room-tree-status"]')?.textContent).toContain('匹配 3 / 4 间房');
+    expectGroup(buildingNodeId('UJA10'), 'UJA10', 3);
+    expectGroup(floorNodeId('UJA10', '40'), '40', 2);
 
     // 再选楼层 40 + 勾选过滤空房间 → 排除 40009，仅剩 40001
     floorSelect.value = '40';
@@ -134,6 +145,8 @@ describe('RoomTreePanel 过滤控件', () => {
     hideEmpty.dispatchEvent(new Event('change'));
     await flush();
     expect(host.querySelector('[data-testid="room-tree-status"]')?.textContent).toContain('匹配 1 / 4 间房');
+    expectGroup(buildingNodeId('UJA10'), 'UJA10', 1);
+    expectGroup(floorNodeId('UJA10', '40'), '40', 1);
 
     const rows = Array.from(host.querySelectorAll<HTMLElement>('[data-testid="model-tree-row"]'));
     const rowsText = rows.map((el) => el.textContent);
@@ -152,6 +165,7 @@ describe('RoomTreePanel 过滤控件', () => {
     expect(buildingSelect.value).toBe('');
     expect(floorSelect.value).toBe('');
     expect(host.querySelector('[data-testid="room-tree-status"]')?.textContent).toContain('在册 4 间房');
+    expectGroup(buildingNodeId('UJA10'), 'UJA10', 3);
   });
 
   it('无点号房间全量归入 未知厂房 → 未知楼层，下拉选项与过滤空房间联动正常', async () => {
@@ -169,15 +183,13 @@ describe('RoomTreePanel 过滤控件', () => {
     expect(Array.from(buildingSelect.options).map((o) => o.value)).toEqual(['', '未知厂房']);
     expect(Array.from(floorSelect.options).map((o) => o.value)).toEqual(['', '未知楼层']);
 
-    const rowsText = Array.from(host.querySelectorAll('[data-testid="model-tree-row"]')).map((el) => el.textContent);
-    expect(rowsText.some((t) => t?.includes('未知厂房 · 2 间房'))).toBe(true);
+    expectGroup(buildingNodeId('未知厂房'), '未知厂房', 2);
 
     hideEmpty.checked = true;
     hideEmpty.dispatchEvent(new Event('change'));
     await flush();
     expect(host.querySelector('[data-testid="room-tree-status"]')?.textContent).toContain('匹配 1 / 2 间房');
-    const filteredText = Array.from(host.querySelectorAll('[data-testid="model-tree-row"]')).map((el) => el.textContent);
-    expect(filteredText.some((t) => t?.includes('未知厂房 · 1 间房'))).toBe(true);
+    expectGroup(buildingNodeId('未知厂房'), '未知厂房', 1);
   });
 
   it('按构件名称搜索命中并展开房间后，行文本只显示房号且 title 保留构件名称', async () => {

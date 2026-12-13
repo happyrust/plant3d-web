@@ -154,13 +154,13 @@ describe('useRoomTree', () => {
     const unknownB = buildingNodeId(UNKNOWN_BUILDING);
     const unknownF = floorNodeId(UNKNOWN_BUILDING, UNKNOWN_FLOOR);
     expect(tree.flatRows.value).toEqual([
-      { id: unknownB, name: '未知厂房 · 4 间房', type: '', depth: 0, hasChildren: true },
+      { id: unknownB, name: '未知厂房', type: '', depth: 0, hasChildren: true },
     ]);
     tree.toggleExpand(unknownB);
     tree.toggleExpand(unknownF);
     expect(tree.flatRows.value).toEqual([
-      { id: unknownB, name: '未知厂房 · 4 间房', type: '', depth: 0, hasChildren: true },
-      { id: unknownF, name: '未知楼层 · 4 间房', type: '', depth: 1, hasChildren: true },
+      { id: unknownB, name: '未知厂房', type: '', depth: 0, hasChildren: true },
+      { id: unknownF, name: '未知楼层', type: '', depth: 1, hasChildren: true },
       { id: 'room:24381_5062', refno: '24381_5062', name: 'L505', type: 'ROOM', depth: 2, hasChildren: true },
       { id: 'room:24381_9', refno: '24381_9', name: 'R43', type: 'ROOM', depth: 2, hasChildren: true },
       { id: 'room:24381_1407', refno: '24381_1407', name: 'R143', type: 'ROOM', depth: 2, hasChildren: true },
@@ -239,19 +239,19 @@ describe('useRoomTree', () => {
 
     expect(tree.hasGroupedRooms.value).toBe(true);
     expect(tree.flatRows.value.map((r) => [r.id, r.depth, r.name])).toEqual([
-      ['bldg:1UX', 0, '1UX · 2 间房'],
-      ['bldg:2BX', 0, '2BX · 1 间房'],
-      ['bldg:10UX', 0, '10UX · 1 间房'],
-      ['bldg:UJA10', 0, 'UJA10 · 1 间房'],
-      [buildingNodeId(UNKNOWN_BUILDING), 0, '未知厂房 · 1 间房'],
+      ['bldg:1UX', 0, '1UX'],
+      ['bldg:2BX', 0, '2BX'],
+      ['bldg:10UX', 0, '10UX'],
+      ['bldg:UJA10', 0, 'UJA10'],
+      [buildingNodeId(UNKNOWN_BUILDING), 0, '未知厂房'],
     ]);
 
     tree.toggleExpand('bldg:1UX');
     expect(roomTree).not.toHaveBeenCalled();
     expect(tree.flatRows.value.slice(0, 3).map((r) => [r.id, r.depth, r.name])).toEqual([
-      ['bldg:1UX', 0, '1UX · 2 间房'],
-      ['floor:1UX:01', 1, '01 · 1 间房'],
-      ['floor:1UX:02', 1, '02 · 1 间房'],
+      ['bldg:1UX', 0, '1UX'],
+      ['floor:1UX:01', 1, '01'],
+      ['floor:1UX:02', 1, '02'],
     ]);
 
     const click = { metaKey: false, ctrlKey: false, shiftKey: false } as MouseEvent;
