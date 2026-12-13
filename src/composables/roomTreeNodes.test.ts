@@ -162,17 +162,17 @@ describe('roomTreeNodes', () => {
     expect(hierarchy.nodes['bldg:1UX']).toMatchObject({
       kind: 'building',
       type: '',
-      name: '1UX · 3 间房',
+      name: '1UX',
       childrenIds: ['floor:1UX:02', 'floor:1UX:10', floorNodeId('1UX', UNKNOWN_FLOOR)],
-      title: '厂房 1UX · 3 个楼层 · 3 间房',
+      title: '共计 3 个房间',
     });
     expect(hierarchy.nodes['floor:1UX:02']).toMatchObject({
       kind: 'floor',
       parentId: 'bldg:1UX',
       type: '',
-      name: '02 · 1 间房',
+      name: '02',
       childrenIds: ['room:1_4'],
-      title: '厂房 1UX · 楼层 02 · 1 间房',
+      title: '共计 1 个房间',
     });
     expect(hierarchy.nodes[unknownB]).toMatchObject({
       kind: 'building',

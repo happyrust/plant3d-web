@@ -268,12 +268,12 @@ export function buildRoomHierarchy(rooms: SpatialRoomOption[]): RoomHierarchy {
         kind: 'floor',
         parentId: bId,
         childrenIds: fBucket.roomIds,
-        name: `${fBucket.floor} · ${fBucket.roomIds.length} 间房`,
+        name: fBucket.floor,
         type: '',
         roomRefno: '',
         count: null,
         leavesInline: true,
-        title: `厂房 ${bBucket.building} · 楼层 ${fBucket.floor} · ${fBucket.roomIds.length} 间房`,
+        title: `共计 ${fBucket.roomIds.length} 个房间`,
       };
     }
 
@@ -283,12 +283,12 @@ export function buildRoomHierarchy(rooms: SpatialRoomOption[]): RoomHierarchy {
       kind: 'building',
       parentId: null,
       childrenIds: floorIds,
-      name: `${bBucket.building} · ${bBucket.roomCount} 间房`,
+      name: bBucket.building,
       type: '',
       roomRefno: '',
       count: null,
       leavesInline: true,
-      title: `厂房 ${bBucket.building} · ${floorIds.length} 个楼层 · ${bBucket.roomCount} 间房`,
+      title: `共计 ${bBucket.roomCount} 个房间`,
     };
   }
 
