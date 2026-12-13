@@ -5706,60 +5706,60 @@ onMounted(async () => {
             const fallbackDb = Number(activeDbno ?? 0) || 0;
             const onRecordPage = dtxLayer
               ? (items: readonly { refno?: string; owner?: string | null; insts?: readonly { geo_hash?: string | null }[] }[]) => {
-                  const byDb = new Map<number, string[]>();
-                  for (const item of items) {
-                    const db = getDbnumByRefno(String(item.refno ?? ''))
+                const byDb = new Map<number, string[]>();
+                for (const item of items) {
+                  const db = getDbnumByRefno(String(item.refno ?? ''))
                       ?? (item.owner ? getDbnumByRefno(String(item.owner)) : null)
                       ?? fallbackDb;
-                    if (!db || db <= 0) continue;
-                    let seenSet = seenGeoByDb.get(db);
-                    if (!seenSet) {
-                      seenSet = new Set<string>();
-                      seenGeoByDb.set(db, seenSet);
-                    }
-                    let list = byDb.get(db);
-                    for (const inst of item.insts ?? []) {
-                      const hash = String(inst.geo_hash ?? '').trim();
-                      if (!hash || seenSet.has(hash)) continue;
-                      seenSet.add(hash);
-                      if (!list) {
-                        list = [];
-                        byDb.set(db, list);
-                      }
-                      list.push(hash);
-                    }
+                  if (!db || db <= 0) continue;
+                  let seenSet = seenGeoByDb.get(db);
+                  if (!seenSet) {
+                    seenSet = new Set<string>();
+                    seenGeoByDb.set(db, seenSet);
                   }
-                  for (const [db, hashes] of byDb) {
-                    if (hashes.length > 0) {
-                      meshPrefetches.push(prefetchDtxGeometries(dtxLayer, db, hashes, 'L1'));
+                  let list = byDb.get(db);
+                  for (const inst of item.insts ?? []) {
+                    const hash = String(inst.geo_hash ?? '').trim();
+                    if (!hash || seenSet.has(hash)) continue;
+                    seenSet.add(hash);
+                    if (!list) {
+                      list = [];
+                      byDb.set(db, list);
                     }
+                    list.push(hash);
                   }
                 }
+                for (const [db, hashes] of byDb) {
+                  if (hashes.length > 0) {
+                    meshPrefetches.push(prefetchDtxGeometries(dtxLayer, db, hashes, 'L1'));
+                  }
+                }
+              }
               : undefined;
 
             const lineTask = lineOverlayLayerRef.value
               ? fetchModelLinesForRoots(unique)
-                  .then((groups) => {
-                    const layer = lineOverlayLayerRef.value;
-                    if (!layer) return;
-                    const byDbno = new Map<number, typeof groups>();
-                    for (const g of groups) {
-                      const list = byDbno.get(g.dbnum) ?? [];
-                      list.push(g);
-                      byDbno.set(g.dbnum, list);
+                .then((groups) => {
+                  const layer = lineOverlayLayerRef.value;
+                  if (!layer) return;
+                  const byDbno = new Map<number, typeof groups>();
+                  for (const g of groups) {
+                    const list = byDbno.get(g.dbnum) ?? [];
+                    list.push(g);
+                    byDbno.set(g.dbnum, list);
+                  }
+                  const rootTag = unique.join(',');
+                  for (const [lineDbno, dbGroups] of byDbno) {
+                    const segs = layer.setRootLines(lineDbno, rootTag, dbGroups);
+                    if (segs > 0) {
+                      (compatViewerRef.value as any)?.__dtxAfterLinesLoaded?.(lineDbno, { autoFit: false });
                     }
-                    const rootTag = unique.join(',');
-                    for (const [lineDbno, dbGroups] of byDbno) {
-                      const segs = layer.setRootLines(lineDbno, rootTag, dbGroups);
-                      if (segs > 0) {
-                        (compatViewerRef.value as any)?.__dtxAfterLinesLoaded?.(lineDbno, { autoFit: false });
-                      }
-                    }
-                    linesPreloaded = true;
-                  })
-                  .catch((err) => {
-                    console.warn('[ViewerPanel] batch model lines prewarm failed:', err);
-                  })
+                  }
+                  linesPreloaded = true;
+                })
+                .catch((err) => {
+                  console.warn('[ViewerPanel] batch model lines prewarm failed:', err);
+                })
               : Promise.resolve();
 
             const firstPass = await genSource.records.prewarmAncestors(unique, { onRecordPage });

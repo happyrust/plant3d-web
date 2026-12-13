@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { GenModelV1ApiError } from './genModelV1Api';
 import { genModelV1RoomLookup, normalizeElementRoomsReply, roomRefnosOf } from './genModelV1RoomApi';
+
 import { useRoomInfo } from '@/composables/useRoomInfo';
 
 const BASE = 'http://gm.test:8022';
