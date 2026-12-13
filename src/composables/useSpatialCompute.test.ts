@@ -517,6 +517,12 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
     const nullRestored = createSpatialComputeStore();
     nullRestored.prepareSnapshotRestore(emptySnap)();
     expect(nullRestored.scenarios.branNearestClearance.queriedRadius).toBeNull();
+
+    const { queriedRadius: _legacyEmptyOmit, ...legacyEmptySnap } = emptySnap;
+    const legacyEmptyRestored = createSpatialComputeStore();
+    legacyEmptyRestored.prepareSnapshotRestore(legacyEmptySnap)();
+    expect(legacyEmptyRestored.scenarios.branNearestClearance.queriedRadius).toBeNull();
+    expect(legacyEmptyRestored.scenarios.branNearestClearance.searchRadius).toBe(nullRadiusStore.scenarios.branNearestClearance.searchRadius);
   });
 
   it.each(['placeholder', 'invalid-distance', 'invalid-point', 'too-large-error', 'no-result'])('retains estimates when refinement returns %s', async (reason) => {

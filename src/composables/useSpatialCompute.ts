@@ -584,7 +584,7 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
     const legacyRadius = trimmedLegacyRadius === '' ? NaN : Number(trimmedLegacyRadius);
     state.queriedRadius = data.queriedRadius !== undefined
       ? (data.queriedRadius as number | null)
-      : (Number.isFinite(legacyRadius) && legacyRadius >= 0 ? legacyRadius : null);
+      : (state.queriedSourceRefno.trim() && Number.isFinite(legacyRadius) && legacyRadius >= 0 ? legacyRadius : null);
     state.branGroups = groups;
     state.nounFacets = facets;
     state.drawnCandidateKeys = (data.drawnCandidateKeys as string[]).filter(key => keys.has(key));
