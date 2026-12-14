@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 
 import { useVirtualizer } from '@tanstack/vue-virtual';
-import { Filter, GitCompare, Plus, Search, X } from 'lucide-vue-next';
+import { Filter, GitCompare, X } from 'lucide-vue-next';
 
 import type { DtxCompatViewer } from '@/viewer/dtx/DtxCompatViewer';
 
@@ -222,20 +222,31 @@ function clearAllTypes() {
   pdmsTree.clearAllTypes();
 }
 
-const customTypeInput = ref('');
-
-function addCustomType() {
-  const success = pdmsTree.addCustomType(customTypeInput.value);
-  if (success) {
-    customTypeInput.value = '';
-  }
-}
-
 function removeCustomType(type: string) {
   pdmsTree.removeCustomType(type);
 }
 
 const customTypes = computed(() => Array.from(pdmsTree.customTypes.value));
+
+const availableNounsLoading = computed(() => pdmsTree.availableNounsLoading.value);
+const availableNounsError = computed(() => pdmsTree.availableNounsError.value);
+const hasServerNouns = computed(() => pdmsTree.availableNouns.value.length > 0);
+/** 类型下拉的选项：后端清单优先，没取到退回常用类型；按输入过滤，手填的自定义类型不在这里。 */
+const typeOptions = computed<{ noun: string; count: number | null }[]>(() => {
+  const fromServer = pdmsTree.availableNouns.value;
+  const base = fromServer.length > 0
+    ? fromServer.map((row) => ({ noun: row.noun, count: row.count as number | null }))
+    : NOUN_TYPES.map((noun) => ({ noun: noun as string, count: null }));
+  const custom = pdmsTree.customTypes.value;
+  const q = typeQuery.value.trim().toUpperCase();
+  return base.filter((row) => !custom.has(row.noun) && (!q || row.noun.includes(q)));
+});
+
+function onTypeQueryEnter() {
+  const typed = typeQuery.value.trim();
+  if (!typed) return;
+  if (pdmsTree.addCustomType(typed)) setTypeQuery('');
+}
 
 const loadingVisibleIds = ref<Set<string>>(new Set());
 
@@ -466,7 +477,6 @@ const contextNodeIsGroup = computed(() => {
   return isGroupNoun(contextRow.value?.type ?? (id ? pdmsTree.nodesById.value[normalizeRefnoKeyLike(id)]?.type : undefined));
 });
 
-const searchPopoverOpen = ref(false);
 const typePopoverOpen = ref(false);
 
 // 无名构件显示短名（`ZONE 4`，默认）还是 E3D 整条默认全名（`ZONE 4 of SITE 2`）。
@@ -733,7 +743,6 @@ function onGlobalMouseDown(ev: MouseEvent) {
   if (target.closest('[data-model-tree-popover-trigger="true"]')) return;
 
   closeContextMenu();
-  searchPopoverOpen.value = false;
   typePopoverOpen.value = false;
 }
 
@@ -843,17 +852,10 @@ function toggleTypePanel() {
   typePanelOpen.value = !typePanelOpen.value;
 }
 
-function toggleSearchPopover() {
-  searchPopoverOpen.value = !searchPopoverOpen.value;
-  if (searchPopoverOpen.value) {
-    typePopoverOpen.value = false;
-  }
-}
-
 function toggleTypePopover() {
   typePopoverOpen.value = !typePopoverOpen.value;
   if (typePopoverOpen.value) {
-    searchPopoverOpen.value = false;
+    void pdmsTree.loadAvailableNouns();
   }
 }
 
@@ -874,7 +876,6 @@ function clearFilters() {
   setTypeQuery('');
   pdmsTree.selectedTypes.value = new Set();
 
-  searchPopoverOpen.value = false;
   typePopoverOpen.value = false;
 }
 
@@ -883,7 +884,6 @@ function switchTab(tab: ModelTreeTab) {
   if (activeTab.value === tab) return;
   activeTab.value = tab;
   writeModelTreeTab(tab);
-  searchPopoverOpen.value = false;
   typePopoverOpen.value = false;
   closeContextMenu();
 }
@@ -1083,7 +1083,6 @@ function onPickSearchItemDblClick(refno: string) {
   void (async () => {
     await focusAndCenterInTree(refno);
     // “回到模型树显示”：关闭弹窗，露出树列表
-    searchPopoverOpen.value = false;
     typePopoverOpen.value = false;
   })();
 }
@@ -1469,8 +1468,7 @@ function onSearchEnter(value: string) {
   if (isRefnoLike(trimmed)) {
     console.log(`[ModelTreePanel] Enter pressed with RefNo-like input: ${trimmed}, triggering direct focus`);
     void onPickSearchItem(trimmed);
-    // 可选：关闭搜索框
-    searchPopoverOpen.value = false;
+    typePopoverOpen.value = false;
   }
 }
 
@@ -1542,16 +1540,9 @@ function onSearchEnter(value: string) {
           <button type="button"
             data-model-tree-popover-trigger="true"
             class="inline-flex h-7 w-7 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground"
-            :class="searchPopoverOpen ? 'bg-muted text-foreground' : ''"
-            @mousedown.stop
-            @click="toggleSearchPopover">
-            <Search class="h-3.5 w-3.5" />
-          </button>
-
-          <button type="button"
-            data-model-tree-popover-trigger="true"
-            class="inline-flex h-7 w-7 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground"
-            :class="typePopoverOpen ? 'bg-muted text-foreground' : ''"
+            :class="typePopoverOpen || filterText || filteredTypes.length > 0 ? 'bg-muted text-foreground' : ''"
+            title="筛选：按名称搜索 / 按类型过滤"
+            data-testid="model-tree-filter-trigger"
             @mousedown.stop
             @click="toggleTypePopover">
             <Filter class="h-3.5 w-3.5" />
@@ -1566,39 +1557,15 @@ function onSearchEnter(value: string) {
           </button>
         </div>
 
-        <div v-if="searchPopoverOpen"
-          data-model-tree-popover="true"
-          class="absolute left-0 top-full mt-2 w-full rounded-md border border-border bg-background p-2 shadow-md">
-          <input class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-            placeholder="按名称搜索"
-            :value="filterText"
-            @input="setFilter(($event.target as HTMLInputElement).value)"
-            @keydown.enter="onSearchEnter(($event.target as HTMLInputElement).value)" />
-
-          <div v-if="searchLoading || searchError || (searchItems && searchItems.length > 0)" class="mt-2">
-            <div v-if="searchLoading" class="text-sm text-muted-foreground">搜索中...</div>
-            <div v-else-if="searchError" class="text-sm text-destructive">{{ searchError }}</div>
-            <div v-else class="max-h-56 overflow-auto">
-              <button v-for="item in searchItems"
-                :key="getSearchItemId(item)"
-                type="button"
-                class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted"
-                @click="onPickSearchItemClick(getSearchItemId(item))"
-                @dblclick.prevent="onPickSearchItemDblClick(getSearchItemId(item))">
-                <div class="truncate">{{ (item as any).name }}</div>
-                <div class="-mt-0.5 truncate text-xs text-muted-foreground">{{ getSearchItemSubtitle(item) }}</div>
-              </button>
-            </div>
-          </div>
-        </div>
-
         <div v-if="typePopoverOpen"
           data-model-tree-popover="true"
           class="absolute left-0 top-full mt-2 w-full rounded-md border border-border bg-background p-2 shadow-md">
           <!-- 名称搜索：与“类型筛选”合并展示，避免用户误以为“搜索类型”会出构件预览结果 -->
           <div class="mb-2 border-b border-border pb-2">
+            <div class="mb-1 text-xs text-muted-foreground">名称</div>
             <input class="h-8 w-full rounded-md border border-input bg-background px-2 text-sm"
-              placeholder="按名称搜索（至少 2 个字符）"
+              placeholder="输入名称或 RefNo，从下拉中选择（至少 2 个字符）"
+              data-testid="model-tree-name-input"
               :value="filterText"
               @input="setFilter(($event.target as HTMLInputElement).value)"
               @keydown.enter="onSearchEnter(($event.target as HTMLInputElement).value)" />
@@ -1636,22 +1603,33 @@ function onSearchEnter(value: string) {
             </div>
           </div>
           <input class="mb-2 h-8 w-full rounded-md border border-input bg-background px-2 text-sm"
-            placeholder="搜索类型（仅过滤类型）"
+            placeholder="输入类型过滤下拉，回车添加手填类型"
+            data-testid="model-tree-type-input"
             :value="typeQuery"
-            @input="setTypeQuery(($event.target as HTMLInputElement).value)" />
+            @input="setTypeQuery(($event.target as HTMLInputElement).value)"
+            @keydown.enter.prevent="onTypeQueryEnter" />
 
           <div class="max-h-56 overflow-auto pr-1">
-            <!-- 预定义类型 -->
-            <div class="mb-1 text-xs text-muted-foreground">常用类型</div>
-            <template v-for="t in NOUN_TYPES.filter(n => !typeQuery || n.toLowerCase().includes(typeQuery.toLowerCase()))" :key="t">
-              <label class="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm hover:bg-muted">
-                <input type="checkbox"
-                  class="h-4 w-4"
-                  :checked="isTypeSelected(t)"
-                  @change="toggleType(t)" />
-                <span class="min-w-0 flex-1 truncate">{{ t }}</span>
-              </label>
-            </template>
+            <div class="mb-1 text-xs text-muted-foreground">{{ hasServerNouns ? '工程里的类型' : '常用类型' }}</div>
+            <div v-if="availableNounsLoading" class="px-2 py-1 text-xs text-muted-foreground">类型加载中...</div>
+            <div v-else-if="availableNounsError" class="px-2 py-1 text-xs text-destructive"
+              :title="availableNounsError">
+              类型清单加载失败，先用常用类型
+            </div>
+            <label v-for="opt in typeOptions" :key="opt.noun"
+              class="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm hover:bg-muted"
+              data-testid="model-tree-type-option">
+              <input type="checkbox"
+                class="h-4 w-4"
+                :checked="isTypeSelected(opt.noun)"
+                @change="toggleType(opt.noun)" />
+              <span class="min-w-0 flex-1 truncate">{{ opt.noun }}</span>
+              <span v-if="opt.count !== null" class="shrink-0 text-xs text-muted-foreground">{{ opt.count }}</span>
+            </label>
+            <div v-if="!availableNounsLoading && typeOptions.length === 0 && typeQuery.trim()"
+              class="px-2 py-1 text-xs text-muted-foreground">
+              没有匹配的类型，回车添加「{{ typeQuery.trim().toUpperCase() }}」
+            </div>
 
             <!-- 自定义类型 -->
             <template v-if="customTypes.length > 0">
@@ -1683,18 +1661,6 @@ function onSearchEnter(value: string) {
                 data-testid="model-tree-full-names" />
               无名构件显示全称
             </label>
-          </div>
-
-          <!-- 添加自定义类型 -->
-          <div class="mt-2 flex items-center gap-1 border-t border-border pt-2">
-            <input v-model="customTypeInput" class="h-7 flex-1 rounded-md border border-input bg-background px-2 text-sm"
-              placeholder="添加自定义类型"
-              @keydown.enter="addCustomType" />
-            <button type="button"
-              class="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-              @click="addCustomType">
-              <Plus class="h-4 w-4" />
-            </button>
           </div>
         </div>
       </div>

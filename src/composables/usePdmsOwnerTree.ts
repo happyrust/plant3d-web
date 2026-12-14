@@ -99,6 +99,11 @@ export function usePdmsOwnerTree(viewerRef: { value: DtxCompatViewer | null }) {
   const typeQuery = ref('');
   const selectedTypes = ref<Set<string>>(new Set());
   const customTypes = ref<Set<string>>(new Set());
+  /** 后端给的类型清单；没加载到时为空，界面退回 `NOUN_TYPES`。 */
+  const availableNouns = ref<{ noun: string; count: number }[]>([]);
+  const availableNounsLoading = ref(false);
+  const availableNounsError = ref<string | null>(null);
+  let availableNounsLoaded = false;
 
   const searchItems = ref<TreeNodeDto[]>([]);
   const searchLoading = ref(false);
@@ -563,8 +568,30 @@ export function usePdmsOwnerTree(viewerRef: { value: DtxCompatViewer | null }) {
     selectedTypes.value = set;
   }
 
+  async function loadAvailableNouns(force = false) {
+    if (!treeSource.nouns) return;
+    if (availableNounsLoading.value) return;
+    if (availableNounsLoaded && !force) return;
+    availableNounsLoading.value = true;
+    availableNounsError.value = null;
+    try {
+      availableNouns.value = await treeSource.nouns();
+      availableNounsLoaded = true;
+    } catch (e) {
+      availableNounsError.value = e instanceof Error ? e.message : String(e);
+    } finally {
+      availableNounsLoading.value = false;
+    }
+  }
+
+  function typeOptionNames(): string[] {
+    return availableNouns.value.length > 0
+      ? availableNouns.value.map((row) => row.noun)
+      : [...NOUN_TYPES];
+  }
+
   function selectAllTypes() {
-    const set = new Set<string>(NOUN_TYPES);
+    const set = new Set<string>(typeOptionNames());
     for (const t of customTypes.value) set.add(t);
     selectedTypes.value = set;
   }
@@ -576,8 +603,14 @@ export function usePdmsOwnerTree(viewerRef: { value: DtxCompatViewer | null }) {
   function addCustomType(type: string) {
     const t = type.trim().toUpperCase();
     if (!t) return false;
-    if (NOUN_TYPES.includes(t as NounType)) return false;
-    if (customTypes.value.has(t)) return false;
+    if (typeOptionNames().includes(t) || customTypes.value.has(t)) {
+      if (!selectedTypes.value.has(t)) {
+        const selected = new Set(selectedTypes.value);
+        selected.add(t);
+        selectedTypes.value = selected;
+      }
+      return true;
+    }
 
     const newCustom = new Set(customTypes.value);
     newCustom.add(t);
@@ -1460,6 +1493,10 @@ export function usePdmsOwnerTree(viewerRef: { value: DtxCompatViewer | null }) {
     typeQuery,
     selectedTypes,
     customTypes,
+    availableNouns,
+    availableNounsLoading,
+    availableNounsError,
+    loadAvailableNouns,
     allTypes,
     filteredTypes,
 

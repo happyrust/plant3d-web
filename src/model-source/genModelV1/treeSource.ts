@@ -36,6 +36,7 @@ import {
   genModelV1Search,
   genModelV1TreeAncestors,
   genModelV1TreeChildren,
+  genModelV1TreeNouns,
   genModelV1TreeRoots,
   isGenModelV1ApiError,
   isResolvedTreeView,
@@ -142,6 +143,7 @@ export type GenModelV1TreeApi = {
   children: typeof genModelV1TreeChildren;
   ancestors: typeof genModelV1TreeAncestors;
   search: typeof genModelV1Search;
+  nouns?: typeof genModelV1TreeNouns;
 };
 
 export const defaultGenModelV1TreeApi: GenModelV1TreeApi = {
@@ -149,6 +151,7 @@ export const defaultGenModelV1TreeApi: GenModelV1TreeApi = {
   children: genModelV1TreeChildren,
   ancestors: genModelV1TreeAncestors,
   search: genModelV1Search,
+  nouns: genModelV1TreeNouns,
 };
 
 export type GenModelV1TreeSourceOptions = {
@@ -674,5 +677,14 @@ export function createGenModelV1TreeSource(options: GenModelV1TreeSourceOptions 
     nodeDtoCache.clear();
   }
 
-  return { worldRoot, groupRoot, node, children, ancestors, search, subtreeRefnos, visibleInsts, invalidate, topLevelSiteMembers };
+  async function nouns(): Promise<{ noun: string; count: number }[]> {
+    if (!api.nouns) return [];
+    await ensureFreshness();
+    const resp = await api.nouns();
+    return (resp.nouns ?? [])
+      .map((row) => ({ noun: String(row.noun ?? '').trim().toUpperCase(), count: Number(row.count) || 0 }))
+      .filter((row) => row.noun);
+  }
+
+  return { worldRoot, groupRoot, node, children, ancestors, search, nouns, subtreeRefnos, visibleInsts, invalidate, topLevelSiteMembers };
 }

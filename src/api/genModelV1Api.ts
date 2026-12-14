@@ -1111,6 +1111,19 @@ export function genModelV1TreeRoots(options?: GenModelV1TreeRootsOptions): Promi
   );
 }
 
+export type TreeNounCount = { noun: string; count: number };
+
+export type TreeNounsResponse = {
+  project: string;
+  mdb: string;
+  nouns: TreeNounCount[];
+};
+
+/** `GET /api/v1/tree/nouns`：当前 MDB 设计库里出现过的全部 noun 与元素数（按名升序）。 */
+export function genModelV1TreeNouns(options?: GenModelV1RequestOptions): Promise<TreeNounsResponse> {
+  return genModelV1Fetch<TreeNounsResponse>('/api/v1/tree/nouns', options);
+}
+
 export type GenModelV1TreeChildrenOptions = GenModelV1RequestOptions & {
   /** 要解析视图（`resolved=1`）：分组节点的 GPITEM 换成真实成员；非分组节点后端原样直通。 */
   resolved?: boolean;

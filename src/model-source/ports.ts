@@ -132,6 +132,8 @@ export type TreeSource = {
   /** 祖先链；现有定位算法已声明不依赖顺序，只要求 `a_b` 归一。 */
   ancestors(refno: string): Promise<AncestorsResponse>;
   search(req: SearchRequest): Promise<SearchResponse>;
+  /** 当前工程里出现过的全部类型（noun）与元素数，供类型筛选下拉；取不到的数据源不实现。 */
+  nouns?(): Promise<{ noun: string; count: number }[]>;
   /** 子树 refno 集；gen-model 源下改为「有几何的构件集 ∪ BFS children」（plan §3）。 */
   subtreeRefnos(refno: string, params?: SubtreeRefnosParams): Promise<SubtreeRefnosResponse>;
   /** 有几何的叶子 refno；gen-model 源下 = 以节点为祖先查 `model/records`，不生成（ADR 0069）。 */
