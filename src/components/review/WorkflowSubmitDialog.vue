@@ -50,22 +50,19 @@ function handleClose() {
 
 <template>
   <Dialog :open="visible"
-    title="确认提交流转"
-    panel-class="max-w-[30rem]"
-    body-class="space-y-5 px-6 py-5"
+    overlay-class="bg-slate-900/30"
+    panel-class="inspection-pane flex max-h-[90vh] max-w-[28rem] flex-col rounded-sm border border-slate-300 shadow-sm"
+    header-class="shrink-0 items-center border-slate-200 px-3 py-1"
+    body-class="min-h-0 space-y-3 overflow-y-auto p-3"
+    footer-class="shrink-0 gap-2 border-slate-200 px-3 py-2"
     @update:open="(open) => emit('update:visible', open)">
-    <div class="rounded-lg border border-success bg-success-subtle p-4" data-testid="workflow-submit-flow">
-      <div class="flex items-center justify-between gap-3">
-        <div class="min-w-0 flex-1">
-          <div class="text-xs text-slate-500">当前环节</div>
-          <div class="mt-1 text-sm font-semibold text-slate-900">{{ currentNodeLabel }}</div>
-        </div>
-        <ArrowRight class="h-5 w-5 shrink-0 text-success" />
-        <div class="min-w-0 flex-1 text-right">
-          <div class="text-xs text-slate-500">下一环节</div>
-          <div class="mt-1 text-sm font-semibold text-success">{{ targetNodeLabel }}</div>
-        </div>
-      </div>
+    <template #title="{ titleId }">
+      <h2 :id="titleId" class="text-sm font-semibold">确认提交流转</h2>
+    </template>
+    <div class="flex flex-wrap items-center gap-2 border-b pb-2 text-xs text-muted-foreground" data-testid="workflow-submit-flow">
+      <span>当前环节</span><strong class="text-foreground">{{ currentNodeLabel }}</strong>
+      <ArrowRight class="h-4 w-4" aria-hidden="true" />
+      <span>下一环节</span><strong class="text-primary">{{ targetNodeLabel }}</strong>
     </div>
 
     <div class="space-y-2">
@@ -75,15 +72,15 @@ function handleClose() {
       <textarea id="workflow-submit-comment"
         v-model="comment"
         data-testid="workflow-submit-comment"
-        class="min-h-[112px] w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand"
+        class="block min-h-20 w-full resize-y border border-slate-300 px-2 py-1.5 text-sm"
         rows="4"
         placeholder="请输入需要提醒后续审核人员注意事项..." />
-      <p class="text-xs text-slate-400">提示：确认提交后，任务将流转至下一环节，当前无法撤回。</p>
+      <p class="text-xs text-slate-400">提交后无法撤回。</p>
     </div>
 
     <template #footer>
-      <Button variant="secondary" :disabled="loading" @click="handleClose">取消</Button>
-      <Button :loading="loading" data-testid="workflow-submit-confirm" @click="handleConfirm">
+      <Button size="sm" class="shadow-none" variant="secondary" :disabled="loading" @click="handleClose">取消</Button>
+      <Button size="sm" class="shadow-none" :loading="loading" data-testid="workflow-submit-confirm" @click="handleConfirm">
         <Send class="mr-1 h-3.5 w-3.5" />
         确认提交流转
       </Button>

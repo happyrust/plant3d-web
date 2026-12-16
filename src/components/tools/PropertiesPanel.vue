@@ -3,14 +3,11 @@ import { computed, ref, watch } from 'vue';
 
 import { Search, ChevronDown, ChevronRight, DoorOpen, History } from 'lucide-vue-next';
 
-import Badge from '@/components/ui/Badge.vue';
-import Input from '@/components/ui/Input.vue';
 import ScrollArea from '@/components/ui/ScrollArea.vue';
 import { ensurePanelAndActivate } from '@/composables/useDockApi';
 import { openRoomInfo } from '@/composables/useRoomInfo';
 import { useSelectionStore } from '@/composables/useSelectionStore';
 import { useToolStore } from '@/composables/useToolStore';
-import { cn } from '@/lib/utils';
 import { getModelSource } from '@/model-source';
 import { requestModelVersionInspect } from '@/utils/modelUnitVersionCompare';
 
@@ -324,37 +321,28 @@ function isGroupCollapsed(groupId: string): boolean {
 </script>
 
 <template>
-  <div class="flex h-full flex-col" data-testid="properties-panel">
-    <!-- 头部 -->
-    <div class="flex-shrink-0 border-b border-border px-3 py-2">
-      <div class="flex items-center justify-between">
-        <div class="flex items-center gap-1.5">
-          <span class="text-xs font-medium text-foreground">属性</span>
-          <Badge variant="secondary" class="text-[10px]">只读</Badge>
-        </div>
-        <div v-if="sel.selectedRefno.value" class="flex min-w-0 max-w-[70%] items-center gap-1">
-          <Badge variant="outline"
-            class="min-w-0 truncate text-[10px]"
-            :class="sel.fullName.value ? '' : 'font-mono'"
-            :title="sel.fullName.value ? `${sel.fullName.value}\n${sel.selectedRefno.value}` : sel.selectedRefno.value">
-            {{ sel.fullName.value || sel.selectedRefno.value }}
-          </Badge>
-          <button type="button"
-            class="inline-flex shrink-0 items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-foreground hover:bg-muted/60"
-            :title="`查看 ${sel.selectedRefno.value} 归属的全部房间`"
-            data-testid="properties-rooms"
-            @click="inspectSelectedRooms">
-            <DoorOpen class="h-3 w-3" />房间
-          </button>
-          <button type="button"
-            class="inline-flex shrink-0 items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-foreground hover:bg-muted/60"
-            :title="`查看 ${sel.selectedRefno.value} 的版本历史（属性变化时间线 + 模型对比）`"
-            data-testid="properties-history"
-            @click="inspectSelectedHistory">
-            <History class="h-3 w-3" />历史
-          </button>
-        </div>
-        <span v-else class="text-[10px] text-muted-foreground">未选择</span>
+  <div class="inspector flex h-full flex-col" data-testid="properties-panel">
+    <div v-if="sel.selectedRefno.value" class="inspector-heading">
+      <div class="flex min-w-0 items-center gap-2">
+        <strong class="truncate font-semibold"
+          :title="sel.fullName.value ? `${sel.fullName.value}\n${sel.selectedRefno.value}` : sel.selectedRefno.value">
+          {{ sel.fullName.value || sel.selectedRefno.value }}
+        </strong>
+        <span class="ml-auto shrink-0 text-xs text-slate-600">只读</span>
+      </div>
+      <div class="mt-1 flex flex-wrap items-center gap-1">
+        <span v-if="sel.fullName.value" class="mr-auto truncate text-xs tabular-nums text-slate-600"
+          :title="sel.selectedRefno.value">{{ sel.selectedRefno.value }}</span>
+        <button type="button"
+          :title="`查看 ${sel.selectedRefno.value} 归属的全部房间`"
+          data-testid="properties-rooms" @click="inspectSelectedRooms">
+          <DoorOpen :size="14" />房间
+        </button>
+        <button type="button"
+          :title="`查看 ${sel.selectedRefno.value} 的版本历史（属性变化时间线 + 模型对比）`"
+          data-testid="properties-history" @click="inspectSelectedHistory">
+          <History :size="14" />历史
+        </button>
       </div>
     </div>
 
@@ -364,21 +352,13 @@ function isGroupCollapsed(groupId: string): boolean {
       :data-sesno="sel.selectedVersionPin.value.sesno"
       data-testid="properties-version-pin-notice">
       属性来自版本 <span class="font-semibold">{{ sel.selectedVersionPin.value.label }} · sesno {{ sel.selectedVersionPin.value.sesno }}</span>
-      （版本对比里点到的那一版，不是当前会话）
+      （版本对比快照）
     </div>
 
-    <!-- 搜索框 -->
-    <div v-if="sel.propertiesData.value" class="flex-shrink-0 border-b border-border px-2 py-1.5">
-      <div class="relative">
-        <Search class="absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-        <Input v-model="searchQuery"
-          type="text"
-          placeholder="筛选属性..."
-          class="h-7 pl-7 text-xs" />
-      </div>
-      <div v-if="stats.total > 0" class="mt-1 text-[10px] text-muted-foreground">
-        {{ stats.filtered }}/{{ stats.total }}
-      </div>
+    <div v-if="sel.propertiesData.value" class="property-filter">
+      <Search aria-hidden="true" :size="14" />
+      <input v-model="searchQuery" type="search" placeholder="筛选属性" aria-label="筛选属性名称或值" />
+      <span v-if="stats.total > 0">{{ stats.filtered }} / {{ stats.total }}</span>
     </div>
 
     <!-- 已删除构件（模型版本差异模式里的幽灵行）：当前会话里没有它，不拉属性，也不当错误 -->
@@ -399,62 +379,30 @@ function isGroupCollapsed(groupId: string): boolean {
     </div>
 
     <!-- 错误状态 -->
-    <div v-else-if="sel.propertiesError.value" class="flex flex-1 items-center justify-center p-3">
-      <div class="rounded bg-destructive/10 px-3 py-2 text-xs text-destructive">
-        {{ sel.propertiesError.value }}
-      </div>
-    </div>
-
-    <!-- 空状态 -->
-    <div v-else-if="!sel.propertiesData.value || groups.length === 0" class="flex flex-1 items-center justify-center">
-      <span class="text-xs text-muted-foreground">
-        {{ !sel.selectedRefno.value ? '点击选择对象' : searchQuery ? '无匹配属性' : '无数据' }}
-      </span>
+    <details v-else-if="sel.propertiesError.value" class="p-3 text-xs leading-5 text-slate-600 [overflow-wrap:anywhere]">
+      <summary class="cursor-pointer text-red-800">属性加载失败，查看详情</summary>
+      {{ sel.propertiesError.value }}
+    </details>
+    <div v-else-if="!sel.propertiesData.value || groups.length === 0" class="inspector-empty">
+      {{ !sel.selectedRefno.value ? '在模型树或三维视图中点击选择对象' : searchQuery ? '无匹配属性' : '暂无属性' }}
     </div>
 
     <!-- 分组属性列表 -->
     <ScrollArea v-else class="min-h-0 flex-1">
       <div class="divide-y divide-border">
         <div v-for="group in groups" :key="group.id">
-          <!-- 分组头部 -->
-          <button class="flex w-full items-center gap-1.5 bg-muted/50 px-2 py-1.5 text-left transition-colors hover:bg-muted"
+          <button type="button" class="property-group" :aria-expanded="!isGroupCollapsed(group.id)"
             @click="toggleGroup(group.id)">
-            <component :is="isGroupCollapsed(group.id) ? ChevronRight : ChevronDown"
-              class="h-3.5 w-3.5 text-muted-foreground" />
-            <span class="text-xs font-medium text-foreground">{{ group.name }}</span>
-            <Badge variant="secondary" class="ml-auto text-[10px]">
-              {{ group.rows.length }}
-            </Badge>
+            <component :is="isGroupCollapsed(group.id) ? ChevronRight : ChevronDown" :size="14" />
+            <span>{{ group.name }}</span>
+            <span class="ml-auto font-normal text-slate-600">{{ group.rows.length }}</span>
           </button>
-
-          <!-- 分组内容 -->
-          <table v-if="!isGroupCollapsed(group.id)" class="w-full">
+          <table v-if="!isGroupCollapsed(group.id)" class="w-full table-fixed" :aria-label="group.name">
             <tbody>
-              <tr v-for="row in group.rows"
-                :key="row.key"
-                :class="cn(
-                  'group border-b border-border/30 last:border-b-0',
-                  'hover:bg-accent/50'
-                )">
-                <!-- 属性名 -->
-                <td class="w-[45%] truncate border-r border-border/30 px-2 py-1 align-top text-xs text-muted-foreground"
-                  :title="row.key">
-                  {{ row.key }}
-                </td>
-
-                <!-- 属性值 -->
-                <td class="px-2 py-1 align-top">
-                  <div :class="cn(
-                         'min-h-[20px] cursor-default truncate rounded px-1 text-xs leading-5',
-                         row.type === 'null' && 'italic text-muted-foreground',
-                         row.type === 'boolean' && (row.value ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'),
-                         row.type === 'number' && 'text-blue-600 dark:text-blue-400',
-                         row.type === 'string' && 'text-foreground',
-                         row.type === 'object' && 'text-muted-foreground'
-                       )"
-                    :title="row.title ?? row.displayValue">
-                    {{ row.displayValue }}
-                  </div>
+              <tr v-for="row in group.rows" :key="row.key">
+                <th scope="row" class="w-[40%] truncate" :title="row.key">{{ row.key }}</th>
+                <td :title="row.title ?? row.displayValue" :class="{ 'text-slate-500': row.type === 'null' }">
+                  {{ row.displayValue }}
                 </td>
               </tr>
             </tbody>
@@ -470,3 +418,99 @@ function isGroupCollapsed(groupId: string): boolean {
     </ScrollArea>
   </div>
 </template>
+
+<style scoped>
+.inspector {
+  color: var(--workbench-ink);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.inspector-heading {
+  padding: 9px 10px 4px;
+}
+
+.inspector-heading button,
+.property-group,
+.property-filter {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+}
+
+.inspector-heading button {
+  padding: 0 4px;
+  height: 26px;
+  color: var(--workbench-blue);
+  border-radius: 3px;
+}
+
+.inspector button:hover {
+  background: var(--workbench-hover);
+}
+
+.property-filter {
+  position: relative;
+  flex: none;
+  padding: 5px 8px;
+  gap: 8px;
+  color: var(--workbench-muted);
+  white-space: nowrap;
+}
+
+.property-filter svg {
+  position: absolute;
+  left: 16px;
+  pointer-events: none;
+}
+
+.property-filter input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px 0 26px;
+  border: 1px solid var(--workbench-line);
+  border-radius: 3px;
+  color: var(--workbench-ink);
+}
+
+.property-filter input::placeholder {
+  color: var(--workbench-muted);
+}
+
+.inspector-empty {
+  padding: 16px 12px;
+  font-size: 12px;
+  color: var(--workbench-muted);
+}
+
+.property-group {
+  width: 100%;
+  height: 30px;
+  background: var(--workbench-surface);
+  border-bottom: 1px solid var(--workbench-line);
+  padding: 0 10px 0 6px;
+  font-weight: 600;
+}
+
+.inspector :is(td, th) {
+  padding: 5px 10px;
+  vertical-align: top;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: left;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid #e6ebf0;
+}
+
+.inspector th {
+  color: var(--workbench-muted);
+  border-right: 1px solid #e6ebf0;
+}
+
+.inspector tr:hover {
+  background: var(--workbench-surface);
+}
+</style>

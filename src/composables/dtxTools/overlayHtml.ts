@@ -1,6 +1,6 @@
 /**
  * 标签 / 图钉 / 卡片的 HTML 与样式串，标签点击动作。
- * 从 useDtxTools.ts 拆出（docs/plans/2026-10-26-usedtxtools-split-plan.md 第 1 步），实现未改。
+ * 位置和交互随投影更新，批注外观由 tailwind.css 的 .dtx-anno-label 统一定义。
  */
 import { escapeAnnotationLabelText } from './geometry';
 
@@ -16,18 +16,6 @@ export function buildAnnotationLabelStyleText(): string {
     'pointer-events:auto',
     'cursor:pointer',
     'user-select:none',
-    'z-index:910',
-    'max-width:280px',
-    'padding:10px 12px',
-    'border-radius:14px',
-    'border:1px solid rgba(148,163,184,0.45)',
-    'background:rgba(15,23,42,0.92)',
-    'color:#e2e8f0',
-    'box-shadow:0 14px 32px rgba(15,23,42,0.35)',
-    'backdrop-filter:blur(10px)',
-    'white-space:pre-wrap',
-    'font-family:\'Segoe UI\',\'PingFang SC\',sans-serif',
-    'line-height:1.45',
   ].join(';');
 }
 
@@ -35,10 +23,10 @@ export function buildAnnotationLabelHtml(title: string, description: string): st
   const safeTitle = escapeAnnotationLabelText(title);
   const safeDescription = escapeAnnotationLabelText(description || '');
   const descriptionHtml = safeDescription
-    ? `<div data-role="annotation-description" style="margin-top:6px;font-size:12px;line-height:1.5;color:rgba(226,232,240,0.9);">${safeDescription}</div>`
+    ? `<div data-role="annotation-description">${safeDescription}</div>`
     : '';
   return [
-    `<div data-role="annotation-title" style="font-weight:700;font-size:13px;line-height:1.3;color:#f8fafc;">${safeTitle}</div>`,
+    `<div data-role="annotation-title">${safeTitle}</div>`,
     descriptionHtml,
   ].join('');
 }
@@ -121,13 +109,13 @@ export function buildInlineAnnotationCardHtml(kindLabel: string, title: string, 
   const safeDescription = escapeAnnotationLabelText(description || '');
   const safeKindLabel = escapeAnnotationLabelText(kindLabel);
   return [
-    '<div data-role="annotation-card-shell" style="display:flex;flex-direction:column;gap:8px;">',
-    '<div data-role="annotation-drag-handle" style="display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:grab;color:rgba(226,232,240,0.8);font-size:11px;letter-spacing:0.04em;text-transform:uppercase;">',
+    '<div data-role="annotation-card-shell">',
+    '<div data-role="annotation-drag-handle" title="拖动批注">',
     `<span>${safeKindLabel}</span>`,
-    '<span style="display:inline-flex;gap:3px;"><span style="width:4px;height:4px;border-radius:999px;background:rgba(226,232,240,0.55);"></span><span style="width:4px;height:4px;border-radius:999px;background:rgba(226,232,240,0.55);"></span><span style="width:4px;height:4px;border-radius:999px;background:rgba(226,232,240,0.55);"></span></span>',
+    '<svg width="16" height="12" aria-hidden="true" viewBox="0 0 16 12"><path stroke="currentColor" d="M1 4.5h14m-14 3h14"/></svg>',
     '</div>',
-    `<input data-role="annotation-title-input" value="${safeTitle}" placeholder="输入批注标题" style="height:28px;border:none;outline:none;background:transparent;color:#f8fafc;font:700 13px/1.3 'Segoe UI','PingFang SC',sans-serif;padding:0;" />`,
-    `<textarea data-role="annotation-description-input" placeholder="输入批注描述（可选）" style="min-height:52px;border:none;outline:none;resize:none;background:transparent;color:rgba(226,232,240,0.92);font:400 12px/1.5 'Segoe UI','PingFang SC',sans-serif;padding:0;">${safeDescription}</textarea>`,
+    `<input data-role="annotation-title-input" value="${safeTitle}" aria-label="批注标题" placeholder="输入批注标题" />`,
+    `<textarea data-role="annotation-description-input" rows="2" aria-label="批注描述" placeholder="输入批注描述（可选）">${safeDescription}</textarea>`,
     '</div>',
   ].join('');
 }

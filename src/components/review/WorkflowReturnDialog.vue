@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 
-import { ArrowLeft, CornerDownLeft } from 'lucide-vue-next';
+import { ArrowRight } from 'lucide-vue-next';
 
 import type { WorkflowNode } from '@/types/auth';
 
@@ -64,48 +64,33 @@ function handleClose() {
 
 <template>
   <Dialog :open="visible"
-    title="确认驳回流转"
-    panel-class="max-w-[30rem]"
-    body-class="space-y-5 px-6 py-5"
+    overlay-class="bg-slate-900/30"
+    panel-class="inspection-pane flex max-h-[90vh] max-w-[28rem] flex-col rounded-sm border border-slate-300 shadow-sm"
+    header-class="shrink-0 items-center border-slate-200 px-3 py-1"
+    body-class="min-h-0 space-y-3 overflow-y-auto p-3"
+    footer-class="shrink-0 gap-2 border-slate-200 px-3 py-2"
     @update:open="(open) => emit('update:visible', open)">
-    <div class="flex items-center gap-2 text-sm font-medium text-danger">
-      <CornerDownLeft class="h-4 w-4" />
-      <span>确认驳回流转并填写流转驳回原因</span>
+    <template #title="{ titleId }">
+      <h2 :id="titleId" class="text-sm font-semibold">确认驳回流转</h2>
+    </template>
+    <div class="flex flex-wrap items-center gap-2 border-b pb-2 text-xs text-muted-foreground" data-testid="workflow-return-flow">
+      <span>当前环节</span><strong class="text-foreground">{{ WORKFLOW_NODE_NAMES[currentNode] }}</strong>
+      <ArrowRight class="h-4 w-4" aria-hidden="true" />
+      <span>目标环节</span><strong class="text-foreground">{{ targetNodeLabel }}</strong>
     </div>
 
-    <div class="rounded-2xl border border-danger/30 bg-danger-subtle p-4" data-testid="workflow-return-flow">
-      <div class="flex items-center justify-between gap-3">
-        <div class="min-w-0 flex-1 rounded-xl bg-danger px-4 py-3 text-danger-foreground shadow-sm">
-          <div class="text-xs font-medium uppercase tracking-[0.16em] text-danger-foreground/80">目标环节</div>
-          <div class="mt-2 text-sm font-semibold">{{ targetNodeLabel }}</div>
-        </div>
-        <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-danger-subtle text-danger">
-          <ArrowLeft class="h-4 w-4" />
-        </div>
-        <div class="min-w-0 flex-1 rounded-xl border border-danger/30 bg-white px-4 py-3">
-          <div class="text-xs font-medium uppercase tracking-[0.16em] text-danger/70">当前环节</div>
-          <div class="mt-2 text-sm font-semibold text-danger">{{ WORKFLOW_NODE_NAMES[currentNode] }}</div>
-        </div>
-      </div>
-    </div>
-
-    <div class="space-y-2">
-      <label class="block text-sm font-medium text-slate-700">目标环节</label>
-      <div class="flex gap-2">
-        <button v-for="node in availableTargetNodes"
-          :key="node.value"
-          type="button"
-          class="flex-1 rounded-xl border px-3 py-2 text-sm font-medium transition-colors"
-          :class="
-            targetNode === node.value
-              ? 'border-danger bg-danger-subtle text-danger'
-              : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
-          "
-          @click="targetNode = node.value">
-          {{ node.label }}
-        </button>
-      </div>
-    </div>
+    <fieldset v-if="availableTargetNodes.length > 1" class="flex flex-wrap gap-1">
+      <legend class="mb-1.5 text-sm font-medium">退回至</legend>
+      <button v-for="node in availableTargetNodes"
+        :key="node.value"
+        type="button"
+        :aria-pressed="targetNode === node.value"
+        class="min-h-8 flex-1 border px-2 text-sm"
+        :class="targetNode === node.value ? 'border-primary bg-brand-subtle font-medium text-primary' : 'hover:bg-muted'"
+        @click="targetNode = node.value">
+        {{ node.label }}
+      </button>
+    </fieldset>
 
     <div class="space-y-2">
       <label for="workflow-return-reason" class="block text-sm font-medium text-slate-700">
@@ -113,16 +98,17 @@ function handleClose() {
       </label>
       <textarea id="workflow-return-reason"
         v-model="reason"
+        required
         data-testid="workflow-return-reason"
-        class="min-h-[112px] w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-danger focus:outline-none focus:ring-4 focus:ring-danger-subtle"
+        class="block min-h-20 w-full resize-y border border-slate-300 px-2 py-1.5 text-sm"
         rows="4"
         placeholder="请输入流转驳回原因（必填）" />
-      <p v-if="reason.trim().length === 0" class="text-xs text-danger">流转驳回原因为必填项</p>
+      <p v-if="reason.trim().length === 0" class="text-xs text-muted-foreground">流转驳回原因为必填项</p>
     </div>
 
     <template #footer>
-      <Button variant="secondary" :disabled="loading" @click="handleClose">取消</Button>
-      <Button variant="danger"
+      <Button size="sm" class="shadow-none" variant="secondary" :disabled="loading" @click="handleClose">取消</Button>
+      <Button size="sm" class="shadow-none" variant="danger"
         :disabled="!canConfirm"
         :loading="loading"
         data-testid="workflow-return-confirm"

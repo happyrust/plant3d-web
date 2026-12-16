@@ -156,10 +156,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="rootEl" class="relative flex min-w-0 items-center gap-2" data-testid="designer-task-switcher">
+  <div ref="rootEl" class="relative flex w-full min-w-0 max-w-[360px] items-center gap-2" data-testid="designer-task-switcher">
     <button ref="triggerEl"
       type="button"
-      class="flex min-w-0 max-w-[420px] items-center gap-2.5 rounded-lg border border-solid border-slate-200 bg-white px-2.5 py-1.5 text-left enabled:hover:border-slate-300 enabled:hover:bg-slate-50 disabled:cursor-default"
+      class="flex min-w-0 max-w-[420px] items-center gap-1.5 bg-white px-1 py-1 text-left enabled:hover:border-slate-300 enabled:hover:bg-slate-50 disabled:cursor-default"
       data-testid="designer-task-switcher-trigger"
       aria-haspopup="listbox"
       :aria-expanded="open"
@@ -187,7 +187,7 @@ onBeforeUnmount(() => {
 
     <div v-if="open"
       ref="listEl"
-      class="absolute left-0 top-full z-30 mt-1 max-h-[360px] w-[360px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-lg"
+      class="absolute left-0 top-full z-30 mt-1 max-h-[360px] w-[360px] max-w-[calc(100cqi-20px)] overflow-y-auto border border-slate-200 bg-white shadow-sm"
       role="listbox"
       aria-label="退回单据"
       data-testid="designer-task-switcher-list"
@@ -196,7 +196,7 @@ onBeforeUnmount(() => {
         :key="task.id"
         type="button"
         role="option"
-        class="flex w-full flex-col gap-1 rounded-lg border-0 px-3 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-brand"
+        class="flex w-full flex-col gap-1 border-b px-2 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-brand"
         :class="task.id === currentTask?.id ? 'bg-brand-subtle' : 'bg-transparent hover:bg-slate-50'"
         :aria-selected="task.id === currentTask?.id"
         :tabindex="index === activeIndex ? 0 : -1"
@@ -204,7 +204,7 @@ onBeforeUnmount(() => {
         @click="chooseTask(task)">
         <span class="flex w-full min-w-0 items-center gap-2">
           <span class="min-w-0 flex-1 truncate text-sm font-semibold text-slate-900" :title="task.title">{{ task.title }}</span>
-          <span class="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold"
+          <span class="shrink-0 whitespace-nowrap px-1 py-0.5 text-[11px] font-semibold"
             :class="getPriorityDisplayName(task.priority).color">
             {{ getPriorityDisplayName(task.priority).label }}
           </span>

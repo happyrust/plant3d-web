@@ -27,9 +27,8 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
-  ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
+  Ruler,
   Square,
   SquareMinus,
   TriangleAlert,
@@ -160,6 +159,7 @@ const OVERLAY_SEGMENTS: { key: OverlaySegmentKey; label: string; title: string; 
 ];
 
 const activeTab = ref<'catalog' | 'results'>('catalog');
+const panelEl = ref<HTMLElement | null>(null);
 const settingsOpen = ref(state.engineRuns.length === 0 && state.results.length === 0);
 const filterTrayOpen = ref(false);
 const onlyViolationsFilter = ref(true);
@@ -568,6 +568,7 @@ const overlaySegment = computed<OverlaySegmentKey | null>(() => {
   return overlayState.activeMode === 'isolate' ? null : overlayState.activeMode;
 });
 
+let initialSizeObserver: ResizeObserver | undefined;
 let clockTimer: ReturnType<typeof setInterval> | null = null;
 let clearArmTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -588,6 +589,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  initialSizeObserver?.disconnect();
   if (clockTimer) clearInterval(clockTimer);
   if (clearArmTimer) clearTimeout(clearArmTimer);
 });
@@ -598,6 +600,17 @@ watch(visibleViolations, () => {
 });
 
 onMounted(() => {
+  // Dock 挂载时可能还没有尺寸。只按首次可见高度折叠，之后保留用户的选择。
+  const panel = panelEl.value;
+  if (panel && settingsOpen.value && typeof ResizeObserver !== 'undefined') {
+    initialSizeObserver = new ResizeObserver(([entry]) => {
+      const height = entry?.contentRect.height;
+      if (!height) return;
+      initialSizeObserver?.disconnect();
+      if (height < 560) settingsOpen.value = false;
+    });
+    initialSizeObserver.observe(panel);
+  }
   if (!state.catalogLoaded && !state.catalogLoading) {
     void loadCatalogs();
   }
@@ -956,12 +969,11 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
 </script>
 
 <template>
-  <div class="flex h-full flex-col bg-background text-foreground text-xs">
+  <div ref="panelEl" class="inspection-pane flex h-full flex-col overflow-y-auto" data-panel="ruleCheck">
     <!-- 顶部栏 -->
-    <div class="flex items-center gap-2 border-b border-border px-3 py-2">
-      <ShieldCheck class="h-4 w-4 shrink-0 text-primary" />
-      <span class="truncate text-sm font-semibold">规范校验</span>
-      <span class="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-foreground/70"
+    <div class="inspection-head sticky top-0 z-20">
+      <h2>规范校验</h2>
+      <span class="text-xs tabular-nums text-muted-foreground"
         data-testid="rule-check-total-count">
         {{ engineCounts.all }} 条
       </span>
@@ -978,9 +990,9 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
       </template>
       <template v-else>
         <button type="button"
-          class="inline-flex h-6 w-6 items-center justify-center rounded border border-border text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+          class="inspection-action"
           :disabled="state.catalogLoading"
-          title="重新加载四套引擎规则目录"
+          title="重新加载四套引擎规则目录" aria-label="刷新规则目录"
           @click="loadCatalogs()">
           <RefreshCw class="h-3 w-3" :class="{ 'animate-spin': state.catalogLoading }" />
         </button>
@@ -999,43 +1011,60 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
     <button v-if="!settingsOpen"
       type="button"
       data-testid="rule-check-settings-summary"
-      class="flex w-full items-center gap-1.5 border-b border-border bg-muted/30 px-3 py-1.5 text-left hover:bg-muted/50"
+      class="inspection-section shrink-0 border-b" :title="settingsSummary" :aria-expanded="false"
       @click="settingsOpen = true">
       <SlidersHorizontal class="h-3 w-3 shrink-0 text-muted-foreground" />
       <span class="min-w-0 flex-1 truncate text-[11px] text-foreground/80">{{ settingsSummary }}</span>
       <span class="shrink-0 text-[11px] font-medium text-primary">调整</span>
       <ChevronDown class="h-3 w-3 shrink-0 text-primary" />
     </button>
-    <div v-else data-testid="rule-check-settings" class="space-y-2 border-b border-border bg-muted/20 px-3 py-2">
+    <div v-else data-testid="rule-check-settings" class="rule-settings shrink-0 space-y-1.5 border-b px-2.5 pb-2 pt-1 text-xs">
       <div class="flex items-center gap-1.5">
-        <SlidersHorizontal class="h-3 w-3 text-muted-foreground" />
-        <span class="text-[11px] font-semibold text-foreground/80">运行设置</span>
-        <span class="text-[11px] text-muted-foreground">运行后自动收起</span>
-        <span class="flex-1" />
-        <button type="button"
-          data-testid="rule-check-settings-toggle"
-          class="inline-flex items-center gap-0.5 text-[11px] font-medium text-primary hover:underline"
-          @click="settingsOpen = false">
+        <span class="flex-1 font-semibold">运行设置</span>
+        <button type="button" data-testid="rule-check-settings-toggle"
+          class="inspection-action" :aria-expanded="true" @click="settingsOpen = false">
           收起
-          <ChevronUp class="h-3 w-3" />
+          <ChevronUp class="h-3.5 w-3.5" />
         </button>
       </div>
 
-      <div class="flex flex-wrap gap-0.5 rounded-md border border-border bg-background p-0.5">
+      <div class="rule-dropdowns">
+        <label class="flex min-w-0 flex-col gap-1">
+          <span class="text-muted-foreground">引擎</span>
+          <select v-model="state.activeEngine" data-testid="rule-check-engine-select" aria-label="校验引擎">
+            <option v-for="eng in ENGINE_OPTIONS" :key="eng" :value="eng">
+              {{ engineOptionLabel(eng) }} ({{ engineCounts[eng] }})
+            </option>
+          </select>
+        </label>
+        <label class="flex min-w-0 flex-col gap-1">
+          <span class="text-muted-foreground">专业</span>
+          <select v-model="state.activeDiscipline" data-testid="rule-check-discipline-select" aria-label="校验专业">
+            <option value="all">全专业 ({{ disciplineCounts.all ?? 0 }})</option>
+            <option v-for="disc in RULE_CHECK_DISCIPLINES" :key="disc" :value="disc">
+              {{ disc }} ({{ disciplineCounts[disc] ?? 0 }})
+            </option>
+          </select>
+        </label>
+      </div>
+
+      <div class="rule-options" role="group" aria-label="校验引擎">
         <button v-for="eng in ENGINE_OPTIONS"
           :key="eng"
           type="button"
-          class="flex flex-auto flex-col items-center whitespace-nowrap rounded px-1.5 py-0.5 transition-colors"
-          :class="state.activeEngine === eng ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted'"
+          class="inline-flex flex-auto items-center justify-center gap-1 whitespace-nowrap border-b-2 px-1 py-1"
+          :aria-pressed="state.activeEngine === eng"
+          :class="state.activeEngine === eng ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:bg-muted'"
           @click="state.activeEngine = eng">
           <span class="text-[11px] font-medium">{{ engineOptionLabel(eng) }}</span>
           <span class="font-mono text-[11px] opacity-80">{{ engineCounts[eng] }}</span>
         </button>
       </div>
 
-      <div class="flex flex-wrap gap-1">
+      <div class="rule-options" role="group" aria-label="校验专业">
         <button type="button"
-          class="rounded border px-2 py-0.5 text-[11px]"
+          :aria-pressed="state.activeDiscipline === 'all'"
+          class="h-7 border px-2 text-xs"
           :class="
             state.activeDiscipline === 'all'
               ? 'border-primary bg-primary/10 font-medium text-primary'
@@ -1046,8 +1075,9 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
         </button>
         <button v-for="disc in RULE_CHECK_DISCIPLINES"
           :key="disc"
+          :aria-pressed="state.activeDiscipline === disc"
           type="button"
-          class="rounded border px-2 py-0.5 text-[11px]"
+          class="h-7 border px-2 text-xs"
           :class="
             state.activeDiscipline === disc
               ? 'border-primary bg-primary/10 font-medium text-primary'
@@ -1059,37 +1089,27 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
       </div>
 
       <!-- 精确复核：最小净距类规则按三维网格精算 -->
-      <label v-if="showPreciseToggle"
-        data-testid="rule-check-precise-toggle"
-        class="flex cursor-pointer items-center gap-2 rounded-md border px-2 py-1.5"
-        :class="state.precise ? 'border-primary/40 bg-primary/5' : 'border-border bg-background'">
-        <input v-model="state.precise"
-          type="checkbox"
-          data-testid="rule-check-precise-input"
-          class="peer sr-only" />
-        <span class="relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-primary/40"
-          :class="state.precise ? 'bg-primary' : 'bg-muted-foreground/40'"
-          aria-hidden="true">
-          <span class="absolute h-3 w-3 rounded-full bg-white shadow transition-transform"
-            :class="state.precise ? 'translate-x-3.5' : 'translate-x-0.5'" />
-        </span>
-        <span class="min-w-0 space-y-0.5">
-          <span class="block text-[11px] font-medium text-foreground">精确复核（网格外表面距离）</span>
-          <span class="block text-[11px] leading-snug text-muted-foreground">
-            最小净距类规则先用包围盒估算初筛，再按三维网格精算剔除误报；缺网格的保留估算结果，耗时会增加。
-          </span>
-        </span>
-      </label>
+      <div v-if="showPreciseToggle" class="flex flex-wrap items-baseline justify-between gap-x-1">
+        <label data-testid="rule-check-precise-toggle" class="flex min-h-7 cursor-pointer items-center gap-1.5">
+          <input v-model="state.precise" type="checkbox" data-testid="rule-check-precise-input" class="h-3.5 w-3.5" />
+          精确复核（网格外表面距离）
+        </label>
+        <details class="rule-precision">
+          <summary class="cursor-pointer text-primary">说明</summary>
+          <p class="pb-1 leading-5 text-muted-foreground">
+            净距先按包围盒初筛，再用网格精算，耗时较长。缺少网格时保留估算结果。
+          </p>
+        </details>
+      </div>
 
-      <!-- BRAN 与交互选集输入 -->
-      <div v-if="showBranInput" class="flex items-center gap-1.5">
-        <label class="w-10 shrink-0 text-[11px] text-muted-foreground">BRAN</label>
-        <div class="flex shrink-0 overflow-hidden rounded border border-border bg-background" data-testid="rule-check-bran-scope">
+      <div v-if="showBranInput" class="rule-bran">
+        <span class="text-muted-foreground">BRAN</span>
+        <div class="bran-scope flex shrink-0 overflow-hidden border bg-white" data-testid="rule-check-bran-scope">
           <button v-for="opt in BRAN_SCOPE_OPTIONS"
             :key="opt.key"
             type="button"
             :data-testid="`rule-check-bran-scope-${opt.key}`"
-            class="px-1.5 py-1 text-[11px] transition-colors"
+            class="min-h-6 px-2 text-xs" :aria-pressed="state.branScope === opt.key"
             :class="
               state.branScope === opt.key
                 ? 'bg-primary/10 font-medium text-primary'
@@ -1104,10 +1124,11 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
           type="text"
           data-testid="rule-check-bran-input"
           :disabled="state.branScope === 'all'"
-          :placeholder="state.branScope === 'all' ? '全项目逐根运行 BRAN 拓扑规则（耗时较长）' : '如 24381_145018（BRAN 拓扑规则必填）'"
-          class="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 font-mono text-[11px] focus:border-primary focus:outline-none disabled:opacity-50" />
+          aria-label="BRAN 参考号"
+          :placeholder="state.branScope === 'all' ? '逐根检查，耗时较长' : 'BRAN 参考号，如 8000_6'"
+          class="h-7 min-w-0 flex-1 border border-input bg-white px-1.5 text-xs focus:border-primary focus:outline-none disabled:opacity-50" />
         <button type="button"
-          class="shrink-0 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-muted disabled:opacity-50"
+          class="h-7 shrink-0 border border-input bg-white px-1.5 text-xs hover:bg-muted disabled:opacity-50"
           title="填入当前三维选中构件的 refno"
           :disabled="state.branScope === 'all'"
           @click="handleFillBranFromSelection()">
@@ -1120,11 +1141,11 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
         <input v-model="state.siteZoneScopeText"
           type="text"
           data-testid="rule-check-site-zone-scope-input"
-          placeholder="可选：SITE / ZONE refno（空间净距与 BRAN 全项目共用）"
-          class="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 font-mono text-[11px] focus:border-primary focus:outline-none" />
+          aria-label="SITE 或 ZONE 范围（可选）" placeholder="SITE / ZONE 参考号" title="可选，空间净距与 BRAN 全项目共用"
+          class="h-7 min-w-0 flex-1 border border-input bg-white px-1.5 text-xs focus:border-primary focus:outline-none" />
         <button type="button"
           data-testid="rule-check-site-zone-scope-add-btn"
-          class="shrink-0 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-muted"
+          class="h-7 shrink-0 border border-input bg-white px-1.5 text-xs hover:bg-muted"
           title="追加当前三维选中的 SITE / ZONE"
           @click="handleAppendSiteZoneScopeFromSelection()">
           +选中
@@ -1135,10 +1156,10 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
         <label class="w-10 shrink-0 text-[11px] text-muted-foreground">选集</label>
         <input v-model="state.attrScopeText"
           type="text"
-          placeholder="可选：逗号分隔 refno（通道/火灾/点选支架）"
-          class="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 font-mono text-[11px] focus:border-primary focus:outline-none" />
+          aria-label="选集参考号（可选）" placeholder="多个参考号用逗号分隔" title="可选，适用于通道、火灾及点选支架"
+          class="h-7 min-w-0 flex-1 border border-input bg-white px-1.5 text-xs focus:border-primary focus:outline-none" />
         <button type="button"
-          class="shrink-0 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-muted"
+          class="h-7 shrink-0 border border-input bg-white px-1.5 text-xs hover:bg-muted"
           title="按序追加当前三维选中构件"
           @click="handleAppendScopeFromSelection()">
           +选中
@@ -1147,13 +1168,13 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
     </div>
 
     <!-- 主视图切换 Tab -->
-    <div class="flex items-center gap-4 border-b border-border px-3">
+    <div class="flex shrink-0 items-center gap-4 border-b px-2.5">
       <button type="button"
-        data-testid="rule-check-catalog-tab"
+        :aria-pressed="activeTab === 'catalog'" data-testid="rule-check-catalog-tab"
         class="inline-flex items-center gap-1 border-b-2 py-1.5 text-[12px] font-medium transition-colors"
         :class="
           activeTab === 'catalog'
-            ? 'border-foreground text-foreground'
+            ? 'border-primary text-primary'
             : 'border-transparent text-muted-foreground hover:text-foreground'
         "
         @click="activeTab = 'catalog'">
@@ -1161,11 +1182,11 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
         <span class="rounded bg-muted px-1 font-mono text-[11px] tabular-nums text-foreground/70">{{ filteredCatalog.length }}</span>
       </button>
       <button type="button"
-        data-testid="rule-check-results-tab"
+        :aria-pressed="activeTab === 'results'" data-testid="rule-check-results-tab"
         class="inline-flex items-center gap-1 border-b-2 py-1.5 text-[12px] font-medium transition-colors"
         :class="
           activeTab === 'results'
-            ? 'border-foreground text-foreground'
+            ? 'border-primary text-primary'
             : 'border-transparent text-muted-foreground hover:text-foreground'
         "
         @click="activeTab = 'results'">
@@ -1187,7 +1208,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
     </div>
 
     <!-- Tab 1: 规则目录（按专业分组，运行后每条显示本次结果） -->
-    <div v-if="activeTab === 'catalog'" class="flex flex-1 flex-col overflow-hidden">
+    <div v-if="activeTab === 'catalog'" class="flex min-h-64 flex-1 flex-col overflow-y-auto text-xs">
       <div class="space-y-1.5 border-b border-border px-3 py-1.5">
         <div class="flex items-center gap-1.5">
           <div class="relative min-w-0 flex-1">
@@ -1195,8 +1216,8 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
             <input v-model="state.searchKeyword"
               type="text"
               data-testid="rule-check-catalog-search"
-              placeholder="搜索规则 id / 标题 / 规范要求 / #工单号…"
-              class="w-full rounded border border-border bg-background py-1 pl-7 pr-2 text-[11px] focus:border-primary focus:outline-none" />
+              aria-label="搜索规则" placeholder="规则编号、标题、要求或工单号"
+              class="h-7 w-full border border-border bg-background py-1 pl-7 pr-2 text-[11px] focus:border-primary focus:outline-none" />
           </div>
           <button v-if="hasRunOutcome"
             type="button"
@@ -1212,7 +1233,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
             只看有检出
           </button>
         </div>
-        <div class="flex items-center gap-1.5 text-[11px]">
+        <div class="flex flex-wrap items-center gap-1 text-xs">
           <span data-testid="rule-check-selection-hint"
             :class="state.selectedRuleIds.length > 0 ? 'text-primary' : 'text-muted-foreground'">
             {{
@@ -1244,7 +1265,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
         </div>
       </div>
 
-      <div class="flex-1 overflow-y-auto">
+      <div class="min-h-40 flex-1 overflow-y-auto">
         <div v-if="state.catalogLoading" data-testid="rule-check-catalog-loading" class="space-y-3 px-3 py-3" aria-busy="true">
           <div v-for="n in 4" :key="n" class="flex animate-pulse items-start gap-2">
             <span class="h-3.5 w-3.5 shrink-0 rounded bg-muted" />
@@ -1258,7 +1279,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
         <div v-else-if="catalogUnavailable"
           data-testid="rule-check-catalog-error"
           class="flex flex-col items-center gap-1.5 px-6 py-8 text-center">
-          <span class="flex h-10 w-10 items-center justify-center rounded-full bg-destructive/10">
+          <span class="flex items-center justify-center">
             <PlugZap class="h-5 w-5 text-destructive" />
           </span>
           <div class="text-[13px] font-semibold text-foreground">规则目录加载失败</div>
@@ -1313,16 +1334,21 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
             <div v-for="row in section.rows"
               :key="`${row.engine}:${row.id}`"
               data-testid="rule-check-catalog-row"
-              class="flex cursor-pointer items-start gap-2 border-b border-border/60 px-3 py-2"
+              role="checkbox"
+              tabindex="0"
+              :aria-checked="state.selectedRuleIds.includes(row.id)"
+              class="flex cursor-pointer items-start gap-2 border-b px-2.5 py-2"
               :class="state.selectedRuleIds.includes(row.id) ? 'bg-primary/5' : 'hover:bg-muted/50'"
+              @keydown.space.prevent="toggleRuleSelection(row.id)"
+              @keydown.enter.prevent="toggleRuleSelection(row.id)"
               @click="toggleRuleSelection(row.id)">
               <component :is="state.selectedRuleIds.includes(row.id) ? CheckSquare : Square"
                 class="mt-0.5 h-3.5 w-3.5 shrink-0"
                 :class="state.selectedRuleIds.includes(row.id) ? 'text-primary' : 'text-muted-foreground'" />
               <div class="min-w-0 flex-1 space-y-0.5">
-                <div class="flex items-center gap-1.5">
-                  <span class="font-mono font-medium text-foreground">{{ row.id }}</span>
-                  <span class="rounded border border-border px-1 text-[11px] text-muted-foreground">
+                <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-muted-foreground">
+                  <span class="font-mono">{{ row.id }}</span>
+                  <span class="text-xs text-muted-foreground">
                     {{ RULE_CHECK_ENGINE_LABELS[row.engine] }}
                   </span>
                   <span class="font-mono text-[11px] text-muted-foreground">#{{ row.issue }}</span>
@@ -1343,8 +1369,8 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
                     {{ outcomeLabel(ruleOutcome(row)) }}
                   </span>
                 </div>
-                <div class="text-[11px] text-foreground">{{ row.title }}</div>
-                <div class="font-mono text-[11px] text-muted-foreground">规范：{{ row.requirement }}</div>
+                <div class="text-sm font-medium">{{ row.title }}</div>
+                <div class="text-xs leading-5 text-muted-foreground">{{ row.requirement }}</div>
               </div>
             </div>
           </template>
@@ -1352,7 +1378,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
       </div>
     </div>
     <!-- Tab 2: 校验结果与三维高亮定位 -->
-    <div v-else class="flex flex-1 flex-col overflow-hidden">
+    <div v-else class="flex min-h-64 flex-1 flex-col overflow-y-auto text-xs">
       <!-- 运行中：分引擎进度（固定在顶部） -->
       <div v-if="state.running && hasEngineRuns" data-testid="rule-check-progress" class="space-y-1.5 border-b border-border px-3 py-2">
         <div class="flex items-center gap-1.5">
@@ -1394,7 +1420,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
       <div ref="listRef"
         data-testid="rule-check-result-list"
         tabindex="0"
-        class="relative flex-1 overflow-y-auto focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/40"
+        class="relative min-h-40 flex-1 overflow-y-auto focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/40"
         @keydown="handleListKeydown">
         <!-- 引擎失败：写清原因，在这里重试 -->
         <div v-for="run in failedRuns"
@@ -1456,13 +1482,13 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
         <!-- 本次结果概览 -->
         <div v-if="state.batches.length > 0 || (!state.running && hasEngineRuns)"
           data-testid="rule-check-overview"
-          class="space-y-2 px-3 pb-2 pt-2.5">
-          <div class="flex items-center gap-1.5">
+          class="space-y-1.5 px-2.5 py-2">
+          <div class="flex flex-wrap items-center gap-1.5">
             <span class="shrink-0 text-[13px] font-semibold">本次结果</span>
             <span v-if="state.running" class="truncate text-[11px] text-muted-foreground">陆续并入中…</span>
             <span v-else
               data-testid="rule-check-run-meta"
-              class="truncate text-[11px] tabular-nums text-muted-foreground"
+              class="rule-run-meta text-xs tabular-nums text-muted-foreground"
               :title="engineTimingsTitle">
               {{ lastRunTime }} · 共运行 {{ summaryStats.rulesRun }} 条<template v-if="summaryStats.rulesRun > displayedSummaryStats.rulesRun">（已折叠 {{ summaryStats.rulesRun - displayedSummaryStats.rulesRun }} 条重复）</template><template v-if="displayedSummaryStats.uncheckedRules > 0">（{{ displayedSummaryStats.uncheckedRules }} 条未检查）</template> · 用时 {{ formatRuleCheckDuration(state.runElapsedMs) }}
             </span>
@@ -1487,43 +1513,51 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
             </template>
           </div>
 
-          <div v-if="state.results.length > 0" class="flex flex-wrap items-center gap-1" role="group" aria-label="按严重度筛选">
-            <button v-for="chip in SEVERITY_CHIPS"
-              :key="chip.key"
-              type="button"
-              :data-testid="`rule-check-result-filter-${chip.key}`"
-              class="inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[12px] transition-colors"
-              :class="
-                resultSeverityFilter === chip.key
-                  ? 'border-foreground/50 bg-muted font-medium text-foreground'
-                  : 'border-border bg-background text-foreground/80 hover:bg-muted/60'
-              "
-              :aria-pressed="resultSeverityFilter === chip.key"
-              @click="toggleSeverityCell(chip.key)">
-              <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="chip.dot" aria-hidden="true" />
-              {{ chip.label }}
-              <span class="font-mono tabular-nums"
-                :class="resultSeverityCounts[chip.key] > 0 ? 'font-semibold text-foreground' : 'text-muted-foreground'">
-                {{ resultSeverityCounts[chip.key] }}
-              </span>
-            </button>
-            <template v-if="resultSeverityCounts.firezone > 0 || resultSeverityFilter === 'firezone'">
-              <span class="px-0.5 text-muted-foreground" aria-hidden="true">·</span>
-              <button type="button"
-                data-testid="rule-check-result-filter-firezone"
-                class="inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[12px] transition-colors"
+          <div v-if="state.results.length > 0 || !state.running" class="flex flex-wrap items-center gap-x-1">
+            <div v-if="state.results.length > 0" class="rule-severities contents" role="group" aria-label="按严重度筛选">
+              <button v-for="chip in SEVERITY_CHIPS"
+                :key="chip.key"
+                type="button"
+                :data-testid="`rule-check-result-filter-${chip.key}`"
+                class="inline-flex h-7 items-center gap-1 border-b-2 px-1 text-xs"
                 :class="
-                  resultSeverityFilter === 'firezone'
-                    ? 'border-foreground/50 bg-muted font-medium text-foreground'
-                    : 'border-border bg-background text-foreground/80 hover:bg-muted/60'
+                  resultSeverityFilter === chip.key
+                    ? 'border-primary font-medium text-primary'
+                    : 'border-transparent text-foreground/80 hover:bg-muted'
                 "
-                :aria-pressed="resultSeverityFilter === 'firezone'"
-                title="火灾分区标注也计在左侧的严重度里"
-                @click="toggleSeverityCell('firezone')">
-                其中火灾分区
-                <span class="font-mono font-semibold tabular-nums">{{ resultSeverityCounts.firezone }}</span>
+                :aria-pressed="resultSeverityFilter === chip.key"
+                @click="toggleSeverityCell(chip.key)">
+                <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="chip.dot" aria-hidden="true" />
+                {{ chip.label }}
+                <span class="font-mono tabular-nums"
+                  :class="resultSeverityCounts[chip.key] > 0 ? 'font-semibold text-foreground' : 'text-muted-foreground'">
+                  {{ resultSeverityCounts[chip.key] }}
+                </span>
               </button>
-            </template>
+              <template v-if="resultSeverityCounts.firezone > 0 || resultSeverityFilter === 'firezone'">
+                <button type="button"
+                  data-testid="rule-check-result-filter-firezone"
+                  class="inline-flex h-7 items-center gap-1 border-b-2 px-1 text-xs"
+                  :class="
+                    resultSeverityFilter === 'firezone'
+                      ? 'border-primary font-medium text-primary'
+                      : 'border-transparent text-foreground/80 hover:bg-muted'
+                  "
+                  :aria-pressed="resultSeverityFilter === 'firezone'"
+                  title="火灾分区标注也计在左侧的严重度里"
+                  @click="toggleSeverityCell('firezone')">
+                  其中火灾分区
+                  <span class="font-mono font-semibold tabular-nums">{{ resultSeverityCounts.firezone }}</span>
+                </button>
+              </template>
+            </div>
+            <button v-if="!state.running" type="button"
+              data-testid="rule-check-clear-results-btn"
+              class="ml-auto h-7 shrink-0 text-xs hover:underline"
+              :class="clearArmed ? 'font-medium text-red-700' : 'text-muted-foreground hover:text-foreground'"
+              @click="handleClearClick()">
+              {{ clearArmed ? '再点一次清空本次结果' : '清空结果' }}
+            </button>
           </div>
 
           <div v-if="preciseSummary"
@@ -1537,7 +1571,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
               <span class="text-[11px] text-amber-800">本次结果均为包围盒估算（候选对超上限或复核异常，详见运行提示）</span>
             </template>
             <template v-else>
-              <Sparkles class="h-3.5 w-3.5" :class="preciseSummary.status === 'partial' ? 'text-amber-700' : 'text-emerald-700'" aria-hidden="true" />
+              <Ruler class="h-3.5 w-3.5" :class="preciseSummary.status === 'partial' ? 'text-amber-700' : 'text-emerald-700'" aria-hidden="true" />
               <span class="font-semibold" :class="preciseSummary.status === 'partial' ? 'text-amber-800' : 'text-emerald-800'">
                 {{ preciseSummary.status === 'partial' ? '精确复核（部分精算）' : '精确复核' }}
               </span>
@@ -1600,35 +1634,27 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
             <TriangleAlert class="mt-px h-3 w-3 shrink-0" aria-hidden="true" />
             <span class="min-w-0">{{ truncatedNotice }}</span>
           </div>
-
-          <div v-if="!state.running" class="flex justify-end">
-            <button type="button"
-              data-testid="rule-check-clear-results-btn"
-              class="text-[11px] hover:underline"
-              :class="clearArmed ? 'font-medium text-red-700' : 'text-muted-foreground hover:text-foreground'"
-              @click="handleClearClick()">
-              {{ clearArmed ? '再点一次清空本次结果' : '清空结果' }}
-            </button>
-          </div>
         </div>
 
         <!-- 结果工具条（吸顶）：搜索 + 筛选托盘 + 视图切换 + 三维着色 -->
         <div v-if="activeBaseViolations.length > 0"
           data-testid="rule-check-result-toolbar"
-          class="sticky top-0 z-10 space-y-1.5 border-y border-border bg-background px-3 py-1.5">
-          <div class="flex items-center gap-1.5">
-            <div class="relative min-w-0 flex-1">
+          class="rule-result-tools z-10 space-y-1.5 border-y bg-white px-2.5 py-1.5">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <div class="rule-result-search relative min-w-0 flex-auto basis-20">
               <Search class="pointer-events-none absolute left-2 top-1.5 h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
               <input v-model="resultKeyword"
                 type="text"
                 data-testid="rule-check-result-search"
-                placeholder="筛选结果：规则 / 房号 / refno / 详情…"
+                placeholder="搜索结果"
                 aria-label="筛选结果"
                 class="h-7 w-full rounded border border-border bg-background pl-7 pr-2 text-[12px] focus:border-primary focus:outline-none" />
             </div>
             <button type="button"
               data-testid="rule-check-filter-toggle"
-              class="inline-flex h-7 shrink-0 items-center gap-1 rounded border px-2 text-[12px] transition-colors"
+              title="筛选结果"
+              :aria-label="trayFilterCount ? `筛选结果，已选 ${trayFilterCount} 项` : '筛选结果'"
+              class="rule-filter-button inline-flex h-7 shrink-0 items-center gap-1 rounded border px-2 text-[12px] transition-colors"
               :class="
                 filterTrayOpen
                   ? 'border-primary/40 bg-primary/10 text-primary'
@@ -1637,7 +1663,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
               :aria-expanded="filterTrayOpen"
               @click="filterTrayOpen = !filterTrayOpen">
               <ListFilter class="h-3.5 w-3.5" aria-hidden="true" />
-              筛选
+              <span class="rule-filter-label">筛选</span>
               <span v-if="trayFilterCount > 0" class="rounded-full bg-primary px-1.5 font-mono text-[11px] leading-4 text-primary-foreground">{{ trayFilterCount }}</span>
             </button>
             <div class="flex h-7 shrink-0 items-center rounded border border-border bg-muted/40 p-px" role="group" aria-label="列表视图">
@@ -1646,7 +1672,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
                 title="平铺列表"
                 aria-label="平铺列表"
                 class="inline-flex h-full w-7 items-center justify-center rounded-sm"
-                :class="!groupByRule ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                :class="!groupByRule ? 'bg-brand-subtle text-primary' : 'text-muted-foreground hover:text-foreground'"
                 :aria-pressed="!groupByRule"
                 @click="groupByRule = false">
                 <List class="h-3.5 w-3.5" aria-hidden="true" />
@@ -1656,7 +1682,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
                 title="按规则分组"
                 aria-label="按规则分组"
                 class="inline-flex h-full w-7 items-center justify-center rounded-sm"
-                :class="groupByRule ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                :class="groupByRule ? 'bg-brand-subtle text-primary' : 'text-muted-foreground hover:text-foreground'"
                 :aria-pressed="groupByRule"
                 @click="groupByRule = true">
                 <Layers class="h-3.5 w-3.5" aria-hidden="true" />
@@ -1664,7 +1690,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
             </div>
           </div>
 
-          <div v-if="filterTrayOpen" data-testid="rule-check-filter-tray" class="space-y-1.5 rounded-md border border-border bg-muted/30 p-2">
+          <div v-if="filterTrayOpen" data-testid="rule-check-filter-tray" class="rule-filter-tray space-y-1.5 bg-muted p-2">
             <div v-if="preciseSummary" class="flex items-center gap-1.5" data-testid="rule-check-accuracy-filter">
               <span class="w-8 shrink-0 text-[11px] text-muted-foreground">口径</span>
               <div class="flex rounded border border-border bg-background p-px">
@@ -1902,7 +1928,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
                     <span class="shrink-0 whitespace-nowrap font-mono text-[12px] font-semibold text-foreground">{{ group.ruleId }}</span>
                     <span class="truncate text-[12px] text-muted-foreground" :title="group.title">{{ group.title }}</span>
                   </button>
-                  <span class="shrink-0 rounded-full bg-red-50 px-1.5 font-mono text-[11px] font-semibold tabular-nums text-red-700">
+                  <span class="shrink-0 bg-red-50 px-1.5 font-mono text-[11px] font-semibold tabular-nums text-red-700">
                     {{ group.violations.length }}
                   </span>
                   <button type="button"
@@ -2025,15 +2051,72 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
       <!-- 键盘浏览提示 -->
       <div v-if="allViolations.length > 0"
         data-testid="rule-check-result-footer"
-        class="flex items-center gap-1.5 border-t border-border bg-muted/30 px-3 py-1 text-[11px] text-foreground/70">
-        <kbd class="rounded border border-border bg-background px-1 font-mono text-[11px]">↑↓</kbd>切换
-        <kbd class="rounded border border-border bg-background px-1 font-mono text-[11px]">Enter</kbd>定位
-        <kbd class="rounded border border-border bg-background px-1 font-mono text-[11px]">Esc</kbd>收起
-        <span class="flex-1" />
-        <span data-testid="rule-check-result-position" class="font-mono tabular-nums">
+        class="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 whitespace-nowrap border-t border-border bg-muted/30 px-2 py-1 text-xs text-muted-foreground">
+        <span><kbd class="mr-1 font-mono">↑↓</kbd>切换</span>
+        <span><kbd class="mr-1 font-mono">Enter</kbd>定位</span>
+        <span><kbd class="mr-1 font-mono">Esc</kbd>收起</span>
+        <span data-testid="rule-check-result-position" class="ml-auto tabular-nums">
           {{ activeNavIndex >= 0 ? `第 ${activeNavIndex + 1} / ${navOrder.length} 项` : `${visibleViolations.length} 项` }}
         </span>
       </div>
     </div>
   </div>
 </template>
+
+<style scoped lang="scss">
+.rule-dropdowns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  gap: 6px;
+
+  select {
+    height: 28px;
+    padding: 0 4px;
+    border: 1px solid var(--workbench-line);
+    background: white;
+  }
+}
+
+.rule-options { display: none; }
+.rule-precision[open] { flex-basis: 100%; }
+.rule-bran {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  .bran-scope { grid-column: 2 / -1; justify-self: start; }
+  input { grid-column: 1 / 3; width: 100%; }
+}
+
+.rule-run-meta { order: 1; flex-basis: 100%; }
+
+@container inspection (min-width: 500px) {
+  .rule-dropdowns { display: none; }
+  .rule-options { display: flex; flex-wrap: wrap; gap: 4px; }
+  .rule-bran {
+    grid-template-columns: 40px auto minmax(0, 1fr) auto;
+    .bran-scope, input { grid-column: auto; }
+  }
+  .rule-run-meta { order: 0; flex-basis: auto; }
+}
+
+@container inspection (max-width: 259px) {
+  .rule-result-search { flex-basis: 68px; }
+  .rule-filter-button { min-width: 28px; justify-content: center; padding-inline: 4px; }
+  .rule-filter-label { display: none; }
+  .rule-severities button { padding-inline: 1px; gap: 2px; }
+}
+
+@container inspection (max-width: 239px) {
+  .rule-dropdowns { grid-template-columns: 1fr; }
+  .inspection-head {
+    column-gap: 4px;
+    padding-inline: 6px;
+    [data-testid="rule-check-run-btn"] { padding-inline: 6px; }
+  }
+}
+
+@media (min-height: 640px) {
+  .rule-result-tools:not(:has(.rule-filter-tray)) { position: sticky; top: 0; }
+}
+</style>

@@ -122,8 +122,8 @@ describe('clearanceRecordToDimensionInput', () => {
     expect(clearanceRecordToDimensionInput(intersecting, options)).toBeNull();
   });
 
-  it('still converts stale records — the retained snapshot is the honest old value', () => {
-    const record = createClearanceRecord(input({ status: 'stale' }));
-    expect(clearanceRecordToDimensionInput(record, options)).not.toBeNull();
+  it.each(['stale', 'failed'] as const)('保留 %s 快照的锚点，但转换后尺寸失效', (status) => {
+    const record = createClearanceRecord(input({ status }));
+    expect(clearanceRecordToDimensionInput(record, options)?.validity).toBe('invalid');
   });
 });

@@ -42,14 +42,18 @@ import {
 } from '@/composables/useModelTreeSourceStore';
 import {
   initPanelZones,
+  DEFAULT_ZONE_SIZE,
+  syncPanelZones,
   disposePanelZones,
   getCollapsedZones,
+  getZoneSize,
   toggleZone as togglePanelZone,
   onPanelOpened,
   resetZoneState,
   ZONE_PANELS,
   type ZoneName,
 } from '@/composables/usePanelZones';
+import { usePdmsConsoleCommands } from '@/composables/usePdmsConsoleCommands';
 import { RENDER_STYLE_PRESETS, useRenderStyleStore, type RenderStyle } from '@/composables/useRenderStyleStore';
 import { clearReviewAttachmentPreview, openReviewAttachmentPreview } from '@/composables/useReviewAttachmentPreview';
 import { useReviewStore } from '@/composables/useReviewStore';
@@ -69,11 +73,15 @@ const LAYOUT_MIGRATION_PROPERTIES_KEY = 'plant3d-web-dock-layout-v3-migrated-pro
 const popoutUrl = `${import.meta.env.BASE_URL}popout.html`;
 
 type DockviewGroupLike = {
+  readonly element?: HTMLElement;
   api: {
     readonly width: number;
     readonly height: number;
+    readonly isVisible: boolean;
+    setVisible: (visible: boolean) => void;
     setSize: (size: { width?: number; height?: number }) => void;
     location?: { type?: string };
+    moveTo(options: { group?: DockviewGroupLike; position?: 'left' | 'right' }): void;
   };
   id: string;
   panels: DockviewPanelLike[];
@@ -84,6 +92,7 @@ type DockviewPanelLike = {
   api: {
     close: () => void;
     setActive: () => void;
+    moveTo(options: { group: DockviewGroupLike; position: 'left' | 'right' }): void;
   };
   group?: DockviewGroupLike;
 };
@@ -94,6 +103,7 @@ type DockPanelAddOptions = {
 };
 
 type DockApi = {
+  layout: (width: number, height: number) => void;
   addPanel: (options: DockPanelAddOptions) => DockviewPanelLike;
   getPanel: (id: string) => DockviewPanelLike | undefined;
   getGroup: (id: string) => DockviewGroupLike | undefined;
@@ -103,15 +113,19 @@ type DockApi = {
   onDidAddGroup?: (cb: (group: DockviewGroupLike) => void) => unknown;
   onDidRemoveGroup?: (cb: (group: DockviewGroupLike) => void) => unknown;
   addPopoutGroup: (group: unknown) => void;
+  hasMaximizedGroup?: () => boolean;
+  exitMaximizedGroup?: () => void;
   activeGroup?: unknown;
 };
 
 const api = ref<DockApi | null>(null);
+const dockRoot = ref<HTMLElement | null>(null);
 
 const reviewStore = useReviewStore();
 const toolStore = useToolStore();
 const userStore = useUserStore();
 const viewerContext = useViewerContext();
+usePdmsConsoleCommands();
 const displayThemeStore = useDisplayThemeStore();
 const modelTreeSourceStore = useModelTreeSourceStore();
 const renderStyleStore = useRenderStyleStore();
@@ -243,7 +257,9 @@ function addPanelSafely(
   const existing = dockApi.getPanel(options.id);
   if (existing) return existing;
   try {
-    return dockApi.addPanel(options);
+    const panel = dockApi.addPanel(options);
+    if (options.initialWidth && lastDockWidth) reapplySideZoneSizes();
+    return panel;
   } catch (error) {
     if (!isInvalidGridElementError(error)) throw error;
     console.warn('[DockLayout] Dock 布局暂未就绪，延后创建面板', {
@@ -521,8 +537,10 @@ function closePanelIfExists(dockApi: DockApi, id: string) {
 // dockview 增删分组时用 Sizing.Distribute 把空间按比例摊给剩余分组，
 // 关掉右侧 dock 会连左侧 dock 一起拉大（反之亦然）。这里记住左右 dock
 // 最近一次宽度，分组增删后恢复它，让中间 viewer 吸收全部空间变化。
-const sideZoneSizeCache: Partial<Record<'left' | 'right', number>> = {};
-const sideZonePresence: Record<'left' | 'right', boolean> = { left: false, right: false };
+const sideZoneSizeCache: Partial<Record<SideZoneName, number>> = {};
+const sideZonePresence: Record<SideZoneName, boolean> = { left: false, right: false };
+// Dockview 异步通知尺寸变化，记录自动布局的实际结果，和用户拖动分开。
+const fittedWidths = new Map<string, number>();
 
 type SideZoneName = 'left' | 'right';
 
@@ -536,7 +554,8 @@ function findSideZoneGroup(zone: SideZoneName): DockviewGroupLike | undefined {
   if (!dockApi) return undefined;
   for (const panelId of ZONE_PANELS[zone]) {
     const group = dockApi.getPanel(panelId)?.group;
-    if (group && isGridDockGroup(group)) return group;
+    if (group && isGridDockGroup(group)
+      && group.panels.every((panel) => ZONE_PANELS[zone].includes(panel.id))) return group;
   }
   return undefined;
 }
@@ -547,49 +566,158 @@ function groupSideZone(group: DockviewGroupLike): SideZoneName | undefined {
 }
 
 function rememberSideZoneSizes() {
-  (['left', 'right'] as const).forEach((zone) => {
+  sideZones.forEach((zone) => {
     const group = findSideZoneGroup(zone);
-    if (group && group.api.width > 0) {
+    if (group && group.api.isVisible !== false && group.api.width > 0) {
+      if (fittedWidths.get(group.id) === group.api.width) return;
+      fittedWidths.delete(group.id);
       sideZoneSizeCache[zone] = group.api.width;
     }
   });
 }
 
 function syncSideZonePresence() {
-  (['left', 'right'] as const).forEach((zone) => {
+  sideZones.forEach((zone) => {
     sideZonePresence[zone] = !!findSideZoneGroup(zone);
   });
 }
 
+// 先收回超过默认宽度的部分。手机手动打开侧栏时保留一个可操作的视口边缘。
+function fitSideWidths(width: number, left: number, right: number) {
+  if (!width) return { left, right };
+  const available = width >= 700 ? width - 420 : Math.min(280, Math.max(0, width - 100));
+  if (left + right <= available) return { left, right };
+  const baseLeft = Math.min(left, DEFAULT_ZONE_SIZE.left);
+  const baseRight = Math.min(right, DEFAULT_ZONE_SIZE.right);
+  const base = baseLeft + baseRight;
+  const fittedLeft = available <= base
+    ? Math.round(available * baseLeft / base)
+    : baseLeft + Math.round((available - base) * (left - baseLeft) / (left + right - base));
+  return { left: fittedLeft, right: available - fittedLeft };
+}
+
 function reapplySideZoneSizes(except?: DockviewGroupLike) {
-  (['left', 'right'] as const).forEach((zone) => {
-    const group = findSideZoneGroup(zone);
-    if (!group || group === except) return;
-    const cached = sideZoneSizeCache[zone];
-    if (cached && Math.abs(group.api.width - cached) > 1) {
-      group.api.setSize({ width: cached });
-    }
-  });
+  const groups = { left: findSideZoneGroup('left'), right: findSideZoneGroup('right') };
+  function preferred(zone: SideZoneName) {
+    const group = groups[zone];
+    if (!group || group.api.isVisible === false) return 0;
+    return sideZoneSizeCache[zone] ?? group.api.width;
+  }
+  const fitted = fitSideWidths(lastDockWidth, preferred('left'), preferred('right'));
+  for (const zone of sideZones) {
+    const group = groups[zone];
+    if (!group || group === except || !fitted[zone]) continue;
+    if (Math.abs(group.api.width - fitted[zone]) > 1) group.api.setSize({ width: fitted[zone] });
+  }
+  for (const zone of sideZones) {
+    const group = groups[zone];
+    if (!group || group === except || !fitted[zone]) continue;
+    if (group.api.width !== sideZoneSizeCache[zone]) fittedWidths.set(group.id, group.api.width);
+    else fittedWidths.delete(group.id);
+  }
+}
+
+// Dockview 激活页签后才插入溢出菜单。仅在可用宽度变化时补齐滚动，不干预手动翻阅。
+let tabStripResize: ResizeObserver | undefined;
+
+function revealClippedTabs(entries: ResizeObserverEntry[]) {
+  for (const { target } of entries) {
+    if (!target.clientWidth || target.scrollWidth <= target.clientWidth) continue;
+    const active = target.querySelector('.dv-tab.dv-active-tab');
+    if (!active) continue;
+    const strip = target.getBoundingClientRect();
+    const tab = active.getBoundingClientRect();
+    if (tab.left < strip.left) target.scrollLeft += tab.left - strip.left;
+    else if (tab.right > strip.right) target.scrollLeft += tab.right - strip.right;
+  }
 }
 
 function handleDockGroupAdded(group: DockviewGroupLike) {
+  const strip = group.element?.querySelector('.dv-tabs-container');
+  if (strip) tabStripResize?.observe(strip);
   if (isGridDockGroup(group)) {
     const zone = groupSideZone(group);
     const zoneReopened = !!zone && !sideZonePresence[zone];
-    reapplySideZoneSizes(group);
-    if (zone && zoneReopened) {
-      const cached = sideZoneSizeCache[zone];
-      if (cached && Math.abs(group.api.width - cached) > 1) {
-        group.api.setSize({ width: cached });
-      }
-    }
+    reapplySideZoneSizes(zoneReopened ? undefined : group);
   }
   syncSideZonePresence();
 }
 
-function handleDockGroupRemoved() {
+function handleDockGroupRemoved(group: DockviewGroupLike) {
+  const strip = group.element?.querySelector('.dv-tabs-container');
+  if (strip) tabStripResize?.unobserve(strip);
+  fittedWidths.delete(group.id);
+  autoHidden.delete(group.id);
   reapplySideZoneSizes();
   syncSideZonePresence();
+}
+
+// 窗口变窄只隐藏分组，保留页签、树的展开状态以及用户手动关闭的面板。
+const autoHidden = new Set<string>();
+let dockResize: ResizeObserver | undefined;
+let lastDockWidth = 0;
+const sideZones = ['left', 'right'] as const;
+
+function setSideVisibility(zone: SideZoneName, visible: boolean, manual = false) {
+  const group = findSideZoneGroup(zone);
+  if (!group || group.api.isVisible === visible) return;
+  if (manual) {
+    autoHidden.delete(group.id);
+  } else if (visible) {
+    if (!autoHidden.delete(group.id)) return;
+  } else {
+    autoHidden.add(group.id);
+  }
+  group.api.setVisible(visible);
+}
+
+function resizeWorkspace() {
+  const root = dockRoot.value;
+  if (!root || !root.clientWidth || isEmbedLayoutMode() || lastDockWidth === root.clientWidth) return;
+  const width = root.clientWidth;
+  // 先完成 Dockview 的等比布局，再恢复左右栏宽度，避免下一帧自动布局再次缩放。
+  api.value?.layout(width, root.clientHeight);
+  const mode = (w: number) => w < 700 ? 0 : w < 1050 ? 1 : 2;
+  if (!lastDockWidth || mode(width) !== mode(lastDockWidth)) {
+    setSideVisibility('right', width >= 1050);
+    setSideVisibility('left', width >= 700);
+  }
+  lastDockWidth = width;
+  reapplySideZoneSizes();
+  syncPanelZones();
+}
+
+function revealSidePanel(panelId: string) {
+  if (isEmbedLayoutMode()) return;
+  const zone = sideZones.find((side) => ZONE_PANELS[side].includes(panelId));
+  if (!zone) return;
+  const group = api.value?.getPanel(panelId)?.group;
+  if (group && !isGridDockGroup(group)) return;
+  if (lastDockWidth && lastDockWidth < 1050) {
+    setSideVisibility(zone === 'left' ? 'right' : 'left', false);
+  }
+  setSideVisibility(zone, true, true);
+  reapplySideZoneSizes();
+  syncPanelZones();
+}
+
+type GridNode =
+  | { type: 'branch'; data: GridNode[] }
+  | { type: 'leaf'; data: { id: string }; visible?: boolean; size: number };
+
+// 恢复临时收起的可见性和原宽度。纵向分组的 size 是高度，不能写入列宽。
+function restoreSidePreferences(node: GridNode | undefined, horizontal: boolean) {
+  if (!node) return;
+  if (node.type === 'branch') {
+    node.data.forEach((child) => restoreSidePreferences(child, !horizontal));
+    return;
+  }
+  const id = node.data.id;
+  if (autoHidden.has(id)) delete node.visible;
+  if (horizontal && (autoHidden.has(id) || fittedWidths.has(id))) {
+    const zone = sideZones.find((side) => findSideZoneGroup(side)?.id === id);
+    if (zone) node.size = sideZoneSizeCache[zone] ?? DEFAULT_ZONE_SIZE[zone];
+  }
 }
 
 function clearEmbedLandingPersistence() {
@@ -617,7 +745,10 @@ function saveLayout() {
     return;
   }
   try {
-    const layout = api.value.toJSON();
+    const layout = api.value.toJSON() as { grid?: { root?: GridNode; orientation?: string } };
+    if (autoHidden.size || fittedWidths.size) {
+      restoreSidePreferences(layout.grid?.root, layout.grid?.orientation === 'VERTICAL');
+    }
     localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(layout));
     console.log('[DockLayout] Layout saved');
   } catch (e) {
@@ -626,6 +757,19 @@ function saveLayout() {
 }
 
 function createDefaultLayout(dockApi: DockApi) {
+  if (dockApi.hasMaximizedGroup?.()) dockApi.exitMaximizedGroup?.();
+  // 保留当前 WebGL 画布和相机，避免同帧销毁并重建常驻视口。
+  const viewerPanel = dockApi.getPanel('viewer') ?? dockApi.addPanel({
+    id: 'viewer',
+    component: 'ViewerPanel',
+    title: '三维查看器',
+    renderer: 'always',
+  });
+
+  // 弹出或浮动的分组不在主网格里，不能用作停靠位置的参照。
+  if (viewerPanel.group && !isGridDockGroup(viewerPanel.group)) viewerPanel.group.api.moveTo({});
+  if (viewerPanel.group && !viewerPanel.group.api.isVisible) viewerPanel.group.api.setVisible(true);
+
   clearReviewAttachmentPreview();
   closePanelIfExists(dockApi, 'properties');
   closePanelIfExists(dockApi, 'manager');
@@ -634,10 +778,8 @@ function createDefaultLayout(dockApi: DockApi) {
   closePanelIfExists(dockApi, 'measurement');
   closePanelIfExists(dockApi, 'dimension');
   closePanelIfExists(dockApi, 'ptset');
-  closePanelIfExists(dockApi, 'modelTree');
   closePanelIfExists(dockApi, 'modelQuery');
   closePanelIfExists(dockApi, 'nearbyQuery');
-  closePanelIfExists(dockApi, 'viewer');
   closePanelIfExists(dockApi, 'console');
   closePanelIfExists(dockApi, 'modelVersionCompare');
   closePanelIfExists(dockApi, 'reviewAttachmentPreview');
@@ -649,14 +791,14 @@ function createDefaultLayout(dockApi: DockApi) {
 
   const collapsedZones = getCollapsedZones();
 
-  const viewerPanel = dockApi.addPanel({
-    id: 'viewer',
-    component: 'ViewerPanel',
-    title: '三维查看器',
-    renderer: 'always',
-  });
-
-  if (!collapsedZones.includes('left')) {
+  // 模型树也是常驻面板，复用实例可保留展开位置并避免重置后内容空白。
+  const tree = dockApi.getPanel('modelTree');
+  if (collapsedZones.includes('left')) {
+    tree?.api.close();
+  } else if (tree && viewerPanel.group) {
+    if (tree.group && !tree.group.api.isVisible) tree.group.api.setVisible(true);
+    tree.api.moveTo({ group: viewerPanel.group, position: 'left' });
+  } else if (!tree) {
     dockApi.addPanel({
       id: 'modelTree',
       component: 'ModelTreePanel',
@@ -682,8 +824,8 @@ function createDefaultLayout(dockApi: DockApi) {
 
   const leftGroup = dockApi.getPanel('modelTree')?.group;
   const rightGroup = dockApi.getPanel('properties')?.group;
-  if (leftGroup) leftGroup.api.setSize({ width: 350 });
-  if (rightGroup) rightGroup.api.setSize({ width: 350 });
+  if (leftGroup) leftGroup.api.setSize({ width: DEFAULT_ZONE_SIZE.left });
+  if (rightGroup) rightGroup.api.setSize({ width: DEFAULT_ZONE_SIZE.right });
 
   if (!collapsedZones.includes('bottom')) {
     dockApi.addPanel({
@@ -693,7 +835,7 @@ function createDefaultLayout(dockApi: DockApi) {
       position: { referencePanel: viewerPanel, direction: 'below' },
     });
     const bottomGroup = dockApi.getPanel('console')?.group;
-    if (bottomGroup) bottomGroup.api.setSize({ height: 200 });
+    if (bottomGroup) bottomGroup.api.setSize({ height: DEFAULT_ZONE_SIZE.bottom });
   }
 
   console.log('[DockLayout] Default layout created');
@@ -808,15 +950,21 @@ function ensurePanel(panelId: string) {
   if (!dockApi) return;
   const normalizedPanelId = normalizeDockPanelId(panelId);
   const existing = dockApi.getPanel(normalizedPanelId);
-  if (existing) return existing;
+  if (existing) {
+    revealSidePanel(normalizedPanelId);
+    return existing;
+  }
 
   if (normalizedPanelId === 'myTasks' && isPassiveWorkflowMode()) {
     console.info('[DockLayout] 被动流程模式下跳过创建 myTasks 面板');
     return;
   }
 
-  const viewerPanel = dockApi.getPanel('viewer');
-  const measurementPanel = dockApi.getPanel('measurement');
+  const viewer = dockApi.getPanel('viewer');
+  const viewerPanel = viewer?.group && !isGridDockGroup(viewer.group) ? undefined : viewer;
+  const measurement = dockApi.getPanel('measurement');
+  const measurementPanel = measurement?.group && !isGridDockGroup(measurement.group) ? undefined : measurement;
+  revealSidePanel(normalizedPanelId);
   const rightZoneAnchorPanel = findRightZoneAnchorPanel(dockApi);
   const rightZonePosition = () => (rightZoneAnchorPanel
     ? { referencePanel: rightZoneAnchorPanel, direction: 'within' }
@@ -827,8 +975,8 @@ function ensurePanel(panelId: string) {
   // 直接给 initialWidth，让 dockview 建组时就用关闭前记住的宽度。
   const rightZoneExtras = () => ({
     position: rightZonePosition(),
-    ...(!rightZoneAnchorPanel && sideZoneSizeCache.right
-      ? { initialWidth: sideZoneSizeCache.right }
+    ...(!rightZoneAnchorPanel
+      ? { initialWidth: sideZoneSizeCache.right ?? DEFAULT_ZONE_SIZE.right }
       : {}),
   });
 
@@ -839,7 +987,7 @@ function ensurePanel(panelId: string) {
       title: '模型树',
       renderer: 'always',
       position: viewerPanel ? { referencePanel: viewerPanel, direction: 'left' } : undefined,
-      ...(sideZoneSizeCache.left ? { initialWidth: sideZoneSizeCache.left } : {}),
+      initialWidth: sideZoneSizeCache.left ?? DEFAULT_ZONE_SIZE.left,
     });
   }
   if (normalizedPanelId === 'measurement') {
@@ -1001,6 +1149,7 @@ function ensurePanel(panelId: string) {
       id: 'console',
       component: 'ConsolePanel',
       title: '控制台',
+      initialHeight: DEFAULT_ZONE_SIZE.bottom,
       position: viewerPanel
         ? { referencePanel: viewerPanel, direction: 'below' }
         : undefined,
@@ -1058,7 +1207,7 @@ function togglePanel(panelId: string) {
     return;
   }
   const panel = dockApi.getPanel(normalizedPanelId);
-  if (panel) {
+  if (panel && panel.group?.api.isVisible !== false) {
     console.log(`[DockLayout] Panel ${normalizedPanelId} exists, closing it`);
     panel.api.close();
     return;
@@ -1124,12 +1273,6 @@ function openPanel(panelId: string) {
   }
   onPanelOpened(normalizedPanelId);
 
-  const panel = dockApi.getPanel(normalizedPanelId);
-  if (panel) {
-    panel.api.setActive();
-    return;
-  }
-
   const created = ensurePanel(normalizedPanelId);
   if (created) {
     created.api.setActive();
@@ -1141,6 +1284,11 @@ function openPanel(panelId: string) {
 function resetLayout() {
   if (!api.value) return;
   resetZoneState();
+  autoHidden.clear();
+  fittedWidths.clear();
+  lastDockWidth = 0;
+  delete sideZoneSizeCache.left;
+  delete sideZoneSizeCache.right;
   localStorage.removeItem(LAYOUT_STORAGE_KEY);
   if (isEmbedLayoutMode()) {
     const landingTarget = resolveEmbedLandingTargetFromRole(embedModeParams.value.workflowRole);
@@ -1157,6 +1305,8 @@ function resetLayout() {
     return;
   }
   createDefaultLayout(api.value);
+  for (const zone of sideZones) sideZoneSizeCache[zone] = DEFAULT_ZONE_SIZE[zone];
+  resizeWorkspace();
 }
 
 // 右键菜单相关函数
@@ -1260,7 +1410,23 @@ function popoutActiveGroup() {
 }
 
 function handleZoneToggle(zone: ZoneName) {
-  togglePanelZone(zone);
+  // 收起整栏时保留页签实例。关闭校审页签会清掉画布批注，规则校验也会丢失筛选。
+  const group = zone !== 'bottom' && !isEmbedLayoutMode() && findSideZoneGroup(zone);
+  if (group && ZONE_PANELS[zone].every((id) => {
+    const panel = api.value?.getPanel(id);
+    return !panel || panel.group?.id === group.id;
+  })) {
+    if (group.api.isVisible) {
+      setSideVisibility(zone, false, true);
+      reapplySideZoneSizes();
+      syncPanelZones();
+    } else {
+      revealSidePanel(group.panels[0]!.id);
+    }
+    return;
+  }
+  togglePanelZone(zone, zone === 'bottom' ? undefined : sideZoneSizeCache[zone]);
+  if (lastDockWidth) reapplySideZoneSizes();
 }
 
 /** 「项目 → 测试连接」：用已保存的 E3D 配置直接试登录，结果走 toast（成功 toast 由 store 自己发）。 */
@@ -1568,7 +1734,7 @@ function migratePropertiesPanelOnce() {
   if (!dockApi) return;
   if (localStorage.getItem(LAYOUT_MIGRATION_PROPERTIES_KEY)) return;
 
-  if (!dockApi.getPanel('properties')) {
+  if (!dockApi.getPanel('properties') && !getCollapsedZones().includes('right')) {
     const created = ensurePanel('properties');
     if (created) {
       created.api.setActive();
@@ -1908,13 +2074,7 @@ async function applyInitialLanding() {
 
 function onReady(event: DockviewReadyEvent) {
   api.value = event.api as unknown as DockApi;
-  setDockApi(event.api as unknown as { getPanel: (id: string) => unknown });
-
-  // Initialize panel zone management
-  initPanelZones(
-    api.value,
-    ensurePanel,
-  );
+  setDockApi(event.api, revealSidePanel);
 
   if (isEmbedLayoutMode()) {
     const landingTarget = resolveEmbedLandingTargetFromRole(embedModeParams.value.workflowRole);
@@ -1946,6 +2106,16 @@ function onReady(event: DockviewReadyEvent) {
         const layout = JSON.parse(savedLayout);
         if (isValidLayout(layout) && !isLegacyDefaultLayout(layout)) {
           event.api.fromJSON(layout);
+          // 从保存的水平分栏读取用户宽度。窄屏启动时 fromJSON 会按当前窗口压缩这些分栏。
+          rememberSideZoneSizes();
+          if (layout.grid.orientation === 'HORIZONTAL' && layout.grid.root?.type === 'branch') {
+            for (const zone of sideZones) {
+              const group = findSideZoneGroup(zone);
+              const leaf = layout.grid.root.data.find((node: GridNode) =>
+                node.type === 'leaf' && node.data.id === group?.id);
+              if (leaf?.size > 0) sideZoneSizeCache[zone] = leaf.size;
+            }
+          }
           loaded = true;
           console.log('[DockLayout] Layout restored from localStorage');
         } else {
@@ -1969,24 +2139,35 @@ function onReady(event: DockviewReadyEvent) {
 
   closeBlockedReviewPanels();
 
+  if (!isEmbedLayoutMode()) migratePropertiesPanelOnce();
+  initPanelZones(api.value, ensurePanel);
+
   // 记录左右 dock 的当前宽度作为恢复基准，再监听分组增删
-  rememberSideZoneSizes();
+  if (isEmbedLayoutMode()) rememberSideZoneSizes();
+  else {
+    for (const zone of sideZones) sideZoneSizeCache[zone] ??= getZoneSize(zone);
+  }
   syncSideZonePresence();
+  if (dockRoot.value && typeof ResizeObserver !== 'undefined') {
+    tabStripResize = new ResizeObserver(revealClippedTabs);
+    dockRoot.value.querySelectorAll('.dv-tabs-container').forEach((strip) => tabStripResize?.observe(strip));
+  }
   api.value.onDidAddGroup?.(handleDockGroupAdded);
   api.value.onDidRemoveGroup?.(handleDockGroupRemoved);
 
+  if (!isEmbedLayoutMode() && dockRoot.value && typeof ResizeObserver !== 'undefined') {
+    resizeWorkspace();
+    dockResize = new ResizeObserver(resizeWorkspace);
+    dockResize.observe(dockRoot.value);
+  }
+
   event.api.onDidLayoutChange(() => {
-    if (!isEmbedLayoutMode()) {
-      saveLayout();
-    }
     rememberSideZoneSizes();
+    if (!isEmbedLayoutMode()) saveLayout();
     syncSideZonePresence();
+    syncPanelZones();
     notifyDockLayoutChange();
   });
-
-  if (!isEmbedLayoutMode()) {
-    migratePropertiesPanelOnce();
-  }
 
   // 设置标签页右键菜单
   setupTabContextMenu();
@@ -2008,6 +2189,8 @@ onMounted(() => {
 
 onUnmounted(() => {
   disposed = true;
+  dockResize?.disconnect();
+  tabStripResize?.disconnect();
 
   if (offCommand) {
     offCommand();
@@ -2038,7 +2221,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="dockview-container">
+  <div ref="dockRoot" class="dockview-container">
     <div v-if="embedSessionError"
       data-testid="embed-session-error"
       class="absolute left-1/2 top-3 z-[1100] -translate-x-1/2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 shadow">

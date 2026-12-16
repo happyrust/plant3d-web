@@ -89,17 +89,17 @@ onUnmounted(() => {
   <span class="inline-flex min-w-0 items-center gap-1.5">
     <button type="button"
       data-testid="gen-model-v1-health-badge"
-      class="inline-flex h-5 max-w-[360px] items-center gap-1.5 rounded-sm px-1.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+      class="inline-flex h-6 min-w-0 max-w-[360px] items-center gap-1.5 rounded-sm px-1.5 text-xs text-slate-600 hover:bg-slate-200 hover:text-slate-900"
       :title="title"
       @mousedown.stop
       @click="health.refresh()">
-      <span class="inline-block h-2 w-2 shrink-0 rounded-full"
+      <span class="inline-block h-[7px] w-[7px] shrink-0 rounded-full"
         :class="dotClass" />
       <span class="truncate">{{ text }}</span>
     </button>
     <span v-if="updateNotice.notice.value"
       data-testid="gen-model-v1-update-notice"
-      class="inline-flex h-5 max-w-[420px] items-center gap-1 rounded-sm border border-warning/50 bg-warning/15 px-1.5 text-[11px] text-foreground"
+      class="inline-flex h-5 min-w-0 max-w-[420px] items-center gap-1 rounded-sm border border-warning/50 bg-warning/15 px-1.5 text-[11px] text-foreground"
       :title="noticeTitle">
       <span class="truncate" data-testid="gen-model-v1-update-notice-text">{{ noticeText }}</span>
       <button v-if="updateNotice.notice.value.loadedRoots.length > 0"

@@ -4,6 +4,12 @@ import { Matrix4, Vector3 } from 'three';
 
 import type { ClearanceRecord } from '@/clearance/domain/clearanceRecord';
 
+import {
+  extractRefnosFromToken,
+  isSpatialComputeRefnoMissing,
+  measurementSceneRevision,
+  spatialComputeMissingRefnos,
+} from '@/clearance/stores/measurementSceneState';
 import { useClearanceStore, type ClearanceComputeOptions } from '@/clearance/stores/useClearanceStore';
 import * as dtxLoader from '@/composables/useDbnoInstancesDtxLoader';
 import { usePipeDistanceStore } from '@/composables/usePipeDistanceStore';
@@ -15,7 +21,8 @@ import {
   type Vec3,
   type XeokitMeasurementRecord,
 } from '@/composables/useToolStore';
-import { toRefnoKey } from '@/utils/refnoKey';
+
+export { extractRefnosFromToken };
 
 export type ComponentGetWorkFate = 'unchanged' | 'changed' | 'removed';
 
@@ -65,7 +72,6 @@ const MM_TO_METERS_MATRIX = new Matrix4().makeScale(0.001, 0.001, 0.001);
 
 const measurementStaleById: ShallowRef<ReadonlyMap<string, MeasurementStaleEntry>> = shallowRef(new Map());
 const nearbyGroupStale: ShallowRef<NearbyGroupStaleEntry | null> = shallowRef(null);
-const spatialComputeMissingRefnos: ShallowRef<ReadonlySet<string>> = shallowRef(new Set());
 
 /** 已知在模型中撤下/删除的构件键集合（装回场景后自动清除） */
 const verifiedRemovedRefnos = new Set<string>();
@@ -76,24 +82,7 @@ let preGetWorkSnapshots = new Map<string, PreGetWorkRefnoSnapshot>();
 let preGetWorkGlobalMatrix: number[] | null = null;
 let watcherInstalled = false;
 
-export function extractRefnosFromToken(raw: string | null | undefined): string[] {
-  const trimmed = String(raw ?? '').trim();
-  if (!trimmed) return [];
-  if (trimmed.startsWith('o:')) {
-    const parts = trimmed.split(':');
-    const mid = toRefnoKey(String(parts[1] ?? '').replace(/^=/, ''));
-    return /^\d+_\d+$/.test(mid) ? [mid] : [];
-  }
-  const tokens = trimmed.includes('~') ? trimmed.split('~') : [trimmed];
-  const out: string[] = [];
-  for (const token of tokens) {
-    const key = toRefnoKey(token.trim().replace(/^=/, ''));
-    if (/^\d+_\d+$/.test(key) && !out.includes(key)) {
-      out.push(key);
-    }
-  }
-  return out;
-}
+let reconciliationId = 0;
 
 export function extractMeasurementPointRefno(point: MeasurementPoint | null | undefined): string | null {
   if (!point) return null;
@@ -153,19 +142,26 @@ function collectAllReferencedRefnos(): string[] {
     for (const refno of extractMeasurementRefnos(rec)) set.add(refno);
   }
   const clearanceStore = useClearanceStore();
+  for (const [, pair] of clearanceStore.pendingPairs()) {
+    for (const input of [pair.sourceRefno, pair.targetRefno]) {
+      for (const key of extractRefnosFromToken(input)) set.add(key);
+    }
+  }
   for (const rec of clearanceStore.records.value) {
     for (const refno of extractClearanceRefnos(rec).allRefnos) set.add(refno);
   }
   const pipeStore = usePipeDistanceStore();
+  for (const token of pipeStore.geometryRefnos()) {
+    for (const refno of extractRefnosFromToken(token)) set.add(refno);
+  }
   if (pipeStore.nearbyGroup.value?.sourceRefno) {
     for (const refno of extractRefnosFromToken(pipeStore.nearbyGroup.value.sourceRefno)) set.add(refno);
   }
   const spatialCompute = peekSpatialComputeStore();
   if (spatialCompute) {
     const branState = spatialCompute.scenarios.branNearestClearance;
-    if (branState.queriedSourceRefno) {
-      for (const refno of extractRefnosFromToken(branState.queriedSourceRefno)) set.add(refno);
-    }
+    const source = branState.queriedSourceRefno || spatialCompute.pendingQuerySource();
+    for (const refno of extractRefnosFromToken(source)) set.add(refno);
     for (const group of branState.branGroups) {
       for (const candidate of group.candidates) {
         for (const refno of extractRefnosFromToken(candidate.refno)) set.add(refno);
@@ -206,6 +202,7 @@ function defaultGetMatrix(refno: string): number[] | null {
 }
 
 function captureBeforeGetWork(probe: GetWorkMeasurementProbe = {}): void {
+  reconciliationId += 1;
   const isLoaded = probe.isLoaded ?? defaultIsLoaded;
   const getSignature = probe.getSignature ?? defaultGetSignature;
   const getMatrix = probe.getMatrix ?? defaultGetMatrix;
@@ -298,6 +295,7 @@ export type ReconcileMeasurementsReport = {
  * - 仍在场景中的构件允许一键按最新模型重测，已被撤下/删除的构件标明「所测构件已不在场景中」并拦截无效重测。
  */
 async function reconcileAfterGetWork(probe: GetWorkMeasurementProbe = {}): Promise<ReconcileMeasurementsReport> {
+  const run = ++reconciliationId;
   const isLoaded = probe.isLoaded ?? defaultIsLoaded;
   const getSignature = probe.getSignature ?? defaultGetSignature;
 
@@ -347,7 +345,6 @@ async function reconcileAfterGetWork(probe: GetWorkMeasurementProbe = {}): Promi
           const gone = await probeNodeGone(refno);
           if (gone === true) {
             fates.set(refno, 'removed');
-            verifiedRemovedRefnos.add(refno);
           } else {
             fates.set(refno, 'unchanged');
           }
@@ -356,6 +353,13 @@ async function reconcileAfterGetWork(probe: GetWorkMeasurementProbe = {}): Promi
         }
       }),
     );
+    if (run !== reconciliationId) {
+      return { fates: new Map(), staleMeasurementIds: [], missingMeasurementIds: [],
+        staleClearanceIds: [], missingClearanceIds: [], staleBranCandidateKeys: [] };
+    }
+    for (const refno of toProbeGone) {
+      if (fates.get(refno) === 'removed') verifiedRemovedRefnos.add(refno);
+    }
   }
 
   const staleClearanceIds: string[] = [];
@@ -377,17 +381,28 @@ async function reconcileAfterGetWork(probe: GetWorkMeasurementProbe = {}): Promi
       staleClearanceIds.push(record.id);
     }
   }
-  const changedOnlyClearanceIds = staleClearanceIds.filter(id => !missingClearanceIds.includes(id));
-  if (changedOnlyClearanceIds.length > 0) {
-    clearanceStore.markStale(changedOnlyClearanceIds);
-    clearanceStore.clearMissingInScene(changedOnlyClearanceIds);
+  // 首次测量还没有记录，也要作废模型变更前发出的请求。
+  for (const [id, pair] of clearanceStore.pendingPairs()) {
+    if (clearanceStore.findRecord(id)) continue;
+    const refs = [pair.sourceRefno, pair.targetRefno].flatMap(extractRefnosFromToken);
+    if (refs.some(key => fates.get(key) === 'changed' || fates.get(key) === 'removed')) staleClearanceIds.push(id);
   }
+  // 标过期后，命中记录就会从周边列表退出，先保存本轮命中集。
+  const pipeStore = usePipeDistanceStore();
+  const group = pipeStore.nearbyGroup.value;
+  pipeStore.invalidateChangedGeometry(token => extractRefnosFromToken(token).some(refno =>
+    fates.get(refno) === 'changed' || fates.get(refno) === 'removed'));
+  const changedOnlyClearanceIds = staleClearanceIds.filter(id => !missingClearanceIds.includes(id));
+  const affected = clearanceStore.markStale(staleClearanceIds);
+  const directIds = new Set(staleClearanceIds);
+  for (const id of affected) {
+    if (!directIds.has(id)) staleClearanceIds.push(id);
+  }
+  if (changedOnlyClearanceIds.length > 0) clearanceStore.clearMissingInScene(changedOnlyClearanceIds);
   if (missingClearanceIds.length > 0) {
     clearanceStore.markMissingInScene(missingClearanceIds, STALE_MISSING_REASON);
   }
 
-  const pipeStore = usePipeDistanceStore();
-  const group = pipeStore.nearbyGroup.value;
   if (group) {
     const sourceKeys = extractRefnosFromToken(group.sourceRefno);
     const sourceRemoved = sourceKeys.some(refno => fates.get(refno) === 'removed');
@@ -417,10 +432,11 @@ async function reconcileAfterGetWork(probe: GetWorkMeasurementProbe = {}): Promi
   if (spatialCompute) {
     const nextSpatialMissing = new Set(spatialComputeMissingRefnos.value);
     const branState = spatialCompute.scenarios.branNearestClearance;
-    if (branState.queriedSourceRefno) {
-      for (const key of extractRefnosFromToken(branState.queriedSourceRefno)) {
-        if (fates.get(key) === 'removed') nextSpatialMissing.add(key);
-      }
+    const pendingSource = spatialCompute.pendingQuerySource();
+    for (const key of extractRefnosFromToken(branState.queriedSourceRefno || pendingSource)) {
+      const fate = fates.get(key);
+      if (fate === 'removed') nextSpatialMissing.add(key);
+      if (pendingSource && (fate === 'changed' || fate === 'removed')) spatialCompute.invalidatePendingQuery();
     }
     for (const g of branState.branGroups) {
       for (const c of g.candidates) {
@@ -708,11 +724,6 @@ function getMeasurementStale(id: string): MeasurementStaleEntry | null {
   return measurementStaleById.value.get(id) ?? null;
 }
 
-function isSpatialComputeRefnoMissing(refno: string | null | undefined): boolean {
-  const keys = extractRefnosFromToken(refno);
-  return keys.some(key => spatialComputeMissingRefnos.value.has(key));
-}
-
 function installWatchers(): void {
   if (watcherInstalled) return;
   watcherInstalled = true;
@@ -728,7 +739,8 @@ function installWatchers(): void {
   }
 }
 
-function resetForTests(): void {
+function resetSceneState(): void {
+  reconciliationId += 1;
   measurementStaleById.value = new Map();
   nearbyGroupStale.value = null;
   spatialComputeMissingRefnos.value = new Set();
@@ -736,6 +748,13 @@ function resetForTests(): void {
   measurementBaselines.clear();
   preGetWorkSnapshots = new Map();
   preGetWorkGlobalMatrix = null;
+}
+
+// 同步作废旧场景在途核对，防止同一 Refno 在新项目仍被判为缺失。
+watch(measurementSceneRevision, resetSceneState, { flush: 'sync' });
+
+function resetForTests(): void {
+  resetSceneState();
   useClearanceStore().clearMissingInScene();
 }
 

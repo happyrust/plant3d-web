@@ -1,13 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, nextTick, ref } from 'vue';
 
-import { AlertCircle, CheckCircle, MessageSquare, RotateCw, Ruler, X } from 'lucide-vue-next';
+import { AlertCircle, CheckCircle, RotateCw, X } from 'lucide-vue-next';
 
 import { readPersistedEmbedModeParams } from './embedRoleLanding';
 import {
-  confirmCurrentDataSafely,
   getReviewConfirmRestoreBlockReason,
-  resolveReviewEvidenceSaveErrorMessage,
 } from './reviewPanelActions';
 import { resolvePassiveWorkflowMode } from './workflowMode';
 
@@ -33,10 +31,15 @@ const props = withDefaults(defineProps<{
 const reviewStore = useReviewStore();
 const toolStore = useToolStore();
 
-const confirmNote = ref('');
-const showNoteInput = ref(false);
-const confirmSaving = ref(false);
-const confirmError = ref<string | null>(null);
+const showNoteInput = computed(() => noteBeforeEdit.value !== null);
+const noteInput = ref<HTMLInputElement | null>(null);
+const noteButton = ref<HTMLButtonElement | null>(null);
+
+async function editNote() {
+  noteBeforeEdit.value = confirmNote.value;
+  await nextTick();
+  noteInput.value?.focus();
+}
 
 /**
  * 是否给画布让路。停靠在批注浮层里时由浮层经 props 传入（它知道云线锚点是否就绪）；
@@ -68,7 +71,11 @@ const {
   currentDraftConfirmPayload,
   confirmedSnapshotPayload,
   hasPendingConfirmation,
-  buildConfirmRecord,
+  confirmNote,
+  confirmSaving,
+  confirmError,
+  saveEvidence,
+  noteBeforeEdit,
 } = useReviewConfirmSession({
   confirmedRecords: () => {
     const taskId = reviewStore.currentTask.value?.id;
@@ -107,6 +114,18 @@ const isVisible = computed(() => {
     && (hasPendingData.value || hasUnsavedPendingData.value);
 });
 
+const evidenceStatus = computed(() => {
+  if (confirmSaving.value) return '保存中';
+  if (reviewStore.dimensionDocumentConflict.value) return '尺寸冲突';
+  if (confirmRestoreBlockReason.value) return '保存受阻';
+  if (confirmError.value) return '保存失败';
+  return hasUnsavedPendingData.value ? '待保存证据' : '已保存证据';
+});
+
+const evidenceSummary = computed(() =>
+  `批注 ${pendingAnnotationCount.value}，测量 ${pendingMeasurementCount.value}，尺寸 ${reviewStore.dimensionDocumentRecordCount.value}`
+);
+
 async function confirmCurrentData() {
   if (
     !canCreateReviewEvidence.value
@@ -115,32 +134,29 @@ async function confirmCurrentData() {
     || confirmRestoreBlockReason.value
   ) return;
 
-  confirmSaving.value = true;
-  confirmError.value = null;
-  try {
-    const saved = await confirmCurrentDataSafely({
-      hasPendingData: hasUnsavedPendingData.value,
-      payload: buildConfirmRecord(confirmNote.value),
-      addConfirmedRecord: reviewStore.addConfirmedRecord,
-      clearDraftData: () => {},
-      resetNote: () => {
-        confirmNote.value = '';
-        showNoteInput.value = false;
-      },
-    });
-    if (saved) {
-      emitToast({ message: '新增证据已保存', level: 'success' });
-    }
-  } catch (e) {
-    confirmError.value = resolveReviewEvidenceSaveErrorMessage(e, '保存新增证据失败');
-  } finally {
-    confirmSaving.value = false;
-  }
+  await saveEvidence({
+    hasPendingData: hasUnsavedPendingData.value,
+    failureMessage: '保存新增证据失败',
+    onSaved: () => { emitToast({ message: '新增证据已保存', level: 'success' }); },
+  });
 }
 
-function cancel() {
-  showNoteInput.value = false;
-  confirmNote.value = '';
+function onNoteKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Enter' && event.key !== 'Escape') return;
+  event.stopPropagation();
+  // 中文输入法用 Enter 选词、Esc 取消候选，不应提交或撤销备注。
+  if (event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  if (event.key === 'Escape') void cancel();
+  else if (!event.repeat) void confirmCurrentData();
+}
+
+async function cancel() {
+  if (confirmSaving.value || noteBeforeEdit.value === null) return;
+  confirmNote.value = noteBeforeEdit.value;
+  noteBeforeEdit.value = null;
+  await nextTick();
+  noteButton.value?.focus();
 }
 
 function resolveDimensionConflict(action: 'replay' | 'discard') {
@@ -156,157 +172,141 @@ function resolveDimensionConflict(action: 'replay' | 'discard') {
 </script>
 
 <template>
-  <Transition name="slide-up">
+  <Transition name="confirm">
     <div v-if="isVisible"
       data-testid="review-confirmation"
       :data-canvas-drag-armed="canvasDragArmed ? 'true' : undefined"
-      class="w-[320px] rounded-[24px] border border-slate-800 bg-slate-950 p-4 text-white transition-opacity"
+      class="inspection-pane w-[288px] overflow-y-auto rounded-sm border border-slate-300 text-xs"
       :class="[
-        props.variant === 'docked' ? 'max-w-full shadow-lg' : 'absolute bottom-4 right-4 shadow-2xl',
+        props.variant === 'docked' ? 'max-h-[50dvh] max-w-full' : 'absolute bottom-3 right-3 z-[950] max-h-[calc(100%-1.5rem)] max-w-[calc(100%-1.5rem)] shadow-sm',
         canvasDragArmed ? 'pointer-events-none select-none opacity-60' : 'pointer-events-auto',
       ]"
-      :style="props.variant === 'docked' ? undefined : 'z-index: 950;'"
       :aria-disabled="canvasDragArmed ? 'true' : undefined"
       @pointerdown.stop
       @wheel.stop>
-      <!-- 头部 -->
-      <div class="flex items-center justify-between">
-        <div class="flex items-center gap-2">
-          <div class="h-2 w-2 animate-pulse rounded-full bg-success" />
-          <span class="text-sm font-medium text-white">待保存证据</span>
-        </div>
-        <button type="button" class="rounded-lg p-1 text-slate-300 hover:bg-white/10 hover:text-white" title="关闭校审模式"
-          @click="reviewStore.setReviewMode(false)">
-          <X class="h-4 w-4" />
-        </button>
-      </div>
-
-      <!-- 画布等拖拽时让路：说明为什么这张卡暂时点不动 -->
       <div v-if="canvasDragArmed"
         data-testid="review-confirmation-drag-armed-hint"
-        class="mt-3 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-[11px] leading-relaxed text-slate-300">
-        正在绘制：本卡已让路，在这里按下拖拽也会直接落到模型上；画完再回来保存。
+        class="px-2.5 py-1 text-xs text-foreground" role="status">
+        正在绘制，完成后可保存证据
       </div>
-
-      <!-- 统计 -->
-      <div class="mt-3 grid grid-cols-3 gap-2 text-xs">
-        <div class="rounded-2xl border border-white/10 bg-white/5 px-3 py-3">
-          <div class="flex items-center gap-1 text-slate-300">
-            <MessageSquare class="h-3.5 w-3.5 text-brand" />
-            <span>批注</span>
-          </div>
-          <div class="mt-1 text-base font-semibold text-white">{{ pendingAnnotationCount }}</div>
-        </div>
-        <div class="rounded-2xl border border-white/10 bg-white/5 px-3 py-3">
-          <div class="flex items-center gap-1 text-slate-300">
-            <Ruler class="h-3.5 w-3.5 text-success" />
-            <span>测量</span>
-          </div>
-          <div class="mt-1 text-base font-semibold text-white">{{ pendingMeasurementCount }}</div>
-        </div>
-        <div class="rounded-2xl border border-white/10 bg-white/5 px-3 py-3">
-          <div class="flex items-center gap-1 text-slate-300">
-            <Ruler class="h-3.5 w-3.5 text-brand" />
-            <span>尺寸</span>
-          </div>
-          <div class="mt-1 text-base font-semibold text-white">{{ reviewStore.dimensionDocumentRecordCount.value }}</div>
-        </div>
-      </div>
-
-      <!-- 备注输入 -->
-      <div v-if="showNoteInput" class="mt-3">
-        <input v-model="confirmNote"
-          class="h-10 w-full rounded-xl border border-white/10 bg-white/5 px-3 text-xs text-white placeholder:text-slate-400"
-          placeholder="输入确认备注（可选）..."
-          @keyup.enter="confirmCurrentData" />
-      </div>
-
-      <div v-if="reviewStore.dimensionDocumentConflict.value"
-        class="mt-3 rounded-xl border border-amber-400/40 bg-amber-400/10 p-3 text-xs text-amber-100">
-        <div class="font-semibold">检测到尺寸文档版本冲突</div>
-        <div class="mt-1">
-          可重放 {{ reviewStore.dimensionDocumentConflict.value.preview.applied.length }} 条，
-          拒绝 {{ reviewStore.dimensionDocumentConflict.value.preview.rejected.length }} 条。
-        </div>
-        <div class="mt-2 flex gap-2">
-          <button type="button"
-            class="rounded-lg border border-amber-200/40 px-2 py-1 hover:bg-white/10"
-            @click="resolveDimensionConflict('replay')">
-            按最新版本重放
+      <template v-else>
+        <div class="evidence-summary flex flex-wrap items-center gap-x-1.5 bg-slate-50 px-1.5 py-0.5 text-muted-foreground">
+          <span role="status" class="font-semibold text-foreground" :title="evidenceSummary">
+            {{ evidenceStatus }}
+            <span class="sr-only">{{ evidenceSummary }}</span>
+          </span>
+          <span class="evidence-count" aria-hidden="true">批注 {{ pendingAnnotationCount }}</span>
+          <span class="evidence-count" aria-hidden="true">测量 {{ pendingMeasurementCount }}</span>
+          <span class="evidence-count" aria-hidden="true">尺寸 {{ reviewStore.dimensionDocumentRecordCount.value }}</span>
+          <button v-if="!showNoteInput" ref="noteButton" type="button"
+            class="ml-auto h-7 px-1 text-primary hover:bg-slate-200"
+            :disabled="confirmSaving" @click="editNote">
+            备注
           </button>
-          <button type="button"
-            class="rounded-lg border border-white/20 px-2 py-1 hover:bg-white/10"
-            @click="resolveDimensionConflict('discard')">
-            放弃本地修改
+          <button v-else type="button" class="ml-auto h-7 px-1 text-foreground hover:bg-slate-200"
+            :disabled="confirmSaving" @click="cancel">
+            取消
+          </button>
+          <button type="button" class="inline-flex h-7 w-7 items-center justify-center hover:bg-slate-200"
+            title="关闭校审模式" aria-label="关闭校审模式" @click="reviewStore.setReviewMode(false)">
+            <X class="h-4 w-4" />
           </button>
         </div>
-      </div>
 
-      <div v-if="confirmRestoreBlockReason"
-        data-testid="review-confirmation-restore-blocked"
-        class="mt-3 rounded-xl border border-amber-400/40 bg-amber-400/10 p-2.5 text-xs leading-5 text-amber-100">
-        {{ confirmRestoreBlockReason }}
-      </div>
+        <div v-if="showNoteInput" class="evidence-note border-t px-2.5 pt-2">
+          <input ref="noteInput" v-model="confirmNote" :disabled="confirmSaving"
+            class="h-8 w-full border bg-white px-2 text-xs"
+            aria-label="确认备注" placeholder="输入确认备注（可选）"
+            @keydown="onNoteKeydown" />
+        </div>
 
-      <!-- 操作按钮 -->
-      <div class="mt-3 flex gap-2">
-        <button type="button"
-          class="flex h-10 flex-1 items-center justify-center gap-1 rounded-xl bg-success text-xs font-semibold text-white hover:bg-success disabled:cursor-not-allowed disabled:opacity-50"
-          :disabled="!hasUnsavedPendingData || confirmSaving || Boolean(confirmRestoreBlockReason)"
-          :title="confirmRestoreBlockReason
-            ? confirmRestoreBlockReason
-            : confirmSaving
-              ? '正在保存，请稍候…'
-              : hasUnsavedPendingData
-                ? '保存本次新增的批注与测量证据'
-                : '当前没有需要保存的新增证据'"
-          @click="confirmCurrentData">
-          <CheckCircle class="h-3.5 w-3.5" />
-          {{ confirmSaving ? '保存中...' : hasUnsavedPendingData ? '确认完成' : '已保存' }}
-        </button>
-        <button v-if="!showNoteInput" type="button"
-          class="h-10 rounded-xl border border-white/10 bg-white/5 px-3 text-xs text-slate-200 hover:bg-white/10"
-          @click="showNoteInput = true">
-          备注
-        </button>
-        <button v-else type="button"
-          class="h-10 rounded-xl border border-white/10 bg-white/5 px-3 text-xs text-slate-200 hover:bg-white/10"
-          @click="cancel">
-          取消
-        </button>
-      </div>
+        <div v-if="reviewStore.dimensionDocumentConflict.value"
+          class="border-b border-amber-200 bg-amber-50 px-2.5 py-2 text-xs text-amber-900">
+          <div class="font-semibold">检测到尺寸文档版本冲突</div>
+          <div class="mt-1">
+            可重放 {{ reviewStore.dimensionDocumentConflict.value.preview.applied.length }} 条，
+            拒绝 {{ reviewStore.dimensionDocumentConflict.value.preview.rejected.length }} 条。
+          </div>
+          <div class="mt-2 flex flex-wrap gap-2">
+            <button type="button"
+              class="border border-amber-300 bg-white px-2 py-1 hover:bg-amber-100"
+              @click="resolveDimensionConflict('replay')">
+              按最新版本重放
+            </button>
+            <button type="button"
+              class="border border-amber-300 bg-white px-2 py-1 hover:bg-amber-100"
+              @click="resolveDimensionConflict('discard')">
+              放弃本地修改
+            </button>
+          </div>
+        </div>
 
-      <!-- 提示 -->
-      <div class="mt-3 text-xs text-slate-400">
-        {{ !hasUnsavedPendingData && !confirmError ? '当前新增证据已保存，修改后可再次保存' : '保存后证据将进入确认记录' }}
-      </div>
-      <div v-if="confirmError"
-        class="mt-2 flex items-start gap-2 rounded-xl border border-amber-400/40 bg-amber-400/10 p-2.5 text-xs text-amber-100">
-        <AlertCircle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" />
-        <div class="min-w-0 flex-1">
-          <div class="leading-5">{{ confirmError }}</div>
+        <div v-if="confirmRestoreBlockReason"
+          data-testid="review-confirmation-restore-blocked"
+          class="border-b border-amber-200 bg-amber-50 px-2.5 py-2 text-xs leading-5 text-amber-900">
+          {{ confirmRestoreBlockReason }}
+        </div>
+
+        <div v-if="hasUnsavedPendingData || confirmSaving || confirmRestoreBlockReason"
+          class="evidence-save flex items-center gap-2 px-2.5 py-2">
           <button type="button"
-            class="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-white/10 px-2 py-1 font-medium text-white transition-colors hover:bg-white/15 disabled:cursor-not-allowed disabled:opacity-50"
-            :disabled="confirmSaving || !hasUnsavedPendingData || Boolean(confirmRestoreBlockReason)"
+            class="flex h-7 flex-1 items-center justify-center gap-1 whitespace-nowrap bg-primary px-2 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            :disabled="!hasUnsavedPendingData || confirmSaving || Boolean(confirmRestoreBlockReason)"
+            :title="confirmRestoreBlockReason
+              ? confirmRestoreBlockReason
+              : confirmSaving
+                ? '正在保存，请稍候…'
+                : hasUnsavedPendingData
+                  ? '保存本次新增的批注与测量证据'
+                  : '当前没有需要保存的新增证据'"
             @click="confirmCurrentData">
-            <RotateCw class="h-3 w-3" :class="confirmSaving ? 'animate-spin' : ''" />
-            {{ confirmSaving ? '重试中...' : '重试' }}
+            <CheckCircle class="h-3.5 w-3.5" />
+            {{ confirmSaving ? '保存中…' : '确认完成' }}
           </button>
+          <span class="text-muted-foreground">保存到校审记录</span>
         </div>
-      </div>
+        <div v-else-if="showNoteInput && !confirmError && !reviewStore.dimensionDocumentConflict.value"
+          class="px-2.5 py-1.5 text-muted-foreground">
+          备注将随下次修改一起保存
+        </div>
+        <div v-if="confirmError"
+          role="alert" class="flex items-start gap-2 border-t border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
+          <AlertCircle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <div class="min-w-0 flex-1">
+            <div class="leading-5">{{ confirmError }}</div>
+            <button type="button"
+              class="mt-1.5 inline-flex items-center gap-1 border border-amber-300 bg-white px-2 py-1 font-medium hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="confirmSaving || !hasUnsavedPendingData || Boolean(confirmRestoreBlockReason)"
+              @click="confirmCurrentData">
+              <RotateCw class="h-3 w-3" :class="confirmSaving ? 'animate-spin' : ''" />
+              {{ confirmSaving ? '重试中...' : '重试' }}
+            </button>
+          </div>
+        </div>
+      </template>
     </div>
   </Transition>
 </template>
 
 <style scoped>
-.slide-up-enter-active,
-.slide-up-leave-active {
-  transition: all 0.3s ease;
+@container inspection (max-width: 225px) {
+  .evidence-count, .evidence-save > span { display: none; }
 }
 
-.slide-up-enter-from,
-.slide-up-leave-to {
-  opacity: 0;
-  transform: translateY(20px);
+@container inspection (max-width: 150px) {
+  .evidence-summary, .evidence-save { padding: 2px 4px; column-gap: 2px; }
+  .evidence-summary [role="status"] { flex-basis: 100%; text-align: center; }
+  .evidence-summary button { margin-inline: auto; padding: 0; min-width: 28px; }
+  .evidence-note { padding: 4px 4px 0; }
+  .evidence-note input { padding-inline: 3px; }
+  .evidence-save button { padding-inline: 0; }
+  .evidence-save svg { display: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .confirm-enter-active,
+  .confirm-leave-active { transition: opacity 100ms ease; }
+  .confirm-enter-from,
+  .confirm-leave-to { opacity: 0; }
 }
 </style>

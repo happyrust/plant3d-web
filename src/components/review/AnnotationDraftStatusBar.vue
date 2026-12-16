@@ -33,7 +33,7 @@ const rows = computed<DraftStatusRow[]>(() => buildAnnotationDraftStatusRows({
 const TONE_CLASS: Record<DraftStatusTone, string> = {
   neutral: 'text-muted-foreground',
   ok: 'text-success',
-  warn: 'text-warning',
+  warn: 'text-amber-800',
   danger: 'text-danger',
 };
 
@@ -46,7 +46,7 @@ function iconFor(row: DraftStatusRow) {
 </script>
 
 <template>
-  <div class="mt-3 grid gap-1 border-t border-slate-200 pt-3 text-xs"
+  <div class="mt-1.5 grid gap-1 border-t border-slate-200 pt-1.5 text-xs"
     data-testid="annotation-draft-status-bar">
     <div v-for="row in rows"
       :key="row.id"

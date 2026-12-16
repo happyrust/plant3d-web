@@ -279,12 +279,11 @@ function formatDateTime(timestamp: number): string {
     data-testid="annotation-inline-detail-card"
     :data-density="density"
     :data-columns="twoColumnLayout ? 2 : 1"
-    class="overflow-hidden border border-brand/25 bg-slate-50/80 shadow-inner"
-    :class="isDockDensity ? 'rounded-lg' : 'rounded-xl'">
-    <div class="grid min-w-0 gap-3"
+    class="overflow-hidden bg-white">
+    <div class="grid min-w-0 gap-2"
       data-testid="annotation-inline-detail-grid"
-      :class="isDockDensity ? 'p-3' : ['p-4', gridColumnsClass]">
-      <div class="min-w-0 space-y-3">
+      :class="isDockDensity ? 'px-2.5 py-2' : ['p-3', gridColumnsClass]">
+      <div class="min-w-0 divide-y divide-slate-200 space-y-3">
         <AnnotationDecisionForm v-if="showDecisionForm"
           :annotation-type="item.type"
           :annotation-id="item.id"
@@ -292,19 +291,19 @@ function formatDateTime(timestamp: number): string {
           :context-task-id="taskId"
           :allow-review-actions="allowReviewActions"
           @review-action-completed="emit('review-action-completed', $event)" />
-        <div class="rounded-lg border border-slate-200 bg-white p-3">
+        <div :class="{ 'pt-2': showDecisionForm }">
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-1.5">
-                <span class="rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+                <span class="px-1 py-0.5 text-[11px] font-semibold"
                   :class="typeDisplay.tone">
                   {{ typeDisplay.label }}
                 </span>
-                <span class="rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+                <span class="px-1 py-0.5 text-[11px] font-semibold"
                   :class="item.statusTone">
                   {{ item.statusLabel }}
                 </span>
-                <span class="rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+                <span class="px-1 py-0.5 text-[11px] font-semibold"
                   :class="item.priorityTone">
                   {{ item.priorityLabel }}
                 </span>
@@ -357,8 +356,8 @@ function formatDateTime(timestamp: number): string {
 
         <!-- 关联元素：四类批注统一（ADR-0049）。data-testid 沿用 annotation-cloud-* 旧名，避免既有用例与 e2e 改名。 -->
         <div data-testid="annotation-cloud-bindings"
-          class="rounded-lg border border-slate-200 bg-white p-3">
-          <div class="flex items-center justify-between gap-2">
+          class="pt-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <h4 class="min-w-0 text-sm font-semibold text-slate-900">
               关联元素 {{ memberBindings.length }}
               <span v-if="showResolveSummary"
@@ -491,7 +490,7 @@ function formatDateTime(timestamp: number): string {
               </div>
             </div>
           </div>
-          <p v-else class="mt-2 rounded-md border border-dashed border-slate-200 bg-slate-50 px-3 py-3 text-xs text-slate-500">
+          <p v-else class="mt-1.5 text-xs text-slate-500">
             {{ canEditBindings ? '尚未关联元素，点「添加元素」在三维视口中点选' : '历史批注未关联元素' }}
           </p>
 
@@ -520,10 +519,10 @@ function formatDateTime(timestamp: number): string {
         </div>
 
         <!-- 证据行：normal 档上下堆叠（space-y-3 与外层同节奏）；dock 档问题截图与测量证据左右各占一半 -->
-        <div data-testid="annotation-detail-evidence-row"
+        <div data-testid="annotation-detail-evidence-row" class="pt-2"
           :class="isDockDensity ? 'flex items-stretch gap-2' : 'space-y-3'">
           <figure v-if="screenshotUrl"
-            class="overflow-hidden rounded-lg border border-slate-200 bg-white"
+            class="overflow-hidden border border-slate-200 bg-white"
             :class="isDockDensity ? 'flex min-w-0 flex-1 flex-col' : ''">
             <button data-testid="annotation-detail-screenshot-preview-trigger"
               type="button"
@@ -570,7 +569,7 @@ function formatDateTime(timestamp: number): string {
           <button v-else-if="canCaptureScreenshot"
             data-testid="annotation-detail-screenshot-capture"
             type="button"
-            class="flex items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 bg-white text-xs text-slate-500 hover:border-brand/40 hover:bg-brand-subtle/40 hover:text-brand disabled:cursor-not-allowed disabled:opacity-50"
+            class="flex items-center justify-center gap-2 border border-slate-300 bg-white text-xs text-slate-500 hover:border-brand/40 hover:bg-brand-subtle/40 hover:text-brand disabled:cursor-not-allowed disabled:opacity-50"
             :class="isDockDensity ? 'min-w-0 flex-1 flex-col px-2 py-3 text-center' : 'w-full px-3 py-3'"
             :disabled="capturingScreenshot"
             title="拍摄当前视角 · 作为批注截图"
@@ -579,8 +578,7 @@ function formatDateTime(timestamp: number): string {
             {{ capturingScreenshot ? '正在截图…' : (isDockDensity ? '拍摄截图' : '拍摄当前视角 · 作为批注截图') }}
           </button>
 
-          <div class="rounded-lg border border-slate-200 bg-white"
-            :class="isDockDensity ? 'min-w-0 flex-1 p-2.5' : 'p-3'">
+          <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <h4 class="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
@@ -609,14 +607,13 @@ function formatDateTime(timestamp: number): string {
             </div>
 
             <div v-if="linkedMeasurements.length === 0"
-              class="rounded-lg border border-dashed border-slate-200 bg-slate-50 text-xs text-slate-500"
-              :class="isDockDensity ? 'mt-2 px-2 py-3' : 'mt-3 px-3 py-4'">
+              class="mt-1 text-xs text-slate-500">
               当前批注还没有关联的测量证据。
             </div>
             <div v-else :class="isDockDensity ? 'mt-2 space-y-1.5' : 'mt-3 space-y-2'">
               <div v-for="measurement in linkedMeasurements"
                 :key="`${measurement.engine}:${measurement.id}`"
-                class="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50"
+                class="flex items-center justify-between border-t border-slate-200"
                 :class="isDockDensity ? 'gap-2 px-2 py-1.5' : 'gap-3 px-3 py-2'">
                 <div class="min-w-0">
                   <div class="truncate text-xs font-medium text-slate-900" :title="measurement.summary">
@@ -642,12 +639,13 @@ function formatDateTime(timestamp: number): string {
         </div>
       </div>
 
-      <div class="min-h-0 min-w-0 overflow-hidden rounded-lg bg-white">
-        <div class="flex items-center gap-1.5 border-x border-t border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700">
+      <div class="min-h-0 min-w-0 overflow-hidden bg-white">
+        <div class="flex items-center gap-1.5 border-t border-slate-200 py-2 text-xs font-semibold text-slate-700">
           <MessageSquareText class="h-3.5 w-3.5 text-brand" />
           {{ showDecisionForm ? '讨论' : '讨论与处理' }}
         </div>
-        <ReviewCommentsTimeline :annotation-type="item.type"
+        <ReviewCommentsTimeline embedded
+          :annotation-type="item.type"
           :annotation-id="item.id"
           :annotation-label="`${typeDisplay.label}批注 / ${item.title}`"
           :designer-only="isDesignerOnly"

@@ -31,9 +31,9 @@ function getStepState(step: { code: WorkflowNode; order: number }): 'completed' 
 function getStepClasses(state: 'completed' | 'current' | 'upcoming') {
   switch (state) {
     case 'completed':
-      return 'text-success font-medium';
+      return 'text-muted-foreground font-medium';
     case 'current':
-      return 'text-warning font-semibold';
+      return 'text-brand font-semibold';
     case 'upcoming':
       return 'text-slate-400 font-normal';
   }
@@ -41,9 +41,9 @@ function getStepClasses(state: 'completed' | 'current' | 'upcoming') {
 </script>
 
 <template>
-  <div class="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">
+  <div class="flex flex-wrap items-center justify-between border-y py-1.5">
     <template v-for="(step, idx) in steps" :key="step.code">
-      <div class="flex items-center gap-1.5">
+      <div class="flex items-center gap-0.5" :aria-current="step.code === currentNode ? 'step' : undefined">
         <Check v-if="getStepState(step) === 'completed'"
           class="h-3.5 w-3.5 text-success" />
         <span class="text-xs"
@@ -52,7 +52,7 @@ function getStepClasses(state: 'completed' | 'current' | 'upcoming') {
         </span>
       </div>
       <ArrowRight v-if="idx < steps.length - 1"
-        class="mx-1 h-3.5 w-3.5 shrink-0 text-slate-400" />
+        class="h-3 w-3 shrink-0 text-slate-400" />
     </template>
   </div>
 </template>

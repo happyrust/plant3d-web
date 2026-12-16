@@ -63,6 +63,7 @@ type PanelStub = {
   id: string;
   api: {
     close: () => void;
+    moveTo: (options: { group: PanelStub['group']; position: string }) => void;
     setActive: () => void;
   };
   group: {
@@ -70,6 +71,10 @@ type PanelStub = {
     api: {
       width: number;
       height: number;
+      isVisible: boolean;
+      location?: { type: string };
+      moveTo: (options: object) => void;
+      setVisible: (value: boolean) => void;
       setSize: (size: { width?: number; height?: number }) => void;
     };
     panels: PanelStub[];
@@ -89,6 +94,9 @@ function createPanel(id: string): PanelStub {
     api: {
       width: 350,
       height: 800,
+      isVisible: true,
+      moveTo: vi.fn(),
+      setVisible: vi.fn((visible: boolean) => { group.api.isVisible = visible; }),
       setSize: vi.fn((size: { width?: number; height?: number }) => {
         if (typeof size.width === 'number') group.api.width = size.width;
         if (typeof size.height === 'number') group.api.height = size.height;
@@ -100,6 +108,7 @@ function createPanel(id: string): PanelStub {
     id,
     api: {
       close: vi.fn(),
+      moveTo: vi.fn(),
       setActive: vi.fn(() => {
         activatedPanels.push(id);
       }),
@@ -112,6 +121,7 @@ function createPanel(id: string): PanelStub {
 
 function createDockApi() {
   const dockApi = {
+    layout: vi.fn(),
     addPanel: vi.fn((options: {
       id: string;
       component?: string;
@@ -190,10 +200,15 @@ vi.mock('@/composables/useModelProjects', () => ({
   }),
 }));
 
+vi.mock('@/composables/usePdmsConsoleCommands', () => ({ usePdmsConsoleCommands: vi.fn() }));
+
 vi.mock('@/composables/usePanelZones', () => ({
+  DEFAULT_ZONE_SIZE: { left: 272, right: 280, bottom: 172 },
+  syncPanelZones: vi.fn(),
   initPanelZones: vi.fn(),
   disposePanelZones: vi.fn(),
-  getCollapsedZones: vi.fn(() => []),
+  getCollapsedZones: vi.fn(() => ['bottom']),
+  getZoneSize: (zone: 'left' | 'right') => zone === 'left' ? 272 : 280,
   toggleZone: vi.fn(),
   onPanelOpened: vi.fn(),
   resetZoneState: vi.fn(),
@@ -814,12 +829,39 @@ describe('DockLayout embed bootstrap', () => {
     expect(dockPanels.has('viewer')).toBe(true);
     expect(dockPanels.has('modelTree')).toBe(true);
     expect(dockPanels.has('properties')).toBe(true);
-    expect(dockPanels.has('console')).toBe(true);
+    expect(dockPanels.has('console')).toBe(false);
     expect(dockPanels.has('measurement')).toBe(false);
     expect(dockPanels.has('dimension')).toBe(false);
     expect(dockPanels.has('annotation')).toBe(false);
     expect(dockPanels.has('manager')).toBe(false);
 
+    mounted.unmount();
+  });
+
+  it('反复重置复用查看器和模型树，把弹出分组移回网格并恢复侧栏宽度', async () => {
+    const mounted = await mountDockLayout();
+    const viewer = dockPanels.get('viewer')!;
+    const tree = dockPanels.get('modelTree')!;
+    viewer.group.api.location = { type: 'popout' };
+    viewer.group.api.isVisible = false;
+    tree.group.api.isVisible = false;
+    tree.group.api.width = 428;
+
+    ribbonCommandHandler?.('layout.reset');
+    expect(viewer.group.api.moveTo).toHaveBeenCalledWith({});
+    viewer.group.api.location = { type: 'grid' };
+    ribbonCommandHandler?.('layout.reset');
+
+    expect(viewer.group.api.moveTo).toHaveBeenCalledTimes(1);
+    expect(viewer.group.api.isVisible).toBe(true);
+    expect(tree.group.api.isVisible).toBe(true);
+    expect(tree.api.moveTo).toHaveBeenCalledWith({ group: viewer.group, position: 'left' });
+    expect(tree.group.api.width).toBe(272);
+    expect(dockPanels.get('properties')?.group.api.width).toBe(280);
+    for (const panel of [viewer, tree]) {
+      expect(panel.api.close).not.toHaveBeenCalled();
+      expect(dockPanels.get(panel.id)).toBe(panel);
+    }
     mounted.unmount();
   });
 
@@ -857,8 +899,8 @@ describe('DockLayout embed bootstrap', () => {
     dockPanels.delete('properties');
     groupRemovedHandler!(rightGroup!);
 
-    expect(leftGroup!.api.setSize).toHaveBeenLastCalledWith({ width: 350 });
-    expect(leftGroup!.api.width).toBe(350);
+    expect(leftGroup!.api.setSize).toHaveBeenLastCalledWith({ width: 272 });
+    expect(leftGroup!.api.width).toBe(272);
 
     mounted.unmount();
   });
@@ -875,7 +917,7 @@ describe('DockLayout embed bootstrap', () => {
 
     expect(lastDockApi!.addPanel).toHaveBeenCalledWith(expect.objectContaining({
       id: 'measurement',
-      initialWidth: 350,
+      initialWidth: 280,
       position: expect.objectContaining({ direction: 'right' }),
     }));
 

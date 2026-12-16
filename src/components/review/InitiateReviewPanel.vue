@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch, type WatchStopHandle } from 'vue';
 
-import { Box, Calendar, CheckCircle, ChevronDown, Flag, HelpCircle, Paperclip, Plus, Send, User, X } from 'lucide-vue-next';
+import { CheckCircle, HelpCircle, Plus, X } from 'lucide-vue-next';
 
 import AssociatedFilesList from './AssociatedFilesList.vue';
 import { createConfirmedRecordsRestorer } from './confirmedRecordsRestore';
@@ -23,7 +23,6 @@ import type { TreeNodeDto } from '@/api/genModelE3dTypes';
 import type { ReviewComponent } from '@/types/auth';
 
 import Button from '@/components/ui/Button.vue';
-import Card from '@/components/ui/Card.vue';
 import Input from '@/components/ui/Input.vue';
 import { useAnnotationDraftScopeSync } from '@/composables/useAnnotationDraftScopeSync';
 import { ensurePanelAndActivate } from '@/composables/useDockApi';
@@ -753,8 +752,8 @@ const submitLoadingLabel = computed(() => (
 ));
 const attachmentUploadHint = computed(() => (
   externalWorkflowMode.value
-    ? '当前将在保存编校审单后自动上传附件，避免缺少单据编号导致上传失败。'
-    : '当前将在创建编校审单后自动上传附件，避免缺少单据编号导致上传失败。'
+    ? '保存编校审单后自动上传附件。'
+    : '创建编校审单后自动上传附件。'
 ));
 const submitSuccessTitle = computed(() => (
   externalWorkflowMode.value ? '编校审单保存成功' : '编校审单创建成功'
@@ -765,12 +764,6 @@ const submitSuccessDetails = computed(() => (
 const submitButtonAriaLabel = computed(() => (
   externalWorkflowMode.value ? '验证并保存编校审单' : '验证并提交编校审单'
 ));
-const panelSubTitle = computed(() => (
-  externalWorkflowMode.value
-    ? '根据设计稿填写编校审信息并保存到编校审单，流程流转由外部系统驱动'
-    : '根据设计稿填写编校审信息并提交到校审流程'
-));
-
 const selectedChecker = computed(() => {
   return reviewerOptions.value.find((user) => user.id === resolvedAssignees.value.checkerId) ?? null;
 });
@@ -995,39 +988,29 @@ function closePanel() {
 </script>
 
 <template>
-  <div class="flex h-full flex-col overflow-y-auto p-3" data-testid="designer-landing-workspace" data-panel="initiateReview">
-    <div class="flex items-center justify-between">
-      <div>
-        <h3 class="text-base font-semibold text-[#111827]" data-testid="initiate-review-panel-title">{{ panelTitle }}</h3>
-        <p class="mt-1 text-xs text-[#6B7280]">{{ panelSubTitle }}</p>
-      </div>
-      <div class="flex items-center gap-2">
-        <button type="button"
-          class="inline-flex h-8 items-center gap-1 rounded-md border border-[#E5E7EB] px-2 text-xs text-[#6B7280] transition hover:bg-[#F9FAFB] hover:text-[#374151]"
-          title="查看发起编校审操作指南"
-          @click="onboarding.startContextualGuide('initiateReview')">
-          <HelpCircle class="h-4 w-4" />
-          操作指南
-        </button>
-        <button type="button"
-          class="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#9CA3AF] transition hover:bg-[#F9FAFB] hover:text-[#6B7280]"
-          aria-label="关闭发起编校审单面板"
-          @click="closePanel">
-          <X class="h-5 w-5" />
-        </button>
-      </div>
-    </div>
+  <div class="inspection-pane flex h-full flex-col overflow-y-auto" data-testid="designer-landing-workspace" data-panel="initiateReview">
+    <header class="inspection-head sticky top-0 z-30">
+      <h3 class="mr-auto" data-testid="initiate-review-panel-title">{{ panelTitle }}</h3>
+      <button type="button" class="inspection-action"
+        title="查看发起编校审操作指南" aria-label="操作指南"
+        @click="onboarding.startContextualGuide('initiateReview')">
+        <HelpCircle class="h-4 w-4" />
+      </button>
+      <button type="button" class="inspection-action" aria-label="关闭发起编校审单面板" @click="closePanel">
+        <X class="h-4 w-4" />
+      </button>
+    </header>
 
     <!-- 成功提交后的结果展示 -->
-    <div v-if="submitted && lastCreatedTask" class="mt-4 space-y-4">
-      <div class="rounded-xl border border-green-200 bg-green-50 p-4">
+    <div v-if="submitted && lastCreatedTask" class="space-y-3 p-2.5">
+      <div class="border-b pb-3">
         <div class="flex items-center gap-2 text-green-700">
           <CheckCircle class="h-5 w-5 shrink-0" />
           <span class="text-sm font-semibold">{{ submitSuccessTitle }}</span>
         </div>
-        <div class="mt-3 space-y-2 text-sm text-green-800">
+        <div class="mt-2 space-y-2 text-sm">
           <p>数据包「<span class="font-medium">{{ lastCreatedTask.title }}</span>」{{ submitSuccessDetails }}</p>
-          <div class="rounded-lg bg-white/60 px-3 py-2 text-xs text-green-700">
+          <div class="space-y-1 text-xs text-muted-foreground">
             <template v-if="externalWorkflowMode">
               <p>负责人由 PMS 送审时指定</p>
             </template>
@@ -1048,16 +1031,16 @@ function closePanel() {
         :previewable="true"
         @preview="previewSubmittedAttachment" />
 
-      <div v-if="externalWorkflowMode" class="rounded-lg border border-blue-100 bg-blue-50/50 px-3 py-2.5">
+      <div v-if="externalWorkflowMode" class="border-b pb-2">
         <p class="text-xs font-medium text-blue-700">流程提示</p>
-        <p class="mt-1 text-xs text-blue-600">
+        <p class="mt-1 text-xs text-muted-foreground">
           编校审单已保存；若后续被外部流程退回，请进入设计批注处理页，对批注执行“已修改”或“不需解决”。如补充测量或几何证据，请先保存新增证据，再继续外部流转。
         </p>
       </div>
 
-      <div v-else class="rounded-lg border border-blue-100 bg-blue-50/50 px-3 py-2.5">
+      <div v-else class="border-b pb-2">
         <p class="text-xs font-medium text-blue-700">下一步</p>
-        <p class="mt-1 text-xs text-blue-600">
+        <p class="mt-1 text-xs text-muted-foreground">
           可在「<button type="button" class="font-medium text-blue-700 underline underline-offset-2 hover:text-blue-900" @click="goToTaskMonitor">任务监控</button>」面板中查看流转进度，或在「<button type="button" class="font-medium text-blue-700 underline underline-offset-2 hover:text-blue-900" @click="goToReviewWorkbench">审核工作台</button>」中查看校审详情。
         </p>
       </div>
@@ -1074,70 +1057,67 @@ function closePanel() {
     </div>
 
     <!-- 表单区域（未提交或提交失败时显示） -->
-    <div v-else class="mt-4 space-y-4">
+    <div v-else class="space-y-3 p-2.5">
       <div v-if="isEditingSavedTask"
         data-testid="initiate-review-editing-saved-task"
-        class="rounded-[8px] border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+        class="rounded-sm border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
         {{ editingSavedTaskHint }}
       </div>
       <div v-if="showDebugUi && embedLandingState?.target === 'designer'"
         data-testid="designer-landing-cta"
-        class="inline-flex items-center gap-2 rounded-full bg-blue-50 px-3 py-1 text-xs font-medium text-blue-700">
+        class="inline-flex items-center gap-2 rounded-sm bg-blue-50 px-3 py-1 text-xs font-medium text-blue-700">
         自动进入编校审/编辑工作区
       </div>
 
       <div v-if="showDebugUi && embedModeParams.isEmbedMode" class="flex flex-wrap gap-2 text-xs">
-        <span class="rounded-full bg-blue-100 px-2 py-1 text-blue-800">表单 ID: {{ formId || '（由后端生成）' }}</span>
-        <span class="rounded-full bg-green-100 px-2 py-1 text-green-800">项目: {{ currentProjectId }}</span>
+        <span class="rounded-sm bg-blue-100 px-2 py-1 text-blue-800">表单 ID: {{ formId || '（由后端生成）' }}</span>
+        <span class="rounded-sm bg-green-100 px-2 py-1 text-green-800">项目: {{ currentProjectId }}</span>
         <span v-if="embedLandingState?.formId"
           data-testid="designer-lineage-form-id"
-          class="rounded-full bg-indigo-100 px-2 py-1 text-indigo-800">
+          class="rounded-sm bg-indigo-100 px-2 py-1 text-indigo-800">
           单据编号：{{ embedLandingState.formId }}
         </span>
       </div>
       <div v-if="showDebugUi && embedModeParams.isEmbedMode && restoredTaskSummary"
-        class="rounded-[8px] border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800"
+        class="rounded-sm border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800"
         data-testid="designer-restored-task-summary">
         <p class="font-medium">当前绑定任务：{{ restoredTaskSummary.title }}</p>
         <p class="mt-1">状态：{{ restoredTaskSummary.status }} · 当前节点：{{ WORKFLOW_NODE_NAMES[restoredTaskSummary.currentNode as WorkflowNode] || restoredTaskSummary.currentNode }}</p>
       </div>
       <div v-else-if="showDebugUi && embedModeParams.isEmbedMode && embedLandingState?.restoreStatus === 'missing'"
-        class="rounded-[8px] border border-warning bg-warning-subtle px-3 py-2 text-xs text-warning"
+        class="rounded-sm border border-warning bg-warning-subtle px-3 py-2 text-xs text-warning"
         data-testid="designer-restored-task-missing">
         当前 form_id 尚未绑定内部任务，可继续在此创建或补齐编校审数据。
       </div>
       <div v-if="showDebugUi && externalWorkflowMode" data-testid="external-workflow-mode-banner"
-        class="rounded-[8px] border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-700">
-        外部流程模式 — 仅保存编校审数据；收到退回后，请进入设计批注处理页处理批注；如补充证据，请保存新增证据。
+        class="text-xs text-muted-foreground">
+        外部流程模式 · 送审由 PMS 发起。退回后请在批注处理页保存修改及补充证据。
       </div>
 
-      <Card class="border border-[#F3F4F6] shadow-none" body-class="p-3">
-        <div class="flex items-center gap-3">
-          <div class="flex h-8 w-8 items-center justify-center rounded-full bg-brand-subtle text-brand">
-            <Box class="h-4 w-4" />
-          </div>
-          <div class="min-w-0">
-            <p class="text-[13px] font-medium text-[#111827]">{{ selectedComponentSummary }}</p>
-            <p class="mt-1 text-xs text-[#6B7280]">可直接输入或粘贴构件名称、参考号，也可在三维视图中选中构件后加入。</p>
-          </div>
+      <div class="space-y-1.5 border-b pb-2">
+        <div class="flex flex-wrap items-center justify-between gap-1">
+          <h4 class="font-semibold">构件明细</h4>
+          <button type="button" class="inspection-action" data-guide="add-component-btn"
+            :disabled="!selectionStore.selectedRefno || addingComponent"
+            :title="selectionStore.selectedRefno ? '将选中的构件添加到列表' : '请先在三维视图中点击选中一个构件'"
+            @click="addSelectedComponent">
+            <Plus class="h-3.5 w-3.5" />
+            {{ addingComponent ? '获取中…' : '添加当前选中' }}
+          </button>
         </div>
-      </Card>
-
-      <div class="space-y-2">
-        <div class="flex items-center justify-between">
-          <label class="text-[13px] font-medium text-[#6B7280]">构件明细</label>
-        </div>
-        <div class="flex items-start gap-2">
+        <div class="flex items-start">
           <div ref="componentPickerRef" class="relative min-w-0 flex-1">
             <div class="flex items-center gap-2">
               <Input v-model="componentQuery"
                 data-testid="manual-component-input"
-                class="flex-1"
+                class="h-8 min-w-0 flex-1 rounded-sm px-2 py-1 shadow-none"
+                aria-label="构件名称或参考号"
                 :disabled="addingComponent || componentSearchLoading"
-                placeholder="输入或粘贴构件名称 / 参考号"
+                placeholder="构件名称或参考号"
                 @keydown="handleComponentQueryKeydown" />
               <Button variant="secondary"
                 size="sm"
+                class="rounded-sm shadow-none h-8 shrink-0 px-2"
                 data-testid="manual-component-submit"
                 :disabled="!componentQuery.trim() || addingComponent || componentSearchLoading"
                 @click="handleManualComponentSubmit">
@@ -1145,7 +1125,7 @@ function closePanel() {
               </Button>
             </div>
             <div v-if="componentSearchOpen && (componentSearchError || componentSearchResults.length > 0)"
-              class="absolute left-0 right-0 top-full z-20 mt-2 overflow-hidden rounded-[8px] border border-[#E5E7EB] bg-white shadow-lg">
+              class="absolute left-0 right-0 top-full z-20 mt-2 overflow-hidden rounded-sm border border-[#E5E7EB] bg-white shadow-sm">
               <div v-if="componentSearchError" class="px-3 py-2 text-xs text-[#EF4444]">
                 {{ componentSearchError }}
               </div>
@@ -1163,29 +1143,19 @@ function closePanel() {
               </div>
             </div>
           </div>
-          <Button variant="secondary"
-            size="sm"
-            data-guide="add-component-btn"
-            :disabled="!selectionStore.selectedRefno || addingComponent"
-            :title="selectionStore.selectedRefno ? '将选中的构件添加到列表' : '请先在三维视图中点击选中一个构件'"
-            @click="addSelectedComponent">
-            {{ addingComponent ? '获取中...' : '添加当前选中' }}
-          </Button>
         </div>
-        <div class="rounded-[8px] border border-[#E5E7EB] bg-[#FCFCFD] p-3">
-          <div v-if="selectedComponents.length === 0" class="text-xs text-[#9CA3AF]">
-            暂无已加入的构件，可直接输入或粘贴构件名称、参考号，也可先在三维视图中选中构件后点击“添加当前选中”。
-          </div>
-          <div v-else class="max-h-40 space-y-2 overflow-y-auto">
+        <p class="text-xs text-muted-foreground" role="status">{{ selectedComponentSummary }}</p>
+        <div v-if="selectedComponents.length" class="border-t">
+          <div class="max-h-40 divide-y overflow-y-auto">
             <div v-for="comp in selectedComponents"
               :key="comp.id"
-              class="flex items-start justify-between rounded-[8px] border px-3 py-2 transition-colors"
+              class="flex items-start justify-between px-1 py-1.5"
               :class="isComponentSelected(comp.refNo)
-                ? 'border-[#3B82F6] bg-[#EFF6FF]'
-                : 'border-[#F3F4F6] bg-white hover:border-[#D1D5DB] hover:bg-[#F9FAFB]'">
+                ? 'bg-brand-subtle'
+                : 'hover:bg-muted'">
               <div class="min-w-0">
                 <button type="button"
-                  class="block min-w-0 text-left"
+                  class="block w-full min-w-0 text-left"
                   :aria-pressed="isComponentSelected(comp.refNo) ? 'true' : 'false'"
                   :title="isComponentSelected(comp.refNo) ? '再次点击取消选中' : '点击选中并定位到三维'"
                   @click="void handleComponentSelect(comp.refNo)">
@@ -1204,9 +1174,11 @@ function closePanel() {
         </div>
       </div>
 
-      <div class="space-y-2">
-        <label class="text-[13px] font-medium text-[#6B7280]">数据包名称</label>
+      <div class="space-y-1">
+        <label class="text-xs font-medium text-foreground">数据包名称</label>
         <Input v-model="formData.packageName"
+          aria-label="数据包名称"
+          class="h-8 rounded-sm px-2 py-1 shadow-none"
           placeholder="输入编校审数据包名称..."
           :error="!!formErrors.packageName" />
         <p v-if="formErrors.packageName" class="text-xs text-[#EF4444]">
@@ -1214,34 +1186,33 @@ function closePanel() {
         </p>
       </div>
 
-      <div class="space-y-2">
-        <label class="text-[13px] font-medium text-[#6B7280]">编校审说明（可选）</label>
+      <div class="space-y-1">
+        <label class="text-xs font-medium text-foreground">编校审说明（可选）</label>
         <textarea v-model="formData.description"
-          rows="4"
+          aria-label="编校审说明"
+          rows="2"
           placeholder="添加补充说明或设计注意事项..."
-          class="min-h-20 w-full rounded-[6px] border border-[#E5E7EB] px-3 py-[9px] text-sm text-[#111827] outline-none transition placeholder:text-[#9CA3AF] focus:border-[#3B82F6]" />
+          class="block min-h-14 w-full border border-input px-2 py-1 text-sm" />
       </div>
 
       <template v-if="!externalWorkflowMode">
-        <div class="grid grid-cols-2 gap-4">
-          <div class="space-y-2">
-            <label class="text-[13px] font-medium text-[#6B7280]">校对人</label>
+        <div class="grid grid-cols-[minmax(0,1fr)_72px] gap-2">
+          <div class="space-y-1">
+            <label class="text-xs font-medium text-foreground">校对人</label>
             <div :class="[
-              'relative rounded-[6px] border transition',
+              'relative border',
               formErrors.checkerId ? 'border-[#EF4444]' : 'border-transparent',
             ]">
-              <User class="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6B7280]" />
-              <select v-model="formData.checkerId"
+              <select v-model="formData.checkerId" aria-label="校对人"
                 :aria-invalid="formErrors.checkerId ? 'true' : 'false'"
                 data-testid="initiate-checker-select"
-                class="w-full appearance-none rounded-[6px] border border-[#E5E7EB] bg-white py-[9px] pl-9 pr-9 text-sm text-[#111827] outline-none transition focus:border-[#3B82F6]"
+                class="h-8 w-full border border-input bg-white px-1.5 text-sm"
                 :class="formErrors.checkerId ? 'border-[#EF4444] focus:border-[#EF4444]' : ''">
                 <option value="">选择校对人</option>
                 <option v-for="r in reviewerOptions" :key="r.id" :value="r.id">
                   {{ r.name }} ({{ getRoleDisplayName(r.role) }})
                 </option>
               </select>
-              <ChevronDown class="pointer-events-none absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9CA3AF]" />
             </div>
             <p v-if="selectedChecker" class="text-xs text-[#6B7280]" data-testid="initiate-checker-value">
               已选择：{{ selectedChecker.name }}
@@ -1251,35 +1222,31 @@ function closePanel() {
             </p>
           </div>
 
-          <div class="space-y-2">
-            <label class="text-[13px] font-medium text-[#6B7280]">优先级</label>
+          <div class="space-y-1">
+            <label class="text-xs font-medium text-foreground">优先级</label>
             <div class="relative">
-              <Flag class="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6B7280]" />
-              <select v-model="formData.priority"
+              <select v-model="formData.priority" aria-label="优先级"
                 data-testid="initiate-priority-select"
-                class="w-full appearance-none rounded-[6px] border border-[#E5E7EB] bg-white py-[9px] pl-9 pr-9 text-sm text-[#111827] outline-none transition focus:border-[#3B82F6]">
+                class="h-8 w-full border border-input bg-white px-1.5 text-sm">
                 <option value="high">高</option>
                 <option value="medium">中</option>
                 <option value="low">低</option>
               </select>
-              <ChevronDown class="pointer-events-none absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9CA3AF]" />
             </div>
           </div>
         </div>
 
-        <div class="space-y-2">
-          <label class="text-[13px] font-medium text-[#6B7280]">审核·批准人</label>
+        <div class="space-y-1">
+          <label class="text-xs font-medium text-foreground">审核·批准人</label>
           <div class="relative">
-            <User class="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6B7280]" />
-            <select v-model="formData.approverId"
+            <select v-model="formData.approverId" aria-label="审核·批准人"
               data-testid="initiate-approver-select"
-              class="w-full appearance-none rounded-[6px] border border-[#E5E7EB] bg-white py-[9px] pl-9 pr-9 text-sm text-[#111827] outline-none transition focus:border-[#3B82F6]">
+              class="h-8 w-full border border-input bg-white px-1.5 text-sm">
               <option value="">选择审核·批准人</option>
               <option v-for="r in availableApprovers" :key="r.id" :value="r.id">
                 {{ r.name }} ({{ getRoleDisplayName(r.role) }})
               </option>
             </select>
-            <ChevronDown class="pointer-events-none absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9CA3AF]" />
           </div>
           <p v-if="selectedApprover" class="text-xs text-[#6B7280]" data-testid="initiate-approver-value">
             已选择：{{ selectedApprover.name }}
@@ -1289,14 +1256,13 @@ function closePanel() {
           </p>
         </div>
 
-        <div class="space-y-2">
-          <label class="text-[13px] font-medium text-[#6B7280]">期望完成日期</label>
+        <div class="space-y-1">
+          <label class="text-xs font-medium text-foreground">期望完成日期</label>
           <div class="relative">
-            <Calendar class="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6B7280]" />
-            <input v-model="formData.dueDate"
+            <input v-model="formData.dueDate" aria-label="期望完成日期"
               type="date"
               data-testid="initiate-due-date"
-              class="w-full rounded-[6px] border border-[#E5E7EB] bg-white py-[9px] pl-9 pr-3 text-sm text-[#111827] outline-none transition focus:border-[#3B82F6]" />
+              class="h-8 w-full border border-input bg-white px-1.5 text-sm" />
           </div>
           <p v-if="formData.dueDate" class="text-xs text-[#6B7280]" data-testid="initiate-due-date-value">
             已选择：{{ formData.dueDate }}
@@ -1304,9 +1270,8 @@ function closePanel() {
         </div>
       </template>
 
-      <div class="space-y-2">
-        <label class="flex items-center gap-1 text-[13px] font-medium text-[#6B7280]">
-          <Paperclip class="h-4 w-4" />
+      <div class="space-y-1">
+        <label class="flex items-center gap-1 text-xs font-medium text-foreground">
           模型附件
         </label>
         <FileUploadSection ref="uploadSectionRef" v-model="uploadedFiles"
@@ -1319,18 +1284,18 @@ function closePanel() {
           :previewable="true"
           accept-types=".pdf,.dwg,.dxf,.xlsx,.xls,.csv,.doc,.docx,.png,.jpg,.jpeg"
           @preview="previewUploadedFile" />
-        <p class="text-xs text-[#6B7280]">支持上传 PDF、DWG、DXF、Excel、Word、图片等格式，单文件最大 50MB</p>
-        <p v-if="!canAutoUploadAttachments" class="text-xs text-[#F59E0B]">
+        <p class="text-xs text-[#6B7280]">支持 PDF、DWG、DXF、表格、文档和图片。</p>
+        <p v-if="!canAutoUploadAttachments" class="text-xs text-muted-foreground">
           {{ attachmentUploadHint }}
         </p>
       </div>
 
-      <Button class="w-full" data-guide="submit-btn" :disabled="!canSubmit || isSubmitting" @click="handleSubmit">
+      <p v-if="externalWorkflowMode && !showDebugUi" class="text-xs text-muted-foreground">保存后由 PMS 继续送审。</p>
+      <Button class="h-8 w-full rounded-sm shadow-none" data-guide="submit-btn" :disabled="!canSubmit || isSubmitting" @click="handleSubmit">
         <template v-if="isSubmitting">
           {{ submitLoadingLabel }}
         </template>
         <template v-else>
-          <Send class="h-3.5 w-3.5" />
           {{ submitButtonLabel }}
         </template>
       </Button>
@@ -1340,7 +1305,7 @@ function closePanel() {
       </button>
 
       <div v-if="notification.type === 'error'"
-        class="rounded-[8px] border border-red-200 bg-red-50 px-3 py-3 text-sm text-red-800">
+        class="rounded-sm border border-red-200 bg-red-50 px-3 py-3 text-sm text-red-800">
         <div class="flex items-start justify-between gap-3">
           <div>
             <div class="font-medium">{{ notification.message }}</div>
@@ -1354,7 +1319,7 @@ function closePanel() {
         </div>
       </div>
 
-      <p v-if="!notification.type && missingFields.length > 0 && !hasValidationErrors" class="text-xs text-[#F59E0B]">
+      <p v-if="!notification.type && missingFields.length > 0 && !hasValidationErrors" class="text-xs text-muted-foreground">
         请补充：{{ missingFields.join('、') }}
       </p>
 

@@ -507,50 +507,34 @@ export function usePdmsOwnerTree(viewerRef: { value: DtxCompatViewer | null }) {
     filterText.value = text;
   }
 
-  let searchTimer: ReturnType<typeof setTimeout> | null = null;
-  let searchSeq = 0;
-
   watch(
     () => [filterText.value, selectedTypes.value] as const,
-    ([text, types]) => {
+    ([text, types], _previous, onCleanup) => {
       const q = text.trim();
+      searchItems.value = [];
+      searchLoading.value = q.length >= 2;
+      searchError.value = null;
+      if (!searchLoading.value) return;
 
-      if (searchTimer) {
-        clearTimeout(searchTimer);
-        searchTimer = null;
-      }
-
-      if (q.length < 2) {
-        searchItems.value = [];
-        searchLoading.value = false;
-        searchError.value = null;
-        return;
-      }
-
-      const seq = ++searchSeq;
-      searchTimer = setTimeout(() => {
-        void (async () => {
-          searchLoading.value = true;
-          searchError.value = null;
-          try {
-            const nouns = types.size > 0 ? Array.from(types) : undefined;
-            const resp = await treeSource.search({ keyword: q, nouns, limit: 50 });
-            if (seq !== searchSeq) return;
-            if (!resp.success) {
-              searchItems.value = [];
-              searchError.value = resp.error_message || 'search failed';
-              return;
-            }
-            searchItems.value = resp.items;
-          } catch (e) {
-            if (seq !== searchSeq) return;
-            searchItems.value = [];
-            searchError.value = e instanceof Error ? e.message : String(e);
-          } finally {
-            if (seq === searchSeq) searchLoading.value = false;
-          }
-        })();
+      let cancelled = false;
+      const timer = setTimeout(async () => {
+        try {
+          const nouns = types.size > 0 ? Array.from(types) : undefined;
+          const resp = await treeSource.search({ keyword: q, nouns, limit: 50 });
+          if (cancelled) return;
+          if (resp.success) searchItems.value = resp.items;
+          else searchError.value = resp.error_message || '搜索失败';
+        } catch (e) {
+          if (!cancelled) searchError.value = e instanceof Error ? e.message : String(e);
+        } finally {
+          if (!cancelled) searchLoading.value = false;
+        }
       }, 250);
+      // 关键词、类型改变或组件卸载时，已返回的旧查询也不再更新当前列表。
+      onCleanup(() => {
+        cancelled = true;
+        clearTimeout(timer);
+      });
     }
   );
 

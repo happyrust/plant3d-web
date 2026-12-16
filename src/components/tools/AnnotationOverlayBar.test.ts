@@ -1031,9 +1031,15 @@ describe('AnnotationOverlayBar', () => {
     await nextTick();
     expect(footerWrap().hasAttribute('data-canvas-drag-armed')).toBe(false);
 
-    // 文字批注是单击落点，不放行
+    // 从侧栏切换工具时没有拾取取消回调，仍应退出向导并恢复停靠卡。
+    (host.querySelector('[data-testid="annotation-cloud-target-pick"]') as HTMLButtonElement).click();
+    await nextTick();
+    expect(footerWrap().style.display).toBe('none');
+    expect(host.querySelector('[data-testid="annotation-cloud-picking"]')).toBeTruthy();
     store.setToolMode('annotation');
     await nextTick();
+    expect(host.querySelector('[data-testid="annotation-cloud-picking"]')).toBeNull();
+    expect(footerWrap().style.display).not.toBe('none');
     expect(footerWrap().className).toContain('pointer-events-auto');
 
     app.unmount();

@@ -224,11 +224,15 @@ watch([() => store.detectionMode.value, () => store.pipeRowAlignMode.value], () 
   store.detectError.value = null;
 });
 
-watch(() => store.nearbyGroup.value, (group) => {
-  if (!group && nearbyIsolated.value) {
-    spatialQuery.restoreScene();
-    nearbyIsolated.value = false;
-  }
+// 周边成员变化时退出旧隔离，避免重测或取最新后继续只显示旧对象。
+const nearbyMembers = computed(() => {
+  const group = store.nearbyGroup.value;
+  return group ? [group.sourceRefno, ...group.records.map(record => record.id)].join('|') : '';
+});
+watch(nearbyMembers, () => {
+  if (!nearbyIsolated.value) return;
+  spatialQuery.restoreScene();
+  nearbyIsolated.value = false;
 });
 
 // --- pick BRAN pipe / TUBI segment ---
@@ -281,7 +285,7 @@ async function handleDetect() {
 
 async function runNearbyForSource(source: string) {
   if (!source) return;
-  if (getWorkMeasurementSync.nearbyGroupStale.value?.state === 'missing') return;
+  if (store.nearbyGroup.value?.sourceRefno === source && getWorkMeasurementSync.nearbyGroupStale.value?.state === 'missing') return;
   ensureBransLoadedInScene([source]);
   const ok = await store.detectNearbyBrans(source);
   if (ok) {
@@ -328,7 +332,8 @@ async function toggleIsolateNearby() {
     return;
   }
   const group = store.nearbyGroup.value;
-  if (!group) return;
+  if (!group?.records.length) return;
+  const members = nearbyMembers.value;
   const keep = [...new Set([
     group.sourceRefno,
     ...group.records.flatMap(record => [
@@ -339,7 +344,7 @@ async function toggleIsolateNearby() {
   if (keep.length === 0) return;
   nearbyIsolated.value = true;
   await spatialQuery.ensureRefnosLoaded(keep).catch(() => null);
-  if (!nearbyIsolated.value) return;
+  if (!nearbyIsolated.value || nearbyMembers.value !== members) return;
   spatialQuery.isolateRefnos(keep);
 }
 
@@ -634,8 +639,8 @@ function recordMissingReason(record: ClearanceRecord): string | null {
 
 function recordStatusPrefix(record: ClearanceRecord): string {
   const missing = recordMissingReason(record);
-  if (missing) return `模型已变更，结果已过期 · ${missing} · `;
-  return record.status === 'stale' ? '模型已变更，结果已过期 · ' : record.status === 'failed' ? '重算失败，旧值 · ' : '';
+  if (missing) return `已过期 · ${missing} · `;
+  return record.status === 'stale' ? '已过期 · ' : record.status === 'failed' ? '重算失败，旧值 · ' : '';
 }
 
 function canRemeasurePipeRecord(record: ClearanceRecord): boolean {
@@ -666,11 +671,8 @@ const nearbyGroupNotice = computed(() => {
   if (explicit) return explicit;
   const group = store.nearbyGroup.value;
   if (!group) return null;
-  if (group.records.some(rec => !!recordMissingReason(rec))) {
-    return { state: 'changed' as const, reason: '模型已变更，结果已过期', canRedetect: true };
-  }
-  if (group.records.some(rec => rec.status === 'stale')) {
-    return { state: 'changed' as const, reason: '模型已变更，结果已过期', canRedetect: true };
+  if (group.hasInvalidatedHits) {
+    return { state: 'changed' as const, reason: '周边结果已失效，请重测', canRedetect: true };
   }
   return null;
 });
@@ -743,18 +745,19 @@ const rowPreview = computed(() => {
     groups: detection.groups,
     generatedRows: generated.length,
     generatedPairs: generated.reduce((n, group) => n + group.pairs.length, 0),
-    held: detection.groups.filter(group => !isFormalPipeRowGroup(group) && !store.confirmedRowKeys.value.has(group.key)),
+    incompleteCount: detection.groups.filter(group => group.incomplete).length,
+    held: detection.groups.filter(group => !group.incomplete && !isFormalPipeRowGroup(group) && !store.confirmedRowKeys.value.has(group.key)),
     unplaced: [...new Set(detection.sections.flatMap(section => section.unplacedAnchors))].filter(anchor => !grouped.has(anchor)),
     supportNormalDegenerate: detection.supportNormalDegenerate,
   };
 });
 
 function rowStatus(group: PipeRowGroup): Readonly<{ text: string; held: boolean }> {
+  if (group.incomplete) return { text: '分组不完整，补齐数据后重测', held: false };
   if (isFormalPipeRowGroup(group)) return { text: '已生成', held: false };
   if (store.confirmedRowKeys.value.has(group.key)) return { text: '已确认生成', held: false };
   const reasons = [
     group.ambiguous ? '多解' : '',
-    group.incomplete ? '分组不完整' : '',
     group.estimatedGrouping ? '估算外径' : '',
   ].filter(Boolean);
   return { text: `待确认（${reasons.join('、')}）`, held: true };
@@ -1122,17 +1125,17 @@ function onResultRowHover(id: string | null) {
             <!-- 连排识别预览：每排成员、区段、状态；存疑的排在这里确认后才生成结果 -->
             <div v-if="rowPreview && rowPreview.groups.length > 0" class="space-y-1.5" data-testid="pipe-row-preview">
               <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground" data-testid="pipe-row-summary">
-                <span>识别 {{ rowPreview.groups.length }} 排：{{ rowPreview.generatedRows }} 排 / {{ rowPreview.generatedPairs }} 对已生成{{ rowPreview.held.length > 0 ? `，${rowPreview.held.length} 排待确认` : '' }}</span>
+                <span>识别 {{ rowPreview.groups.length }} 排：{{ rowPreview.generatedRows }} 排 / {{ rowPreview.generatedPairs }} 对已生成{{ rowPreview.held.length > 0 ? `，${rowPreview.held.length} 排待确认` : '' }}{{ rowPreview.incompleteCount ? `，${rowPreview.incompleteCount} 排不完整` : '' }}</span>
                 <button v-if="rowPreview.held.length > 1" type="button" class="shrink-0 text-brand hover:underline" @click="confirmRows(rowPreview.held)">全部确认</button>
               </div>
               <div v-for="(group, index) in rowPreview.groups" :key="group.key"
                 class="rounded-md border px-2 py-1.5 text-[11px]"
-                :class="rowStatus(group).held ? 'border-amber-400/60 bg-amber-50/60' : 'border-border/60 bg-muted/30'"
+                :class="group.incomplete || rowStatus(group).held ? 'border-amber-400/60 bg-amber-50/60' : 'border-border/60 bg-muted/30'"
                 data-testid="pipe-row-preview-row">
                 <div class="flex items-center gap-1.5">
                   <span class="font-medium text-foreground">排 {{ index + 1 }}</span>
                   <span class="text-muted-foreground">{{ group.members.length }} 根 · {{ group.pairs.length }} 对 · 区段 {{ rowLengthText(group) }}</span>
-                  <span class="ml-auto shrink-0" :class="rowStatus(group).held ? 'text-amber-700' : 'text-muted-foreground'">{{ rowStatus(group).text }}</span>
+                  <span class="ml-auto shrink-0" :class="group.incomplete || rowStatus(group).held ? 'text-amber-700' : 'text-muted-foreground'">{{ rowStatus(group).text }}</span>
                 </div>
                 <div class="truncate font-mono text-muted-foreground" :title="rowPairsTitle(group)">{{ rowMembersText(group) }}</div>
                 <div v-for="line in group.diagnostics" :key="line" class="text-amber-700">{{ line }}</div>
@@ -1294,6 +1297,7 @@ function onResultRowHover(id: string | null) {
                   </span>
                   <span v-if="recordStatusPrefix(record) || record.pipeRow || recordVectorText(record)"
                     class="truncate text-[11px]"
+                    :title="recordStatusPrefix(record) + (record.pipeRow ? pipeRowSectionText(record) : recordVectorText(record))"
                     :class="recordMissingReason(record) ? 'text-rose-700' : record.status === 'stale' ? 'text-amber-700' : 'text-muted-foreground'">
                     {{ recordStatusPrefix(record) }}{{ record.pipeRow ? pipeRowSectionText(record) : recordVectorText(record) }}
                   </span>

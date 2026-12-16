@@ -9,6 +9,16 @@ import type {
 
 import { genModelV1SpatialNearestClearance, genModelV1SurfaceClearance } from '@/api/genModelV1Api';
 import {
+  BRAN_ACCURACY,
+  BRAN_COORDINATE_SPACE,
+  isConfirmedIntersection,
+  surfaceMethod,
+  validBranPoint,
+  verticalFallbackLabel,
+  type BranClearanceProvenance,
+} from '@/clearance/adapters/branClearanceEvidence';
+import { clearanceVersionRegressed, type ClearanceModelVersion } from '@/clearance/domain/clearanceRecord';
+import {
   assertNearestClearanceResponse,
   assertSurfaceClearanceResponse,
   ClearanceContractError,
@@ -18,6 +28,7 @@ import {
 import { createClearanceRequestGate } from '@/clearance/services/clearanceRequestGate';
 import { cloneResultSnapshot } from '@/clearance/services/resultSnapshot';
 import { createScopedResultPersistence } from '@/clearance/services/scopedResultPersistence';
+import { isSpatialComputeRefnoMissing, resetMeasurementScene } from '@/clearance/stores/measurementSceneState';
 import { useSelectionStore } from '@/composables/useSelectionStore';
 import { useViewerContext } from '@/composables/useViewerContext';
 
@@ -40,8 +51,12 @@ export type SpatialComputeResultRow = {
   candidateKey?: string;
   /** BRAN 净距：这一行此刻画在三维里 */
   drawn?: boolean;
-  /** BRAN 净距：包围盒估算相交（可能只是盒比实体大，建议精算纠正） */
+  /** 估算相交与网格已确认相交需要分开呈现。 */
   intersects?: boolean;
+  confirmedIntersection?: boolean;
+  approximate?: boolean;
+  parallel?: boolean;
+  warnings?: string[];
   /** BRAN 净距：当前距离超出当次查询半径（常见于估计 0mm、精算后真实净距 > radius） */
   exceedsRadius?: boolean;
 };
@@ -52,12 +67,7 @@ export type SpatialComputeResultRow = {
  * 进同一份结果时必须带着这个标签，表里与尺寸文字都按它标「估算」；两条 BRAN 平行直段的中心距是两条真实轴线之间的垂距，
  * 精确到中心线本身（`parallel-centerline / exact-centerline`），不标「≈」。
  */
-export type BranClearanceProvenance = {
-  status?: 'current' | 'stale';
-  modelVersion?: { sourceSesno: number | null; targetSesno: number | null };
-  method: 'centerline-to-aabb' | 'sampled-object' | 'parallel-centerline' | 'surface-to-surface';
-  accuracyClass: 'approximate-bounds' | 'approximate-sampled' | 'exact-centerline' | 'exact-surface';
-};
+export type { BranClearanceProvenance };
 
 export const SERVER_BRAN_CLEARANCE_PROVENANCE: BranClearanceProvenance = {
   method: 'centerline-to-aabb',
@@ -322,10 +332,6 @@ function provenanceMethodLabel(provenance: BranClearanceProvenance | undefined):
   }
 }
 
-function provenanceLabel(provenance: BranClearanceProvenance | undefined): string {
-  return `${provenance?.status === 'stale' ? '（过期，待重算）' : ''}${provenanceMethodLabel(provenance)}`;
-}
-
 function formatMm(value: number): string {
   return `${Math.round(value)}mm`;
 }
@@ -358,6 +364,9 @@ function toBranResultRow(
     && Number.isFinite(queriedRadius)
     && Number.isFinite(candidate.distance_mm)
     && candidate.distance_mm > queriedRadius + 1e-3;
+  const fallback = verticalFallbackLabel(candidate, provenance);
+  const confirmedIntersection = isConfirmedIntersection(candidate, provenance);
+  const approximate = !!fallback || !provenance || provenance.accuracyClass.startsWith('approximate-');
   return {
     refno: candidate.refno,
     noun: candidate.noun,
@@ -368,11 +377,16 @@ function toBranResultRow(
     candidateKey: branCandidateKey(group, candidate),
     drawn,
     intersects: candidate.intersects === true,
+    confirmedIntersection,
+    approximate,
+    parallel: !!candidate.parallel,
+    warnings: provenance?.warnings,
     exceedsRadius,
     label: [
-      candidate.intersects ? '相交' : '',
+      candidate.intersects ? (confirmedIntersection ? '相交' : '可能相交') : '',
       candidate.vertical === true ? '垂直高差' : '',
-      provenanceLabel(provenance),
+      `${provenance?.status === 'stale' ? '（过期，待重算）' : ''}${fallback || provenanceMethodLabel(provenance)}`,
+      confirmedIntersection && provenance?.witness === 'aabb-overlap-center' ? '按包围盒重叠中心近似定位' : '',
       ...(candidate.parallel ? parallelDetailLabel(candidate.parallel) : []),
       segment,
     ].filter(Boolean).join(' · '),
@@ -481,7 +495,7 @@ export type SpatialComputeStoreOptions = Readonly<{
    * 选中构件 → 所属 BRAN（点中管件也算「选中 BRAN」，与 `measure_pipe_to_structure` 同口径）。
    * 缺省用 DTX 实例缓存的 `findOwnerBranRefnoAcrossAllDbnos`（动态引入：该模块牵 three.js 加载链）。
    */
-  resolveOwnerBran?: (refno: string) => string | null;
+  resolveOwnerBran?: (refno: string) => string | null | Promise<string | null>;
   /** 「跟随选中」防抖窗口（连点一串构件只发一次查询）；默认 350ms，测试给 0 */
   autoFollowDebounceMs?: number;
   /** 可选注入选中态源（避免无组件上下文的单测调用 useSelectionStore 触发 vue-query 注入断言） */
@@ -495,8 +509,11 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
   /** 「跟随选中」开关：开着时选中 BRAN / 管件自动提交本场景；结果照常走 facet + 每类最近 1 条标注。 */
   const autoFollowSelection = ref(false);
   let autoFollowTimer: ReturnType<typeof setTimeout> | null = null;
+  let followGeneration = 0;
   /** 自动模式最近一次触发查询的 BRAN：重选同一根不重复请求。 */
   let autoQueriedBranRefno = '';
+  let queuedReloadSource = '';
+  let pendingSourceRefno = '';
   const panelMode = ref<'query' | 'compute'>('compute');
   const activeScenario = ref<SpatialComputeScenarioKey>('branNearestClearance');
   const scenarioExpanded = ref(false);
@@ -504,35 +521,57 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
   let nextRequestToken = 0;
   /** 在途请求掐断（旧查询 / 同一条候选的旧精算）与模型版本回退闸；`requestTokens` 仍是结果写回的 epoch。 */
   const requestGate = createClearanceRequestGate();
+  const refinements = new Map<string, symbol>();
+  const pairVersions = new Map<string, ClearanceModelVersion>();
   let calculationsAllowed = true;
   const scenarios = reactive<Record<SpatialComputeScenarioKey, SpatialComputeScenarioState>>({
     branNearestClearance: createScenarioState('branNearestClearance'),
   });
   /** 「范围显示」半径输入（mm 字符串，与面板输入框同形）；随快照持久化（D7 随 scope）。 */
   const branRangeDistance = ref('5000');
+  let savedRangeMm = 5000;
+
+  function invalidateRequests() {
+    clearAutoFollowTimer();
+    requestTokens.branNearestClearance = ++nextRequestToken;
+    requestGate.cancel();
+    pendingSourceRefno = '';
+    refiningAll.value = false;
+    refinements.clear();
+    scenarios.branNearestClearance.refiningKeys = [];
+    scenarios.branNearestClearance.loading = false;
+  }
 
   function captureSnapshot() {
     const state = scenarios.branNearestClearance;
-    return cloneResultSnapshot({ coordinateSpace: 'e3d-world-mm',
-      inputs: { suppoRefno: state.suppoRefno, structureCategory: state.structureCategory, structuralAngleDeg: state.structuralAngleDeg,
-        searchRadius: state.searchRadius, targetNouns: state.targetNouns, verticalNouns: state.verticalNouns, excludeNouns: state.excludeNouns },
+    const range = Number(branRangeDistance.value);
+    if (Number.isFinite(range) && range >= 1 && range <= 100000) savedRangeMm = range;
+    return cloneResultSnapshot({ coordinateSpace: BRAN_COORDINATE_SPACE,
+      inputs: { suppoRefno: state.suppoRefno, structureCategory: state.structureCategory, structuralAngleDeg: String(state.structuralAngleDeg),
+        searchRadius: String(state.searchRadius), targetNouns: state.targetNouns, verticalNouns: state.verticalNouns, excludeNouns: state.excludeNouns },
       queriedSourceRefno: state.queriedSourceRefno, queriedRadius: state.queriedRadius, branGroups: state.branGroups, nounFacets: state.nounFacets,
       drawnCandidateKeys: state.drawnCandidateKeys, candidateProvenance: state.candidateProvenance,
       excludedSelfMembers: state.excludedSelfMembers, warnings: state.warnings,
       autoFollowSelection: autoFollowSelection.value,
-      rangeDistanceMm: Number(branRangeDistance.value) || 5000 });
+      rangeDistanceMm: savedRangeMm });
   }
   function prepareSnapshotRestore(value: unknown): () => void {
     const state = createScenarioState('branNearestClearance');
     if (value === null) return () => {
       Object.assign(scenarios.branNearestClearance, state);
       autoFollowSelection.value = false;
+      savedRangeMm = 5000;
       branRangeDistance.value = '5000';
     };
     value = cloneResultSnapshot(value);
     const data = value as Record<string, unknown>;
     const inputs = data?.inputs as Record<string, unknown>;
-    if (!data || data.coordinateSpace !== 'e3d-world-mm' || !inputs || !['all', 'wall', 'column', 'beam', 'slab'].includes(String(inputs.structureCategory))
+    // 旧版 Vue 数字输入框在编辑后会把 number 写入快照，恢复时统一为表单字符串。
+    for (const key of ['structuralAngleDeg', 'searchRadius']) {
+      if (Number.isFinite(inputs?.[key])) inputs[key] = String(inputs[key]);
+    }
+    if (!data || data.coordinateSpace !== BRAN_COORDINATE_SPACE || !inputs || typeof inputs.structureCategory !== 'string'
+        || !['all', 'wall', 'column', 'beam', 'slab'].includes(inputs.structureCategory)
         || !['suppoRefno', 'structuralAngleDeg', 'searchRadius', 'excludeNouns'].every(key => typeof inputs[key] === 'string')
         || (inputs.targetNouns !== undefined && typeof inputs.targetNouns !== 'string')
         || (inputs.verticalNouns !== undefined && typeof inputs.verticalNouns !== 'string')
@@ -545,10 +584,6 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
     if (data.rangeDistanceMm !== undefined && (!Number.isFinite(data.rangeDistanceMm) || (data.rangeDistanceMm as number) < 1 || (data.rangeDistanceMm as number) > 100000)) throw new Error('BRAN净距保存格式无效');
     if (data.queriedRadius !== undefined && data.queriedRadius !== null && (typeof data.queriedRadius !== 'number' || !Number.isFinite(data.queriedRadius) || data.queriedRadius < 0)) throw new Error('BRAN净距保存格式无效');
     const groups = normalizeBranNearestGroups(data.branGroups as BranNearestClearanceGroupResult[]);
-    const pointValid = (point: unknown) => {
-      const p = point as { x?: unknown; y?: unknown; z?: unknown } | null;
-      return !!p && [p.x, p.y, p.z].every(number => typeof number === 'number' && Number.isFinite(number));
-    };
     const keys = new Set<string>();
     for (const group of groups) {
       if (typeof group.group !== 'string' || !group.group) throw new Error('BRAN净距分组无效');
@@ -558,7 +593,7 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
             || !candidate.annotation
             || !Number.isFinite(candidate.annotation.label_mm)
             || Math.abs(candidate.annotation.label_mm - candidate.distance_mm) > 1e-3
-            || !pointValid(candidate.annotation.start_point) || !pointValid(candidate.annotation.end_point)
+            || !validBranPoint(candidate.annotation.start_point) || !validBranPoint(candidate.annotation.end_point)
             || (candidate.variant !== undefined && typeof candidate.variant !== 'string')
             || (candidate.vertical !== undefined && typeof candidate.vertical !== 'boolean')) throw new Error('BRAN净距结果或世界坐标无效');
         const key = branCandidateKey(group.group, candidate);
@@ -566,19 +601,39 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
         keys.add(key);
       }
     }
-    const expectedAccuracy = { 'centerline-to-aabb': 'approximate-bounds', 'sampled-object': 'approximate-sampled',
-      'parallel-centerline': 'exact-centerline', 'surface-to-surface': 'exact-surface' };
     const provenance = data.candidateProvenance as Record<string, BranClearanceProvenance>;
     if (!provenance || typeof provenance !== 'object' || Array.isArray(provenance)) throw new Error('BRAN净距来源无效');
-    for (const item of Object.values(provenance)) {
-      if (!item || typeof item.method !== 'string' || !Object.prototype.hasOwnProperty.call(expectedAccuracy, item.method)
-          || expectedAccuracy[item.method] !== item.accuracyClass) throw new Error('BRAN净距精度口径无效');
-      if (item.modelVersion && [item.modelVersion.sourceSesno, item.modelVersion.targetSesno].some(sesno => sesno !== null && (!Number.isInteger(sesno) || sesno < 0))) throw new Error('BRAN模型版本无效');
+    for (const [key, item] of Object.entries(provenance)) {
+      if (!item || typeof item.method !== 'string' || !Object.prototype.hasOwnProperty.call(BRAN_ACCURACY, item.method)
+          || BRAN_ACCURACY[item.method] !== item.accuracyClass) throw new Error('BRAN净距精度口径无效');
+      const candidate = findBranCandidateByKey(groups, key)?.item;
+      if (!candidate) throw new Error('BRAN净距来源与候选不匹配');
+      const vertical = candidate?.vertical === true;
+      if ((item.warnings !== undefined && (!Array.isArray(item.warnings) || !item.warnings.every(text => typeof text === 'string')))
+        || (item.witness !== undefined && (
+          !(vertical ? ['vertical-ray', 'vertical-ray-miss', 'vertical-aabb'] : ['closest-points', 'aabb-overlap-center']).includes(item.witness)
+          || surfaceMethod(item.witness) !== item.method
+          || (item.witness === 'aabb-overlap-center' && (!candidate?.intersects || candidate.distance_mm !== 0))))
+        || (item.method.startsWith('vertical-') && item.witness !== item.method)) throw new Error('BRAN净距见证或告警无效');
+      if (item.modelVersion) {
+        // 校审服务会省略 null 字段，未知版本按单侧恢复。
+        const { sourceSesno = null, targetSesno = null } = item.modelVersion;
+        if (typeof item.modelVersion !== 'object' || Array.isArray(item.modelVersion)
+          || [sourceSesno, targetSesno].some(sesno => sesno !== null && (!Number.isInteger(sesno) || sesno < 0))) {
+          throw new Error('BRAN模型版本无效');
+        }
+        item.modelVersion = { sourceSesno, targetSesno };
+      }
     }
     const facets = data.nounFacets as BranNounFacet[];
     if (facets.some(facet => !facet || typeof facet.noun !== 'string' || typeof facet.selected !== 'boolean'
         || !Number.isFinite(facet.count) || facet.count < 0 || !groups.some(group => group.group === facet.noun))) throw new Error('BRAN净距类型筛选无效');
-    Object.assign(state, inputs);
+    // 只恢复查询表单。加载状态、在途精算和错误信息必须来自当前场景。
+    for (const key of ['suppoRefno', 'structuralAngleDeg', 'searchRadius', 'excludeNouns', 'targetNouns', 'verticalNouns'] as const) {
+      const field = inputs[key];
+      if (typeof field === 'string') state[key] = field;
+    }
+    state.structureCategory = inputs.structureCategory as SpatialComputeScenarioState['structureCategory'];
     state.queriedSourceRefno = data.queriedSourceRefno;
     const trimmedLegacyRadius = String(inputs.searchRadius).trim();
     const legacyRadius = trimmedLegacyRadius === '' ? NaN : Number(trimmedLegacyRadius);
@@ -603,12 +658,13 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
       Object.assign(scenarios.branNearestClearance, state);
       // 直接置开关不走 setAutoFollowSelection：恢复的结果已全标 stale，不该立刻对当前选中发一次查询。
       autoFollowSelection.value = restoredAutoFollow;
+      savedRangeMm = restoredRange;
       branRangeDistance.value = String(restoredRange);
     };
   }
   const persistence = createScopedResultPersistence({
     prefix: 'plant3d-bran-clearance-v1',
-    sources: [() => scenarios.branNearestClearance],
+    sources: [() => scenarios.branNearestClearance, autoFollowSelection, branRangeDistance],
     capture: captureSnapshot,
     restore: value => {
       const apply = prepareSnapshotRestore(value);
@@ -623,11 +679,11 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
     },
     invalidate: allowed => {
       calculationsAllowed = allowed;
-      requestTokens.branNearestClearance = ++nextRequestToken;
-      requestGate.cancel();
+      invalidateRequests();
+      autoQueriedBranRefno = '';
+      suppressedAutoFollowRefno = '';
       requestGate.resetModelVersions();
-      scenarios.branNearestClearance.loading = false;
-      scenarios.branNearestClearance.refiningKeys = [];
+      pairVersions.clear();
     },
   });
 
@@ -653,8 +709,8 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
   }
 
   function resetScenario(key: SpatialComputeScenarioKey = activeScenario.value) {
-    requestTokens[key] = ++nextRequestToken;
-    requestGate.cancel();
+    invalidateRequests();
+    suppressedAutoFollowRefno = '';
     Object.assign(scenarios[key], createScenarioState(key));
     autoQueriedBranRefno = '';
   }
@@ -673,8 +729,8 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
   async function submitScenario(key: SpatialComputeScenarioKey = activeScenario.value) {
     const state = scenarios[key];
     if (!calculationsAllowed) { state.error = '历史版本对比中不能使用当前模型查询净距，请退出对比后重算。'; return; }
-    const token = ++nextRequestToken;
-    requestTokens[key] = token;
+    invalidateRequests();
+    const token = requestTokens[key];
     const refno = normalizeBranComputeRefno(state.suppoRefno);
     if (!refno) {
       state.loading = false;
@@ -684,6 +740,7 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
       return;
     }
 
+    pendingSourceRefno = refno;
     state.loading = true;
     state.error = '';
     state.responseText = '';
@@ -748,33 +805,67 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
       clearScenarioResults(state);
     } finally {
       if (requestTokens[key] === token) {
+        pendingSourceRefno = '';
         state.loading = false;
       }
     }
   }
 
-  async function refineBranCandidate(candidateKey: string) {
+  function invalidatePendingQuery() {
+    if (!pendingSourceRefno) return;
+    invalidateRequests();
+    scenarios.branNearestClearance.error = '查询期间源管道发生变化，请重新查询。';
+    autoQueriedBranRefno = '';
+  }
+
+  function isBranTargetMissing(refno: string): boolean {
+    return isSpatialComputeRefnoMissing(scenarios.branNearestClearance.queriedSourceRefno)
+      || isSpatialComputeRefnoMissing(refno);
+  }
+
+  function canRefineCandidate(key: string, batch = false): boolean {
+    const state = scenarios.branNearestClearance;
+    const item = findBranCandidateByKey(state.branGroups, key)?.item;
+    if (!calculationsAllowed || state.loading || !state.queriedSourceRefno || !item || item.parallel
+      || state.refiningKeys.includes(key) || isBranTargetMissing(item.refno)) return false;
+    const provenance = state.candidateProvenance[key];
+    return !batch || provenance?.status === 'stale' || provenance?.method !== 'surface-to-surface'
+      || !!verticalFallbackLabel(item, provenance);
+  }
+
+  function refinableKeys(scope: 'drawn' | 'listed'): string[] {
+    const keys = scenarios.branNearestClearance.resultRows.flatMap(row =>
+      (scope === 'listed' || row.drawn) && row.candidateKey && canRefineCandidate(row.candidateKey, true)
+        ? [row.candidateKey] : []);
+    return [...new Set(keys)];
+  }
+
+  async function refineBranCandidate(candidateKey: string, batch = false) {
     const state = scenarios.branNearestClearance;
     if (!calculationsAllowed) { state.error = '历史版本对比中不能使用当前模型精算净距，请退出对比后重算。'; return; }
     const matched = findBranCandidateByKey(state.branGroups, candidateKey);
     const candidate = matched?.item;
     const ownerGroup = matched?.group;
-    if (!candidate || !ownerGroup || candidate.parallel || !state.queriedSourceRefno || state.refiningKeys.includes(candidateKey)) return;
+    if (!candidate || !ownerGroup || !canRefineCandidate(candidateKey, batch)) return;
     const token = requestTokens.branNearestClearance;
     const sourceRefno = state.queriedSourceRefno;
+    const pairKey = `${sourceRefno}:${candidateKey}`;
+    const request = Symbol();
+    refinements.set(candidateKey, request);
+    const current = () => requestTokens.branNearestClearance === token && refinements.get(candidateKey) === request;
     state.refiningKeys.push(candidateKey);
-    state.error = '';
+    if (!batch) state.error = '';
     try {
       // 垂直距候选（楼板类）的精算也走垂直口径：竖直射线网格测距，不是三维最近点。
-      const outcome = await requestGate.run(`refine:${sourceRefno}:${candidateKey}`, signal => genModelV1SurfaceClearance({
+      const outcome = await requestGate.run(`refine:${pairKey}`, signal => genModelV1SurfaceClearance({
         sourceRefno,
         targetRefno: candidate.refno,
         targetKind: 'any',
         vertical: candidate.vertical === true ? true : undefined,
       }, { signal }));
-      if (outcome.status === 'superseded' || requestTokens.branNearestClearance !== token) return;
+      if (outcome.status === 'superseded' || !current() || isBranTargetMissing(candidate.refno)) return;
       const response = outcome.value;
-      // 精算是把候选升级为「精确」的唯一入口：契约不放宽（不吃 lenient），违约就保留包围盒估算。
+      // 先校验接口口径，再按见证类型区分射线命中和回退。
       try {
         assertSurfaceClearanceResponse(response, { vertical: candidate.vertical === true, requireResult: true });
       } catch (error) {
@@ -782,15 +873,28 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
         throw new Error(`未取得可靠的外表面最近点，保留包围盒估算；请检查网格或相交状态。（${error.field}）`);
       }
       const result = response.result!;
-      const samePoint = result.source_point.x === result.target_point.x
-        && result.source_point.y === result.target_point.y
-        && result.source_point.z === result.target_point.z;
-      const startPoint = (samePoint && candidate.annotation?.start_point)
-        ? { ...candidate.annotation.start_point }
-        : { ...result.source_point };
-      const endPoint = (samePoint && candidate.annotation?.end_point)
-        ? { ...candidate.annotation.end_point }
-        : { ...result.target_point };
+      const modelVersion = {
+        sourceSesno: response.model?.source_sesno ?? null,
+        targetSesno: response.model?.target_sesno ?? null,
+      };
+      const previous = state.candidateProvenance[candidateKey]?.modelVersion;
+      const known = pairVersions.get(pairKey);
+      // 粗查的数据库会话号与精算的两侧几何版本口径不同，只与同一对的精算历史比较。
+      if (clearanceVersionRegressed(modelVersion, previous) || clearanceVersionRegressed(modelVersion, known)) {
+        state.error = `${candidate.refno} 的精算响应来自更早的模型版本，已保留原结果，请重测。`;
+        return;
+      }
+      pairVersions.set(pairKey, {
+        sourceSesno: modelVersion.sourceSesno ?? known?.sourceSesno ?? previous?.sourceSesno ?? null,
+        targetSesno: modelVersion.targetSesno ?? known?.targetSesno ?? previous?.targetSesno ?? null,
+      });
+      const method = surfaceMethod(result.witness);
+      const provenance: BranClearanceProvenance = {
+        method, accuracyClass: BRAN_ACCURACY[method], witness: result.witness, status: 'current', modelVersion,
+      };
+      const fallback = verticalFallbackLabel(candidate, provenance);
+      const warnings = [...new Set([...(response.warnings ?? []), ...(fallback ? [fallback] : [])])];
+      if (warnings.length) provenance.warnings = warnings;
       candidate.distance_mm = result.distance_mm;
       candidate.intersects = result.intersects;
       candidate.nearest = {
@@ -798,16 +902,17 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
         source_point: { ...result.source_point }, target_point: { ...result.target_point },
         vector: { dx: result.target_point.x - result.source_point.x, dy: result.target_point.y - result.source_point.y, dz: result.target_point.z - result.source_point.z },
       };
-      candidate.annotation = { start_point: startPoint, end_point: endPoint, label_mm: result.distance_mm };
+      candidate.annotation = { start_point: { ...result.source_point }, end_point: { ...result.target_point }, label_mm: result.distance_mm };
       ownerGroup.candidates.sort((a, b) => a.distance_mm - b.distance_mm);
-      state.candidateProvenance[candidateKey] = { method: 'surface-to-surface', accuracyClass: 'exact-surface', status: 'current',
-        modelVersion: { sourceSesno: response.model?.source_sesno ?? null, targetSesno: response.model?.target_sesno ?? null } };
-      state.warnings = [...new Set([...state.warnings, ...(response.warnings ?? []), '精算采用当前实体网格外表面；保温层/包络口径及专业 10 mm 对照验收待确认。'])];
+      state.candidateProvenance[candidateKey] = provenance;
       applyBranSelection(state);
     } catch (error) {
-      if (requestTokens.branNearestClearance === token) state.error = error instanceof Error ? error.message : String(error);
+      if (current()) state.error = error instanceof Error ? error.message : String(error);
     } finally {
-      if (requestTokens.branNearestClearance === token) state.refiningKeys = state.refiningKeys.filter((key) => key !== candidateKey);
+      if (current()) {
+        refinements.delete(candidateKey);
+        state.refiningKeys = state.refiningKeys.filter(key => key !== candidateKey);
+      }
     }
   }
 
@@ -815,22 +920,17 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
   /** 「全部精算」进度：done = 已处理（含失败）条数，total = 本次队列条数。 */
   const refineAllProgress = reactive({ done: 0, total: 0 });
   let refineAllCancelRequested = false;
+  let batchSequence = 0;
 
-  /**
-   * 「全部精算」：把当前画在三维里的候选（`annotationCandidates`，即勾选类型 × 开了「标注」的那批）里
-   * 还不是网格精算的逐条升级为 `surface-clearance`。并发受控（默认 3：单次精算 100–500ms、后端网格读有锁，
-   * 并发太高收益递减还拖慢交互）；任一条失败只记 `state.error` 不阻塞其余；用 `requestTokens` 作 epoch，
-   * 切 BRAN / reset / 进版本对比时队列自动作废；`cancelRefineAllDrawn` 让用户随时停。
-   */
-  async function refineAllDrawnCandidates(concurrency = 3) {
+  /** 默认只精算已标注项，用户可另选当前列表。重新核实仍在场景中的过期项。 */
+  async function refineCandidates(scope: 'drawn' | 'listed', concurrency: number) {
     const state = scenarios.branNearestClearance;
     if (refiningAll.value || !calculationsAllowed || !state.queriedSourceRefno) return;
-    const keys = [...new Set(state.annotationCandidates
-      .filter(item => !item.candidate.parallel)
-      .map(item => branCandidateKey(item.targetGroup, item.candidate))
-      .filter(key => (state.candidateProvenance[key] ?? SERVER_BRAN_CLEARANCE_PROVENANCE).method !== 'surface-to-surface'))];
+    const keys = refinableKeys(scope);
     if (keys.length === 0) return;
     const token = requestTokens.branNearestClearance;
+    const batch = ++batchSequence;
+    state.error = '';
     refiningAll.value = true;
     refineAllCancelRequested = false;
     refineAllProgress.done = 0;
@@ -839,15 +939,23 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
     const worker = async () => {
       for (let key = queue.shift(); key !== undefined; key = queue.shift()) {
         if (refineAllCancelRequested || requestTokens.branNearestClearance !== token) return;
-        await refineBranCandidate(key);
-        refineAllProgress.done += 1;
+        await refineBranCandidate(key, true);
+        if (batch === batchSequence) refineAllProgress.done += 1;
       }
     };
     try {
       await Promise.all(Array.from({ length: Math.min(Math.max(1, concurrency), keys.length) }, () => worker()));
     } finally {
-      refiningAll.value = false;
+      if (batch === batchSequence) refiningAll.value = false;
     }
+  }
+
+  function refineAllDrawnCandidates(concurrency = 3) {
+    return refineCandidates('drawn', concurrency);
+  }
+
+  function refineAllListedCandidates(concurrency = 3) {
+    return refineCandidates('listed', concurrency);
   }
 
   function cancelRefineAllDrawn() {
@@ -890,6 +998,8 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
   }
 
   function clearAutoFollowTimer() {
+    followGeneration += 1;
+    queuedReloadSource = '';
     if (autoFollowTimer !== null) {
       clearTimeout(autoFollowTimer);
       autoFollowTimer = null;
@@ -898,9 +1008,11 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
 
   /** 自动模式核心：选中（或其所属）BRAN 变了才重查；同一根重选、选中非 BRAN 都不动现有结果。 */
   async function autoSubmitForSelection(rawRefno: string | null): Promise<void> {
+    const generation = followGeneration;
     const refno = rawRefno ? normalizeBranComputeRefno(rawRefno) : '';
     const branRefno = refno ? await resolveOwnerBranRefno(refno) : null;
-    if (!autoFollowSelection.value || !branRefno || branRefno === autoQueriedBranRefno) return;
+    if (generation !== followGeneration || !calculationsAllowed || !autoFollowSelection.value
+      || !branRefno || branRefno === autoQueriedBranRefno) return;
     autoQueriedBranRefno = branRefno;
     const state = scenarios.branNearestClearance;
     state.suppoRefno = branRefno;
@@ -955,6 +1067,7 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
         if (calculationsAllowed) void autoSubmitForSelection(refno);
       }, autoFollowDebounceMs);
     },
+    { flush: 'sync' },
   );
 
   /** 开 / 关「跟随选中」。打开时对当前选中立即评估一次（已是 BRAN 选中状态不用重新点）。 */
@@ -981,14 +1094,19 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
     const state = scenarios.branNearestClearance;
     const hasResults = Boolean(state.queriedSourceRefno);
     const hasRefined = Object.keys(state.candidateProvenance).length > 0;
-    if (hasResults && (hasRefined || !autoFollowSelection.value)) return true;
-    const anchorRefno = state.queriedSourceRefno;
-    resetScenario('branNearestClearance');
+    if (state.loading || state.refiningKeys.length || (hasResults && (hasRefined || !autoFollowSelection.value))) return true;
+    const anchorRefno = state.queriedSourceRefno || queuedReloadSource;
+    invalidateRequests();
+    clearScenarioResults(state);
+    state.error = '';
+    state.responseText = '';
+    autoQueriedBranRefno = '';
     if (!autoFollowSelection.value || !calculationsAllowed) return false;
-    clearAutoFollowTimer();
+    queuedReloadSource = anchorRefno;
     autoFollowTimer = setTimeout(() => {
       autoFollowTimer = null;
-      if (!calculationsAllowed) return;
+      queuedReloadSource = '';
+      if (!calculationsAllowed || !autoFollowSelection.value) return;
       if (anchorRefno) {
         scenarios.branNearestClearance.suppoRefno = anchorRefno;
         autoQueriedBranRefno = normalizeBranComputeRefno(anchorRefno);
@@ -1006,6 +1124,9 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
    * 换模型时旧 BRAN 在新模型里未必存在——只作废、不自动重查。
    */
   function handleModelChanged(): boolean {
+    resetMeasurementScene();
+    requestGate.resetModelVersions();
+    pairVersions.clear();
     resetScenario('branNearestClearance');
     return false;
   }
@@ -1031,6 +1152,11 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
         })) {
           continue;
         }
+        // 即使已经过期，再次变更也必须作废这期间开始的重测。
+        if (refinements.delete(key)) {
+          requestGate.cancel(`refine:${state.queriedSourceRefno}:${key}`);
+          state.refiningKeys = state.refiningKeys.filter(item => item !== key);
+        }
         const prev = nextProvenance[key] ?? SERVER_BRAN_CLEARANCE_PROVENANCE;
         if (prev.status !== 'stale') {
           nextProvenance[key] = { ...prev, status: 'stale' };
@@ -1046,6 +1172,7 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
   }
 
   const onProjectChanged = () => {
+    clearAutoFollowTimer();
     autoQueriedBranRefno = '';
     if (persistence.hasPersistenceContext.value) return;
     // 换模型（工程路径变了，含 dbnum 目录）：BRAN 净距结果属于旧模型 → 硬作废、不自动重查
@@ -1087,8 +1214,14 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
     handleInstancesLoaded,
     handleModelChanged,
     markBranCandidatesStale,
+    pendingQuerySource: () => pendingSourceRefno,
+    invalidatePendingQuery,
     branRangeDistance,
     submitScenario,
+    canRefineCandidate,
+    isBranTargetMissing,
+    refinableKeys,
+    refineAllListedCandidates,
     refineBranCandidate,
     refiningAll,
     refineAllProgress,

@@ -8,7 +8,7 @@
  *   `tree/children?refno=24384/26548&resolved=1` 的回执，已删节点的 404 照现网原话。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { effectScope } from 'vue';
+import { effectScope, nextTick } from 'vue';
 
 import type { GenModelV1TreeSource } from '@/model-source/genModelV1/treeSource';
 
@@ -530,6 +530,51 @@ describe('usePdmsOwnerTree.refreshLoadedLayers：8000 库 2026-11-11 的真实�
       expect(tree.selectedIds.value.size).toBe(0);
     } finally {
       stop();
+    }
+  });
+});
+
+describe('模型树搜索', () => {
+  it('清空关键词后，迟到的结果不能重新打开列表', async () => {
+    const { tree, stop } = await mountTree(fakeApi(() => smallTree(() => 1)));
+    vi.useFakeTimers();
+    try {
+      let release!: () => void;
+      const pending = new Promise<void>((resolve) => { release = resolve; });
+      const search = vi.spyOn(harness.tree!, 'search').mockImplementation(async () => {
+        await pending;
+        return { success: true, items: [node('1_3', 'EQUI', '/PUMP', '1_2', 0, 0)] };
+      });
+      tree.setFilter('PUMP');
+      await nextTick();
+      expect(tree.searchLoading.value).toBe(true);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(search).toHaveBeenCalledOnce();
+      tree.setFilter('');
+      await nextTick();
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tree.searchItems.value).toEqual([]);
+      expect(tree.searchLoading.value).toBe(false);
+      expect(tree.searchError.value).toBeNull();
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('卸载时取消尚未发出的搜索', async () => {
+    const { tree, stop } = await mountTree(fakeApi(() => smallTree(() => 1)));
+    const search = vi.spyOn(harness.tree!, 'search');
+    vi.useFakeTimers();
+    try {
+      tree.setFilter('PUMP');
+      await nextTick();
+      stop();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(search).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

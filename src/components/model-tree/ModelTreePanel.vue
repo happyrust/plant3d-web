@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 
 import { useVirtualizer } from '@tanstack/vue-virtual';
-import { Filter, GitCompare, X } from 'lucide-vue-next';
+import { Filter, GitCompare, Search, X } from 'lucide-vue-next';
 
 import type { DtxCompatViewer } from '@/viewer/dtx/DtxCompatViewer';
 
@@ -145,7 +145,7 @@ const expandedIds = computed(() => pdmsTree.expandedIds.value);
 const flatRows = computed(() => pdmsTree.flatRows.value);
 const filterText = computed(() => pdmsTree.filterText.value);
 const typeQuery = computed(() => pdmsTree.typeQuery.value);
-const filteredTypes = computed(() => pdmsTree.filteredTypes.value);
+const hasTypeFilter = computed(() => pdmsTree.selectedTypes.value.size > 0);
 const searchLoading = computed(() => pdmsTree.searchLoading.value);
 const searchError = computed(() => pdmsTree.searchError.value);
 const searchItems = computed(() => pdmsTree.searchItems.value);
@@ -478,6 +478,22 @@ const contextNodeIsGroup = computed(() => {
 });
 
 const typePopoverOpen = ref(false);
+const searchOpen = ref(false);
+
+function closeTreePopovers() {
+  typePopoverOpen.value = false;
+  searchOpen.value = false;
+}
+
+function showSearchResults() {
+  typePopoverOpen.value = false;
+  searchOpen.value = true;
+}
+
+function onTreeSearch(text: string) {
+  setFilter(text);
+  showSearchResults();
+}
 
 // 无名构件显示短名（`ZONE 4`，默认）还是 E3D 整条默认全名（`ZONE 4 of SITE 2`）。
 // 两种形态服务端一次都给（gen-model spec §4.10 `name` / `short_name`），这里只是换个字段画，
@@ -737,17 +753,18 @@ function openContextMenu(nodeId: string, ev: MouseEvent, row?: DiffFlatRow) {
 }
 
 function onGlobalMouseDown(ev: MouseEvent) {
-  const target = ev.target as HTMLElement;
+  const target = ev.target;
+  if (!(target instanceof Element)) return;
   if (target.closest('[data-model-tree-context-menu="true"]')) return;
   if (target.closest('[data-model-tree-popover="true"]')) return;
   if (target.closest('[data-model-tree-popover-trigger="true"]')) return;
 
   closeContextMenu();
-  typePopoverOpen.value = false;
+  closeTreePopovers();
 }
 
 onMounted(async () => {
-  window.addEventListener('mousedown', onGlobalMouseDown);
+  window.addEventListener('mousedown', onGlobalMouseDown, true);
   void rvmCheck.restoreFromHistory();
 
   // 等待 DOM 渲染完成后，强制 virtualizer 重新测量滚动容器
@@ -818,7 +835,8 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
-  window.removeEventListener('mousedown', onGlobalMouseDown);
+  window.removeEventListener('mousedown', onGlobalMouseDown, true);
+  if (pickClickTimer !== null) window.clearTimeout(pickClickTimer);
   
   // 清理自动定位事件监听器
   const handler = (window as any).__autoLocateHandler;
@@ -853,6 +871,7 @@ function toggleTypePanel() {
 }
 
 function toggleTypePopover() {
+  searchOpen.value = false;
   typePopoverOpen.value = !typePopoverOpen.value;
   if (typePopoverOpen.value) {
     void pdmsTree.loadAvailableNouns();
@@ -875,8 +894,7 @@ function clearFilters() {
   setFilter('');
   setTypeQuery('');
   pdmsTree.selectedTypes.value = new Set();
-
-  typePopoverOpen.value = false;
+  closeTreePopovers();
 }
 
 /** 切页签：PDMS 的两个弹层与右键菜单一起收起，别挂在「房间」页上；记住这一页。 */
@@ -884,7 +902,7 @@ function switchTab(tab: ModelTreeTab) {
   if (activeTab.value === tab) return;
   activeTab.value = tab;
   writeModelTreeTab(tab);
-  typePopoverOpen.value = false;
+  closeTreePopovers();
   closeContextMenu();
 }
 
@@ -1071,6 +1089,7 @@ function onPickSearchItemClick(refno: string) {
   }
   pickClickTimer = window.setTimeout(() => {
     pickClickTimer = null;
+    closeTreePopovers();
     void onPickSearchItem(refno);
   }, 220);
 }
@@ -1082,8 +1101,7 @@ function onPickSearchItemDblClick(refno: string) {
   }
   void (async () => {
     await focusAndCenterInTree(refno);
-    // “回到模型树显示”：关闭弹窗，露出树列表
-    typePopoverOpen.value = false;
+    closeTreePopovers();
   })();
 }
 
@@ -1468,125 +1486,89 @@ function onSearchEnter(value: string) {
   if (isRefnoLike(trimmed)) {
     console.log(`[ModelTreePanel] Enter pressed with RefNo-like input: ${trimmed}, triggering direct focus`);
     void onPickSearchItem(trimmed);
-    typePopoverOpen.value = false;
+    closeTreePopovers();
   }
 }
 
 </script>
 
 <template>
-  <div class="flex h-full flex-col"
+  <div class="tree-panel flex h-full flex-col"
     @wheel.passive="onWheelStop"
     @mousedown="onMouseDownStop"
-    @touchstart.passive="onTouchStartStop">
-    <div class="sticky top-0 z-20 border-b border-border/60 bg-background/95 px-2.5 py-2 backdrop-blur supports-[backdrop-filter]:bg-background/60">
-      <div class="relative flex flex-wrap items-center gap-1.5">
-        <div class="flex h-8 shrink-0 items-center rounded-md bg-muted p-1 text-muted-foreground" data-testid="model-tree-tabs">
-          <button type="button"
-            class="inline-flex h-full shrink-0 items-center justify-center whitespace-nowrap rounded-sm px-2.5 text-xs font-medium transition-colors"
-            :class="isPdmsTab ? 'bg-background text-foreground shadow-sm' : 'hover:text-foreground'"
-            data-testid="model-tree-tab-pdms"
-            @mousedown.stop
-            @click="switchTab('pdms')">
-            PDMS
-          </button>
-          <button type="button"
-            class="inline-flex h-full shrink-0 items-center justify-center whitespace-nowrap rounded-sm px-2.5 text-xs font-medium transition-colors"
-            :class="isRoomTab ? 'bg-background text-foreground shadow-sm' : 'hover:text-foreground'"
-            title="在册房间 → 专业 → 最小交付单元 → 构件（服务端聚合，ADR 0068）"
-            data-testid="model-tree-tab-room"
-            @mousedown.stop
-            @click="switchTab('room')">
-            房间
-          </button>
-          <button type="button"
-            class="inline-flex h-full shrink-0 items-center justify-center whitespace-nowrap rounded-sm px-2.5 text-xs font-medium transition-colors"
-            :class="isPbsTab ? 'bg-background text-foreground shadow-sm' : 'hover:text-foreground'"
-            title="PBS 树：骨架 → 房间 → 专业 → 构件（服务端 pbs / pbs_owner，逐层展开）"
-            data-testid="model-tree-tab-pbs"
-            @mousedown.stop
-            @click="switchTab('pbs')">
-            PBS
-          </button>
-          <button type="button"
-            class="inline-flex h-full shrink-0 items-center justify-center whitespace-nowrap rounded-sm px-2.5 text-xs font-medium transition-colors"
-            :class="isDeletesTab ? 'bg-background text-foreground shadow-sm' : 'hover:text-foreground'"
-            title="已发布到数据中台、之后被删或改了位号的交付单元：SITE → ZONE → 单元"
-            data-testid="model-tree-tab-deletes"
-            @mousedown.stop
-            @click="switchTab('deletes')">
-            待删除
+    @touchstart.passive="onTouchStartStop"
+    @keydown.esc="closeTreePopovers">
+    <div class="tree-header">
+      <div class="tree-tabs" data-testid="model-tree-tabs" role="group" aria-label="模型树视图">
+        <button type="button" :aria-pressed="isPdmsTab"
+          data-testid="model-tree-tab-pdms" @click="switchTab('pdms')">
+          PDMS
+        </button>
+        <button type="button" :aria-pressed="isRoomTab"
+          title="按房间、专业、交付单元浏览构件"
+          data-testid="model-tree-tab-room" @click="switchTab('room')">
+          房间
+        </button>
+        <button type="button" :aria-pressed="isPbsTab"
+          title="按 PBS 层级浏览房间、专业和构件"
+          data-testid="model-tree-tab-pbs" @click="switchTab('pbs')">
+          PBS
+        </button>
+        <button type="button" :aria-pressed="isDeletesTab"
+          title="已发布到数据中台、之后被删或改了位号的交付单元"
+          data-testid="model-tree-tab-deletes" @click="switchTab('deletes')">
+          待删除
+        </button>
+      </div>
+      <div v-if="isPdmsTab" class="tree-tools">
+        <div class="tree-search" data-model-tree-popover-trigger="true">
+          <Search aria-hidden="true" :size="14" />
+          <input type="text" autocomplete="off" spellcheck="false"
+            aria-label="搜索名称或 RefNo" placeholder="名称或 RefNo"
+            title="输入至少两个字符搜索，输入 RefNo 后按回车定位"
+            data-testid="model-tree-name-input" :value="filterText"
+            @focus="showSearchResults"
+            @click="showSearchResults"
+            @input="onTreeSearch(($event.target as HTMLInputElement).value)"
+            @keydown.enter="onSearchEnter(($event.target as HTMLInputElement).value)" />
+        </div>
+        <div class="tree-source" role="group" aria-label="数据源" data-testid="model-tree-source-switch">
+          <button v-for="preset in MODEL_TREE_SOURCE_PRESETS"
+            :key="preset.source" type="button"
+            :aria-pressed="activeTreeDataSource === preset.source"
+            :title="`${preset.fullLabel}：${preset.description}`"
+            :data-testid="`model-tree-source-${preset.source}`"
+            @click="switchTreeDataSource(preset.source)">
+            {{ preset.shortLabel }}
           </button>
         </div>
-
-        <div v-if="isPdmsTab" class="ml-auto flex shrink-0 items-center gap-0.5">
-          <div class="mr-1 inline-flex h-7 items-center rounded-md border border-border bg-muted/60 p-0.5 text-[11px]"
-            data-testid="model-tree-source-switch">
-            <button v-for="preset in MODEL_TREE_SOURCE_PRESETS"
-              :key="preset.source"
-              type="button"
-              class="inline-flex h-full items-center rounded-sm px-1.5 font-medium transition-colors"
-              :class="activeTreeDataSource === preset.source
-                ? 'bg-background text-foreground shadow-sm'
-                : 'text-muted-foreground hover:text-foreground'"
-              :title="`${preset.fullLabel}：${preset.description}`"
-              :data-testid="`model-tree-source-${preset.source}`"
-              @mousedown.stop
-              @click="switchTreeDataSource(preset.source)">
-              {{ preset.shortLabel }}
-            </button>
-          </div>
-
-          <button type="button"
-            data-model-tree-popover-trigger="true"
-            class="inline-flex h-7 w-7 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground"
-            :class="typePopoverOpen || filterText || filteredTypes.length > 0 ? 'bg-muted text-foreground' : ''"
-            title="筛选：按名称搜索 / 按类型过滤"
-            data-testid="model-tree-filter-trigger"
-            @mousedown.stop
-            @click="toggleTypePopover">
-            <Filter class="h-3.5 w-3.5" />
-          </button>
-
-          <button type="button"
-            data-model-tree-popover-trigger="true"
-            class="inline-flex h-7 w-7 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground"
-            @mousedown.stop
-            @click="clearFilters">
-            <X class="h-3.5 w-3.5" />
+        <button type="button" class="tree-command" data-model-tree-popover-trigger="true"
+          :class="{ 'tree-command--filtered': hasTypeFilter }"
+          :aria-expanded="typePopoverOpen" :title="`按类型筛选 · ${typesButtonLabel}`"
+          data-testid="model-tree-filter-trigger" @click="toggleTypePopover">
+          <Filter :size="15" />
+        </button>
+        <button v-if="filterText || hasTypeFilter || typeQuery"
+          type="button" class="tree-command" title="清空搜索和筛选"
+          data-testid="model-tree-clear-filters" @click="clearFilters">
+          <X :size="15" />
+        </button>
+        <div v-if="searchOpen && filterText.trim()"
+          data-model-tree-popover="true" data-testid="model-tree-search-results"
+          class="tree-popup" aria-live="polite">
+          <p v-if="filterText.trim().length < 2">至少输入两个字符</p>
+          <p v-else-if="searchLoading">正在搜索…</p>
+          <p v-else-if="searchError" :title="searchError">搜索失败，请检查数据源连接。</p>
+          <p v-else-if="!searchItems.length">未找到匹配的构件</p>
+          <button v-for="item in searchItems" v-else
+            :key="getSearchItemId(item)" type="button" class="tree-result"
+            @click="onPickSearchItemClick(getSearchItemId(item))"
+            @dblclick.prevent="onPickSearchItemDblClick(getSearchItemId(item))">
+            <span class="block truncate">{{ item.name }}</span>
+            <span class="block truncate text-xs text-slate-600">{{ getSearchItemSubtitle(item) }}</span>
           </button>
         </div>
-
-        <div v-if="typePopoverOpen"
-          data-model-tree-popover="true"
-          class="absolute left-0 top-full mt-2 w-full rounded-md border border-border bg-background p-2 shadow-md">
-          <!-- 名称搜索：与“类型筛选”合并展示，避免用户误以为“搜索类型”会出构件预览结果 -->
-          <div class="mb-2 border-b border-border pb-2">
-            <div class="mb-1 text-xs text-muted-foreground">名称</div>
-            <input class="h-8 w-full rounded-md border border-input bg-background px-2 text-sm"
-              placeholder="输入名称或 RefNo，从下拉中选择（至少 2 个字符）"
-              data-testid="model-tree-name-input"
-              :value="filterText"
-              @input="setFilter(($event.target as HTMLInputElement).value)"
-              @keydown.enter="onSearchEnter(($event.target as HTMLInputElement).value)" />
-
-            <div v-if="searchLoading || searchError || (searchItems && searchItems.length > 0)" class="mt-2">
-              <div v-if="searchLoading" class="text-sm text-muted-foreground">搜索中...</div>
-              <div v-else-if="searchError" class="text-sm text-destructive">{{ searchError }}</div>
-              <div v-else class="max-h-40 overflow-auto">
-                <button v-for="item in searchItems"
-                  :key="getSearchItemId(item)"
-                  type="button"
-                  class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted"
-                  @click="onPickSearchItemClick(getSearchItemId(item))"
-                  @dblclick.prevent="onPickSearchItemDblClick(getSearchItemId(item))">
-                  <div class="truncate">{{ (item as any).name }}</div>
-                  <div class="-mt-0.5 truncate text-xs text-muted-foreground">{{ getSearchItemSubtitle(item) }}</div>
-                </button>
-              </div>
-            </div>
-          </div>
-
+        <div v-if="typePopoverOpen" data-model-tree-popover="true" class="tree-popup p-2">
           <div class="mb-2 flex items-center justify-between">
             <span class="text-sm">{{ typesButtonLabel }}</span>
             <div class="flex items-center gap-1">
@@ -1602,8 +1584,8 @@ function onSearchEnter(value: string) {
               </button>
             </div>
           </div>
-          <input class="mb-2 h-8 w-full rounded-md border border-input bg-background px-2 text-sm"
-            placeholder="输入类型过滤下拉，回车添加手填类型"
+          <input class="mb-2 h-7 w-full rounded-sm border border-input bg-background px-2 text-xs"
+            aria-label="筛选构件类型" placeholder="筛选类型，回车添加自定义类型"
             data-testid="model-tree-type-input"
             :value="typeQuery"
             @input="setTypeQuery(($event.target as HTMLInputElement).value)"
@@ -1673,7 +1655,7 @@ function onSearchEnter(value: string) {
       <div class="flex items-center justify-between gap-2">
         <div class="flex min-w-0 items-center gap-1.5">
           <GitCompare class="h-3.5 w-3.5 shrink-0 text-brand" />
-          <span class="inline-flex shrink-0 items-center rounded-full bg-brand text-brand-foreground px-2 py-0.5 text-[11px] font-medium"
+          <span class="inline-flex shrink-0 items-center text-brand text-xs font-semibold"
             data-testid="model-tree-diff-version-pill">
             {{ diffVersionLabel }} 差异模式
           </span>
@@ -1691,7 +1673,7 @@ function onSearchEnter(value: string) {
         <button v-for="chip in DIFF_FILTER_CHIPS"
           :key="chip.key"
           type="button"
-          class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors"
+          class="inline-flex items-center gap-1 rounded-sm border px-2 py-0.5 text-[11px]"
           :class="diffFilter === chip.key ? chip.activeCls : 'border-border bg-background text-muted-foreground hover:bg-muted'"
           :data-testid="`model-tree-diff-chip-${chip.key}`"
           @click="treeDiff.setFilter(chip.key)">
@@ -1709,12 +1691,15 @@ function onSearchEnter(value: string) {
 
     <div v-show="isPdmsTab"
       ref="containerRef"
-      class="relative min-h-0 flex-1 overflow-auto rounded-md border border-border bg-background p-2">
+      class="relative min-h-0 flex-1 overflow-auto bg-background px-1 py-1">
       <div v-if="treeLoadError && displayRows.length === 0"
-        class="mb-2 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive"
+        class="tree-load-error"
         data-testid="model-tree-load-error">
-        <div class="font-medium">模型树加载失败</div>
-        <div class="mt-1 break-words leading-relaxed text-muted-foreground">{{ treeLoadError }}</div>
+        <p>模型树加载失败</p>
+        <details>
+          <summary>查看错误详情</summary>
+          {{ treeLoadError }}
+        </details>
         <button v-if="activeTreeDataSource === 'db'"
           type="button"
           class="mt-2 rounded border border-border bg-background px-2 py-1 text-xs text-foreground hover:bg-muted"
@@ -1730,6 +1715,7 @@ function onSearchEnter(value: string) {
           class="absolute left-0 top-0 w-full"
           :style="{ transform: `translateY(${vr.start}px)` }">
           <ModelTreeRow v-if="rowAt(vr.index)"
+            :indent="14"
             :row="rowAt(vr.index)!"
             :index="vr.index"
             :expanded="isExpanded(rowAt(vr.index)!.id)"
@@ -1897,3 +1883,147 @@ function onSearchEnter(value: string) {
       @close="modelGenerationState.showProgressModal.value = false" />
   </div>
 </template>
+
+<style scoped>
+.tree-panel {
+  container-type: size;
+  color: var(--workbench-ink);
+  font-size: 13px;
+}
+
+.tree-header {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  background: white;
+  border-bottom: 1px solid var(--workbench-line);
+}
+
+.tree-tabs,
+.tree-tools,
+.tree-source {
+  display: flex;
+  align-items: center;
+}
+
+.tree-tabs {
+  border-bottom: 1px solid var(--workbench-line);
+  overflow-x: auto;
+}
+
+.tree-tabs button {
+  flex: 1 0 auto;
+  height: 33px;
+  padding: 0 6px;
+  color: var(--workbench-muted);
+  font-size: 12px;
+}
+
+.tree-header button:hover {
+  background: var(--workbench-hover);
+}
+
+.tree-tabs button[aria-pressed='true'] {
+  color: var(--workbench-blue);
+  box-shadow: inset 0 -2px var(--workbench-blue);
+  font-weight: 600;
+}
+
+.tree-tools {
+  gap: 4px;
+  padding: 5px 6px;
+}
+
+.tree-search {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.tree-search svg {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  pointer-events: none;
+  color: var(--workbench-muted);
+}
+
+.tree-search input,
+.tree-source {
+  height: 28px;
+  border-radius: 3px;
+  border: 1px solid var(--workbench-line);
+  font-size: 12px;
+}
+
+.tree-search input {
+  width: 100%;
+  padding: 0 4px 0 25px;
+}
+
+.tree-search input::placeholder {
+  color: var(--workbench-muted);
+}
+
+.tree-source button {
+  height: 100%;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.tree-command {
+  width: 27px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 3px;
+}
+
+.tree-source button[aria-pressed='true'],
+.tree-header .tree-command--filtered,
+.tree-header .tree-command[aria-expanded='true'] {
+  background: var(--workbench-selected);
+  color: var(--workbench-blue);
+}
+
+.tree-popup {
+  position: absolute;
+  inset: 100% 5px auto;
+  max-height: min(400px, 100cqh - 80px);
+  overflow: auto;
+  border: 1px solid var(--workbench-line);
+  border-radius: 3px;
+  background: white;
+  box-shadow: 0 3px 12px rgb(23 42 63 / 15%);
+}
+
+.tree-popup p,
+.tree-result {
+  width: 100%;
+  padding: 6px 8px;
+  text-align: left;
+}
+
+.tree-load-error {
+  margin: 12px;
+  font-size: 12px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.tree-load-error details {
+  margin-top: 4px;
+  color: var(--workbench-muted);
+}
+
+.tree-load-error summary {
+  cursor: pointer;
+  color: var(--workbench-blue);
+}
+
+@container (max-width: 226px) {
+  .tree-tools { flex-wrap: wrap; }
+  .tree-search { flex-basis: 100%; }
+  .tree-popup { max-height: calc(100cqh - 112px); }
+}
+</style>

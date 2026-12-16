@@ -15,7 +15,7 @@ type PreviewGroup = {
 type PreviewPanel = {
   api: {
     setActive: () => void;
-    moveTo?: (options: { group?: PreviewGroup; position?: string }) => void;
+    moveTo?(options: { group: PreviewGroup; position: 'left' | 'right' }): void;
     location?: { type?: string };
   };
   group?: PreviewGroup;
