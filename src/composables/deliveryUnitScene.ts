@@ -39,17 +39,23 @@ function recordCache(): RecordCacheLike | null {
   }
 }
 
-/** 已取过记录的构件所属的 BRAN 生成根（`a_b`）；不是 BRAN 下的构件 / 记录没取过 / 它自己就是 BRAN → null。 */
-export function branOwnerOfLoaded(refno: string): string | null {
-  const key = normalizeSceneRefno(refno);
+/** 记录能证明的 BRAN 根。EQUI 等生成根也有 leavesOfRoot，不能据此判断类型。 */
+function loadedBranRoot(key: string): string | null {
   if (!key) return null;
   const first = recordCache()?.peek?.(key)?.[0];
   if (!first) return null;
   const uniforms = (first.uniforms ?? {}) as Record<string, unknown>;
+  if (String(uniforms.noun ?? '').trim().toUpperCase() === 'BRAN') return key;
   const ownerNoun = String(uniforms.owner_noun ?? '').trim().toUpperCase();
   const owner = normalizeSceneRefno(String(uniforms.owner_refno ?? ''));
-  if (ownerNoun !== 'BRAN' || !owner || owner === key) return null;
-  return owner;
+  return ownerNoun === 'BRAN' && owner ? owner : null;
+}
+
+/** 已取过记录的构件所属的 BRAN 生成根（`a_b`）；BRAN 自己不算自己的管件。 */
+export function branOwnerOfLoaded(refno: string): string | null {
+  const key = normalizeSceneRefno(refno);
+  const owner = loadedBranRoot(key);
+  return owner === key ? null : owner;
 }
 
 /** 一条 BRAN 在场景里的全部 refno：它自己（直管）+ 记录缓存里这一根的全部构件；记录没取过时只有它自己。 */
@@ -74,27 +80,6 @@ export function deliveryUnitSceneRefnos(unitRefno: string): string[] {
 }
 
 /**
- * 判断入参 refno 自身是否就是已加载记录缓存中的 BRAN 生成根（直管挂在自己名下，或缓存已登记其子构件）。
- */
-function isLoadedBranRoot(refno: string): boolean {
-  const key = normalizeSceneRefno(refno);
-  if (!key) return false;
-  const cache = recordCache();
-  if (!cache) return false;
-  try {
-    if ((cache.leavesOfRoot?.(key) ?? []).length > 0) return true;
-  } catch {
-    // 忽略缓存读取异常，退回 peek 检查
-  }
-  const first = cache.peek?.(key)?.[0];
-  if (!first) return false;
-  const uniforms = (first.uniforms ?? {}) as Record<string, unknown>;
-  const ownerNoun = String(uniforms.owner_noun ?? '').trim().toUpperCase();
-  const owner = normalizeSceneRefno(String(uniforms.owner_refno ?? ''));
-  return ownerNoun === 'BRAN' && owner === key;
-}
-
-/**
  * 一批构件（按记录缓存认属主，或入参自身就是已加载的 BRAN 根）+ 一批 BRAN 单元 refno → 场景里还该跟着一起动的 refno（去重，不含 `refnos` 里已有的）。
  * 单元 refno 单独给一份：单元下在范围里的构件可能全都没几何记录（如只剩 ATTA），靠属主认不出来，但单元行本身就是那条 BRAN。
  */
@@ -105,9 +90,8 @@ export function sceneCompanionsOf(refnos: Iterable<string>, unitRefnos: Iterable
     const key = normalizeSceneRefno(refno);
     if (!key) continue;
     given.add(key);
-    const owner = branOwnerOfLoaded(key);
+    const owner = loadedBranRoot(key);
     if (owner) owners.add(owner);
-    else if (isLoadedBranRoot(key)) owners.add(key);
   }
   for (const unit of unitRefnos) {
     const key = normalizeSceneRefno(unit);

@@ -26,18 +26,22 @@ import type { DtxCompatViewer } from '@/viewer/dtx/DtxCompatViewer';
 
 import { isGenModelV1ApiError } from '@/api/genModelV1Api';
 import { sceneCompanionsOf } from '@/composables/deliveryUnitScene';
+import { confirmAdditionalModels, LARGE_BATCH_LOAD_CONFIRM_THRESHOLD, spatialSceneBatch } from '@/composables/spatialBatch';
 import {
+  assertCompatibleTree,
+  assertMatchRevision,
   branUnitRefnosCoveredBy,
-  branUnitRefnosOfTree,
   filterTreeLeaves,
   forEachTreeLeaf,
   fullMatchesFromTree,
   mergeTreeLeaves,
+  SpatialRevisionError,
   treeLeafKey,
   treeNodeLeavesInline,
   treeToNearbyResult,
   tubeKey,
 } from '@/composables/spatialTree';
+import { membershipOf } from '@/composables/spatialTreeRevision';
 import { ensureDbMetaInfoLoaded, getDbnumByRefno, tryGetDbnumByRefno } from '@/composables/useDbMetaInfo';
 import {
   findNounByRefnoAcrossAllDbnos,
@@ -63,6 +67,7 @@ import {
   type SpatialQueryGroupDimension,
   type SpatialQueryMode,
   type SpatialQueryPoint,
+  type SpatialTreeExpansion,
   type SpatialQueryRequest,
   type SpatialQueryResultGroup,
   type SpatialQueryResultItem,
@@ -847,62 +852,38 @@ async function loadRefnosBySource(
   dtxLayer: unknown,
   dbno: number,
   refnos: string[],
-  options: { forceReload?: boolean } = {},
-): Promise<{ ok: string[]; missing: string[]; companions: string[] }> {
+  isCurrent: () => boolean,
+): Promise<{ ok: string[]; missing: string[] }> {
   const ok: string[] = [];
   const missing: string[] = [];
-  const companions: string[] = [];
 
   for (const batch of chunkBySize(refnos, 1000)) {
     const result = await loadDbnoInstancesForVisibleRefnosDtx(dtxLayer as any, dbno, batch, {
       lodAssetKey: 'L1',
       debug: false,
       dataSource: 'gen-model-v1',
-      forceReloadRefnos: options.forceReload ? batch : undefined,
     });
+    if (!isCurrent()) break;
     viewer.__dtxAfterInstancesLoaded?.(dbno, batch);
+    if (!isCurrent()) break;
     const missingSet = new Set(result.missingRefnos.map((item) => normalizeRefno(item)));
-    const loadedInBatch: string[] = [];
     for (const refno of batch) {
       if (missingSet.has(refno)) {
         missing.push(refno);
       } else {
         ok.push(refno);
-        loadedInBatch.push(refno);
-      }
-    }
-
-    // 管件带直段（2026-09-21，`deliveryUnitScene.ts`）：命中的是管件时，把它所属 BRAN 的整体——BRAN 自己的 refno（直管全挂在这儿）
-    // + 记录缓存里这一根的其余构件——一起装进来。记录在上面那次 ensure → records 已经整根进了缓存，这里不多打接口、只补画；
-    // 已在场景里的照旧被加载链跳过。与模型树「加载模型」按生成根整条装的行为对齐，管件不再悬空。
-    const branCompanions = sceneCompanionsOf(loadedInBatch);
-    if (branCompanions.length > 0) {
-      const extra = await loadDbnoInstancesForVisibleRefnosDtx(dtxLayer as any, dbno, branCompanions, {
-        lodAssetKey: 'L1',
-        debug: false,
-        dataSource: 'gen-model-v1',
-      });
-      viewer.__dtxAfterInstancesLoaded?.(dbno, branCompanions);
-      const extraMissing = new Set(extra.missingRefnos.map((item) => normalizeRefno(item)));
-      for (const refno of branCompanions) {
-        if (!extraMissing.has(refno)) companions.push(refno);
       }
     }
   }
-
-  const okSet = new Set(ok);
-  return {
-    ok: uniqStrings(ok),
-    missing: uniqStrings(missing),
-    companions: uniqStrings(companions).filter((refno) => !okSet.has(refno)),
-  };
+  return { ok, missing };
 }
 
 async function batchLoadSpatialQueryRefnos(
   viewerRef: Ref<ViewerLike | null>,
   refnos: string[],
-  options: BatchLoadOptions = {},
+  options: BatchLoadOptions & { isCurrent?: () => boolean; branRoots?: string[]; signal?: AbortSignal } = {},
 ): Promise<BatchLoadResult> {
+  const isCurrent = options.isCurrent ?? (() => true);
   const viewer = viewerRef.value as ViewerRuntimeLike | null;
   const normalizedRefnos = uniqStrings(refnos);
   if (normalizedRefnos.length === 0) {
@@ -938,6 +919,7 @@ async function batchLoadSpatialQueryRefnos(
     };
   }
 
+  if (!isCurrent()) return { ok: [], fail: [] };
   for (const refno of normalizedRefnos) {
     try {
       // 结果自带 dbnum（v1 服务端直接给）优先，缺失才按 refno 查库号
@@ -950,75 +932,67 @@ async function batchLoadSpatialQueryRefnos(
     }
   }
 
-  const okSet = new Set<string>();
-
-  for (const [dbno, groupRefnos] of groupedByDbno.entries()) {
-    const normalizedGroup = uniqStrings(groupRefnos);
-    if (normalizedGroup.length === 0) continue;
-
-    let pending = normalizedGroup.slice();
-    const groupOk = new Set<string>();
-    let groupCompanions: string[] = [];
-
+  const ok: string[] = [];
+  const loadedByDbno = new Map<number, string[]>();
+  for (const [dbno, group] of groupedByDbno) {
+    if (!isCurrent()) return { ok: [], fail: [] };
     try {
-      const loadResult = await loadRefnosBySource(viewer, dtxLayer, dbno, pending);
-      loadResult.ok.forEach((refno) => {
-        groupOk.add(refno);
-        failMap.delete(refno);
-      });
-      groupCompanions = loadResult.companions;
-      pending = loadResult.missing;
+      const result = await loadRefnosBySource(viewer, dtxLayer, dbno, group, isCurrent);
+      if (!isCurrent()) return { ok: [], fail: [] };
+      for (const key of result.missing) failMap.set(key, '加载模型失败');
+      loadedByDbno.set(dbno, result.ok);
+      if (result.ok.length === 0) continue;
+      viewer.scene.ensureRefnos(result.ok);
+      viewer.scene.setObjectsVisible(result.ok, true);
+      for (const key of result.ok) ok.push(key);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      pending.forEach((refno) => failMap.set(refno, message));
-      pending = [];
-    }
-
-    pending.forEach((refno) => {
-      if (!groupOk.has(refno)) {
-        failMap.set(refno, failMap.get(refno) ?? '加载模型失败');
-      }
-    });
-
-    const loadedGroup = uniqStrings(Array.from(groupOk));
-    if (loadedGroup.length > 0) {
-      viewer.scene.ensureRefnos(loadedGroup);
-      viewer.scene.setObjectsVisible(loadedGroup, true);
-      loadedGroup.forEach((refno) => {
-        okSet.add(refno);
-        failMap.delete(refno);
-      });
-    }
-    // 跟着命中管件一起装进来的 BRAN 整体（直管 + 范围外的构件）：与命中项一样置可见；不算命中、不进 ok / fail、不进结果计数
-    const loadedCompanions = groupCompanions.filter((refno) => !okSet.has(refno) && !normalizedGroup.includes(refno));
-    if (loadedCompanions.length > 0) {
-      viewer.scene.ensureRefnos(loadedCompanions);
-      viewer.scene.setObjectsVisible(loadedCompanions, true);
+      group.forEach((refno) => failMap.set(refno, message));
     }
   }
 
-  const ok = uniqStrings(Array.from(okSet));
-
-  if (options.flyTo && ok.length > 0) {
-    const flyTargets = ok.length > 5000 ? ok.slice(0, 5000) : ok;
-    const aabb = viewer.scene.getAABB(flyTargets);
-    if (aabb) {
-      viewer.cameraFlight.flyTo({ aabb, fit: true, duration: 0.8 });
+  // 首批全部分块落地后再查缓存，防止提前补装后一块的目标。新发现的管件沿用同根的库号。
+  if (!isCurrent()) return { ok: [], fail: [] };
+  const seen = new Set([...normalizedRefnos, ...resolveLoadedRefnos(viewer)]);
+  const extraByDbno = new Map<number, string[]>();
+  const roots = new Set(options.branRoots);
+  let extraCount = 0;
+  for (const [dbno, keys] of loadedByDbno) {
+    const units = groupedByDbno.get(dbno)?.filter(key => roots.has(key));
+    const extra = sceneCompanionsOf(keys, units).filter(key => !seen.has(key));
+    if (!extra.length) continue;
+    for (const key of extra) seen.add(key);
+    extraByDbno.set(dbno, extra);
+    extraCount += extra.length;
+  }
+  if (extraCount && (normalizedRefnos.length + extraCount <= LARGE_BATCH_LOAD_CONFIRM_THRESHOLD
+    || await confirmAdditionalModels(normalizedRefnos.length, extraCount, options.signal))) {
+    for (const [dbno, extra] of extraByDbno) {
+      if (!isCurrent()) break;
+      try {
+        const result = await loadRefnosBySource(viewer, dtxLayer, dbno, extra, isCurrent);
+        if (!isCurrent()) break;
+        if (result.ok.length > 0) {
+          viewer.scene.ensureRefnos(result.ok);
+          viewer.scene.setObjectsVisible(result.ok, true);
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        for (const key of extra) failMap.set(key, message);
+      }
     }
   }
 
   return {
     ok,
-    fail: Array.from(failMap.entries())
-      .filter(([refno]) => !okSet.has(refno))
-      .map(([refno, error]) => ({ refno, error })),
+    fail: Array.from(failMap, ([refno, error]) => ({ refno, error })),
   };
 }
 
 async function loadSpatialQueryAabbProxies(
   viewer: ViewerRuntimeLike,
   items: SpatialQueryResultItem[],
-  options: BatchLoadOptions = {},
+  options: BatchLoadOptions & { isCurrent?: () => boolean } = {},
 ): Promise<BatchLoadResult> {
   const normalizedItems = items
     .map((item) => ({
@@ -1054,6 +1028,7 @@ async function loadSpatialQueryAabbProxies(
     };
   }
 
+  if (options.isCurrent && !options.isCurrent()) return { ok: [], fail: [] };
   const groupedByDbno = new Map<number, typeof normalizedItems>();
   const fail: { refno: string; error: string | null }[] = [];
 
@@ -1128,18 +1103,34 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
   const toolStore = options.toolStore ?? useToolStore();
   // 数据源按调用时刻解析（`getModelSource()` 每次读 URL 开关），不在建 store 时钉死
   const spatialSource = () => getModelSource().spatial;
+  let queryId = 0;
+  let queryController: AbortController | undefined;
+  let readController: AbortController | undefined;
+  function stopQuery() {
+    queryController?.abort();
+    readController?.abort();
+    queryController = readController = undefined;
+  }
+  function beginQuery() {
+    queryId += 1;
+    stopQuery();
+    queryController = new AbortController();
+    readController = new AbortController();
+    resetLeafRequests();
+    return queryId;
+  }
   const queryNearbyPosition: QueryNearbyByPositionFn = options.queryNearbyByPosition
-    ?? ((x, y, z, radius, nearbyOptions) => spatialSource().nearby({ x, y, z, radius, ...nearbyOptions }));
+    ?? ((x, y, z, radius, nearbyOptions) => spatialSource().nearby({ x, y, z, radius, ...nearbyOptions, signal: readController?.signal }));
   const queryNearbyRefno: QueryNearbyByRefnoFn = options.queryNearbyByRefno
-    ?? ((refno, radius, nearbyOptions) => spatialSource().nearby({ refno, radius, ...nearbyOptions }));
+    ?? ((refno, radius, nearbyOptions) => spatialSource().nearby({ refno, radius, ...nearbyOptions, signal: readController?.signal }));
   const fetchNearbyRefnos: QueryNearbyRefnosFn = options.queryNearbyRefnos
-    ?? ((params) => spatialSource().nearbyRefnos(params));
+    ?? ((params) => spatialSource().nearbyRefnos({ ...params, signal: readController?.signal }));
   const negativeNounsFetcher: FetchNegativeNounsFn = options.fetchNegativeNouns
     ?? (() => spatialSource().negativeNouns());
   const fetchRooms: () => Promise<ApiSpatialRoomsResult> = options.fetchRooms ?? (() => spatialSource().rooms());
   const roomsOfSource: (refno: string) => Promise<string[]> = options.roomsOf ?? ((refno) => spatialSource().roomsOf(refno));
   const fetchTree: NonNullable<SpatialQueryStoreOptions['fetchTree']> = options.fetchTree
-    ?? ((params, only) => spatialSource().tree(params, only));
+    ?? ((params, only) => spatialSource().tree({ ...params, signal: readController?.signal }, only));
   /** 当前源的空间查询能力；没有专业维度的源抽屉收起专业 UI、改按库分组；不认房间的源收起房间块 */
   const spatialCapabilities = computed<SpatialQueryCapabilities>(() => ({
     specValues: spatialSource().capabilities.specValues,
@@ -1157,7 +1148,6 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
 
   const draft = reactive<SpatialQueryDraft>(createDefaultDraft());
   const status = ref<SpatialQueryStatus>('idle');
-  let queryId = 0;
   // 同一选择器一次会补齐所有房间。以请求对象隔开新旧结果，避免旧回包覆盖新树。
   const pendingLeaves = new Map<string, SpatialQueryRequest>();
   const treeLeafErrors = ref(new Map<string, string>());
@@ -1391,6 +1381,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
 
   function clearResults() {
     queryId += 1;
+    stopQuery();
     resetLeafRequests();
     status.value = 'idle';
     error.value = null;
@@ -1562,6 +1553,8 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     pageItems: SpatialQueryResultItem[],
     localOnlyItems: SpatialQueryResultItem[],
   ): SpatialQueryFullMatchSet {
+    // 截断时只能确认返回的编号。本页仍可单独操作，不能借翻页扩大跨页范围。
+    if (full.truncated) return full;
     const refnos = uniqStrings([...full.refnos, ...pageItems.map((item) => item.refno)]);
     if (localOnlyItems.length === 0 && refnos.length === full.refnos.length) return full;
     const byDbnum: Record<string, string[]> = { ...full.byDbnum };
@@ -1695,7 +1688,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
       const serverRefnos = new Set(serverResults.map((raw) => raw.refno));
       const fullRefnos = options.fullMatches ? new Set(options.fullMatches.refnos) : null;
       // Refno 查询由服务端按源物项子树排除自身，不能把这些成员作为本地独有项再添回来。
-      if (page === 1 && (!hasMore || fullRefnos) && !hasRoomFilter(request) && !isRefnoRoutedRequest(request)) {
+      if (page === 1 && !options.fullMatches?.truncated && (!hasMore || fullRefnos) && !hasRoomFilter(request) && !isRefnoRoutedRequest(request)) {
         for (const item of localItems) {
           if (serverRefnos.has(item.refno) || fullRefnos?.has(item.refno)) continue;
           if (!includesKeyword(item.refno, item.noun, request.filters.keyword)) continue;
@@ -1726,6 +1719,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
 
     return {
       request,
+      ...(serverResp?.match_revision ? { matchRevision: serverResp.match_revision } : {}),
       items,
       fullMatches: options.fullMatches ? extendFullMatches(options.fullMatches, items, localOnlyItems) : null,
       filterOptions: normalizeServerFilterOptions(serverResp),
@@ -1811,14 +1805,19 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     try {
       const resp = await fetchNearbyRefnos(toNearbyParams(request));
       if (!resp.success) return null;
-      return {
+      const normalizeGroups = (groups: Record<string, string[]> = {}) => Object.fromEntries(
+        Object.entries(groups).map(([key, ids]) => [key, uniqStrings(ids)]),
+      );
+      const full = {
+        ...(resp.match_revision ? { matchRevision: resp.match_revision } : {}),
         refnos: uniqStrings(resp.refnos),
-        byDbnum: resp.by_dbnum ?? {},
-        bySpecValue: resp.by_spec_value ?? {},
+        byDbnum: normalizeGroups(resp.by_dbnum),
+        bySpecValue: normalizeGroups(resp.by_spec_value),
         total: resp.total_count,
         truncated: Boolean(resp.truncated),
         cap: typeof resp.cap === 'number' && Number.isFinite(resp.cap) ? resp.cap : null,
       };
+      return full.truncated ? filterSceneMatches(full, () => true) : full;
     } catch {
       return null;
     }
@@ -1836,7 +1835,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
   /** 批量操作的作用域：缺省整个命中集合、取不到时回退当前页，`pages: 'current'` 只取当前页；可按专业（legacy）或按库（gen-model-v1）取一组。 */
   function resolveBatchRefnos(options: BatchScope & { pages?: BatchPages } = {}): string[] {
     // 显式给的 refno 不依赖结果集——BRAN 净距的「X 光查看」等入口没有经过空间查询也要能隔离
-    if (options.refnos) return uniqStrings(options.refnos.map(normalizeRefno));
+    if (options.refnos) return uniqStrings(options.refnos);
     const current = resultSet.value;
     if (!current) return [];
 
@@ -1844,19 +1843,20 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     if (full) {
       if (typeof options.specValue === 'number') {
         const grouped = full.bySpecValue[String(options.specValue)];
-        if (grouped) return grouped;
+        if (grouped) return uniqStrings(grouped);
       } else if (typeof options.dbnum === 'number') {
         const grouped = full.byDbnum[String(options.dbnum)];
-        if (grouped) return grouped;
+        if (grouped) return uniqStrings(grouped);
       } else {
-        return full.refnos;
+        return uniqStrings(full.refnos);
       }
+      if (full.truncated) return [];
     }
 
-    return current.items
+    return uniqStrings(current.items
       .filter((item) => typeof options.specValue !== 'number' || item.specValue === options.specValue)
       .filter((item) => typeof options.dbnum !== 'number' || item.dbnum === options.dbnum)
-      .map((item) => item.refno);
+      .map((item) => item.refno));
   }
 
   /**
@@ -1866,14 +1866,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
    * 结果项自己的 loaded / visible 计数不含这些伴随 refno——它们不是命中。
    */
   function withCompanions(refnos: string[], scope: 'given' | 'all' = 'given', coveredRefnos: string[] = refnos): string[] {
-    if (refnos.length === 0) return refnos;
-    const tree = resultSet.value?.tree ?? null;
-    const full = resultSet.value?.fullMatches;
-    const coversTree = scope === 'all' && (tree?.leaves_inline || (full && !full.truncated));
-    const units = tree ? (coversTree ? branUnitRefnosOfTree(tree) : branUnitRefnosCoveredBy(tree, coveredRefnos)) : [];
-    const companions = sceneCompanions(refnos, units);
-    if (companions.length === 0) return refnos;
-    return uniqStrings([...refnos, ...companions]);
+    return spatialSceneBatch(resultSet.value, refnos, scope, coveredRefnos, sceneCompanions).refnos;
   }
 
   /** 结果自带的 refno → dbnum（v1 服务端给的），连同全集的 by_dbnum 一起交给批量加载，省掉逐个查库号。 */
@@ -1982,6 +1975,8 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     page: number;
     /** 服务端解出的 center 是否写回草稿：「执行空间查询」写；翻页 / 改排序沿用旧请求，不碰草稿 */
     syncDraft: boolean;
+    previous?: SpatialQueryResultSet;
+    resumeExpansion?: SpatialTreeExpansion;
   };
 
   /** 只把已解出的中心同步给仍在使用同一起点的输入，查询期间用户可以继续编辑。 */
@@ -2008,8 +2003,35 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
       total: full.truncated ? full.total : refnos.length };
   }
 
-  /** 一次查询的主体：本地扫描 / 服务端 / 全集 / 合并 / 落结果集。失败抛出，由调用方决定清不清旧结果。 */
+  function checkSnapshot(
+    response: ApiSpatialQueryResult,
+    full: SpatialQueryFullMatchSet | null,
+    previous?: SpatialQueryResultSet,
+  ) {
+    if (previous && !previous.localOnly) assertMatchRevision(previous.matchRevision, response.match_revision);
+    if (!full) return;
+    assertMatchRevision(response.match_revision, full.matchRevision);
+    if (response.total_count !== undefined && response.total_count !== full.total) throw new SpatialRevisionError();
+    const check = membershipOf(full);
+    for (const row of response.results ?? []) check(row.refno, row.spec_value);
+  }
+
+  /** 每次操作最多重新读取一次。冲突后撤回旧结果，防止在重读期间误用旧编号。 */
   async function runQuery(request: SpatialQueryRequest, options: RunQueryOptions): Promise<void> {
+    try {
+      await runQueryOnce(request, options);
+    } catch (err) {
+      if (options.id !== queryId || !(err instanceof SpatialRevisionError)) throw err;
+      commitResultSet(null);
+      // 只撤销这一轮并发取数。外层的范围显示和加载确认仍属于同一次提交。
+      readController?.abort();
+      readController = new AbortController();
+      await runQueryOnce(request, { ...options, previous: undefined });
+    }
+  }
+
+  /** 一次查询的主体：本地扫描 / 服务端 / 全集 / 合并 / 落结果集。失败抛出，由调用方决定清不清旧结果。 */
+  async function runQueryOnce(request: SpatialQueryRequest, options: RunQueryOptions): Promise<void> {
     const viewer = viewerRef.value;
 
     // 负实体判定依赖服务端清单；失败不阻断查询（响应里的 is_negative 兜底）。
@@ -2041,11 +2063,12 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
 
     learnNegativeNounsFromFilterOptions(serverResp.filter_options);
 
-    const authoritativeRequest = resolveServerCenter(request, normalizeServerCenter(serverResp.center), options.syncDraft);
     // 末页同样需要跨页全集，否则翻到最后一页时「全部命中」会突然缩到这一页。
     const paginated = options.page > 1 || Boolean(serverResp.has_more ?? serverResp.truncated ?? false);
-    let fullMatches = paginated ? await fetchFullMatchSet(authoritativeRequest) : null;
+    let fullMatches = paginated ? await fetchFullMatchSet(request) : null;
     if (options.id !== queryId) return;
+    checkSnapshot(serverResp, fullMatches, options.previous);
+    const authoritativeRequest = resolveServerCenter(request, normalizeServerCenter(serverResp.center), options.syncDraft);
 
     // 本地扫描按「中心点 + 半径」画球 / 方，中心线模式的源是一条走廊、服务端也不回 center，
     // 拿草稿里残留的中心去扫只会混进一批不相干的「本地命中」；这一档以服务端为准，loaded 标记走 viewerLoadedRefnos。
@@ -2078,10 +2101,12 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
   /** 场景状态只在查看器里可知。按完整单元分批补齐，旧版服务忽略 leaf_page 时才逐组取。 */
   async function completeSceneTree(initial: SpatialTreeResult, params: ApiSpatialNearbyParams, id: number) {
     const pending: SpatialTreeRead[] = [];
+    const pageBySelector = new Map<string, number>();
     if (initial.leaf_pages !== undefined) {
       if (!Number.isSafeInteger(initial.leaf_pages) || initial.leaf_pages < 1 || initial.leaf_pages > initial.leaf_count) {
         throw new Error('房间明细批数无效，请重新查询');
       }
+      assertCompatibleTree(initial, initial, { leafPage: 1 }, pageBySelector);
       for (let page = 2; page <= initial.leaf_pages; page++) pending.push({ leafPage: page });
     } else {
       const selectors = new Map<string, SpatialTreeLeafSelector>();
@@ -2105,10 +2130,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
           const partial = await fetchTree(params, selector);
           if (id !== queryId) return;
           if (!partial.success) throw new Error(partial.error || '无法读取房间明细');
-          if (partial.total_count !== initial.total_count || partial.leaf_count !== initial.leaf_count
-            || partial.leaf_pages !== initial.leaf_pages) {
-            throw new Error('查询期间模型已变化，请重新查询');
-          }
+          assertCompatibleTree(tree, partial, selector, pageBySelector);
           tree = mergeTreeLeaves(tree, partial);
         } catch (error) {
           next = pending.length;
@@ -2139,18 +2161,26 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     let treeResp = initialTree;
     if (!treeResp.success) {
       // 房间体制不可用 / 中心没盒这类是真错误（nearby 也会同样失败），直接抛；「源 / 构建没有这条路由」才退回平铺
-      if (!treeResp.unsupported && treeResp.error) {
-        throw new Error(treeResp.error);
+      if (!treeResp.unsupported) {
+        throw new Error(treeResp.error || '无法读取房间层级，请重试');
       }
       if (request.mode === 'range') {
         throw new Error(treeResp.error || '当前服务端不支持房间层级，请切换到构件列表');
       }
       return false;
     }
+    if (treeResp.leaves_inline) assertCompatibleTree(treeResp, treeResp, { leafPage: 1 });
+    if (facets?.success) assertMatchRevision(treeResp.match_revision, facets.match_revision);
+    if (options.previous?.tree) assertMatchRevision(options.previous.tree.tree_revision, treeResp.tree_revision);
     if (loaded) {
       if (!treeResp.leaves_inline && loaded.size) {
         treeResp = await completeSceneTree(treeResp, params, options.id);
         if (options.id !== queryId) return true;
+        if (!treeResp.match_revision) {
+          const rawMatches = await fetchFullMatchSet(request);
+          if (options.id !== queryId) return true;
+          checkSnapshot(treeToNearbyResult(treeResp, request.sortBy, null), rawMatches);
+        }
       }
       treeResp = filterTreeLeaves(treeResp,
         (refno) => loaded.has(refno) && (!request.filters.onlyVisible || Boolean(viewer && isViewerObjectVisible(viewer, refno))),
@@ -2163,10 +2193,27 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     if (facets?.success) {
       learnNegativeNounsFromFilterOptions(facets.filter_options);
     }
+    // 冲突重读先把原组与最新骨架一起校验，确认一致后才允许操作新结果。
+    const resume = options.resumeExpansion;
+    let leafError: string | undefined;
+    if (resume && !treeResp.leaves_inline) {
+      try {
+        const partial = await fetchTree(params, resume.selector);
+        if (options.id !== queryId) return true;
+        if (!partial.success) throw new Error(partial.error || '取该组构件失败');
+        assertCompatibleTree(treeResp, partial, resume.selector);
+        treeResp = mergeTreeLeaves(treeResp, partial);
+      } catch (err) {
+        if (options.id !== queryId) return true;
+        if (err instanceof SpatialRevisionError) throw err;
+        leafError = formatQueryError(err);
+      }
+    }
     const serverResp = treeToNearbyResult(treeResp, request.sortBy, facets?.success ? facets : null);
-    const authoritativeRequest = resolveServerCenter(request, normalizeServerCenter(serverResp.center), options.syncDraft);
-    const fullMatches = treeResp.leaves_inline ? fullMatchesFromTree(treeResp) : await fetchFullMatchSet(authoritativeRequest);
+    const fullMatches = treeResp.leaves_inline ? fullMatchesFromTree(treeResp) : await fetchFullMatchSet(request);
     if (options.id !== queryId) return true;
+    checkSnapshot(serverResp, fullMatches, options.previous);
+    const authoritativeRequest = resolveServerCenter(request, normalizeServerCenter(serverResp.center), options.syncDraft);
     status.value = 'merging-results';
     const viewerLoadedRefnos = viewer ? new Set(resolveLoadedRefnos(viewer)) : null;
     const merged = mergeResults(authoritativeRequest, [], serverResp, viewerLoadedRefnos, {
@@ -2177,7 +2224,11 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     if (!treeResp.leaves_inline) {
       merged.warnings.push(`共 ${treeResp.leaf_count} 行明细（跨房分别计，含直管），超过 ${treeResp.leaf_cap} 行。展开单元或构件类型查看明细。`);
     }
-    commitResultSet({ ...merged, tree: treeResp, page: 1, totalPages: 1, hasMore: false });
+    if (!initialTree.tree_revision && !initialTree.leaves_inline) {
+      merged.warnings.push('服务端未提供模型版本。已核对房间结构和可用编号，模型更新后请重新查询。');
+    }
+    commitResultSet({ ...merged, tree: treeResp, page: 1, totalPages: 1, hasMore: false, resumeExpansion: resume });
+    if (resume && leafError) treeLeafErrors.value.set(treeLeafKey(resume.selector), leafError);
     status.value = 'ready';
     return true;
   }
@@ -2186,7 +2237,8 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
    * 叶子未内联时，按选择器（单元 refno / 其他构件里的一个 noun）把那一组的构件补进树里；补进来的构件同时并进 `items`
    * （loaded / visible 按查看器算），节点动作与行动作才有东西可动。失败只标记该选择器，可原地重试。
    */
-  async function expandTreeLeaves(only: SpatialTreeLeafSelector): Promise<void> {
+  async function expandTreeLeaves(only: SpatialTreeLeafSelector, path: Omit<SpatialTreeExpansion, 'selector'> = {}): Promise<void> {
+    const id = queryId;
     const current = resultSet.value;
     if (!current?.tree) return;
     const key = treeLeafKey(only);
@@ -2199,20 +2251,16 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
         throw new Error(partial.error || '取该组构件失败');
       }
       const latest = resultSet.value;
-      if (!latest?.tree || latest.request !== current.request) return;
+      if (id !== queryId || !latest?.tree || latest.request !== current.request) return;
+      assertCompatibleTree(latest.tree, partial, only);
       const tree = mergeTreeLeaves(latest.tree, partial);
-      const missing = tree.rooms.some((room) => room.specs.some((spec) =>
-        'unit' in only
-          ? spec.unit_types.some((group) => group.units.some((unit) => unit.refno === only.unit && !unit.elements))
-          : spec.others.by_noun.some((group) => group.noun === only.otherNoun && !group.elements),
-      ));
-      if (missing) throw new Error('未返回该组构件，请重新查询');
-
+      const check = latest.fullMatches ? membershipOf(latest.fullMatches) : null;
       const viewer = viewerRef.value;
       const loadedRefnos = viewer ? new Set(resolveLoadedRefnos(viewer)) : new Set<string>();
       const known = new Set(latest.items.map((item) => item.refno));
       const added: SpatialQueryResultItem[] = [];
       forEachTreeLeaf(partial, (leaf, specValue) => {
+        check?.(leaf.refno, specValue);
         if (known.has(leaf.refno)) return;
         known.add(leaf.refno);
         const loaded = loadedRefnos.has(leaf.refno);
@@ -2224,7 +2272,25 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
       });
       commitResultSet({ ...latest, tree, items: [...latest.items, ...added] });
     } catch (err) {
-      if (resultSet.value?.request === current.request) treeLeafErrors.value.set(key, formatQueryError(err));
+      if (id !== queryId || resultSet.value?.request !== current.request) return;
+      if (!(err instanceof SpatialRevisionError)) {
+        treeLeafErrors.value.set(key, formatQueryError(err));
+        return;
+      }
+      const freshId = beginQuery();
+      commitResultSet(null);
+      activeResultRefno.value = null;
+      error.value = null;
+      try {
+        await runQueryOnce(current.request, {
+          id: freshId, page: 1, syncDraft: false, resumeExpansion: { selector: only, ...path },
+        });
+      } catch (refreshError) {
+        if (freshId !== queryId) return;
+        clearResults();
+        error.value = formatQueryError(refreshError);
+        status.value = 'error';
+      }
     } finally {
       if (pendingLeaves.get(key) === current.request) pendingLeaves.delete(key);
     }
@@ -2236,10 +2302,11 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
    * 逐段显隐要对象级状态（T4 另议）。查看器没就绪就只写全局选中。
    */
   async function focusTreeTube(unit: SpatialTreeUnitNode, tube: SpatialTreeTubeNode): Promise<void> {
+    const id = queryId;
     selection.setSelectedRefno?.(unit.refno);
     const ready = await waitForViewerReady({ timeoutMs: 4_000, viewerRef: viewerRef as Ref<unknown | null> });
     const viewer = viewerRef.value;
-    if (!ready || !viewer) return;
+    if (id !== queryId || !ready || !viewer) return;
     const previous = viewer.scene.selectedObjectIds.slice();
     if (previous.length > 0) {
       viewer.scene.setObjectsSelected(previous, false);
@@ -2270,7 +2337,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
 
   /** 「执行空间查询」：按当前草稿重解中心再查；失败清掉旧结果（旧结果对应的不是这份草稿）。 */
   async function submitQuery(page = 1) {
-    const id = ++queryId;
+    const id = beginQuery();
     error.value = null;
     activeResultRefno.value = null;
 
@@ -2305,11 +2372,12 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     error.value = null;
     activeResultRefno.value = null;
 
-    const id = ++queryId;
+    const id = beginQuery();
     try {
-      await runQuery(request, { id, page: options.page ?? 1, syncDraft: false });
+      await runQuery(request, { id, page: options.page ?? 1, syncDraft: false, previous: current });
     } catch (err) {
       if (id !== queryId) return;
+      if (err instanceof SpatialRevisionError) clearResults();
       if (options.resultView) draft.resultView = current.tree ? 'tree' : 'list';
       if (options.sortBy) draft.sortBy = current.request.sortBy;
       error.value = formatQueryError(err);
@@ -2317,7 +2385,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     }
   }
 
-  async function ensureResultLoaded(item: SpatialQueryResultItem): Promise<void> {
+  async function ensureResultLoaded(item: SpatialQueryResultItem, isCurrent: () => boolean): Promise<void> {
     if (item.loaded) return;
     const requestId = nextRequestId();
     const result = await showModelByRefnosWithAck({
@@ -2328,6 +2396,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
       ensureViewerReady: true,
       viewerRef: viewerRef as Ref<unknown | null>,
     });
+    if (!isCurrent()) return;
     if (result.error || result.fail.length > 0 || result.ok.length === 0) {
       throw new Error(result.error || result.fail[0]?.error || `加载模型失败: ${item.refno}`);
     }
@@ -2343,8 +2412,12 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
   }
 
   async function activateResult(item: SpatialQueryResultItem) {
+    const id = queryId;
+    const request = resultSet.value?.request;
+    const isCurrent = () => id === queryId && request === resultSet.value?.request;
     const ready = await waitForViewerReady({ timeoutMs: 4_000, viewerRef: viewerRef as Ref<unknown | null> });
     const viewer = viewerRef.value;
+    if (!isCurrent()) return;
     if (!ready || !viewer) {
       error.value = '查看器未就绪';
       status.value = 'error';
@@ -2354,20 +2427,23 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     try {
       status.value = 'loading-model-for-result';
       try {
-        await ensureResultLoaded(item);
+        await ensureResultLoaded(item, isCurrent);
+        if (!isCurrent()) return;
         if (!hasRenderableSpatialResult(viewer as ViewerRuntimeLike, item.refno)) {
-          const proxyResult = await loadSpatialQueryAabbProxies(viewer as ViewerRuntimeLike, [item]);
+          const proxyResult = await loadSpatialQueryAabbProxies(viewer as ViewerRuntimeLike, [item], { isCurrent });
           if (proxyResult.ok.length === 0) {
             throw new Error(proxyResult.fail[0]?.error || `加载模型失败: ${item.refno}`);
           }
         }
       } catch (loadError) {
-        const proxyResult = await loadSpatialQueryAabbProxies(viewer as ViewerRuntimeLike, [item]);
+        if (!isCurrent()) return;
+        const proxyResult = await loadSpatialQueryAabbProxies(viewer as ViewerRuntimeLike, [item], { isCurrent });
         if (proxyResult.ok.length === 0) {
           throw loadError;
         }
       }
 
+      if (!isCurrent()) return;
       status.value = 'flying-to-result';
       const previous = viewer.scene.selectedObjectIds.slice();
       if (previous.length > 0) {
@@ -2398,18 +2474,23 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
       }
       status.value = 'ready';
     } catch (err) {
+      if (!isCurrent()) return;
       error.value = err instanceof Error ? err.message : String(err);
       status.value = 'error';
     }
   }
 
-  function pickResultItems(options: { onlyUnloaded?: boolean; pages?: BatchPages } & BatchScope = {}): SpatialQueryResultItem[] {
-    const byRefno = new Map((resultSet.value?.items ?? []).map((item) => [item.refno, item]));
-    const loadedRefnos = new Set(
-      viewerRef.value ? resolveLoadedRefnos(viewerRef.value) : [],
-    );
-
-    return resolveBatchRefnos({ specValue: options.specValue, dbnum: options.dbnum, refnos: options.refnos, pages: options.pages }).map((refno) => {
+  function pickResultItems(options: LoadResultsOptions) {
+    const hits = resolveBatchRefnos(options);
+    const all = options.pages !== 'current' && !options.refnos && options.specValue == null && options.dbnum == null;
+    const scene = spatialSceneBatch(resultSet.value, hits, all ? 'all' : 'given', hits, sceneCompanions);
+    const byRefno = new Map((resultSet.value?.items ?? []).map((item) => [normalizeRefno(item.refno), item]));
+    const loadedRefnos = new Set(viewerRef.value ? resolveLoadedRefnos(viewerRef.value) : []);
+    for (const [refno, item] of byRefno) {
+      if (item.loaded) loadedRefnos.add(refno);
+    }
+    const wanted = (refno: string) => !options.onlyUnloaded || !loadedRefnos.has(refno);
+    const targets = hits.filter(wanted).map((refno) => {
       const existing = byRefno.get(refno);
       if (existing) return existing;
 
@@ -2429,7 +2510,8 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
         bbox: null,
         sourceModel: null,
       } satisfies SpatialQueryResultItem;
-    }).filter((item) => !options.onlyUnloaded || !item.loaded);
+    });
+    return { targets, refnos: scene.refnos.filter(wanted), branRoots: scene.roots };
   }
 
   type LoadResultsOptions = { onlyUnloaded?: boolean; flyTo?: boolean; pages?: BatchPages } & BatchScope;
@@ -2439,12 +2521,15 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
    * 供抽屉在跨页的大批量加载前先弹确认（「只加载未加载」、分组「加载本库 / 本专业」超过阈值时显示数量，用户 2026-09-14 拍板）。
    */
   function countLoadTargets(options: LoadResultsOptions = {}): number {
-    return pickResultItems(options).length;
+    return pickResultItems(options).refnos.length;
   }
 
   async function loadResults(options: LoadResultsOptions = {}) {
-    const targets = pickResultItems(options);
-    if (targets.length === 0) {
+    const id = queryId;
+    const request = resultSet.value?.request;
+    const isCurrent = () => queryId === id && resultSet.value?.request === request;
+    const { targets, refnos, branRoots } = pickResultItems(options);
+    if (refnos.length === 0) {
       status.value = 'ready';
       return;
     }
@@ -2453,13 +2538,12 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
       error.value = null;
       status.value = 'loading-results-batch';
       const dbnumByRefno = collectDbnumHints(targets);
-      const coveredRefnos = options.onlyUnloaded
-        ? pickResultItems({ ...options, onlyUnloaded: false }).map((item) => item.refno)
-        : targets.map((item) => item.refno);
-      const result = await batchLoadRefnos(
-        withCompanions(targets.map((item) => item.refno), 'given', coveredRefnos),
-        { flyTo: options.flyTo, ...(dbnumByRefno.size > 0 ? { dbnumByRefno } : {}) }
-      );
+      const loadOptions = {
+        flyTo: options.flyTo, isCurrent, branRoots, signal: queryController?.signal,
+        ...(dbnumByRefno.size > 0 ? { dbnumByRefno } : {}),
+      };
+      const result = await batchLoadRefnos(refnos, loadOptions);
+      if (!isCurrent()) return;
       const okSet = new Set(result.ok.map((item) => normalizeRefno(item)));
       const viewer = viewerRef.value as ViewerRuntimeLike | null;
       const targetRefnos = new Set(targets.map((item) => normalizeRefno(item.refno)));
@@ -2482,8 +2566,9 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
           const proxyResult = await loadSpatialQueryAabbProxies(
             viewer,
             fakeOkTargets,
-            { flyTo: false },
+            { flyTo: false, isCurrent },
           );
+          if (!isCurrent()) return;
           proxyResult.ok.forEach((refno) => okSet.add(normalizeRefno(refno)));
           const proxyOkSet = new Set(proxyResult.ok.map((refno) => normalizeRefno(refno)));
           for (const target of fakeOkTargets) {
@@ -2510,8 +2595,9 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
           const proxyResult = await loadSpatialQueryAabbProxies(
             viewer,
             targets.filter((item) => failSet.has(normalizeRefno(item.refno))),
-            { flyTo: options.flyTo },
+            { flyTo: false, isCurrent },
           );
+          if (!isCurrent()) return;
           proxyResult.ok.forEach((refno) => okSet.add(normalizeRefno(refno)));
           const proxyOkSet = new Set(proxyResult.ok.map((refno) => normalizeRefno(refno)));
           unresolvedFail = [
@@ -2533,12 +2619,13 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
 
       if (viewer && options.flyTo && okSet.size > 0) {
         const flyTargets = Array.from(okSet).filter((refno) => hasRenderableSpatialResult(viewer, refno));
-        const aabb = viewer.scene.getAABB(flyTargets.length > 5000 ? flyTargets.slice(0, 5000) : flyTargets);
+        const aabb = flyTargets.length ? viewer.scene.getAABB(flyTargets.slice(0, 5000)) : null;
         if (aabb) {
           viewer.cameraFlight.flyTo({ aabb, fit: true, duration: 0.8 });
         }
       }
 
+      if (!isCurrent()) return;
       if (resultSet.value) {
         for (const item of resultSet.value.items) {
           if (okSet.has(normalizeRefno(item.refno))) {
@@ -2557,6 +2644,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
 
       status.value = 'ready';
     } catch (err) {
+      if (!isCurrent()) return;
       error.value = err instanceof Error ? err.message : String(err);
       status.value = 'error';
     }
@@ -2613,9 +2701,10 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     if (!viewer || refnos.length === 0) return;
     snapshotVisibility(viewer, refnos);
     viewer.scene.setObjectsVisible(refnos, visible);
-    items.forEach((item) => {
-      item.visible = visible;
-    });
+    const changed = new Set(refnos);
+    for (const item of items) {
+      if (changed.has(item.refno)) item.visible = visible;
+    }
     if (resultSet.value) {
       commitResultSet(resultSet.value);
     }
@@ -2628,7 +2717,11 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
   function isolateResults(keepRefnos: string[] = []) {
     const viewer = viewerRef.value;
     const items = resultSet.value?.items ?? [];
-    const extraKeep = keepRefnos.length > 0 ? withCompanions(uniqStrings(keepRefnos), 'given', []) : [];
+    const request = resultSet.value?.request;
+    const keepIds = uniqStrings(keepRefnos);
+    const source = request?.centerSource === 'bran_centerline' ? normalizeRefno(request.refno ?? '') : '';
+    const sourceRoots = source && keepIds.includes(source) ? [source] : [];
+    const extraKeep = keepIds.length ? [...keepIds, ...sceneCompanions(keepIds, sourceRoots)] : [];
     const keep = uniqStrings([...withCompanions(resolveBatchRefnos(), 'all'), ...extraKeep]);
     if (!viewer || keep.length === 0) return;
     snapshotVisibility(viewer, keep);
@@ -2638,9 +2731,10 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     }
     viewer.scene.setObjectsXRayed(keep, false);
     viewer.scene.setObjectsVisible(keep, true);
-    items.forEach((item) => {
-      item.visible = true;
-    });
+    const changed = new Set(keep);
+    for (const item of items) {
+      if (changed.has(item.refno)) item.visible = true;
+    }
     if (resultSet.value) {
       commitResultSet(resultSet.value);
     }
@@ -2680,55 +2774,34 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     }
   }
 
-  function showOnlySpecGroup(specValue: number) {
+  /** 只改变实际发送给场景的目标，保留截断范围外本页条目的原始显隐状态。 */
+  function showOnlyBatch(scope: BatchScope) {
     const viewer = viewerRef.value;
-    const items = resultSet.value?.items ?? [];
-    if (!viewer || items.length === 0) return;
-
-    const showRefnos = withCompanions(resolveBatchRefnos({ specValue }));
-    const showSet = new Set(showRefnos);
-    const hideRefnos = withCompanions(resolveBatchRefnos(), 'all').filter((refno) => !showSet.has(refno));
-    snapshotVisibility(viewer, [...showRefnos, ...hideRefnos]);
-
-    if (showRefnos.length > 0) {
-      viewer.scene.setObjectsVisible(showRefnos, true);
+    const show = withCompanions(resolveBatchRefnos(scope));
+    if (!viewer || !show.length) return;
+    const showSet = new Set(show);
+    const hide = withCompanions(resolveBatchRefnos(), 'all').filter(refno => !showSet.has(refno));
+    snapshotVisibility(viewer, [...show, ...hide]);
+    viewer.scene.setObjectsVisible(show, true);
+    if (hide.length) viewer.scene.setObjectsVisible(hide, false);
+    const hideSet = new Set(hide);
+    for (const item of resultSet.value?.items ?? []) {
+      if (showSet.has(item.refno)) item.visible = true;
+      else if (hideSet.has(item.refno)) item.visible = false;
     }
-    if (hideRefnos.length > 0) {
-      viewer.scene.setObjectsVisible(hideRefnos, false);
-    }
-
-    items.forEach((item) => {
-      item.visible = item.specValue === specValue;
-    });
-    if (resultSet.value) {
-      commitResultSet(resultSet.value);
-    }
+    if (resultSet.value) commitResultSet(resultSet.value);
   }
 
-  /**
-   * 树节点的「仅显示」（ADR 0068）：只留这些构件可见，结果里别的全隐；隐藏范围按全集（叶子内联时就是整树）。
-   * 管件带直段：留下的与隐掉的都连所属 BRAN 的整体一起（直管挂在 BRAN 自己的 refno 上，不带就成了悬空管件 / 没有管件的光管）。
-   */
+  function showOnlySpecGroup(specValue: number) {
+    showOnlyBatch({ specValue });
+  }
+
+  function showOnlyDbnumGroup(dbnum: number) {
+    showOnlyBatch({ dbnum });
+  }
+
   function showOnlyRefnos(refnos: string[]) {
-    const viewer = viewerRef.value;
-    const items = resultSet.value?.items ?? [];
-    if (!viewer || refnos.length === 0) return;
-
-    const showRefnos = withCompanions(resolveBatchRefnos({ refnos }));
-    const showSet = new Set(showRefnos);
-    const hideRefnos = withCompanions(resolveBatchRefnos(), 'all').filter((refno) => !showSet.has(refno));
-    snapshotVisibility(viewer, [...showRefnos, ...hideRefnos]);
-
-    viewer.scene.setObjectsVisible(showRefnos, true);
-    if (hideRefnos.length > 0) {
-      viewer.scene.setObjectsVisible(hideRefnos, false);
-    }
-    items.forEach((item) => {
-      item.visible = showSet.has(item.refno);
-    });
-    if (resultSet.value) {
-      commitResultSet(resultSet.value);
-    }
+    showOnlyBatch({ refnos });
   }
 
   /** 树节点的「隔离」（ADR 0068）：场景里其余全部 X-Ray，只有这些构件实体显示——管件连所属 BRAN 的直段一起留实体；单间在册房间且有 `panelRefnos` 时进入房间直段截断视图。 */
@@ -2804,32 +2877,6 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     }
   }
 
-  /** `showOnlySpecGroup` 的按库版：gen-model-v1 源下结果按 dbnum 分组，「仅显示本库」走这里。 */
-  function showOnlyDbnumGroup(dbnum: number) {
-    const viewer = viewerRef.value;
-    const items = resultSet.value?.items ?? [];
-    if (!viewer || items.length === 0) return;
-
-    const showRefnos = withCompanions(resolveBatchRefnos({ dbnum }));
-    const showSet = new Set(showRefnos);
-    const hideRefnos = withCompanions(resolveBatchRefnos(), 'all').filter((refno) => !showSet.has(refno));
-    snapshotVisibility(viewer, [...showRefnos, ...hideRefnos]);
-
-    if (showRefnos.length > 0) {
-      viewer.scene.setObjectsVisible(showRefnos, true);
-    }
-    if (hideRefnos.length > 0) {
-      viewer.scene.setObjectsVisible(hideRefnos, false);
-    }
-
-    items.forEach((item) => {
-      item.visible = item.dbnum === dbnum;
-    });
-    if (resultSet.value) {
-      commitResultSet(resultSet.value);
-    }
-  }
-
   return {
     draft,
     status,
@@ -2858,6 +2905,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     pickingCenter,
     cancelPickCenter,
     submitQuery,
+    currentQuerySignal: () => queryController?.signal,
     requeryResults,
     resetQuery,
     clearResults,

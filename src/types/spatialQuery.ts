@@ -1,4 +1,4 @@
-import type { SpatialTreeResult } from '@/api/genModelSpatialApi';
+import type { SpatialTreeLeafSelector, SpatialTreeResult } from '@/api/genModelSpatialApi';
 
 export type SpatialQueryMode = 'range' | 'distance';
 export type SpatialResultView = 'tree' | 'list';
@@ -178,6 +178,7 @@ export type SpatialQueryFilterOptions = {
  * 只用当前页会让这些操作静默地只作用于一页。
  */
 export type SpatialQueryFullMatchSet = {
+  matchRevision?: string;
   refnos: string[];
   byDbnum: Record<string, string[]>;
   bySpecValue: Record<string, string[]>;
@@ -187,7 +188,16 @@ export type SpatialQueryFullMatchSet = {
   cap?: number | null;
 };
 
+/** 同一选择器可能跨房间，只恢复用户实际展开的那条路径。 */
+export type SpatialTreeExpansion = {
+  selector: SpatialTreeLeafSelector;
+  roomRefno?: string;
+  specValue?: number;
+};
+
 export type SpatialQueryResultSet = {
+  resumeExpansion?: SpatialTreeExpansion;
+  matchRevision?: string;
   request: SpatialQueryRequest;
   items: SpatialQueryResultItem[];
   /** 完整命中集合；未取到时批量操作回退到当前页 */

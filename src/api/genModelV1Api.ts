@@ -3097,6 +3097,7 @@ export type SpatialCenterlineSource = {
 };
 
 export type SpatialNearbyResponse = {
+  match_revision?: string;
   results: SpatialNearbyItem[];
   center: SpatialCenter;
   /** 只有 `source_mode=bran_centerline` 才有 */
@@ -3132,6 +3133,7 @@ export type SpatialNearbyResponse = {
 };
 
 export type SpatialNearbyRefnosResponse = {
+  match_revision?: string;
   /** `a_b`，完整命中集合（未分页），上限 `result_cap` */
   refnos: string[];
   by_dbnum: Record<string, string[]>;
@@ -3321,6 +3323,8 @@ export type SpatialTreeRoom = {
 };
 
 export type SpatialTreeResponse = {
+  match_revision?: string;
+  tree_revision?: string;
   center: SpatialCenter;
   radius: number;
   shape: SpatialShape | (string & {});
@@ -3396,7 +3400,7 @@ export type GenModelV1SpatialRoomTreeRequest = Pick<
 export function genModelV1SpatialRoomTree(
   roomRefno: string,
   req: GenModelV1SpatialRoomTreeRequest = {},
-  only?: SpatialTreeLeafSelector,
+  only?: SpatialTreeLeafSelector | { leafPage: number },
   options?: GenModelV1RequestOptions,
 ): Promise<SpatialTreeResponse> {
   // `toV1Refno` 只认两段式；多段 refno 会原样透传（含 `/`），所以这里用 toRefnoKey

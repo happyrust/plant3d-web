@@ -13,7 +13,7 @@
         :disabled="!visibleRooms.length" data-testid="spatial-tree-fold" @click="toggleRooms">
         {{ anyRoomOpen ? '收起房间' : '展开房间' }}
       </button>
-      <span class="shrink-0 pr-1 text-muted-foreground" title="各行均为命中的构件数，跨房构件在各房间内分别计数">构件数</span>
+      <span class="shrink-0 pr-1 text-muted-foreground" title="跨房构件在各房间内分别计数，直管单独按段计数">{{ tree.total_tube_count && !tree.total_count ? '直管段数' : '构件数' }}</span>
     </div>
     <p v-if="rooms.length && !visibleRooms.length" class="px-2 py-3 text-center text-muted-foreground" role="status">
       没有匹配的房间。<button type="button" class="text-brand hover:underline" @click="roomQuery = ''">清除查找</button>
@@ -24,7 +24,7 @@
         v-on="actions" @toggle="toggled.set(roomId(room), !roomOpen(room))">
         <DoorOpen v-if="room.refno !== UNASSIGNED_ROOM" class="h-4 w-4 shrink-0 text-brand" />
         <Folder v-else class="h-4 w-4 shrink-0 text-muted-foreground" />
-        <span class="max-w-[60%] shrink-0 truncate" :title="roomTitle(room)">{{ room.room_num || room.refno }}</span>
+        <span class="min-w-0 max-w-[60%] truncate" :title="roomTitle(room)">{{ room.room_num || room.refno }}</span>
         <span v-if="room.name && room.name !== room.room_num" class="truncate text-xs font-normal text-muted-foreground" :title="room.name">{{ room.name }}</span>
       </SpatialResultTreeRow>
 
@@ -49,7 +49,7 @@
                 <div v-for="unit in group.units" :key="unit.refno" data-testid="spatial-tree-unit" :data-refno="unit.refno">
                   <SpatialResultTreeRow :target="{ kind: 'unit', node: unit }" :busy="busy"
                     :open="isOpen(unitId(room, spec, unit), false)" v-on="actions"
-                    @toggle="toggleLeaves(unitId(room, spec, unit), unit.elements, { unit: unit.refno })">
+                    @toggle="toggleLeaves(unitId(room, spec, unit), unit.elements, { unit: unit.refno }, room, spec)">
                     <span class="unit-label flex min-w-0 flex-1 items-center gap-1.5"
                       :class="{ 'unit-expanded': isOpen(unitId(room, spec, unit), false) }" :title="unitTitle(unit)">
                       <span :class="isOpen(unitId(room, spec, unit), false) ? 'unit-name-open' : 'truncate'"
@@ -57,16 +57,16 @@
                       <span v-if="isOpen(unitId(room, spec, unit), false) && unit.name && unit.name !== unit.refno"
                         class="select-text break-all font-mono text-muted-foreground" data-testid="spatial-tree-unit-refno">{{ unit.refno }}</span>
                       <span class="shrink-0 text-muted-foreground">{{ formatDistance(unit.min_distance) }}</span>
-                      <span v-if="unit.tube_count" class="shrink-0 text-muted-foreground"
+                      <span v-if="unit.count && unit.tube_count" class="shrink-0 text-muted-foreground"
                         data-testid="spatial-tree-tube-count">{{ unit.tube_count }} 段直管</span>
                     </span>
                   </SpatialResultTreeRow>
                   <template v-if="isOpen(unitId(room, spec, unit), false)">
-                    <SpatialResultTreeLeaves :leaves="unit.elements" :items-by-refno="itemsByRefno"
+                    <SpatialResultTreeLeaves v-if="!unit.elements || unit.elements.length" :leaves="unit.elements" :items-by-refno="itemsByRefno"
                       :active-refno="activeRefno" :source-refno="sourceRefno" :error="leafErrors?.get(treeLeafKey({ unit: unit.refno }))"
                       v-on="leafActions"
-                      @retry="emit('expand', { unit: unit.refno })" />
-                    <SpatialResultTreeTubes v-if="unit.tubes" :unit="unit" :tubes="unit.tubes"
+                      @retry="requestLeaves({ unit: unit.refno }, room, spec)" />
+                    <SpatialResultTreeTubes v-if="unit.tubes?.length" :unit="unit" :tubes="unit.tubes"
                       :segment-hidden="tubeSegmentHidden" :segment-loaded="tubeSegmentLoaded"
                       @focus-tube="onFocusTube" @toggle-tube-visible="onToggleTubeVisible" />
                   </template>
@@ -82,7 +82,7 @@
                 <div v-for="group in spec.others.by_noun" :key="group.noun" data-testid="spatial-tree-other-noun" :data-noun="group.noun">
                   <SpatialResultTreeRow :target="{ kind: 'otherNoun', node: group }" :busy="busy"
                     :open="isOpen(otherNounId(room, spec, group), false)" v-on="actions"
-                    @toggle="toggleLeaves(otherNounId(room, spec, group), group.elements, { otherNoun: group.noun })">
+                    @toggle="toggleLeaves(otherNounId(room, spec, group), group.elements, { otherNoun: group.noun }, room, spec)">
                     <span class="flex min-w-0 flex-1 items-center gap-2" :title="`${group.noun} · 不属任何最小交付单元 · 最近 ${formatDistance(group.min_distance)} · ${group.count} 个`">
                       <span class="min-w-0 flex-1 truncate">{{ group.noun }}</span>
                       <span class="shrink-0 text-muted-foreground">{{ formatDistance(group.min_distance) }}</span>
@@ -91,7 +91,7 @@
                   <SpatialResultTreeLeaves v-if="isOpen(otherNounId(room, spec, group), false)"
                     :leaves="group.elements" :items-by-refno="itemsByRefno" :active-refno="activeRefno"
                     :source-refno="sourceRefno" :error="leafErrors?.get(treeLeafKey({ otherNoun: group.noun }))" v-on="leafActions"
-                    @retry="emit('expand', { otherNoun: group.noun })" />
+                    @retry="requestLeaves({ otherNoun: group.noun }, room, spec)" />
                 </div>
               </div>
             </div>
@@ -122,13 +122,14 @@ import type {
   SpatialTreeUnitNode,
   SpatialTreeUnitTypeNode,
 } from '@/api/genModelSpatialApi';
-import type { SpatialQueryResultItem } from '@/types/spatialQuery';
+import type { SpatialQueryResultItem, SpatialTreeExpansion } from '@/types/spatialQuery';
 
 import { countPhrase, formatTreeDistance as formatDistance, treeLeafKey, UNASSIGNED_ROOM } from '@/composables/spatialTree';
 import { getSpecBadgeStyle, getSpecValueName } from '@/types/spec';
 
 const props = defineProps<{
   tree: SpatialTreeResult;
+  resumeExpansion?: SpatialTreeExpansion;
   items: SpatialQueryResultItem[];
   activeRefno: string | null;
   busy?: boolean;
@@ -145,7 +146,7 @@ const emit = defineEmits<{
   load: [refnos: string[], label: string];
   showOnly: [refnos: string[]];
   isolate: [refnos: string[]];
-  expand: [selector: SpatialTreeLeafSelector];
+  expand: [selector: SpatialTreeLeafSelector, path: Omit<SpatialTreeExpansion, 'selector'>];
   focusTube: [unit: SpatialTreeUnitNode, tube: SpatialTreeTubeNode];
   toggleTubeVisible: [unit: SpatialTreeUnitNode, tube: SpatialTreeTubeNode];
 }>();
@@ -164,7 +165,7 @@ const itemsByRefno = computed(() => new Map(props.items.map((item) => [item.refn
 const roomQuery = ref('');
 const rooms = computed(() => props.tree.rooms
   .filter((room) => room.count > 0 || (room.tube_count ?? 0) > 0)
-  .sort((a, b) => Number(a.refno === UNASSIGNED_ROOM) - Number(b.refno === UNASSIGNED_ROOM) || b.count - a.count));
+  .sort((a, b) => Number(a.refno === UNASSIGNED_ROOM) - Number(b.refno === UNASSIGNED_ROOM) || b.count - a.count || (b.tube_count ?? 0) - (a.tube_count ?? 0)));
 const visibleRooms = computed(() => {
   const needle = roomQuery.value.trim().toLowerCase();
   return needle ? rooms.value.filter((room) =>
@@ -184,6 +185,32 @@ const unitId = (room: SpatialTreeRoomNode, spec: SpatialTreeSpecNode, unit: Spat
 const othersId = (room: SpatialTreeRoomNode, spec: SpatialTreeSpecNode) => `others:${room.refno}:${spec.spec_value}`;
 const otherNounId = (room: SpatialTreeRoomNode, spec: SpatialTreeSpecNode, group: SpatialTreeOtherNounNode) =>
   `on:${room.refno}:${spec.spec_value}:${group.noun}`;
+
+// 自动重查的明细已由 store 取回。只打开原路径，避免同一单元在所有房间中一起展开。
+function restoreExpansion({ selector, roomRefno, specValue }: SpatialTreeExpansion) {
+  for (const room of rooms.value) {
+    if (roomRefno && room.refno !== roomRefno) continue;
+    for (const spec of room.specs) {
+      if (specValue !== undefined && spec.spec_value !== specValue) continue;
+      if ('unit' in selector) {
+        const type = spec.unit_types.find(group => group.units.some(unit => unit.refno === selector.unit));
+        const unit = type?.units.find(unit => unit.refno === selector.unit);
+        if (!type || !unit) continue;
+        toggled.set(unitTypeId(room, spec, type), true);
+        toggled.set(unitId(room, spec, unit), true);
+      } else {
+        const group = spec.others.by_noun.find(group => group.noun === selector.otherNoun);
+        if (!group) continue;
+        toggled.set(othersId(room, spec), true);
+        toggled.set(otherNounId(room, spec, group), true);
+      }
+      toggled.set(roomId(room), true);
+      toggled.set(specId(room, spec), true);
+      return;
+    }
+  }
+}
+if (props.resumeExpansion) restoreExpansion(props.resumeExpansion);
 
 function roomOpen(room: SpatialTreeRoomNode) {
   return isOpen(roomId(room), visibleRooms.value.length <= 3 || room === visibleRooms.value[0]);
@@ -206,13 +233,18 @@ function toggle(id: string, defaultOpen: boolean): void {
   toggled.set(id, !isOpen(id, defaultOpen));
 }
 
-function toggleLeaves(id: string, leaves: SpatialTreeLeafNode[] | undefined, selector: SpatialTreeLeafSelector) {
+function requestLeaves(selector: SpatialTreeLeafSelector, room: SpatialTreeRoomNode, spec: SpatialTreeSpecNode) {
+  emit('expand', selector, { roomRefno: room.refno, specValue: spec.spec_value });
+}
+
+function toggleLeaves(id: string, leaves: SpatialTreeLeafNode[] | undefined, selector: SpatialTreeLeafSelector,
+  room: SpatialTreeRoomNode, spec: SpatialTreeSpecNode) {
   const opening = !isOpen(id, false);
   toggle(id, false);
   const key = treeLeafKey(selector);
   if (opening && !leaves && (!requested.has(key) || props.leafErrors?.has(key))) {
     requested.add(key);
-    emit('expand', selector);
+    requestLeaves(selector, room, spec);
   }
 }
 

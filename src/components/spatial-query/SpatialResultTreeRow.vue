@@ -2,18 +2,18 @@
   <div class="tree-row" :class="{ 'room-row': target.kind === 'room' }"
     @keydown.esc.stop="closeActions" @focusout="onFocusOut">
     <button type="button" class="tree-main" :aria-expanded="open"
-      :aria-label="`${label}，${target.node.count} 个构件`" data-testid="spatial-tree-toggle" @click="emit('toggle')">
+      :aria-label="`${label}，${countPhrase(target.node.count, tubes)}`" data-testid="spatial-tree-toggle" @click="emit('toggle')">
       <ChevronDown v-if="open" class="h-3.5 w-3.5 shrink-0" />
       <ChevronRight v-else class="h-3.5 w-3.5 shrink-0" />
       <slot />
-      <span class="tree-count" data-testid="spatial-tree-count">{{ target.node.count }}</span>
+      <span class="tree-count" data-testid="spatial-tree-count">{{ onlyTubes ? tubes + ' 段直管' : target.node.count }}</span>
     </button>
-    <button ref="more" type="button" class="tree-more" :aria-label="`${label}的操作`" :title="`${label}的操作`"
+    <button v-if="!onlyTubes" ref="more" type="button" class="tree-more" :aria-label="`${label}的操作`" :title="`${label}的操作`"
       :aria-expanded="actionsOpen" :aria-controls="actionsOpen ? actionsId : undefined" data-testid="spatial-tree-more"
       @click="actionsOpen = !actionsOpen">
       <Ellipsis class="h-4 w-4" />
     </button>
-    <div v-if="actionsOpen" :id="actionsId" class="tree-actions" role="group"
+    <div v-if="!onlyTubes && actionsOpen" :id="actionsId" class="tree-actions" role="group"
       :aria-label="`${label}的操作`" data-testid="spatial-tree-node-actions">
       <p v-if="!inline" class="w-full pb-1 text-muted-foreground">{{ title }}</p>
       <button type="button" :disabled="disabled" :title="title" data-testid="spatial-tree-node-load"
@@ -37,7 +37,7 @@ import { computed, ref, useId } from 'vue';
 
 import { ChevronDown, ChevronRight, Download, Ellipsis, Eye, Focus } from 'lucide-vue-next';
 
-import { treeNodeLeavesInline, treeNodeRefnos, UNASSIGNED_ROOM, type SpatialTreeActionNode } from '@/composables/spatialTree';
+import { countPhrase, treeNodeLeavesInline, treeNodeRefnos, UNASSIGNED_ROOM, type SpatialTreeActionNode } from '@/composables/spatialTree';
 import { getSpecValueName } from '@/types/spec';
 
 const props = defineProps<{ target: SpatialTreeActionNode; open: boolean; busy?: boolean }>();
@@ -51,6 +51,8 @@ const emit = defineEmits<{
 const more = ref<HTMLButtonElement | null>(null);
 const actionsOpen = ref(false);
 const actionsId = useId();
+const tubes = computed(() => 'tube_count' in props.target.node ? props.target.node.tube_count : undefined);
+const onlyTubes = computed(() => !props.target.node.count && Boolean(tubes.value));
 const inline = computed(() => treeNodeLeavesInline(props.target));
 const disabled = computed(() => Boolean(props.busy) || !inline.value || !props.target.node.count);
 const title = computed(() => {
@@ -91,6 +93,7 @@ function onFocusOut(event: FocusEvent) {
 <style scoped>
 .tree-row { @apply flex flex-wrap items-center rounded-md text-xs hover:bg-muted; }
 .tree-main { @apply flex min-h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 text-left; }
+.tree-row button:focus-visible { @apply outline-none ring-2 ring-inset ring-brand; }
 .tree-main > svg { @apply text-muted-foreground; }
 .tree-count { @apply ml-auto shrink-0 pl-1 tabular-nums text-muted-foreground; }
 .room-row { @apply bg-muted font-semibold; }

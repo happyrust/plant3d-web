@@ -37,7 +37,6 @@ import type {
   SpatialNearbyRefnosResult,
   SpatialNearbyResult,
   SpatialRoomsResult,
-  SpatialTreeLeafSelector,
   SpatialTreeRead,
   SpatialTreeResult,
 } from '@/api/genModelSpatialApi';
@@ -339,12 +338,13 @@ export type SpatialSource = {
    * `rooms=` 它自己、不算它自己的面板；响应同 `tree()`，`rooms[]` 恒一条。模型树「房间」页签展开一间房时吃它（plan
    * 2026-09-20-spatial-room-hierarchy-tree §4.5）。房间没生成过面板模型 → `success:false`（`error` 是原因）；房间体制不可用同 `tree()`。
    */
-  roomTree(roomRefno: string, options?: SpatialRoomTreeOptions, only?: SpatialTreeLeafSelector): Promise<SpatialTreeResult>;
+  roomTree(roomRefno: string, options?: SpatialRoomTreeOptions, only?: SpatialTreeRead): Promise<SpatialTreeResult>;
   readonly capabilities: SpatialSourceCapabilities;
 };
 
 /** `roomTree()` 的可选过滤：`margin` 是房间盒的外扩量（mm，缺省 0 = 与房间盒相交），其余同 `nearby` 的同名过滤。 */
 export type SpatialRoomTreeOptions = {
+  signal?: AbortSignal;
   margin?: number;
   nouns?: string[];
   keyword?: string;

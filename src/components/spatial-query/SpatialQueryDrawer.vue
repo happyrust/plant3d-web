@@ -128,11 +128,11 @@
                 {{ canSubmit ? '已拾取，可切换到手输坐标微调' : '请在三维视图中拾取一点' }}
               </span>
             </div>
-            <div class="grid grid-cols-3 gap-1.5">
+            <div class="coordinate-fields grid grid-cols-3 gap-1.5">
               <label v-for="axis in axes" :key="axis" class="flex min-w-0 items-center rounded-md border pl-2 focus-within:border-brand"
                 :class="Number.isFinite(draft.center[axis]) ? 'border-input' : 'border-danger'">
                 <span class="font-medium text-muted-foreground">{{ axis.toUpperCase() }}</span>
-                <input v-model.number="draft.center[axis]" type="number" step="any"
+                <input v-model.number="draft.center[axis]" type="number" step="any" inputmode="decimal"
                   :aria-invalid="!Number.isFinite(draft.center[axis])"
                   :readonly="draft.mode === 'range' && draft.rangeCenterSource === 'pick'"
                   class="h-8 w-full min-w-0 bg-transparent px-1.5 tabular-nums outline-none"
@@ -439,7 +439,7 @@
             <div class="mt-2 flex items-center gap-0.5" data-testid="spatial-result-actions">
               <button type="button"
                 class="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
-                :disabled="isQueryBusy || !allMatchedRefnos.length"
+                :disabled="resultActionsDisabled"
                 :title="loadUnloadedTitle"
                 :aria-label="loadUnloadedTitle"
                 data-testid="spatial-load-unloaded"
@@ -447,14 +447,14 @@
                 <Download class="h-4 w-4" />
               </button>
               <span class="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
-              <button type="button" class="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground" title="全部显示" aria-label="全部显示" @click="showAll">
+              <button type="button" class="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground" :disabled="resultActionsDisabled" title="全部显示" aria-label="全部显示" @click="showAll">
                 <Eye class="h-4 w-4" />
               </button>
-              <button type="button" class="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground" title="全部隐藏" aria-label="全部隐藏" @click="hideAll">
+              <button type="button" class="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground" :disabled="resultActionsDisabled" title="全部隐藏" aria-label="全部隐藏" @click="hideAll">
                 <EyeOff class="h-4 w-4" />
               </button>
               <span class="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
-              <button type="button" class="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground" title="隔离结果" aria-label="隔离结果" @click="isolateAll">
+              <button type="button" class="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground" :disabled="resultActionsDisabled" title="隔离结果" aria-label="隔离结果" @click="isolateAll">
                 <Focus class="h-4 w-4" />
               </button>
               <button type="button" class="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground" title="恢复场景" aria-label="恢复场景" @click="restoreAll">
@@ -465,7 +465,7 @@
                 <button type="button"
                   class="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
                   :class="copyMenuOpen ? 'bg-muted text-foreground' : ''"
-                  :disabled="allMatchedRefnos.length === 0"
+                  :disabled="resultActionsDisabled"
                   title="复制 Refno"
                   aria-label="复制 Refno"
                   :aria-expanded="copyMenuOpen"
@@ -473,7 +473,7 @@
                   @click="copyMenuOpen = !copyMenuOpen">
                   <Copy class="h-4 w-4" />
                 </button>
-                <div v-if="copyMenuOpen"
+                <div v-if="copyMenuOpen && !resultActionsDisabled"
                   class="absolute right-0 top-full z-10 mt-1 flex min-w-[9rem] flex-col rounded-md border border-border bg-background py-1 text-xs text-foreground shadow-lg"
                   data-testid="copy-refnos-options">
                   <button v-if="!treeResult"
@@ -486,7 +486,7 @@
                   </button>
                   <button type="button"
                     class="px-3 py-1.5 text-left hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40"
-                    :disabled="allMatchedRefnos.length === 0"
+                    :disabled="resultActionsDisabled"
                     data-testid="copy-all-returned-refnos"
                     @click="copyAllReturnedRefnos">
                     {{ copyScopeText }} <span class="font-mono text-muted-foreground">{{ allMatchedRefnos.length }}</span>
@@ -589,7 +589,7 @@
 
           <!-- 树和列表各自有独立的计数与批量操作范围。 -->
           <div v-if="resultsExpanded && treeResult" class="px-2 pb-2" data-testid="spatial-tree-panel">
-            <SpatialResultTree :key="treeRevision" :tree="treeResult"
+            <SpatialResultTree :key="treeRevision" :tree="treeResult" :resume-expansion="resultSet.resumeExpansion"
               :leaf-errors="treeLeafErrors"
               :source-refno="resultSet.request.mode === 'distance' ? resultSet.request.refno : undefined"
               :items="resultSet?.items ?? []"
@@ -746,8 +746,8 @@ import { pipeRowValueText } from '@/clearance/adapters/pipeRowRecords';
 import { formatClearanceToast } from '@/clearance/composables/useComponentToWallClearance';
 import { useClearanceStore } from '@/clearance/stores/useClearanceStore';
 import { computationMethodLabel } from '@/composables/measurementMethodLabel';
+import { confirmSpatialLoad } from '@/composables/spatialBatch';
 import { summarizeSpatialTree } from '@/composables/spatialTree';
-import { useConfirmDialogStore } from '@/composables/useConfirmDialogStore';
 import { findNounByRefnoAcrossAllDbnos } from '@/composables/useDbnoInstancesDtxLoader';
 import { setGlobalSelectedRefno } from '@/composables/useSelectionStore';
 import { useSpatialQuery } from '@/composables/useSpatialQuery';
@@ -815,7 +815,6 @@ const {
   isolateResults,
   restoreScene,
 } = spatialQuery;
-const confirmDialog = useConfirmDialogStore();
 
 const axes = ['x', 'y', 'z'] as const;
 const coordinatesValid = computed(() => axes.every(axis => Number.isFinite(draft.center[axis])));
@@ -846,10 +845,7 @@ const originText = computed(() => {
 /** 树节点「加载」：节点下全部构件，跟分组按钮一样超阈值先确认。 */
 function loadTreeNode(refnos: string[], label: string) {
   if (refnos.length === 0) return;
-  const options = { refnos, flyTo: true };
-  runAfterLargeBatchConfirm(countLoadTargets(options), `「加载」（${label}）`, () => {
-    void loadResults(options);
-  });
+  runAfterLargeBatchConfirm({ refnos, flyTo: true }, `「加载」（${label}）`);
 }
 
 /**
@@ -1231,7 +1227,7 @@ const summaryText = computed(() => {
   // 直段（方案 B）另说一句「M 段直管」——不是构件、不进「共 N 项」，服务端没给（老构建）就不说。
   if (resultSet.value.tree) {
     const { total, loadedCount, tree } = resultSet.value;
-    const parts = [`共 ${total} 项（去重）`];
+    const parts = [!total && tree.total_tube_count ? '0 个构件' : `共 ${total} 项（去重）`];
     if (tree.total_tube_count) parts.push(`${tree.total_tube_count} 段直管`);
     if (treeStats.value?.unassignedCount) parts.push(`${treeStats.value.unassignedCount} 项未归属`);
     if (tree.leaves_inline && loadedCount) parts.push(`已加载 ${loadedCount} 项`);
@@ -1261,6 +1257,11 @@ const allReturnedRefnos = computed(() => {
 const allMatchedRefnos = computed(() => {
   const full = resultSet.value?.fullMatches?.refnos;
   return full ?? allReturnedRefnos.value;
+});
+
+const resultActionsDisabled = computed(() => isQueryBusy.value || !allMatchedRefnos.value.length);
+watch(resultActionsDisabled, disabled => {
+  if (disabled) copyMenuOpen.value = false;
 });
 
 const copyScopeText = computed(() => {
@@ -1733,24 +1734,13 @@ function restoreAll() {
   restoreScene();
 }
 
-/** 批量加载超过这个数先弹确认并显示数量（用户 2026-09-14 拍板：> 200 项）；1387 项那次点下去 3 分钟没回来。 */
-const LARGE_BATCH_LOAD_CONFIRM_THRESHOLD = 200;
-
-/**
- * 数量不大就直接跑；超过阈值先经全局确认框，用户点「加载 N 个」才跑。
- * 小数量走同步路径（不多绕一次微任务），既有的点击 → `loadResults` 时序不变。
- */
-function runAfterLargeBatchConfirm(count: number, what: string, run: () => void): void {
-  if (!(count > LARGE_BATCH_LOAD_CONFIRM_THRESHOLD)) {
-    run();
-    return;
-  }
-  void confirmDialog.open({
-    title: '加载数量较多',
-    message: `${what}将加载 ${count} 个模型（超过 ${LARGE_BATCH_LOAD_CONFIRM_THRESHOLD} 个），可能需要几分钟，期间查看器会持续加载。是否继续？`,
-    confirmText: `加载 ${count} 个`,
-  }).then((confirmed) => {
-    if (confirmed) run();
+/** 等待确认期间可能切换查询，或有新记录进入缓存。 */
+function runAfterLargeBatchConfirm(options: Parameters<typeof loadResults>[0], what: string): void {
+  const request = resultSet.value?.request;
+  const signal = spatialQuery.currentQuerySignal();
+  const stale = () => resultSet.value?.request !== request || isQueryBusy.value;
+  void confirmSpatialLoad(what, () => countLoadTargets(options), stale, signal).then((confirmed) => {
+    if (confirmed && !signal?.aborted && !stale()) void loadResults(options);
   });
 }
 
@@ -1762,17 +1752,13 @@ function loadUnloadedResults() {
   const options = treeResult.value
     ? { onlyUnloaded: true, flyTo: true }
     : { pages: 'current' as const, onlyUnloaded: true, flyTo: true };
-  runAfterLargeBatchConfirm(countLoadTargets(options), '「加载未加载」', () => {
-    void loadResults(options);
-  });
+  runAfterLargeBatchConfirm(options, '「加载未加载」');
 }
 
 function loadDisplayGroup(group: DisplayGroup) {
   if (group.kind === 'dbnum' && group.key === UNKNOWN_DBNUM_KEY) return;
   const options = group.kind === 'dbnum' ? { dbnum: group.key, flyTo: true } : { specValue: group.key, flyTo: true };
-  runAfterLargeBatchConfirm(countLoadTargets(options), `「加载本${groupUnitLabel.value}」（${group.label}）`, () => {
-    void loadResults(options);
-  });
+  runAfterLargeBatchConfirm(options, `「加载本${groupUnitLabel.value}」（${group.label}）`);
 }
 
 function showOnlyDisplayGroup(group: DisplayGroup) {
@@ -1830,6 +1816,11 @@ function setMode(mode: SpatialQueryMode) {
 </script>
 
 <style scoped>
+@media (pointer: coarse) {
+  [data-testid="spatial-result-actions"] button { min-height: 36px; min-width: 34px; }
+}
+[data-testid="spatial-result-actions"] button:disabled { @apply cursor-not-allowed opacity-40; }
+[data-testid="spatial-result-actions"] button:focus-visible { @apply outline-none ring-2 ring-inset ring-brand; }
 .spatial-drawer {
   right: clamp(6px, calc(100% - 394px), 56px);
   top: min(72px, 10%);
@@ -1859,6 +1850,10 @@ function setMode(mode: SpatialQueryMode) {
 .spatial-drawer .query-input[aria-invalid="true"] { @apply border-danger; }
 .query-hint { @apply text-xs leading-5 text-muted-foreground; }
 @container (max-width: 336px) {
+  .coordinate-fields { grid-template-columns: minmax(0, 1fr); }
+  .coordinate-fields label { padding-inline: 10px 2px; }
+  .coordinate-fields label span { width: 1.25rem; }
+  .coordinate-fields input { font-size: 13px; }
   .query-options button { gap: 3px; padding-inline: 4px; }
   .sources button { flex: 1 1 auto; white-space: normal; line-height: 1.3; }
   [data-testid="spatial-submit"] { padding-inline: 8px; }
