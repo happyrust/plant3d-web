@@ -301,6 +301,7 @@ export function buildPipeRowGroupRecords(
   group: PipeRowGroup,
   options: BuildPipeRowRecordsOptions,
 ): ClearanceRecord[] {
+  if (group.incomplete) return [];
   return group.pairs.flatMap(pair => [
     buildCenterDistanceRecord(group, pair, options),
     buildDerivedGapRecord(group, pair, options),
@@ -392,6 +393,8 @@ export type ConfirmPipeRowGroupInput = Readonly<{
 }>;
 
 export function confirmPipeRowGroup(input: ConfirmPipeRowGroupInput): ClearanceRecord[] {
+  // 缺失的成员可能改变邻接关系，人工选择无法补足这份证据。
+  if (input.group.incomplete) return [];
   const created = buildPipeRowGroupRecords(input.group, input.options);
   const createdIds = new Set(created.map(record => record.id));
   const members = new Set(input.group.members.map(member => normalizeClearanceRefno(member.anchorRefno)));

@@ -91,6 +91,16 @@ export type ClearanceModelVersion = Readonly<{
   targetSesno: number | null;
 }>;
 
+/** 仅比较相同源、目标各自的会话号。未知版本不能用来断定发生回退。 */
+export function clearanceVersionRegressed(next: ClearanceModelVersion, previous?: ClearanceModelVersion): boolean {
+  if (!previous) return false;
+  return (['sourceSesno', 'targetSesno'] as const).some(side => {
+    const before = previous[side];
+    const after = next[side];
+    return before !== null && after !== null && after < before;
+  });
+}
+
 export type ClearanceInputs = Readonly<{
   /** 本仓内部键 `a_b` */
   sourceRefno: string;

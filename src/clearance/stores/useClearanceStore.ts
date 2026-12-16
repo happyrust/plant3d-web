@@ -3,9 +3,12 @@ import { computed, ref, watch } from 'vue';
 import {
   clearanceModelChanged,
   clearanceRecordId,
+  clearanceVersionRegressed,
   createClearanceRecord,
+  normalizeClearanceRefno,
   withClearanceStatus,
   withDerivedDimension,
+  type ClearanceModelVersion,
   type ClearanceRecord,
 } from '@/clearance/domain/clearanceRecord';
 import {
@@ -15,6 +18,7 @@ import {
 } from '@/clearance/services/clearanceService';
 import { cloneResultSnapshot } from '@/clearance/services/resultSnapshot';
 import { pruneScopedPersistenceKeys } from '@/clearance/services/scopedResultPersistence';
+import { resetMeasurementScene } from '@/clearance/stores/measurementSceneState';
 
 /**
  * Clearance 记录的状态（09-11 PR1.1：拾取流与抽屉共享同一个 store——选择、隐藏、删除、定位、精度标签都在这里）。
@@ -76,10 +80,53 @@ let persistenceStorage: Pick<Storage, 'getItem' | 'setItem'> | null = null;
 let restoring = false;
 let loadBlocked = false;
 let calculationsAllowed = true;
-const pairRequests = new Map<string, number>();
+type PendingPair = { sourceRefno: string; targetRefno: string };
+const pairRequests = new Map<string, PendingPair>();
+const knownSessions = new Map<string, number>();
 const computeOptionsById = new Map<string, Pick<ComputeClearanceInput, 'perpendicular' | 'maxDistanceMm'>>();
-let nextRequest = 0;
 const unsavedScopes = new Map<string, { raw: string; blocked: boolean }>();
+
+/** 单条重测和批量检测争用同一记录。批量还会替换反向旧记录，任一方向被移除或过期都应作废。 */
+function beginPairRequest(input: PendingPair, reversible = false) {
+  const pair = {
+    sourceRefno: normalizeClearanceRefno(input.sourceRefno),
+    targetRefno: normalizeClearanceRefno(input.targetRefno),
+  };
+  const ids = [clearanceRecordId(pair)];
+  if (reversible) ids.push(clearanceRecordId({ sourceRefno: pair.targetRefno, targetRefno: pair.sourceRefno }));
+  for (const id of ids) pairRequests.set(id, pair);
+  return {
+    current: () => ids.every(id => pairRequests.get(id) === pair && !missingReasonById.value.has(id)),
+    finish: () => {
+      for (const id of ids) {
+        if (pairRequests.get(id) === pair) pairRequests.delete(id);
+      }
+    },
+    olderThanKnown: (version: ClearanceModelVersion) => {
+      if (clearanceVersionRegressed(version, {
+        sourceSesno: knownSessions.get(pair.sourceRefno) ?? null,
+        targetSesno: knownSessions.get(pair.targetRefno) ?? null,
+      })) return true;
+      return ids.some((id, i) => {
+        const previous = records.value.find(record => record.id === id)?.modelVersion;
+        return clearanceVersionRegressed(i === 0 ? version : {
+          sourceSesno: version.targetSesno, targetSesno: version.sourceSesno,
+        }, previous);
+      });
+    },
+  };
+}
+
+function resetRecordContext() {
+  recordEpoch += 1;
+  pendingComputations = 0;
+  pairRequests.clear();
+  computeOptionsById.clear();
+  knownSessions.clear();
+  isComputing.value = false;
+  missingReasonById.value = new Map();
+  resetMeasurementScene();
+}
 
 /**
  * 校验持久化/快照里的记录标识是否与载荷一致：
@@ -175,11 +222,7 @@ export function useClearanceStore() {
     const selected = typeof data.activeId === 'string' && ids.has(data.activeId) ? data.activeId : null;
     return () => {
       restoring = true;
-      recordEpoch += 1;
-      pendingComputations = 0;
-      pairRequests.clear();
-      computeOptionsById.clear();
-      isComputing.value = false;
+      resetRecordContext();
       try {
         records.value = stale;
         hiddenIds.value = hidden;
@@ -202,11 +245,7 @@ export function useClearanceStore() {
     calculationsAllowed = allowCalculations;
     if (scope === persistenceScope && storage === persistenceStorage) return;
     persistRecords();
-    recordEpoch += 1;
-    pendingComputations = 0;
-    pairRequests.clear();
-    computeOptionsById.clear();
-    isComputing.value = false;
+    resetRecordContext();
     restoring = true;
     try {
       persistenceScope = scope;
@@ -258,11 +297,7 @@ export function useClearanceStore() {
     persistenceStorage = null;
     restoredHidden.value = false;
     calculationsAllowed = true;
-    recordEpoch += 1;
-    pendingComputations = 0;
-    pairRequests.clear();
-    computeOptionsById.clear();
-    isComputing.value = false;
+    resetRecordContext();
   }
 
   function findRecord(id: string): ClearanceRecord | null {
@@ -271,6 +306,7 @@ export function useClearanceStore() {
 
   /** 同 id 覆盖（保留原 `createdAt`），否则追加。 */
   function upsertRecord(record: ClearanceRecord, options?: { keepRestoredHidden?: boolean }): ClearanceRecord {
+    pairRequests.delete(record.id);
     // 新算出的结果是用户主动操作，解除「恢复后默认隐藏」；重算失败标 failed 时不误解除。
     if (!options?.keepRestoredHidden) {
       restoredHidden.value = false;
@@ -291,6 +327,7 @@ export function useClearanceStore() {
   }
 
   function removeRecord(id: string) {
+    pairRequests.delete(id);
     records.value = records.value.filter(record => record.id !== id);
     computeOptionsById.delete(id);
     if (activeId.value === id) activeId.value = null;
@@ -311,6 +348,7 @@ export function useClearanceStore() {
     pendingComputations = 0;
     pairRequests.clear();
     computeOptionsById.clear();
+    knownSessions.clear();
     isComputing.value = false;
     records.value = [];
     activeId.value = null;
@@ -345,18 +383,30 @@ export function useClearanceStore() {
     ));
   }
 
-  /** 按 id 标 stale（D4：模型换版不静默沿用）。 */
-  function markStale(ids: readonly string[]) {
+  /** 同排任一成员移动，都可能改变其他两根管的邻接关系。缺失原因仍只属于直接涉及该构件的记录。 */
+  function markStale(ids: readonly string[]): string[] {
     const wanted = new Set(ids);
-    records.value = records.value.map(record => (
-      wanted.has(record.id) && record.status === 'current' ? withClearanceStatus(record, 'stale') : record
-    ));
+    if (!wanted.size) return [];
+    const rows = new Set<string>();
+    for (const record of records.value) {
+      if (record.pipeRow && wanted.has(record.id)) rows.add(record.pipeRow.rowGroupId);
+    }
+    for (const id of wanted) pairRequests.delete(id);
+    const changed: string[] = [];
+    records.value = records.value.map(record => {
+      if (record.status !== 'current') return record;
+      if (!wanted.has(record.id) && !(record.pipeRow && rows.has(record.pipeRow.rowGroupId))) return record;
+      changed.push(record.id);
+      return withClearanceStatus(record, 'stale');
+    });
+    return changed;
   }
 
   /** 将所测构件已被撤下/删除的净距记录标为 stale 并记明缺失原因，禁止发起无效重测请求。 */
   function markMissingInScene(ids: readonly string[], reason = '所测构件已不在场景中') {
     if (ids.length === 0) return;
     const wanted = new Set(ids);
+    for (const id of wanted) pairRequests.delete(id);
     records.value = records.value.map(record => (
       wanted.has(record.id) && record.status !== 'stale' ? withClearanceStatus(record, 'stale') : record
     ));
@@ -392,20 +442,26 @@ export function useClearanceStore() {
    * 连排记录的 inputs 是直段锚点（`a_b~c_d`），实体级 refno 只在 provenance 里。
    */
   function markStaleByModelSesno(sesnoByRefno: Readonly<Record<string, number | null>>): string[] {
+    const watching = new Set<string>();
+    for (const { sourceRefno, targetRefno } of pairRequests.values()) {
+      watching.add(sourceRefno);
+      watching.add(targetRefno);
+    }
+    for (const record of records.value) {
+      watching.add(record.inputs.sourceRefno);
+      watching.add(record.inputs.targetRefno);
+    }
+    for (const refno of watching) {
+      const sesno = sesnoByRefno[refno];
+      if (sesno != null && sesno > (knownSessions.get(refno) ?? -1)) knownSessions.set(refno, sesno);
+    }
     const sideSesno = (record: ClearanceRecord, side: 'source' | 'target') =>
       sesnoByRefno[record.inputs[`${side}Refno`]] ?? sesnoByRefno[record.provenance[side].refno ?? ''];
-    const changed: string[] = [];
-    records.value = records.value.map(record => {
-      if (record.status !== 'current') return record;
-      const current = {
-        sourceSesno: sideSesno(record, 'source'),
-        targetSesno: sideSesno(record, 'target'),
-      };
-      if (!clearanceModelChanged(record, current)) return record;
-      changed.push(record.id);
-      return withClearanceStatus(record, 'stale');
-    });
-    return changed;
+    const changed = records.value.filter(record => clearanceModelChanged(record, {
+      sourceSesno: sideSesno(record, 'source'),
+      targetSesno: sideSesno(record, 'target'),
+    }));
+    return markStale(changed.map(record => record.id));
   }
 
   async function compute(
@@ -419,8 +475,12 @@ export function useClearanceStore() {
     }
     const epoch = recordEpoch;
     const id = clearanceRecordId(input);
-    const request = ++nextRequest;
-    pairRequests.set(id, request);
+    const missing = getMissingReason(id);
+    if (missing) {
+      lastError.value = missing;
+      return null;
+    }
+    const request = beginPairRequest(input);
     const savedOptions: { perpendicular?: boolean; maxDistanceMm?: number } = {};
     if (input.perpendicular !== undefined) savedOptions.perpendicular = input.perpendicular;
     if (input.maxDistanceMm !== undefined) savedOptions.maxDistanceMm = input.maxDistanceMm;
@@ -434,20 +494,25 @@ export function useClearanceStore() {
     lastError.value = null;
     try {
       const computed = await service.compute(input);
-      if (epoch !== recordEpoch || pairRequests.get(id) !== request) return null;
+      if (!request.current()) return null;
+      if (request.olderThanKnown(computed.modelVersion)) {
+        lastError.value = '净距响应来自更早的模型版本，已保留原结果，请重新测量。';
+        return null;
+      }
       const record = upsertRecord(computed);
       clearMissingInScene([record.id]);
       if (options.activate !== false) activeId.value = record.id;
       setHidden(record.id, false);
       return record;
     } catch (error) {
-      if (epoch !== recordEpoch || pairRequests.get(id) !== request) return null;
+      if (!request.current()) return null;
       lastError.value = errorText(error);
       const previous = findRecord(id);
       if (previous) upsertRecord(withClearanceStatus(previous, 'failed'), { keepRestoredHidden: true });
       return null;
     } finally {
       if (epoch === recordEpoch) {
+        request.finish();
         pendingComputations -= 1;
         isComputing.value = pendingComputations > 0;
       }
@@ -533,6 +598,8 @@ export function useClearanceStore() {
     markMissingInScene,
     clearMissingInScene,
     getMissingReason,
+    beginPairRequest,
+    pendingPairs: () => [...pairRequests.entries()].filter(([id, pair]) => id === clearanceRecordId(pair)),
     markStaleByModelSesno,
     setDerivedDimensionId,
     compute,

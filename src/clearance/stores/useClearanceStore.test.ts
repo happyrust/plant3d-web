@@ -176,6 +176,75 @@ describe('useClearanceStore', () => {
     expect(store.isComputing.value).toBe(false);
   });
 
+  it.each(['remove', 'stale', 'missing', 'session'] as const)('在途重测遇到 %s 后不能回写或覆盖后续重测', async (action) => {
+    const store = useClearanceStore();
+    const input = { sourceRefno: '24384_22582', targetRefno: '17496_105912' };
+    const response = elboToCurvedWallResponse();
+    const initial = (await store.compute(input, { service: serviceReturning([response]) }))!;
+    const resolvers: ((response: SurfaceClearanceResponse) => void)[] = [];
+    const service = createClearanceService({ fetchSurfaceClearance: () => new Promise(done => { resolvers.push(done); }) });
+    const pending = store.recompute(initial.id, { service });
+    if (action === 'remove') store.removeRecord(initial.id);
+    if (action === 'stale') store.markStale([initial.id]);
+    if (action === 'missing') store.markMissingInScene([initial.id]);
+    if (action === 'session') store.markStaleByModelSesno({ [input.targetRefno]: 730 });
+    resolvers[0]!(response);
+    expect(await pending).toBeNull();
+    expect(store.findRecord(initial.id)?.status).toBe(action === 'remove' ? undefined : 'stale');
+    expect(Boolean(store.getMissingReason(initial.id))).toBe(action === 'missing');
+    expect(store.isComputing.value).toBe(false);
+    expect(store.pendingPairs()).toEqual([]);
+    if (action !== 'stale') return;
+
+    const older = store.recompute(initial.id, { service });
+    store.markStale([initial.id]);
+    const latest = store.recompute(initial.id, { service });
+    resolvers[1]!(response);
+    expect(await older).toBeNull();
+    expect(store.isComputing.value).toBe(true);
+    resolvers[2]!(response);
+    expect((await latest)?.status).toBe('current');
+  });
+
+  it('独立核对源和目标版本，拒绝旧响应并保留快照', async () => {
+    const store = useClearanceStore();
+    const input = { sourceRefno: '24384_22582', targetRefno: '17496_105912' };
+    const base = elboToCurvedWallResponse();
+    const version = (source: number, target: number) => ({
+      ...base, model: { ...base.model, source_sesno: source, target_sesno: target },
+    });
+    const service = serviceReturning([version(16, 40), version(15, 41), version(17, 39), version(17, 41)]);
+    const record = (await store.compute(input, { service }))!;
+    expect(await store.recompute(record.id, { service })).toBeNull();
+    expect(await store.recompute(record.id, { service })).toBeNull();
+    expect(store.findRecord(record.id)).toEqual(record);
+    expect((await store.recompute(record.id, { service }))?.modelVersion).toEqual({ sourceSesno: 17, targetSesno: 41 });
+  });
+
+  it('跨项目、快照恢复和解绑都清除运行时缺失原因，同作用域重复绑定保留', async () => {
+    const store = useClearanceStore();
+    const storage = memoryStorage();
+    const input = { sourceRefno: '24384_22582', targetRefno: '17496_105912' };
+    const service = serviceReturning(Array.from({ length: 3 }, () => elboToCurvedWallResponse()));
+    store.bindPersistence('B', storage);
+    const { id } = (await store.compute(input, { service }))!;
+    const snapshot = store.captureSnapshot();
+    store.bindPersistence('A', storage);
+    await store.compute(input, { service });
+    store.markMissingInScene([id]);
+    store.bindPersistence('A', storage);
+    expect(store.getMissingReason(id)).toBeTruthy();
+    store.bindPersistence('B', storage);
+    expect(store.getMissingReason(id)).toBeNull();
+    expect((await store.recompute(id, { service }))?.status).toBe('current');
+    store.markMissingInScene([id]);
+    store.prepareSnapshotRestore(snapshot)();
+    expect(store.getMissingReason(id)).toBeNull();
+    store.markMissingInScene([id]);
+    store.detachPersistence();
+    expect(store.getMissingReason(id)).toBeNull();
+  });
+
   it('invalidates a pending calculation as soon as historical mode starts, before its detail is available', async () => {
     const store = useClearanceStore();
     const storage = memoryStorage();

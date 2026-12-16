@@ -2358,13 +2358,7 @@ function syncBranClearanceDimensions(): void {
     system?.replaceExternalSource('bran-clearance', []);
     return;
   }
-  // 候选端点是 E3D 世界 mm（服务端算的、三维点选换算过的都是），Design Space 是同一原点的米：直接 /1000。
-  // 此前这里套的是 designToWorld 的逆——那是 scene → design 的换算，对 mm 端点差一个 1000 倍还带着重定心平移。
-  const result = branClearanceToExternalDimensions(
-    candidates,
-    point => [point[0] / 1000, point[1] / 1000, point[2] / 1000],
-    { showConfirmedIntersectionMarkers: true },
-  );
+  const result = branClearanceToExternalDimensions(candidates, undefined, { showConfirmedIntersectionMarkers: true });
   system.replaceExternalSource('bran-clearance', result.records);
   if (result.skipped.length > 0) {
     console.warn(

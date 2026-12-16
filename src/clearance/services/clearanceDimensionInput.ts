@@ -37,7 +37,7 @@ const DEFAULT_PLACEMENT: LinearPlacementIntent = Object.freeze({
  *
  * 返回 `null` 的情形：没有快照（本次没算出距离，比如超 maxDistance）或相交记录
  * （distanceM=0 的相交没有净距线可画）。`stale`/`failed` 记录照转——快照保留的就是旧值，
- * 用户显式点了转换，快照里的点仍然成立。
+ * 保留原锚点，并把尺寸标为失效，等待重新测量。
  */
 export function clearanceRecordToDimensionInput(
   record: ClearanceRecord,
@@ -66,7 +66,7 @@ export function clearanceRecordToDimensionInput(
     authorRole: options.authorRole,
     createdAt,
     updatedAt: createdAt,
-    validity: 'valid',
+    validity: record.status === 'current' ? 'valid' : 'invalid',
   };
   return Object.freeze(input);
 }

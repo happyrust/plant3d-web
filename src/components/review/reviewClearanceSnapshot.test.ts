@@ -179,6 +179,38 @@ describe('reviewClearanceSnapshot (#214)', () => {
     }
   });
 
+  it('已精算 BRAN 的毫米端点、见证和单侧版本经校审去空键回放不漂移', async () => {
+    const bran = createSpatialComputeStore();
+    const stores = { component: useClearanceStore(), pipe: usePipeDistanceStore(), bran };
+    const context = makeModelContext();
+    const at = { x: 1425, y: -2625, z: 4150 };
+    const response = {
+      success: true, unit: 'mm', method: 'surface_to_surface', accuracy_class: 'exact-surface', error_bound_mm: 0.5,
+      warnings: ['按包围盒重叠中心定位'], model: { source_sesno: 16, target_sesno: null },
+      result: { distance_mm: 0, intersects: true, witness: 'aabb-overlap-center',
+        source_leaf_refno: '24381/145019', source_point: at, target_point: at },
+    };
+    try {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(branNearestResponse(['WALL'])).mockResolvedValueOnce(Response.json(response)));
+      await bran.submitScenario();
+      await bran.refineBranCandidate('WALL:17496_105912');
+      expect(bran.currentScenarioState.value.error).toBe('');
+      const saved = captureReviewClearanceSnapshot(context, stores);
+      expect(saved.coordinateSpaces.bran).toBe('e3d-world-mm');
+      const cloud = stripNullFields(saved) as ReviewClearanceSnapshot;
+      prepareReviewClearanceRestore(cloud, context, stores)();
+      const item = bran.currentScenarioState.value.annotationCandidates[0]!;
+      expect(item.candidate.annotation).toEqual({ start_point: at, end_point: at, label_mm: 0 });
+      expect(item.provenance).toMatchObject({
+        modelVersion: { sourceSesno: 16, targetSesno: null }, witness: 'aabb-overlap-center',
+        warnings: response.warnings, status: 'stale',
+      });
+      expect(reviewClearanceSnapshotKey(captureReviewClearanceSnapshot(context, stores))).toBe(reviewClearanceSnapshotKey(saved));
+    } finally {
+      bran.dispose();
+    }
+  });
+
   it('构件/管道周边净距经云端去空键与回放标 stale、切换选中后仍判为相同 (#214)', async () => {
     const componentStore = useClearanceStore();
     const pipeStore = usePipeDistanceStore();

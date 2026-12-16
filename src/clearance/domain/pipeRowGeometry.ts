@@ -700,7 +700,7 @@ export function detectPipeRows(
       for (const instance of instances) {
         const target = merged.find(candidate => !extended.has(candidate)
           && candidate.lastInterval === intervalIndex - 1
-          && instance.interval.t0 - candidate.t1 < minCommon
+          && Math.abs(instance.interval.t0 - candidate.t1) <= AXIAL_EPS_MM
           && candidate.ambiguous === instance.ambiguous
           && candidate.incomplete === instance.incomplete
           && candidate.estimated === instance.estimated
@@ -754,7 +754,7 @@ export function detectPipeRows(
           const b = instance.members[i + 1]!.anchorRefno;
           const key = pairKeyOf(a, b);
           const span = openSpans.get(key);
-          if (span && span.last === index - 1) {
+          if (span && span.last === index - 1 && Math.abs(instance.interval.t0 - span.t1) <= AXIAL_EPS_MM) {
             span.t1 = instance.interval.t1;
             span.last = index;
           } else {

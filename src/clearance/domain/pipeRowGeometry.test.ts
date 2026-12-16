@@ -103,6 +103,17 @@ function pairKeys(detection: ReturnType<typeof detectPipeRows>): string[] {
 }
 
 describe('detectPipeRows：管中心成排', () => {
+  it('未达到最短区段的中间管仍会切断两侧管的邻接区间', () => {
+    const inputs = [
+      ...straightBran('a', 0, 0, 0, 2000, 100),
+      ...straightBran('b', 200, 0, 900, 1100, 100),
+      ...straightBran('c', 400, 0, 0, 2000, 100),
+    ];
+    const { groups } = detectPipeRows(inputs, { alignMode: 'center', minCommonLengthMm: 300 });
+    expect(groups.flatMap(g => g.pairs.map(({ section }) =>
+      [section.axialStartMm, section.axialEndMm, section.sectionT]))).toEqual([[0, 900, 450], [1100, 2000, 1550]]);
+  });
+
   it('R01：一排 4 根平行等径管 → 3 对相邻，不全连接', () => {
     const inputs = [0, 200, 400, 600].flatMap((y, i) => straightBran(`b${i}`, y, 0));
     const detection = detectPipeRows(inputs, { alignMode: 'center' });
