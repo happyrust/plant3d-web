@@ -26,6 +26,7 @@ import type {
   SpatialRoomsResult,
   SpatialTreeLeafNode,
   SpatialTreeLeafSelector,
+  SpatialTreeRead,
   SpatialTreeResult,
   SpatialTreeTubeNode,
 } from '@/api/genModelSpatialApi';
@@ -306,6 +307,7 @@ export function spatialTreeToLegacyResult(resp: SpatialTreeResponse): SpatialTre
     leaves_inline: Boolean(resp.leaves_inline),
     leaf_cap: resp.leaf_cap,
     leaf_count: resp.leaf_count,
+    ...(typeof resp.leaf_pages === 'number' ? { leaf_pages: resp.leaf_pages } : {}),
     inlined: resp.inlined ?? null,
     delivery_unit_types: resp.delivery_unit_types ?? [],
     rooms: (resp.rooms ?? []).map((room) => ({
@@ -414,7 +416,7 @@ export function createGenModelV1SpatialSource(options: GenModelV1SpatialSourceOp
     async nearby(params): Promise<SpatialNearbyResult> {
       const request = toV1SpatialNearbyRequest(params);
       try {
-        const resp = await api.nearby(request);
+        const resp = await api.nearby({ ...request, dedupRefno: true });
         return spatialNearbyToLegacyResult(params, resp);
       } catch (error) {
         if (request.refno && isGenModelV1ApiError(error) && error.isNotFound) {
@@ -428,7 +430,7 @@ export function createGenModelV1SpatialSource(options: GenModelV1SpatialSourceOp
       }
     },
     async nearbyRefnos(params): Promise<SpatialNearbyRefnosResult> {
-      const resp = await api.nearbyRefnos(toV1SpatialNearbyRequest(params));
+      const resp = await api.nearbyRefnos({ ...toV1SpatialNearbyRequest(params), dedupRefno: true });
       return spatialNearbyRefnosToLegacyResult(resp);
     },
     async negativeNouns(): Promise<NegativeNounsResult> {
@@ -459,7 +461,7 @@ export function createGenModelV1SpatialSource(options: GenModelV1SpatialSourceOp
       if (!api.roomLookup) return [];
       return roomRefnosOf(await api.roomLookup(refno));
     },
-    async tree(params, only?: SpatialTreeLeafSelector): Promise<SpatialTreeResult> {
+    async tree(params, only?: SpatialTreeRead): Promise<SpatialTreeResult> {
       if (!api.nearbyTree) return emptyTreeFailure(SPATIAL_TREE_UNSUPPORTED_MESSAGE, true);
       const request = toV1SpatialNearbyRequest(params);
       try {

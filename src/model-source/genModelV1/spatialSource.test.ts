@@ -476,12 +476,12 @@ describe('gen-model-v1 spatialSource', () => {
     const source = createGenModelV1SpatialSource({ api });
 
     const nearby = await source.nearby({ x: 10, y: 20, z: 30, radius: 5000, nouns: 'PIPE', page: 1, per_page: 2 });
-    expect(api.nearby).toHaveBeenCalledWith(expect.objectContaining({ position: { x: 10, y: 20, z: 30 }, radius: 5000, nouns: ['PIPE'], page: 1, perPage: 2 }));
+    expect(api.nearby).toHaveBeenCalledWith(expect.objectContaining({ position: { x: 10, y: 20, z: 30 }, radius: 5000, nouns: ['PIPE'], page: 1, perPage: 2, dedupRefno: true }));
     expect(nearby.success).toBe(true);
     expect(nearby.results?.[0]?.refno).toBe('24383_71586');
 
     const refnos = await source.nearbyRefnos({ refno: '24381_145018', radius: 800, include_self: false });
-    expect(api.nearbyRefnos).toHaveBeenCalledWith(expect.objectContaining({ refno: '24381_145018', radius: 800, includeSelf: false }));
+    expect(api.nearbyRefnos).toHaveBeenCalledWith(expect.objectContaining({ refno: '24381_145018', radius: 800, includeSelf: false, dedupRefno: true }));
     expect(refnos).toMatchObject({ success: true, refnos: ['24383_71586'], by_dbnum: { '24383': ['24383_71586'] } });
 
     expect(await source.negativeNouns()).toEqual({ success: true, nouns: ['NBOX', 'NCYL'] });

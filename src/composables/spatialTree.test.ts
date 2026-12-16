@@ -6,9 +6,11 @@ import {
   countPhrase,
   filterTreeLeaves,
   forEachTreeLeaf,
+  formatTreeDistance,
   formatTubeLength,
   fullMatchesFromTree,
   mergeTreeLeaves,
+  summarizeSpatialTree,
   treeNodeLeavesInline,
   treeNodeRefnos,
   treeNodeTubes,
@@ -84,6 +86,20 @@ function tree(overrides: Partial<SpatialTreeResult> = {}): SpatialTreeResult {
 }
 
 describe('spatialTree（ADR 0068 纯函数）', () => {
+  it('毫米级距离与相交构件的零距离分开显示', () => {
+    expect([0, 0.01, 1.2, 5, 210, 2310].map(formatTreeDistance)).toEqual(['0 m', '<0.1 mm', '1.2 mm', '5 mm', '0.21 m', '2.31 m']);
+  });
+
+  it('摘要去重跨房间单元，分开标记无归属构件，剔除没命中的房间与未分类专业', () => {
+    const t = tree();
+    t.rooms.push({ refno: 'r3', name: null, room_num: 'R3', count: 0, specs: [] });
+    t.rooms.push({ refno: 'unassigned', name: null, room_num: '未归属房间', count: 2, specs: [] });
+    expect(summarizeSpatialTree(t)).toEqual({ roomCount: 2, specCount: 1, unitCount: 2, unassignedCount: 2 });
+    expect(summarizeSpatialTree(filterTreeLeaves(tree(), (id) => id === 'x1'))).toEqual({
+      roomCount: 2, specCount: 1, unitCount: 1, unassignedCount: 0,
+    });
+  });
+
   it('按加载状态过滤叶子仍保留房间、专业、单元层级，跨房构件去重且空节点消失', () => {
     const original = tree();
     const filtered = filterTreeLeaves(original, (refno) => refno === 'x1');
@@ -255,6 +271,24 @@ describe('spatialTree（ADR 0068 纯函数）', () => {
     b1InR2.tubes = [tube('t1', 'x1', 0, { shared_rooms: 2 })];
     return base;
   }
+
+  it('场景筛选同步各层直管计数，跨房的同一段只计一次，原树保持不变', () => {
+    const original = treeWithTubes();
+    const filtered = filterTreeLeaves(original, (id) => id === 'x1', (key) => key === 'b1#t1-x1#0');
+    expect(filtered.total_count).toBe(1);
+    expect(filtered.total_tube_count).toBe(1);
+    expect(filtered.leaf_count).toBe(4);
+    for (const room of filtered.rooms) {
+      const spec = room.specs[0]!;
+      const group = spec.unit_types[0]!;
+      const unit = group.units[0]!;
+      expect([room, spec, group, unit].map(node => node.tube_count)).toEqual([1, 1, 1, 1]);
+      expect(unit.tubes).toHaveLength(1);
+      expect(unit.tubes![0]!.ordinal).toBe(0);
+    }
+    expect(original.rooms[0]!.tube_count).toBe(3);
+    expect(original.total_tube_count).toBe(3);
+  });
 
   it('tubeKey / tubeLabel / formatTubeLength / countPhrase：身份键与服务端四元组同形，长度 < 1 m 整 mm、≥ 1 m 两位小数去尾零，计数句只在有 tube_count 时带直段', () => {
     expect(tubeKey('b1', tube('t1', 'x1', 2))).toBe('b1#t1-x1#2');

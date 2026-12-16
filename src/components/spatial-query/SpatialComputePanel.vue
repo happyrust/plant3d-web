@@ -706,6 +706,7 @@ async function showBranRange() {
   try {
     spatialQuery.setMode('distance');
     spatialQuery.draft.distanceCenterSource = 'bran_centerline';
+    spatialQuery.draft.resultView = 'tree';
     spatialQuery.draft.refno = bran;
     spatialQuery.draft.radius = radius;
     // draft 与空间查询抽屉共享——上次在抽屉里设的过滤不能漏进这次「范围内全部构件」
@@ -717,7 +718,7 @@ async function showBranRange() {
     spatialQuery.draft.onlyLoaded = false;
     spatialQuery.draft.onlyVisible = false;
     await spatialQuery.submitQuery();
-    if (spatialQuery.error.value || (spatialQuery.resultSet.value?.items.length ?? 0) === 0) {
+    if (spatialQuery.error.value || !(spatialQuery.resultSet.value?.fullMatches?.refnos.length || spatialQuery.resultSet.value?.items.length)) {
       rangeError.value = spatialQuery.error.value || '范围内没有构件';
       return;
     }

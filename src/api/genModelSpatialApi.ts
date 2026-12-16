@@ -209,6 +209,8 @@ export type SpatialTreeRoomNode = {
 
 /** 叶子超上限后只取一组：单元 refno 或「其他构件」里的一个 noun。 */
 export type SpatialTreeLeafSelector = { unit: string } | { otherNoun: string };
+/** 完整单元分批读取，供全树按场景状态过滤。 */
+export type SpatialTreeRead = SpatialTreeLeafSelector | { leafPage: number };
 
 /**
  * `SpatialSource.tree()` 的结果：服务端一次聚合的 房间 → 专业 → 最小交付单元类型 → 单元 → 构件（ADR 0068）。
@@ -232,6 +234,7 @@ export type SpatialTreeResult = {
   leaf_cap: number;
   /** 叶子放置数；服务端认 `tubes=1` 时直段放置也算在里面（与 `leaf_cap` 共用） */
   leaf_count: number;
+  leaf_pages?: number;
   inlined?: string | null;
   delivery_unit_types: string[];
   rooms: SpatialTreeRoomNode[];
