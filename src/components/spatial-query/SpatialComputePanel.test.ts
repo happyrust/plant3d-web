@@ -42,11 +42,13 @@ const spatialQueryStub = vi.hoisted(() => {
   };
   return {
     draft,
-    resultSet: { value: { items: [{ refno: '24381_9' }] } as { items: { refno: string }[]; fullMatches?: { refnos: string[] } } },
+    resultSet: { value: { items: [{ refno: '24381_9' }] } as { items: { refno: string }[]; request?: { refno: string }; fullMatches?: { refnos: string[] } } },
     error: { value: '' },
     setMode: vi.fn((mode: string) => { draft.mode = mode; }),
     submitQuery: vi.fn(async () => {}),
     loadResults: vi.fn(async () => {}),
+    countLoadTargets: vi.fn(() => 1),
+    currentQuerySignal: () => undefined,
     isolateResults: vi.fn(),
     isolateRefnos: vi.fn(),
     showOnlySceneObjects: vi.fn(),
@@ -291,6 +293,19 @@ describe('SpatialComputePanel · BRAN 中心线范围显示', () => {
     expect(spatialQueryStub.submitQuery).toHaveBeenCalledTimes(1);
     expect(spatialQueryStub.loadResults).toHaveBeenCalledWith({ onlyUnloaded: true, flyTo: true });
     expect(spatialQueryStub.isolateResults).toHaveBeenCalledWith(['24381_145018']);
+  });
+
+  it('中心线范围等待加载时已切换结果，不能把新结果隔离', async () => {
+    let resolve!: () => void;
+    spatialQueryStub.loadResults.mockImplementationOnce(() => new Promise<void>(done => { resolve = done; }));
+    mounted = mountPanel();
+    useSpatialCompute().scenarios.branNearestClearance.suppoRefno = '24381_145018';
+    mounted.host.querySelector<HTMLButtonElement>('[data-testid="bran-range-show"]')!.click();
+    await vi.waitFor(() => expect(spatialQueryStub.loadResults).toHaveBeenCalled());
+    spatialQueryStub.resultSet.value = { items: [{ refno: '24381_11' }], request: { refno: '24381_12' } };
+    resolve();
+    await vi.waitFor(() => expect(mounted!.host.querySelector<HTMLButtonElement>('[data-testid="bran-range-show"]')!.disabled).toBe(false));
+    expect(spatialQueryStub.isolateResults).not.toHaveBeenCalled();
   });
 
   it('大范围仅返回层级和去重全集时仍加载并隔离命中模型', async () => {

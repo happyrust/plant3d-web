@@ -269,12 +269,11 @@ describe('roomTreeNodes', () => {
     expect(fallbackToRefno['room:24381_35580']!.title).toContain('24381_35580 · /1RX-RM04-R432 · 7 个构件');
   });
 
-  it('flattenRoomTree：响应里没有这间房回 null；rooms[] 只有别的房间时退回第一条（契约恒一条）', () => {
+  it('flattenRoomTree：响应缺房间或返回其他房间时不套用错误的归属', () => {
     expect(flattenRoomTree('24381_35580', roomTree({ rooms: [] }), ROOM)).toBeNull();
     const tree = roomTree();
     tree.rooms[0]!.refno = '24381_1407';
-    const nodes = flattenRoomTree('24381_35580', tree, ROOM)!;
-    expect(nodes['room:24381_35580']).toBeTruthy();
+    expect(flattenRoomTree('24381_35580', tree, ROOM)).toBeNull();
   });
 
   it('refnosUnder：节点下按 refno 去重的构件（叶子未内联的部分不在）；pendingLeafNodesUnder 列出还要补叶子的单元 / noun 组；ancestorsOf 从根到父', () => {

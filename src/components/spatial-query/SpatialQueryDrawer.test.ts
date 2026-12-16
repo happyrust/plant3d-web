@@ -128,6 +128,7 @@ vi.mock('@/composables/useSpatialQuery', () => ({
     clearResults,
     activateResult,
     countLoadTargets,
+    currentQuerySignal: () => undefined,
     loadResults,
     showOnlySpecGroup,
     showOnlyDbnumGroup,
@@ -1175,6 +1176,32 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
       all: host.querySelector('[data-testid="copy-all-returned-refnos"]') as HTMLButtonElement | null,
     };
   }
+
+  it('没有构件编号时直管单独汇总，构件操作禁用，恢复及清空可用', async () => {
+    stubState.resultSet.value = {
+      ...makeResultSet(0), total: 0, items: [], fullMatches: null,
+      tree: {
+        success: true, total_count: 0, total_tube_count: 3, candidate_count: 4, candidate_cap: 200000,
+        truncated_candidates: false, leaves_inline: true, leaf_cap: 5000, leaf_count: 3,
+        rooms: [], delivery_unit_types: ['BRAN'],
+      },
+    };
+    const { host, unmount } = mountDrawer();
+    await nextTick();
+    expect(host.querySelector('[data-testid="spatial-summary"]')?.textContent).toContain('0 个构件 · 3 段直管');
+    for (const label of ['全部显示', '全部隐藏', '隔离结果', '复制 Refno']) {
+      expect(actionButton(host, label)?.disabled).toBe(true);
+    }
+    expect(actionButton(host, '恢复场景')?.disabled).toBe(false);
+    expect(actionButton(host, '清空')?.disabled).toBe(false);
+    stubState.status.value = 'loading-results-batch';
+    stubState.resultSet.value = makeResultSet(2);
+    await nextTick();
+    for (const label of ['全部显示', '全部隐藏', '隔离结果', '复制 Refno']) {
+      expect(actionButton(host, label)?.disabled).toBe(true);
+    }
+    unmount();
+  });
 
   it('PR-B2 剪辑：结果动作收成一排图标——旧的九个文字按钮不再出现，动作行不必展开结果就在标题区', async () => {
     stubState.resultSet.value = makeResultSet(2);

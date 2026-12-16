@@ -104,6 +104,8 @@ type AppModuleWindow = Window & { __appModuleUrl?: (path: string) => string };
 
 async function installAppModuleResolver(page: Page): Promise<void> {
   await page.addInitScript(() => {
+    // Vite 首屏接近一千个资源，Chrome 默认仅记录 250 条。漏记带时间戳的模块会创建第二份选中状态。
+    performance.setResourceTimingBufferSize(4096);
     (window as AppModuleWindow).__appModuleUrl = (path: string) => {
       const hit = performance.getEntriesByType('resource').map((entry) => entry.name).find((name) => {
         try {
