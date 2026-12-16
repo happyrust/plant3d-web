@@ -175,7 +175,7 @@ export async function openDrawer(page: Page, mode: 'range' | 'distance'): Promis
     }, { mode });
     return page.getByRole('button', { name: '执行空间查询', exact: true }).isVisible().catch(() => false);
   }, { timeout: 30_000, intervals: [500, 1000] }).toBe(true);
-  await page.getByRole('button', { name: mode === 'range' ? '范围查询' : '距离查询', exact: true }).click();
+  await page.getByTestId(`spatial-mode-${mode}`).click();
 }
 
 /** 「更多条件」折叠块：展开一次（已展开就不动）。 */
@@ -184,7 +184,7 @@ export async function expandAdvanced(page: Page): Promise<void> {
   if ((await toggle.getAttribute('aria-expanded')) !== 'true') {
     await toggle.click();
   }
-  await expect(page.getByTestId('spatial-page-limit')).toBeVisible();
+  await expect(page.getByTestId('spatial-keyword-input')).toBeVisible();
 }
 
 /** 结果区默认收起，点「查看结果」展开（已展开就不动）。 */
@@ -201,6 +201,7 @@ export async function setRadiusMeters(page: Page, meters: number): Promise<void>
 }
 
 export async function setPageLimit(page: Page, limit: number): Promise<void> {
+  await page.getByTestId('spatial-view-list').click();
   await expandAdvanced(page);
   await page.getByTestId('spatial-page-limit').fill(String(limit));
 }

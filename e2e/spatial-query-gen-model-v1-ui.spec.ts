@@ -93,9 +93,10 @@ test('范围 · 手输坐标：球形 2 m 发 x/y/z + shape + per_page，摘要�
   const viewerLocal = store.items.filter((item) => item.matchedBy === 'viewer-local');
   expect(summary.total).toBe((sphere.body.total_count ?? 0) + viewerLocal.length);
   expect(summary.currentPage).toBe((sphere.body.returned_count ?? 0) + viewerLocal.length);
-  // store 里服务端条目沿用服务端页序，本地独有接在后面。按 refno 去重后比：整库 ensure 过的树里同一 refno 会有多条条目
-  // （2026-09-20 :8027 上 61 807 条 / 47 751 个 refno，见 docs/verification/spatial-query-room-discipline-2026-09-20），store 按 refno 合并成一条
+  // 多盒构件在服务端分页前取最近的一个，列表每行对应一个构件，查看器独有项排在最后。
+  expect(sphere.params.get('dedup_refno')).toBe('true');
   const serverPageUnique = [...new Set(serverRefnos(sphere.body))];
+  expect(serverPageUnique).toHaveLength(sphere.body.returned_count!);
   expect(store.items.slice(0, serverPageUnique.length).map((item) => item.refno)).toEqual(serverPageUnique);
 
   await expandResults(page);
@@ -113,6 +114,7 @@ test('范围 · 手输坐标：球形 2 m 发 x/y/z + shape + per_page，摘要�
   const cube = await submitAndCapture(page, (params) => params.get('shape') === 'cube');
   expect(cube.status).toBe(200);
   expect(cube.body.total_count ?? 0).toBeGreaterThanOrEqual(sphere.body.total_count ?? 0);
+  await expandAdvanced(page);
   await page.getByRole('button', { name: '球形', exact: true }).click();
 
   // 改排序：已有结果时立刻沿用同一请求重查（P1），只换 sort
@@ -157,6 +159,205 @@ type TreeResponseBody = {
   rooms: { refno: string; count: number; tube_count?: number; specs: { spec_value: number; unit_types: { noun: string; units: TreeUnitBody[] }[] }[] }[];
 };
 
+for (const mode of ['range', 'distance'] as const) {
+  test(`房间层级树 · ${mode} 不选房间，输入距离直接列房间与单元，跨房去重且无逐项反查`, async ({ page }) => {
+    const { pageErrors } = await openSpatialUiPage(page, { mode, withModel: false });
+    const room = '24381_35580';
+    const center = await fetchServerCenter(room);
+    test.skip(!center, '样例房间 R432 尚未生成');
+    if (mode === 'range') await fillCenter(page, center!);
+    else await page.getByTestId('spatial-refno-input').fill(room);
+    const lookups: string[] = [];
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname.endsWith('/element/rooms')) lookups.push(request.url());
+    });
+    const pending = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/spatial/nearby/tree'), { timeout: 60_000 });
+    await setRadiusMeters(page, 0.5);
+    await page.getByTestId('spatial-radius-input').press('Enter');
+    const response = await pending;
+    expect(response.status()).toBe(200);
+    const params = new URL(response.url()).searchParams;
+    expect(params.has('rooms')).toBe(false);
+    expect(params.get('radius')).toBe('500');
+    if (mode === 'distance') {
+      expect(params.get('refno')).toBe(toSlashRefno(room));
+      expect(params.get('include_self')).toBe('false');
+    } else expectPointClose(paramPoint(params), center!, 0.01);
+    const tree = await response.json() as TreeResponseBody;
+    await waitForSettled(page);
+    const realRooms = tree.rooms.filter((r) => r.refno !== 'unassigned' && r.count > 0);
+    const units = new Set(tree.rooms.flatMap((r) => r.specs.flatMap((s) => s.unit_types.flatMap((g) => g.units.map((u) => u.refno)))));
+    expect(realRooms.length).toBeGreaterThan(0);
+    expect(units.size).toBeGreaterThan(0);
+    await expect(page.getByTestId('spatial-tree-summary')).toContainText(`${realRooms.length} 间房`);
+    await expect(page.getByTestId('spatial-tree-summary')).toContainText(`${units.size} 个最小交付单元`);
+    await expect(page.getByTestId('spatial-summary')).toContainText(`共 ${tree.total_count} 项`);
+    await expect(page.getByTestId('spatial-tree-room')).toHaveCount(tree.rooms.length);
+    const store = await readStoreState(page);
+    expect(store.fullMatchesCount).toBe(tree.total_count);
+    expect(lookups).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+}
+
+test('沿 BRAN 中心线查看周边，按中心线走廊归房且可以搜索和展开单元', async ({ page }) => {
+  const { pageErrors } = await openSpatialUiPage(page, { mode: 'distance', withModel: false });
+  await page.getByTestId('distance-source-bran-centerline').click();
+  await page.getByTestId('spatial-refno-input').fill(FIXTURE.bran);
+  await setRadiusMeters(page, 1);
+  const pending = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/spatial/nearby/tree'));
+  await page.getByTestId('spatial-submit').click();
+  const response = await pending;
+  expect(response.status()).toBe(200);
+  const params = new URL(response.url()).searchParams;
+  expect(params.get('source_mode')).toBe('bran_centerline');
+  expect(params.get('refno')).toBe(toSlashRefno(FIXTURE.bran));
+  expect(params.get('radius')).toBe('1000');
+  expect(params.has('rooms')).toBe(false);
+  const tree = await response.json() as TreeResponseBody;
+  await waitForSettled(page);
+  await expect(page.getByTestId('spatial-origin-edit')).toContainText('BRAN 中心线');
+  await expect(page.getByTestId('spatial-summary')).toContainText(`共 ${tree.total_count} 项`);
+  const room = tree.rooms.find(r => r.refno !== 'unassigned' && r.specs.some(spec => spec.unit_types.length));
+  expect(room).toBeDefined();
+  const search = page.getByTestId('spatial-tree-search');
+  await search.fill(room!.refno);
+  const row = page.locator(`[data-testid="spatial-tree-room"][data-room-refno="${room!.refno}"]`);
+  await expect(row).toBeVisible();
+  const type = row.getByTestId('spatial-tree-unit-type').first();
+  const toggle = type.getByTestId('spatial-tree-toggle').first();
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+  const unit = type.getByTestId('spatial-tree-unit').first();
+  await unit.getByTestId('spatial-tree-toggle').first().click();
+  await expect(unit.getByTestId('spatial-tree-leaf').first()).toBeVisible();
+  const more = unit.getByTestId('spatial-tree-more').first();
+  await more.press('Enter');
+  const load = unit.getByTestId('spatial-tree-node-load');
+  await load.press('Escape');
+  await expect(more).toBeFocused();
+  await expect(load).toHaveCount(0);
+  await search.press('Escape');
+  await expect(search).toHaveValue('');
+  expect(pageErrors).toEqual([]);
+});
+
+test('大范围按需展开，失败可以重试，跨房单元共享明细，空场景过滤不逐组取数', async ({ page }) => {
+  const { pageErrors } = await openSpatialUiPage(page, { mode: 'distance', withModel: false });
+  const room = '24381_35580';
+  await page.getByTestId('spatial-refno-input').fill(room);
+  await setRadiusMeters(page, 3.5);
+  const calls: URLSearchParams[] = [];
+  let failFirst = true;
+  await page.route('**/spatial/nearby/tree?*', async route => {
+    const params = new URL(route.request().url()).searchParams;
+    calls.push(params);
+    if (params.has('unit') && failFirst) {
+      failFirst = false;
+      await route.fulfill({ status: 503, json: { code: 'spatial_not_ready', message: '空间索引更新中' } });
+    } else await route.continue();
+  });
+  const pending = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/spatial/nearby/tree'));
+  await page.getByTestId('spatial-submit').click();
+  const response = await pending;
+  expect(response.status()).toBe(200);
+  const tree = await response.json() as TreeResponseBody;
+  await waitForSettled(page);
+  test.skip(tree.leaves_inline, '当前样例范围未超过明细上限');
+  const state = await readStoreState(page);
+  expect(state.items).toHaveLength(0);
+  expect(state.fullMatchesCount).toBe(tree.total_count);
+  const first = page.getByTestId('spatial-tree-room').first();
+  const group = first.getByTestId('spatial-tree-unit-type').first();
+  const expand = async (node: typeof group) => {
+    const toggle = node.getByTestId('spatial-tree-toggle').first();
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+  };
+  await expand(group);
+  const unit = group.getByTestId('spatial-tree-unit').first();
+  const refno = (await unit.getAttribute('data-refno'))!;
+  await expand(unit);
+  const retry = unit.getByTestId('spatial-tree-retry');
+  await expect(retry).toBeVisible();
+  await expect(errorBanner(page)).toHaveCount(0);
+  await retry.click();
+  await expect(unit.getByTestId('spatial-tree-leaf').first()).toBeVisible({ timeout: 60_000 });
+  await expect(retry).toHaveCount(0);
+  const firstRoom = await first.getAttribute('data-room-refno');
+  const other = tree.rooms.find(r => r.refno !== firstRoom && r.specs.some(spec => spec.unit_types.some(t => t.units.some(u => u.refno === refno))));
+  if (other) {
+    const parent = page.locator('[data-testid="spatial-tree-room"][data-room-refno="' + other.refno + '"]');
+    await expand(parent);
+    const spec = other.specs.find(s => s.unit_types.some(t => t.units.some(u => u.refno === refno)))!;
+    const type = spec.unit_types.find(t => t.units.some(u => u.refno === refno))!;
+    const target = parent.locator('[data-spec-value="' + spec.spec_value + '"] [data-noun="' + type.noun + '"]').first();
+    await expand(target);
+    const shared = target.locator('[data-testid="spatial-tree-unit"][data-refno="' + refno + '"]');
+    await expand(shared);
+    await expect(shared.getByTestId('spatial-tree-leaf')).toHaveCount(type.units.find(u => u.refno === refno)!.count);
+  }
+  await unit.getByTestId('spatial-tree-toggle').click();
+  await expand(unit);
+  expect(calls.filter(params => params.has('unit')).map(params => params.get('unit'))).toEqual([toSlashRefno(refno), toSlashRefno(refno)]);
+  await expandAdvanced(page);
+  await page.getByLabel('仅看已加载').check();
+  await page.getByTestId('spatial-submit').click();
+  await waitForSettled(page);
+  await expect(page.getByTestId('spatial-tree')).toContainText('当前范围内没有命中的构件');
+  expect(calls).toHaveLength(4);
+  expect(pageErrors).toEqual([]);
+});
+
+test('大范围只看已加载时分批读取，计数与场景一致，切换列表和翻页不逐项查房', async ({ page }) => {
+  const { pageErrors } = await openSpatialUiPage(page, { mode: 'range' });
+  const calls: URLSearchParams[] = [];
+  const lookups: string[] = [];
+  page.on('request', request => {
+    const u = new URL(request.url());
+    if (u.pathname.endsWith('/spatial/nearby/tree')) calls.push(u.searchParams);
+    if (u.pathname.endsWith('/element/rooms')) lookups.push(u.pathname);
+  });
+  const center = (await fetchServerCenter(FIXTURE.bran))!;
+  await fillCenter(page, center);
+  await setRadiusMeters(page, 8.5);
+  await expandAdvanced(page);
+  await page.getByLabel('仅看已加载').check();
+  const pending = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/spatial/nearby/tree'), { timeout: 90_000 });
+  await page.getByTestId('spatial-submit').click();
+  const first = await pending;
+  expect(first.status()).toBe(200);
+  const body = await first.json() as TreeResponseBody & { leaf_pages?: number };
+  test.skip(body.leaves_inline || !body.leaf_pages, '当前服务或数据没有触发批量读取');
+  await waitForSettled(page);
+  expect(calls.map(p => p.get('leaf_page')).sort()).toEqual(Array.from({ length: body.leaf_pages! }, (_, i) => String(i + 1)).sort());
+  const loaded = await readStoreState(page);
+  expect(loaded.items.length).toBeGreaterThan(0);
+  expect(loaded.items.every(item => item.loaded)).toBe(true);
+  expect(loaded.fullMatchesCount).toBe(loaded.items.length);
+  await expect(page.getByTestId('spatial-summary')).toContainText('共 ' + loaded.items.length + ' 项');
+  await expandAdvanced(page);
+  await page.getByLabel('仅看已加载').uncheck();
+  await setRadiusMeters(page, 3);
+  await page.getByTestId('spatial-submit').click();
+  await waitForSettled(page);
+  await page.getByTestId('spatial-radius-input').fill('0.2');
+  await page.getByTestId('spatial-view-list').click();
+  await waitForSettled(page);
+  await expect(page.getByTestId('spatial-room-list-toggle')).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByTestId('spatial-radius-input')).toHaveValue('0.2');
+  const next = page.getByTestId('spatial-result-page-next');
+  await expect(next).toBeEnabled();
+  const second = nextNearby(page, params => params.get('page') === '2');
+  await next.click();
+  expect((await second).params.get('radius')).toBe('3000');
+  await waitForSettled(page);
+  await page.getByTestId('spatial-view-tree').click();
+  await waitForSettled(page);
+  expect(calls.at(-1)?.get('radius')).toBe('3000');
+  await expect(page.getByTestId('spatial-radius-input')).toHaveValue('0.2');
+  expect(lookups).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
 test('房间层级树 · 直段行（方案 B）：选了房间的查询打 nearby/tree 且恒带 tubes=1；BRAN 单元行尾「N 段直管」、展开后构件行之后的直段行数 = 响应里该单元 tubes.length、无效段带小标；摘要带「M 段直管」；点直段行 = 全局选中所属 BRAN；逐段眼睛（T4）：未加载先提示，单元「加载」后只藏那一段（scene.isTubeSegmentVisible）、单元「仅显示」整条覆盖清掉逐段隐藏；老服务端（响应没有 total_tube_count）整条用例跳过', async ({ page }) => {
   const room = '24381_35580';
   const { pageErrors } = await openSpatialUiPage(page, { mode: 'range' });
@@ -186,9 +387,9 @@ test('房间层级树 · 直段行（方案 B）：选了房间的查询打 near
 
   await expandResults(page);
   await expect(page.getByTestId('spatial-tree-panel')).toBeVisible({ timeout: 30_000 });
-  // 摘要：共 N 项（去重）· M 段直管 · 1 间房…
+  // 直管与去重构件数分别计数。
   if ((tree.total_tube_count ?? 0) > 0) {
-    await expect(page.locator(`text=/共\\s*${tree.total_count}\\s*项（去重）· ${tree.total_tube_count} 段直管/`)).toBeVisible();
+    await expect(page.getByTestId('spatial-summary')).toContainText(`共 ${tree.total_count} 项（去重） · ${tree.total_tube_count} 段直管`);
   }
 
   // 找一个带直段、叶子已内联的 BRAN 单元
@@ -197,6 +398,8 @@ test('房间层级树 · 直段行（方案 B）：选了房间的查询打 near
     .find((unit) => (unit.tubes?.length ?? 0) > 0 && Array.isArray(unit.elements));
   test.skip(!withTubes, '响应里没有带直段的 BRAN 单元（或叶子未内联）');
   const unit = withTubes!;
+  const branchType = page.locator('[data-testid="spatial-tree-unit-type"][data-noun="BRAN"]').first().getByTestId('spatial-tree-toggle').first();
+  if ((await branchType.getAttribute('aria-expanded')) === 'false') await branchType.click();
   const unitEl = page.locator(`[data-testid="spatial-tree-panel"] [data-testid="spatial-tree-unit"][data-refno="${unit.refno}"]`).first();
   await expect(unitEl).toBeVisible();
   await expect(unitEl.getByTestId('spatial-tree-tube-count').first()).toHaveText(`${unit.tube_count} 段直管`);
@@ -247,9 +450,8 @@ test('房间层级树 · 直段行（方案 B）：选了房间的查询打 near
   expect(await tubeState()).toEqual({ loaded: false, hidden: false, sceneVisible: null });
 
   // 单元「加载」→ 整条 BRAN 进场景（服务端 T2 起 records 带 tube，加载链据此登记直段键）→ 行变 data-tube-loaded=true
-  // （三个小动作 invisible、行悬停才可见：悬停单元标题行上的展开箭头，别悬到展开后的子行上）
-  const hoverUnitRow = () => unitEl.getByTestId('spatial-tree-toggle').first().hover();
-  await hoverUnitRow();
+  const openUnitActions = () => unitEl.getByTestId('spatial-tree-more').first().click();
+  await openUnitActions();
   await unitEl.getByTestId('spatial-tree-node-load').first().click();
   const confirm = page.getByRole('button', { name: /^加载 \d+ 个$/ });
   if (await confirm.isVisible().catch(() => false)) await confirm.click();
@@ -277,12 +479,31 @@ test('房间层级树 · 直段行（方案 B）：选了房间的查询打 near
   // 再藏一段，然后单元「仅显示」（refno 级）：整条 BRAN 照 refno 走，逐段隐藏被清掉、这一段跟着亮回来
   await firstEye.click();
   await expect(tubeRows.first()).toHaveAttribute('data-tube-hidden', 'true', { timeout: 10_000 });
-  await hoverUnitRow();
+  await openUnitActions();
   await unitEl.getByTestId('spatial-tree-node-show-only').first().click();
   await expect(tubeRows.first()).not.toHaveAttribute('data-tube-hidden', 'true', { timeout: 10_000 });
   expect(await tubeState()).toEqual({ loaded: true, hidden: false, sceneVisible: true });
   const restore = page.getByRole('button', { name: '恢复场景', exact: true });
   if (await restore.isVisible().catch(() => false)) await restore.click();
+
+  // “仅看当前可见”要按具体管段过滤，隐藏一段不会让同一单元的其他明细消失。
+  await firstEye.click();
+  await expect.poll(async () => (await tubeState()).sceneVisible).toBe(false);
+  await expandAdvanced(page);
+  await page.getByLabel('仅看当前可见').check();
+  const filtered = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/spatial/nearby/tree'));
+  await page.getByTestId('spatial-submit').click();
+  expect((await filtered).status()).toBe(200);
+  await waitForSettled(page);
+  await expect(unitEl).toBeVisible();
+  await unitEl.getByTestId('spatial-tree-toggle').first().click();
+  const remaining = await tubeRows.evaluateAll(rows => rows.map(row => row.getAttribute('data-tube-key')));
+  expect(remaining).not.toContain(tubeKey);
+  const visibleKeys = await page.evaluate(keys => keys.filter(key =>
+    (window as unknown as TubeWindow).__xeokitViewer.scene.isTubeSegmentVisible?.(key) === true,
+  ), unit.tubes!.map(t => `${unit.refno}#${t.from}-${t.to}#${t.ordinal}`));
+  expect(remaining).toEqual(visibleKeys);
+  await expect(leafRows.first()).toBeVisible();
 
   await expect(errorBanner(page)).toHaveCount(0);
   expect(pageErrors, pageErrors.join('\n')).toEqual([]);
@@ -311,7 +532,7 @@ test('翻页：下一页发 page=2、首条换了、总数不变；上一页回�
   expect(second.status).toBe(200);
   expect(second.params.get('per_page')).toBe('5');
   expectPointClose(paramPoint(second.params), center, 0.01);
-  expect(serverRefnos(second.body)[0]).not.toBe(firstRefnos[0]);
+  expect(serverRefnos(second.body).some(refno => firstRefnos.includes(refno))).toBe(false);
   // 服务端总数不变；第 2 页不再追加本地独有项，摘要就是服务端的数
   expect(second.body.total_count).toBe(first.body.total_count);
   expect((await readSummary(page)).total).toBe(second.body.total_count);
@@ -352,6 +573,7 @@ test('过滤：Noun 类型透传且 total_count = filter_options 里该 noun 的
   expect((filtered.body.results ?? []).every((item) => item.noun.toUpperCase() === noun.value.toUpperCase())).toBe(true);
   expect(filtered.body.total_count!).toBeLessThan(total);
 
+  await expandAdvanced(page);
   await page.getByLabel('Noun 类型（逗号分隔）').fill('');
   const target = serverRefnos(baseline.body)[0]!;
   await page.getByTestId('spatial-keyword-input').fill(target);
@@ -360,6 +582,7 @@ test('过滤：Noun 类型透传且 total_count = filter_options 里该 noun 的
   expect(serverRefnos(keyword.body)).toContain(target);
   expect(serverRefnos(keyword.body).every((refno) => refno.includes(target))).toBe(true);
 
+  await expandAdvanced(page);
   await page.getByTestId('spatial-keyword-input').fill('');
   await page.getByTestId('include-negative-checkbox').check();
   const negative = await submitAndCapture(page, (params) => params.get('include_negative') === 'true');
@@ -598,7 +821,7 @@ test('距离 · 通过 Refno：发 refno= + include_self=false，中心行给 re
   const rows = await resultRowRefnos(page);
   expect(rows).not.toContain(FIXTURE.bran);
   expect(serverRefnos(byRefno.body)).not.toContain(FIXTURE.bran);
-  await expect(page.locator('[data-testid="spatial-result-group"] button[title="按管径净距标注"]')).toHaveCount(rows.length);
+  await expect(page.locator('[data-testid="spatial-result-group"] button[title="净距标注"]')).toHaveCount(rows.length);
 
   // 通过坐标：点模式，发 x/y/z 不发 refno
   const center = byRefno.body.center!;
@@ -651,8 +874,10 @@ test('URL 入口：spatial_refno + spatial_radius(m) + spatial_autorun 自动打
   expect(autorun.params.get('radius')).toBe('2000');
   expect(autorun.params.get('shape')).toBe('sphere');
   await expect(page.getByRole('button', { name: '执行空间查询', exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('spatial-tree-panel')).toBeVisible();
+  await expect(page.getByTestId('spatial-origin-edit')).toContainText(FIXTURE.bran);
+  await page.getByTestId('spatial-origin-edit').click();
   await expect(page.getByPlaceholder(/例如：24381_100818/)).toHaveValue(FIXTURE.bran);
-  await readSummary(page);
 
   await expect(errorBanner(page)).toHaveCount(0);
   expect(pageErrors, pageErrors.join('\n')).toEqual([]);
@@ -667,26 +892,31 @@ test('拾取中心（仅 headed）：点到构件表面后摘要换成拾取点�
 
   const canvas = page.locator('canvas').first();
   const box = (await canvas.boundingBox())!;
-  // 相机已由 show_refno 对准 BRAN：在画布上按 5×5 网格采样。未命中时工具模式保持 pick_query_center，不用重新武装；
-  // 命中的若是隐含管子（entityId 归到 BRAN，树里只存叶子、没有 BRAN 的盒）就重新武装再采下一点，直到点到服务端认得的构件。
+  // 从 BRAN 端部的阀门和画布中心附近开始采样。隐含管子的归属是 BRAN，不能用来验证叶子零距离。
   const fractions = [0.5, 0.4, 0.6, 0.3, 0.7];
-  const samples = fractions.flatMap((fy) => fractions.map((fx) => ({ x: box.width * fx, y: box.height * fy })));
+  const samples = [{ x: box.width * 0.34, y: box.height * 0.49 },
+    ...fractions.flatMap((fy) => fractions.map((fx) => ({ x: box.width * fx, y: box.height * fy })))];
+  const prompt = page.getByTestId('spatial-pick-prompt');
+  await expect(prompt).toBeVisible();
+  await expect(page.getByTestId('spatial-query-drawer')).toBeHidden();
   const readPicked = () => page.evaluate(() =>
     import((window as Window & { __appModuleUrl?: (path: string) => string }).__appModuleUrl?.('/src/composables/useToolStore.ts') ?? '/src/composables/useToolStore.ts').then((mod) => (mod.useToolStore().pickedQueryCenter.value ?? null) as { entityId: string } | null),
   );
   const hits: string[] = [];
   let pickedRefno: string | null = null;
   for (const position of samples) {
-    await canvas.click({ position, force: true });
+    await canvas.click({ position });
+    if (await prompt.isVisible()) continue;
     const picked = await readPicked();
     if (!picked) continue;
     const refno = picked.entityId.startsWith('o:') ? picked.entityId.split(':')[1]! : picked.entityId;
     hits.push(refno);
-    if (await fetchServerCenter(refno, { waitMs: 0 })) {
+    if (toSlashRefno(refno) !== toSlashRefno(FIXTURE.bran) && await fetchServerCenter(refno, { waitMs: 0 })) {
       pickedRefno = refno;
       break;
     }
     await page.getByRole('button', { name: '拾取中心', exact: true }).click();
+    await expect(prompt).toBeVisible();
   }
   expect(pickedRefno, `${samples.length} 个采样点没点到服务端认得的构件（命中过：${hits.join(', ') || '无'}）`).not.toBeNull();
 

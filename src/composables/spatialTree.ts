@@ -1,6 +1,6 @@
 /**
- * 房间层级树的纯函数（ADR 0068；plan `docs/plans/2026-09-20-spatial-room-hierarchy-tree-plan.md` §4.3）：
- * 服务端一次聚合的 房间 → 专业 → 最小交付单元类型 → 单元 → 构件 在前端只做三件事——摊平成 `nearby` 的一页交给
+ * 房间层级树的纯函数（ADR 0068）。
+ * 服务端一次聚合的 房间 → 专业 → 最小交付单元类型 → 单元 → 构件 在前端摊平成 `nearby` 的一页交给
  * `useSpatialQuery.mergeResults` 原样接手、取某个节点下的全部 refno 供节点动作用、把 `unit=` / `other_noun=` 补回来的叶子
  * 合进已有的树。不碰 Vue，抽屉组件与 store 共用。
  */
@@ -9,6 +9,7 @@ import type {
   SpatialQueryResult as ApiSpatialQueryResult,
   SpatialQueryResultItem as ApiSpatialQueryResultItem,
   SpatialTreeLeafNode,
+  SpatialTreeLeafSelector,
   SpatialTreeOtherNounNode,
   SpatialTreeResult,
   SpatialTreeRoomNode,
@@ -18,6 +19,30 @@ import type {
   SpatialTreeUnitTypeNode,
 } from '@/api/genModelSpatialApi';
 import type { SpatialQueryFullMatchSet, SpatialQuerySortBy } from '@/types/spatialQuery';
+
+export const UNASSIGNED_ROOM = 'unassigned';
+
+/** 房间、已识别的专业和单元按各自的身份去重。未归属是一个构件分组，空房间没有命中。 */
+export function summarizeSpatialTree(tree: SpatialTreeResult) {
+  const rooms = new Set<string>();
+  const specs = new Set<number>();
+  const units = new Set<string>();
+  let unassignedCount = 0;
+  for (const room of tree.rooms) {
+    if (!room.count && !room.tube_count) continue;
+    if (room.refno === UNASSIGNED_ROOM) unassignedCount = room.count;
+    else rooms.add(room.refno);
+    for (const spec of room.specs) {
+      if (spec.spec_value > 0) specs.add(spec.spec_value);
+      for (const group of spec.unit_types) for (const unit of group.units) units.add(unit.refno);
+    }
+  }
+  return { roomCount: rooms.size, specCount: specs.size, unitCount: units.size, unassignedCount };
+}
+
+export function treeLeafKey(selector: SpatialTreeLeafSelector): string {
+  return 'unit' in selector ? `unit:${selector.unit}` : `noun:${selector.otherNoun}`;
+}
 
 // ---- 直段（方案 B，2026-09-22；服务端 `tubes=1`）----
 
@@ -40,6 +65,15 @@ export function parseTubeKey(key: string): { unitRefno: string; from: string; to
 /** 直段行的主标识：两端 noun「REDU → BEND」；读不出的一端画 `?`（容器头 / 尾那一端服务端给 `BRAN`）。 */
 export function tubeLabel(tube: Pick<SpatialTreeTubeNode, 'from_noun' | 'to_noun'>): string {
   return `${tube.from_noun || '?'} → ${tube.to_noun || '?'}`;
+}
+
+// 小于 1 cm 的非零距离用毫米，避免与包围盒相交时的 0 混淆。
+export function formatTreeDistance(mm: number): string {
+  if (!Number.isFinite(mm)) return '—';
+  if (mm === 0) return '0 m';
+  if (mm < 0.1) return '<0.1 mm';
+  if (mm < 10) return Number(mm.toFixed(1)) + ' mm';
+  return (mm / 1000).toFixed(2) + ' m';
 }
 
 /** 直管长度：< 1 m 用整 mm，≥ 1 m 两位小数的 m（去尾零）。 */
@@ -311,7 +345,11 @@ export function fullMatchesFromTree(tree: SpatialTreeResult): SpatialQueryFullMa
   return { refnos, byDbnum: {}, bySpecValue, total: tree.total_count, truncated: false, cap: null };
 }
 
-export function filterTreeLeaves(tree: SpatialTreeResult, keep: (refno: string) => boolean): SpatialTreeResult {
+export function filterTreeLeaves(
+  tree: SpatialTreeResult,
+  keep: (refno: string) => boolean,
+  keepTube: (key: string) => boolean = () => true,
+): SpatialTreeResult {
   const refnos = new Set<string>();
   const tubes = new Set<string>();
   let leafCount = 0;
@@ -327,9 +365,15 @@ export function filterTreeLeaves(tree: SpatialTreeResult, keep: (refno: string) 
         const units = group.units.map((unit) => {
           const elements = filterLeaves(unit.elements);
           if (elements.length === 0) return null;
-          for (const tube of unit.tubes ?? []) tubes.add(tubeKey(unit.refno, tube));
-          leafCount += unit.tubes?.length ?? 0;
-          return { ...unit, elements, count: elements.length, min_distance: elements[0]!.distance };
+          const segments = unit.tubes?.filter((tube) => {
+            const key = tubeKey(unit.refno, tube);
+            if (!keepTube(key)) return false;
+            tubes.add(key);
+            return true;
+          });
+          leafCount += segments?.length ?? 0;
+          return { ...unit, elements, count: elements.length, min_distance: elements[0]!.distance,
+            ...(segments ? { tubes: segments, tube_count: segments.length } : {}) };
         }).filter((unit): unit is NonNullable<typeof unit> => unit !== null);
         return { ...group, units, count: units.reduce((sum, unit) => sum + unit.count, 0),
           ...(group.tube_count === undefined ? {} : { tube_count: units.reduce((sum, unit) => sum + (unit.tubes?.length ?? 0), 0) }) };
@@ -347,6 +391,7 @@ export function filterTreeLeaves(tree: SpatialTreeResult, keep: (refno: string) 
       ...(room.tube_count === undefined ? {} : { tube_count: specs.reduce((sum, spec) => sum + (spec.tube_count ?? 0), 0) }) };
   }).filter((room) => room.count > 0);
   return { ...tree, rooms, total_count: refnos.size, leaf_count: leafCount, leaves_inline: true,
+    leaf_pages: undefined, inlined: null,
     ...(tree.total_tube_count === undefined ? {} : { total_tube_count: tubes.size }) };
 }
 
@@ -362,7 +407,7 @@ export function mergeTreeLeaves(tree: SpatialTreeResult, partial: SpatialTreeRes
       for (const group of spec.unit_types) {
         for (const unit of group.units) {
           if (unit.elements) {
-            unitLeaves.set(`${room.refno}|${unit.refno}`, { elements: unit.elements, ...(unit.tubes ? { tubes: unit.tubes } : {}) });
+            unitLeaves.set(`${room.refno}|${spec.spec_value}|${unit.refno}`, { elements: unit.elements, ...(unit.tubes ? { tubes: unit.tubes } : {}) });
           }
         }
       }
@@ -380,7 +425,7 @@ export function mergeTreeLeaves(tree: SpatialTreeResult, partial: SpatialTreeRes
         unit_types: spec.unit_types.map((group) => ({
           ...group,
           units: group.units.map((unit) => {
-            const filled = unitLeaves.get(`${room.refno}|${unit.refno}`);
+            const filled = unitLeaves.get(`${room.refno}|${spec.spec_value}|${unit.refno}`);
             return filled ? { ...unit, ...filled } : unit;
           }),
         })),

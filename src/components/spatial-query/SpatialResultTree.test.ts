@@ -110,6 +110,7 @@ function mountTree(options: {
   tree?: SpatialTreeResult;
   items?: SpatialQueryResultItem[];
   activeRefno?: string | null;
+  leafErrors?: ReadonlyMap<string, string>;
   busy?: boolean;
   /** 直段行眼睛的状态桩（逐段眼睛，T4）：不给时组件读 DTX 加载链的运行时索引（测试里空表 → 全部「未装进场景」） */
   tubeSegmentHidden?: (key: string) => boolean;
@@ -124,6 +125,7 @@ function mountTree(options: {
       items: options.items ?? [],
       activeRefno: options.activeRefno ?? null,
       busy: options.busy ?? false,
+      leafErrors: options.leafErrors,
       ...(options.tubeSegmentHidden ? { tubeSegmentHidden: options.tubeSegmentHidden } : {}),
       ...(options.tubeSegmentLoaded ? { tubeSegmentLoaded: options.tubeSegmentLoaded } : {}),
       onFocus: (value: SpatialQueryResultItem) => emitted.focus.push([value]),
@@ -222,44 +224,71 @@ describe('SpatialResultTree（ADR 0068 房间层级树）', () => {
     expect(othersRow.title).toBe('其他构件 · 不属任何最小交付单元的构件，按 noun 分 · 1 个');
   });
 
-  it('三个动作叠在标题单元格里、不在行上占格：每行一组，容器绝对定位、平时 visibility hidden、行悬停 / 行内聚焦才显', () => {
+  it('操作可用独立按钮打开，Escape 关闭并把焦点还给触发按钮，不影响节点展开', async () => {
     const { host } = mountTree();
-    const r1 = q(host, 'spatial-tree-room')[0]!;
-    // 房间 1 + 专业 2 + 单元类型 2 + 单元 2 + 其他构件 1 = 8 组
-    const actions = q(r1, 'spatial-tree-node-actions');
-    expect(actions).toHaveLength(8);
-    for (const group of actions) {
-      expect(group.className).toContain('absolute');
-      // 不能用 opacity-0：Vuetify main.css 的 .opacity-0 / .pointer-events-none 带 !important，会压掉 group-hover 变体
-      expect(group.className).toContain('invisible');
-      expect(group.className).not.toMatch(/\bopacity-0\b|\bpointer-events-none\b/);
-      expect(group.className).toContain('group-hover:visible');
-      expect(group.className).toContain('group-has-[:focus-visible]:visible');
-      // 父级是标题单元格（relative），计数是它的兄弟而不是子代
-      expect(group.parentElement?.className).toContain('relative');
-      expect(group.querySelector('[data-testid="spatial-tree-count"]')).toBeNull();
-    }
+    const trigger = q(host, 'spatial-tree-more')[0]!;
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(q(host, 'spatial-tree-node-actions')).toHaveLength(0);
+    trigger.click();
+    await nextTick();
+    const actions = q(host, 'spatial-tree-node-actions')[0]!;
+    expect(trigger.getAttribute('aria-controls')).toBe(actions.id);
+    q(actions, 'spatial-tree-node-load')[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await nextTick();
+    expect(document.activeElement).toBe(trigger);
+    expect(q(host, 'spatial-tree-node-actions')).toHaveLength(0);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(q(host, 'spatial-tree-toggle')[0]?.getAttribute('aria-expanded')).toBe('true');
   });
 
-  it('动作：加载 / 仅显示 / 隔离按节点下的 refno 集合发出；加载带节点标签', () => {
+  it('按命中数排列真实房间，未归属置后，大结果先展开一间，搜索和收起只改变显示', async () => {
+    const t = tree();
+    const a = t.rooms[0]!;
+    t.rooms.unshift({ ...a, refno: 'unassigned', room_num: '未归属房间', name: null, count: 100 });
+    t.rooms.push({ ...a, refno: 'r3', room_num: 'R003', count: 8 }, { ...a, refno: 'r4', room_num: 'R004', count: 0 });
+    const { host } = mountTree({ tree: t });
+    const roomIds = () => q(host, 'spatial-tree-room').map((room) => room.dataset.roomRefno);
+    expect(roomIds()).toEqual(['r3', 'r1', 'r2', 'unassigned']);
+    expect(q(host, 'spatial-tree-unit')).toHaveLength(2);
+    const search = q(host, 'spatial-tree-search')[0] as HTMLInputElement;
+    search.value = 'r143';
+    search.dispatchEvent(new Event('input'));
+    await nextTick();
+    expect(roomIds()).toEqual(['r2']);
+    expect(q(host, 'spatial-tree-unit')).toHaveLength(1);
+    q(host, 'spatial-tree-fold')[0]!.click();
+    await nextTick();
+    expect(q(host, 'spatial-tree-unit')).toHaveLength(0);
+    expect(t.rooms).toHaveLength(5);
+  });
+
+  it('动作：加载 / 仅显示 / 隔离按节点下的 refno 集合发出；加载带节点标签', async () => {
     const { host, emitted } = mountTree();
     const r1 = q(host, 'spatial-tree-room')[0]!;
 
+    q(r1, 'spatial-tree-more')[0]!.click();
+    await nextTick();
     q(r1, 'spatial-tree-node-load')[0]!.click();
     expect(emitted.load).toEqual([[['p1', 't1', 'x1', 'n1'], '房间 R432']]);
 
     // 专业 3 的「仅显示」
     const spec3 = q(r1, 'spatial-tree-spec')[1]!;
+    q(spec3, 'spatial-tree-more')[0]!.click();
+    await nextTick();
     q(spec3, 'spatial-tree-node-show-only')[0]!.click();
     expect(emitted.showOnly).toEqual([[['t1', 'x1', 'n1']]]);
 
     // 单元 b1 的「隔离」
     const b1 = q(r1, 'spatial-tree-unit')[0]!;
+    q(b1, 'spatial-tree-more')[0]!.click();
+    await nextTick();
     q(b1, 'spatial-tree-node-isolate')[0]!.click();
     expect(emitted.isolate).toEqual([[['t1', 'x1']]]);
 
     // 单元类型 EQUI 的「加载」标签是 noun
     const equi = q(r1, 'spatial-tree-unit-type')[1]!;
+    q(equi, 'spatial-tree-more')[0]!.click();
+    await nextTick();
     q(equi, 'spatial-tree-node-load')[0]!.click();
     expect(emitted.load[1]).toEqual([['n1'], 'EQUI']);
   });
@@ -272,6 +301,7 @@ describe('SpatialResultTree（ADR 0068 房间层级树）', () => {
     q(b1, 'spatial-tree-toggle')[0]!.click();
     await nextTick();
 
+    expect(q(b1, 'spatial-tree-unit-refno')[0]?.textContent).toBe('b1');
     const leaves = q(b1, 'spatial-tree-leaf');
     expect(leaves.map((el) => el.dataset.refno)).toEqual(['t1', 'x1']);
     // 叶子已内联：不发 expand
@@ -279,7 +309,7 @@ describe('SpatialResultTree（ADR 0068 房间层级树）', () => {
 
     const t1Button = leaves[0]!.querySelector<HTMLButtonElement>('button[title]')!;
     expect(t1Button.title).toBe('t1 · TUBI · 0.21 m · /T1');
-    expect(t1Button.className).toContain('text-gray-800');
+    expect(t1Button.className).toContain('text-foreground');
     const [t1Refno, t1Noun, t1Distance] = Array.from(t1Button.children) as [HTMLElement, HTMLElement, HTMLElement];
     expect(text(t1Refno)).toBe('t1');
     expect(t1Refno.className).toContain('truncate');
@@ -290,7 +320,7 @@ describe('SpatialResultTree（ADR 0068 房间层级树）', () => {
     // x1 不在 store 里：灰字、title 带「未加载」与「跨 2 房」，行尾有跨房小标
     const x1Button = leaves[1]!.querySelector<HTMLButtonElement>('button[title]')!;
     expect(x1Button.title).toBe('x1 · ELBO · 5.00 m · 跨 2 房 · 未加载');
-    expect(x1Button.className).toContain('text-gray-400');
+    expect(x1Button.className).toContain('text-muted-foreground');
     expect(text(q(leaves[1]!, 'spatial-tree-shared')[0])).toBe('跨 2 房');
     expect(q(leaves[0]!, 'spatial-tree-shared')).toHaveLength(0);
 
@@ -304,6 +334,8 @@ describe('SpatialResultTree（ADR 0068 房间层级树）', () => {
     expect(emitted.toggleVisible).toHaveLength(1);
     expect(emitted.toggleVisible[0]![0]!.refno).toBe('t1');
 
+    expect(q(leaves[1]!, 'spatial-tree-leaf-visibility')).toHaveLength(0);
+    expect(q(leaves[1]!, 'spatial-tree-leaf-locate')[0]?.title).toBe('加载并定位');
     // 不在 store 里的叶子合成最小项定位
     x1Button.click();
     expect(emitted.focus[1]![0]).toMatchObject({ refno: 'x1', noun: 'ELBO', loaded: false, distance: 5000 });
@@ -321,11 +353,15 @@ describe('SpatialResultTree（ADR 0068 房间层级树）', () => {
     const r1 = q(host, 'spatial-tree-room')[0]!;
 
     // 房间行的动作：不可点，title 说明要先展开
+    q(r1, 'spatial-tree-more')[0]!.click();
+    await nextTick();
     const roomLoad = q(r1, 'spatial-tree-node-load')[0] as HTMLButtonElement;
     expect(roomLoad.disabled).toBe(true);
     expect(roomLoad.title).toBe('构件太多未全部下发，先展开单元或构件类型取构件');
 
     const b1 = q(r1, 'spatial-tree-unit')[0]!;
+    q(b1, 'spatial-tree-more')[0]!.click();
+    await nextTick();
     const b1Load = q(b1, 'spatial-tree-node-load')[0] as HTMLButtonElement;
     expect(b1Load.disabled).toBe(true);
     expect(b1Load.title).toBe('先展开取该组构件');
@@ -351,6 +387,25 @@ describe('SpatialResultTree（ADR 0068 房间层级树）', () => {
     q(pane, 'spatial-tree-toggle')[0]!.click();
     await nextTick();
     expect(emitted.expand[1]).toEqual([{ otherNoun: 'PANE' }]);
+  });
+
+  it('展开失败在原位显示重试，重新展开失败的单元也可重试', async () => {
+    const capped = tree({ leaves_inline: false });
+    const unit = capped.rooms[0]!.specs[1]!.unit_types[0]!.units[0]!;
+    delete unit.elements;
+    const { host, emitted } = mountTree({ tree: capped, leafErrors: new Map([['unit:b1', '读取中断']]) });
+    const el = q(host, 'spatial-tree-unit')[0]!;
+    const toggle = q(el, 'spatial-tree-toggle')[0]!;
+    toggle.click();
+    await nextTick();
+    expect(el.textContent).toContain('读取中断');
+    q(el, 'spatial-tree-retry')[0]!.click();
+    expect(emitted.expand).toHaveLength(2);
+    toggle.click();
+    await nextTick();
+    toggle.click();
+    await nextTick();
+    expect(emitted.expand).toHaveLength(3);
   });
 
   it('直段行（方案 B）：BRAN 单元展开后构件行之后列直段——「直管 · A → B · 长度」、无效小标、跨房小标；单元行尾「N 段直管」、各层 title 带「· M 段直管」；点行 / 箭头发 focusTube；老服务端没给就一切照旧', async () => {
@@ -436,8 +491,8 @@ describe('SpatialResultTree（ADR 0068 房间层级树）', () => {
     expect(stagedRows.map((el) => [el.dataset.tubeLoaded, el.dataset.tubeHidden ?? null])).toEqual([['true', null], ['true', 'true'], ['false', null]]);
     expect((q(stagedRows[0]!, 'spatial-tree-tube-visibility')[0] as HTMLButtonElement).title).toContain('隐藏这段直管');
     expect((q(stagedRows[1]!, 'spatial-tree-tube-visibility')[0] as HTMLButtonElement).title).toBe('显示这段直管');
-    expect(stagedRows[1]!.querySelector<HTMLButtonElement>('button[title]')!.className).toContain('text-gray-400');
-    expect(stagedRows[0]!.querySelector<HTMLButtonElement>('button[title]')!.className).not.toContain('text-gray-400');
+    expect(stagedRows[1]!.querySelector<HTMLButtonElement>('button[title]')!.className).toContain('text-muted-foreground');
+    expect(stagedRows[0]!.querySelector<HTMLButtonElement>('button[title]')!.className).not.toContain('text-muted-foreground');
     unmountCurrent?.();
 
     // 老服务端：没有 tube_count / tubes——尾巴、直段行都没有，title 只说构件数
@@ -452,8 +507,10 @@ describe('SpatialResultTree（ADR 0068 房间层级树）', () => {
     expect(q(legacyUnit, 'spatial-tree-tubes')).toHaveLength(0);
   });
 
-  it('busy 时动作按钮全部禁用；没有房间命中时给一句空态', () => {
+  it('busy 时动作按钮全部禁用；没有房间命中时给一句空态', async () => {
     const { host } = mountTree({ busy: true });
+    q(host, 'spatial-tree-more')[0]!.click();
+    await nextTick();
     const buttons = [
       ...q(host, 'spatial-tree-node-load'),
       ...q(host, 'spatial-tree-node-show-only'),
@@ -464,7 +521,7 @@ describe('SpatialResultTree（ADR 0068 房间层级树）', () => {
     unmountCurrent?.();
 
     const empty = mountTree({ tree: tree({ rooms: [], total_count: 0, leaf_count: 0 }) });
-    expect(text(q(empty.host, 'spatial-tree')[0])).toBe('当前范围内没有命中的构件。');
+    expect(text(q(empty.host, 'spatial-tree')[0])).toContain('当前范围内没有命中的构件。');
     expect(q(empty.host, 'spatial-tree-room')).toHaveLength(0);
   });
 });

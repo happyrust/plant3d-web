@@ -16,6 +16,7 @@ import type {
   SpatialRoomsResult as ApiSpatialRoomsResult,
   SpatialTreeLeafNode,
   SpatialTreeLeafSelector,
+  SpatialTreeRead,
   SpatialTreeResult,
   SpatialTreeTubeNode,
   SpatialTreeUnitNode,
@@ -32,6 +33,8 @@ import {
   forEachTreeLeaf,
   fullMatchesFromTree,
   mergeTreeLeaves,
+  treeLeafKey,
+  treeNodeLeavesInline,
   treeToNearbyResult,
   tubeKey,
 } from '@/composables/spatialTree';
@@ -71,6 +74,7 @@ import {
   type SpatialQueryServerCenter,
   type SpatialQueryShape,
   type SpatialQuerySortBy,
+  type SpatialResultView,
   type SpatialQueryStatus,
 } from '@/types/spatialQuery';
 import { getSpecValueName } from '@/types/spec';
@@ -91,6 +95,8 @@ type ViewerLike = {
     ensureRefnos: (refnos: string[]) => void;
     /** 逐段眼睛（T4，`DtxCompatScene.setTubeSegmentsVisible`）：回真正作用到了的直段键；旧查看器 / 测试桩没有它时直段眼睛不可用。 */
     setTubeSegmentsVisible?: (keys: string[], visible: boolean) => string[];
+    /** null 表示这段直管未加载，false 表示已加载但不可见。 */
+    isTubeSegmentVisible?: (key: string) => boolean | null;
   };
   cameraFlight: {
     flyTo: (options: { aabb?: [number, number, number, number, number, number] | null; duration?: number; fit?: boolean }) => void;
@@ -116,6 +122,7 @@ type SelectionLike = {
 };
 
 type ToolStoreLike = {
+  toolMode?: Readonly<Ref<string>>;
   pickedQueryCenter: Ref<{ entityId: string; worldPos: [number, number, number] } | null>;
   setToolMode: (mode: string) => void;
   setPickedQueryCenter: (value: { entityId: string; worldPos: [number, number, number] } | null) => void;
@@ -153,7 +160,7 @@ type SpatialQueryStoreOptions = {
   /** 某构件所在房间（`SpatialSource.roomsOf()`）；不注入经 `getModelSource().spatial.roomsOf()` */
   roomsOf?: (refno: string) => Promise<string[]>;
   /** 房间层级树（`SpatialSource.tree()`，ADR 0068）；不注入经 `getModelSource().spatial.tree()` */
-  fetchTree?: (params: ApiSpatialNearbyParams, only?: SpatialTreeLeafSelector) => Promise<SpatialTreeResult>;
+  fetchTree?: (params: ApiSpatialNearbyParams, only?: SpatialTreeRead) => Promise<SpatialTreeResult>;
   createRequestId?: () => string;
   batchLoadRefnos?: BatchLoadRefnosFn;
   /**
@@ -172,6 +179,7 @@ const DEFAULT_SORT_BY_MODE: Record<SpatialQueryMode, SpatialQuerySortBy> = {
 function createDefaultDraft(): SpatialQueryDraft {
   return {
     mode: 'distance',
+    resultView: 'tree',
     rangeCenterSource: 'selected',
     distanceCenterSource: 'refno',
     refno: '',
@@ -721,7 +729,7 @@ function matchFilters(
   filters: SpatialQueryFilters,
   options: { applyKeyword?: boolean } = {},
 ): boolean {
-  if (filters.onlyLoaded && !item.loaded) return false;
+  if ((filters.onlyLoaded || filters.onlyVisible) && !item.loaded) return false;
   if (filters.onlyVisible && !item.visible) return false;
   if (!filters.includeNegative && isNegativeNoun(item.noun)) return false;
   if (filters.nouns.length > 0 && !filters.nouns.includes(item.noun.toUpperCase())) return false;
@@ -1149,6 +1157,15 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
 
   const draft = reactive<SpatialQueryDraft>(createDefaultDraft());
   const status = ref<SpatialQueryStatus>('idle');
+  let queryId = 0;
+  // 同一选择器一次会补齐所有房间。以请求对象隔开新旧结果，避免旧回包覆盖新树。
+  const pendingLeaves = new Map<string, SpatialQueryRequest>();
+  const treeLeafErrors = ref(new Map<string, string>());
+  function resetLeafRequests() {
+    pendingLeaves.clear();
+    treeLeafErrors.value.clear();
+  }
+  const useTree = computed(() => spatialCapabilities.value.tree && draft.resultView !== 'list');
   const error = ref<string | null>(null);
   const resultSet = ref<SpatialQueryResultSet | null>(null);
   const activeResultRefno = ref<string | null>(null);
@@ -1353,28 +1370,36 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
   const hasValidPageLimit = computed(() => isValidPageLimit(draft.limit));
 
   const canSubmit = computed(() => {
-    if (!hasValidPageLimit.value) return false;
+    if (!useTree.value && !hasValidPageLimit.value) return false;
+    if (!Number.isFinite(draft.radius) || draft.radius <= 0) return false;
+    if (draft.mode === 'range' && draft.rangeCenterSource === 'selected') return true;
+    if (draft.mode === 'range' && draft.rangeCenterSource === 'pick') return Boolean(toolStore.pickedQueryCenter.value);
     if (draft.mode === 'distance' && isRefnoCenterSource(draft.distanceCenterSource)) {
-      return draft.refno.trim().length > 0 && draft.radius > 0;
+      return draft.refno.trim().length > 0;
     }
-    return Number.isFinite(draft.center.x) && Number.isFinite(draft.center.y) && Number.isFinite(draft.center.z) && draft.radius > 0;
+    return Number.isFinite(draft.center.x) && Number.isFinite(draft.center.y) && Number.isFinite(draft.center.z);
   });
 
   function resetQuery() {
+    cancelPickCenter();
+    clearResults();
     Object.assign(draft, createDefaultDraft());
     status.value = 'idle';
     error.value = null;
-    resultSet.value = null;
-    activeResultRefno.value = null;
     selectedCenterRefno.value = null;
   }
 
   function clearResults() {
+    queryId += 1;
+    resetLeafRequests();
+    status.value = 'idle';
+    error.value = null;
     resultSet.value = null;
     activeResultRefno.value = null;
   }
 
   function commitResultSet(next: SpatialQueryResultSet | null) {
+    if (next?.request !== resultSet.value?.request) resetLeafRequests();
     resultSet.value = next ? syncResultSetSummary(next) : null;
   }
 
@@ -1412,9 +1437,16 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     error.value = null;
   }
 
+  const pickingCenter = computed(() => toolStore.toolMode?.value === 'pick_query_center');
+
+  // 只有拾取成功才由 pickedQueryCenter 的监听切换起点。取消时原输入和上一个拾取点都保留。
   function startPickCenter() {
-    toolStore.setPickedQueryCenter(null);
+    error.value = null;
     toolStore.setToolMode('pick_query_center');
+  }
+
+  function cancelPickCenter() {
+    if (pickingCenter.value) toolStore.setToolMode('none');
   }
 
   function normalizeRequestFromCenter(center: SpatialQueryPoint, centerSource: SpatialQueryCenterSource): SpatialQueryRequest {
@@ -1422,8 +1454,9 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     const { sortBy } = parseRequestMode(draft);
     return {
       mode: draft.mode,
+      resultView: useTree.value ? 'tree' : 'list',
       centerSource,
-      center,
+      center: { ...center },
       // 半径钳到服务端上限、每页数量补缺省：草稿可能来自 URL / 宿主脚本 / 被清空的输入框，请求不带坏值出门
       radius: clampRadiusMm(draft.radius),
       shape: draft.shape,
@@ -1581,7 +1614,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
       }
       // refno 路由的请求（距离查询 refno / 中心线、「当前选中」无盒兜底）中心要服务端解，「仅看已加载 / 仅看当前可见」
       // 只能在服务端分页之后于本页内后筛：服务端不知道这两项，总数与页数按它的全量计
-      if (request.filters.onlyLoaded || request.filters.onlyVisible) {
+      if (request.resultView !== 'tree' && (request.filters.onlyLoaded || request.filters.onlyVisible)) {
         warnings.push('「仅看已加载 / 仅看当前可见」只在本页内后筛，总数与页数按服务端全量计');
       }
       // 「按名称」在 gen-model-v1 只为本页补名字，全集按 noun / refno 近似排（spec §4.13）：顺序不是名称序，说出来
@@ -1599,7 +1632,9 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
         const capText = typeof full.cap === 'number' && full.cap > 0 ? `，服务端上限 ${full.cap}` : '';
         warnings.push(`完整命中集合已截断：只取到 ${full.refnos.length} / ${full.total} 项${capText}；${BATCH_ACTIONS_LABEL}只作用于取到的这部分`);
       } else if (options.fullMatchesUnavailable) {
-        warnings.push(`完整命中集合取不到；${BATCH_ACTIONS_LABEL}退回只作用于当前页`);
+        warnings.push(request.resultView === 'tree'
+          ? '未能获取全部构件编号，批量操作和复制仅包含已展开读取的构件。'
+          : '完整命中集合取不到，批量操作和复制仅包含本页构件。');
       }
       // 服务端的非致命问题（中心线模式成员表取不到 → 结果可能混入 BRAN 自身构件）原样带给用户
       for (const warning of serverResp.warnings ?? []) {
@@ -1659,7 +1694,8 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
       // 带房间过滤时一条都不追加：本地扫描判不了房间归属，追加进来的就是没过房间条件的（ADR 0067）。
       const serverRefnos = new Set(serverResults.map((raw) => raw.refno));
       const fullRefnos = options.fullMatches ? new Set(options.fullMatches.refnos) : null;
-      if (page === 1 && (!hasMore || fullRefnos) && !hasRoomFilter(request)) {
+      // Refno 查询由服务端按源物项子树排除自身，不能把这些成员作为本地独有项再添回来。
+      if (page === 1 && (!hasMore || fullRefnos) && !hasRoomFilter(request) && !isRefnoRoutedRequest(request)) {
         for (const item of localItems) {
           if (serverRefnos.has(item.refno) || fullRefnos?.has(item.refno)) continue;
           if (!includesKeyword(item.refno, item.noun, request.filters.keyword)) continue;
@@ -1704,7 +1740,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
       resultCap: typeof serverResp?.result_cap === 'number' ? serverResp.result_cap : null,
       page,
       perPage,
-      returnedCount: serverResp ? (serverResp.returned_count ?? mergedItems.length) + localOnlyItems.length : items.length,
+      returnedCount: items.length,
       totalPages: serverResp ? Math.max(1, Math.ceil(serverTotal / perPage)) : 1,
       hasMore,
       total,
@@ -1832,7 +1868,9 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
   function withCompanions(refnos: string[], scope: 'given' | 'all' = 'given', coveredRefnos: string[] = refnos): string[] {
     if (refnos.length === 0) return refnos;
     const tree = resultSet.value?.tree ?? null;
-    const units = tree ? (scope === 'all' ? branUnitRefnosOfTree(tree) : branUnitRefnosCoveredBy(tree, coveredRefnos)) : [];
+    const full = resultSet.value?.fullMatches;
+    const coversTree = scope === 'all' && (tree?.leaves_inline || (full && !full.truncated));
+    const units = tree ? (coversTree ? branUnitRefnosOfTree(tree) : branUnitRefnosCoveredBy(tree, coveredRefnos)) : [];
     const companions = sceneCompanions(refnos, units);
     if (companions.length === 0) return refnos;
     return uniqStrings([...refnos, ...companions]);
@@ -1854,6 +1892,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
 
   async function resolveRequest(): Promise<{ request: SpatialQueryRequest }> {
     status.value = 'resolving-center';
+    if (!Number.isFinite(draft.radius) || draft.radius <= 0) throw new Error('请输入大于 0 的查询半径');
     const centerSource = parseRequestMode(draft).centerSource;
 
     if (draft.mode === 'distance' && isRefnoCenterSource(centerSource)) {
@@ -1888,6 +1927,9 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
       return { request: normalizeRequestFromCenter(draft.center, centerSource) };
     }
 
+    if (![draft.center.x, draft.center.y, draft.center.z].every(Number.isFinite)) {
+      throw new Error('请填写有效的 X、Y、Z 坐标');
+    }
     return { request: normalizeRequestFromCenter(draft.center, centerSource) };
   }
 
@@ -1936,10 +1978,35 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
   }
 
   type RunQueryOptions = {
+    id: number;
     page: number;
     /** 服务端解出的 center 是否写回草稿：「执行空间查询」写；翻页 / 改排序沿用旧请求，不碰草稿 */
     syncDraft: boolean;
   };
+
+  /** 只把已解出的中心同步给仍在使用同一起点的输入，查询期间用户可以继续编辑。 */
+  function resolveServerCenter(request: SpatialQueryRequest, center: SpatialQueryServerCenter | null, syncDraft: boolean) {
+    if (!center) return request;
+    const { x, y, z } = center;
+    if (syncDraft && draft.mode === request.mode && parseRequestMode(draft).centerSource === request.centerSource
+      && (!request.refno || normalizeRefno(draft.refno) === normalizeRefno(request.refno))
+      && draft.center.x === request.center.x && draft.center.y === request.center.y && draft.center.z === request.center.z) {
+      draft.center = { x, y, z };
+      if (request.centerSource === 'selected') selectedCenterRefno.value = null;
+    }
+    return { ...request, center: { x, y, z } };
+  }
+
+  /** 服务器按全部命中分页，批量操作和复制仍只针对符合当前场景筛选的构件。 */
+  function filterSceneMatches(full: SpatialQueryFullMatchSet, keep: (refno: string) => boolean): SpatialQueryFullMatchSet {
+    const refnos = full.refnos.filter(keep);
+    const included = new Set(refnos);
+    const filterGroups = (groups: Record<string, string[]>) => Object.fromEntries(
+      Object.entries(groups).map(([key, ids]) => [key, ids.filter(id => included.has(id))]),
+    );
+    return { ...full, refnos, byDbnum: filterGroups(full.byDbnum), bySpecValue: filterGroups(full.bySpecValue),
+      total: full.truncated ? full.total : refnos.length };
+  }
 
   /** 一次查询的主体：本地扫描 / 服务端 / 全集 / 合并 / 落结果集。失败抛出，由调用方决定清不清旧结果。 */
   async function runQuery(request: SpatialQueryRequest, options: RunQueryOptions): Promise<void> {
@@ -1948,7 +2015,9 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     // 负实体判定依赖服务端清单；失败不阻断查询（响应里的 is_negative 兜底）。
     await ensureNegativeNounsLoaded(negativeNounsFetcher);
 
-    if (isLocalOnlyRequest(request) && !(request.mode === 'range' && spatialSource().capabilities.tree)) {
+    if (options.id !== queryId) return;
+    const wantsTree = request.resultView === 'tree';
+    if (isLocalOnlyRequest(request) && !wantsTree) {
       status.value = 'querying-local';
       const localItems = viewer ? queryLocal(viewer, request) : [];
       status.value = 'merging-results';
@@ -1958,44 +2027,25 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     }
 
     status.value = 'querying-server';
-    // 选了房间且源有房间层级树（ADR 0068）：改打树路由，结果区以树代替平铺分组；树拿不到（旧构建没这条路由）退回平铺
-    if ((request.mode === 'range' || hasRoomFilter(request)) && spatialSource().capabilities.tree) {
+    // 两种模式都以命中构件的全部归属构树。rooms 只在用户指定房间时用于筛选。
+    if (wantsTree) {
       const handled = await runTreeQuery(request, options, viewer);
-      if (handled) return;
+      if (handled || options.id !== queryId) return;
     }
+    if (wantsTree) request = { ...request, resultView: 'list' };
     const serverResp = await querySpatialServer(request, options.page);
+    if (options.id !== queryId) return;
     if (!serverResp.success) {
       throw new Error(serverResp.error || '空间查询失败');
     }
 
     learnNegativeNounsFromFilterOptions(serverResp.filter_options);
 
-    const serverCenter = normalizeServerCenter(serverResp.center);
-    const authoritativeRequest = serverCenter
-      ? {
-        ...request,
-        center: {
-          x: serverCenter.x,
-          y: serverCenter.y,
-          z: serverCenter.z,
-        },
-      }
-      : request;
-    if (serverCenter && options.syncDraft) {
-      draft.center = {
-        x: serverCenter.x,
-        y: serverCenter.y,
-        z: serverCenter.z,
-      };
-      // 「当前选中」的 refno 兜底：服务端已按子树盒解出中心，摘要行改显示坐标
-      if (request.centerSource === 'selected') {
-        selectedCenterRefno.value = null;
-      }
-    }
-
-    // 有翻页才取全集：批量操作要整个命中集合，合并时判「本地命中但服务端整个集合都没有」也要它；没翻页当前页就是全集
-    const hasMore = Boolean(serverResp.has_more ?? serverResp.truncated ?? false);
-    const fullMatches = hasMore ? await fetchFullMatchSet(authoritativeRequest) : null;
+    const authoritativeRequest = resolveServerCenter(request, normalizeServerCenter(serverResp.center), options.syncDraft);
+    // 末页同样需要跨页全集，否则翻到最后一页时「全部命中」会突然缩到这一页。
+    const paginated = options.page > 1 || Boolean(serverResp.has_more ?? serverResp.truncated ?? false);
+    let fullMatches = paginated ? await fetchFullMatchSet(authoritativeRequest) : null;
+    if (options.id !== queryId) return;
 
     // 本地扫描按「中心点 + 半径」画球 / 方，中心线模式的源是一条走廊、服务端也不回 center，
     // 拿草稿里残留的中心去扫只会混进一批不相干的「本地命中」；这一档以服务端为准，loaded 标记走 viewerLoadedRefnos。
@@ -2007,13 +2057,69 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
 
     status.value = 'merging-results';
     const viewerLoadedRefnos = viewer ? new Set(resolveLoadedRefnos(viewer)) : null;
-    commitResultSet(mergeResults(authoritativeRequest, localItems, serverResp, viewerLoadedRefnos, {
+    if (fullMatches && (request.filters.onlyLoaded || request.filters.onlyVisible)) {
+      fullMatches = filterSceneMatches(fullMatches, refno => Boolean(viewerLoadedRefnos?.has(refno)
+        && (!request.filters.onlyVisible || (viewer && isViewerObjectVisible(viewer, refno)))));
+    }
+    const result = mergeResults(authoritativeRequest, localItems, serverResp, viewerLoadedRefnos, {
       fullMatches,
-      fullMatchesUnavailable: hasMore && !fullMatches,
+      fullMatchesUnavailable: paginated && !fullMatches,
       isVisible: viewer ? (refno) => isViewerObjectVisible(viewer, refno) : undefined,
       nameSortExact: spatialSource().capabilities.nameSortExact,
-    }));
+    });
+    if (wantsTree) {
+      result.warnings.unshift('服务端不支持房间层级，已切换为构件列表。');
+      draft.resultView = 'list';
+    }
+    commitResultSet(result);
     status.value = 'ready';
+  }
+
+  /** 场景状态只在查看器里可知。按完整单元分批补齐，旧版服务忽略 leaf_page 时才逐组取。 */
+  async function completeSceneTree(initial: SpatialTreeResult, params: ApiSpatialNearbyParams, id: number) {
+    const pending: SpatialTreeRead[] = [];
+    if (initial.leaf_pages !== undefined) {
+      if (!Number.isSafeInteger(initial.leaf_pages) || initial.leaf_pages < 1 || initial.leaf_pages > initial.leaf_count) {
+        throw new Error('房间明细批数无效，请重新查询');
+      }
+      for (let page = 2; page <= initial.leaf_pages; page++) pending.push({ leafPage: page });
+    } else {
+      const selectors = new Map<string, SpatialTreeLeafSelector>();
+      for (const room of initial.rooms) for (const spec of room.specs) {
+        for (const group of spec.unit_types) for (const unit of group.units) {
+          if (!unit.elements) selectors.set('unit:' + unit.refno, { unit: unit.refno });
+        }
+        for (const group of spec.others.by_noun) {
+          if (!group.elements) selectors.set('noun:' + group.noun, { otherNoun: group.noun });
+        }
+      }
+      pending.push(...selectors.values());
+    }
+
+    let tree = initial;
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(3, pending.length) }, async () => {
+      while (id === queryId && next < pending.length) {
+        const selector = pending[next++]!;
+        try {
+          const partial = await fetchTree(params, selector);
+          if (id !== queryId) return;
+          if (!partial.success) throw new Error(partial.error || '无法读取房间明细');
+          if (partial.total_count !== initial.total_count || partial.leaf_count !== initial.leaf_count
+            || partial.leaf_pages !== initial.leaf_pages) {
+            throw new Error('查询期间模型已变化，请重新查询');
+          }
+          tree = mergeTreeLeaves(tree, partial);
+        } catch (error) {
+          next = pending.length;
+          throw error;
+        }
+      }
+    }));
+    if (id === queryId && tree.rooms.some(node => !treeNodeLeavesInline({ kind: 'room', node }))) {
+      throw new Error('未能获取全部房间明细，请重新查询');
+    }
+    return tree;
   }
 
   /**
@@ -2023,10 +2129,13 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
    */
   async function runTreeQuery(request: SpatialQueryRequest, options: RunQueryOptions, viewer: ViewerLike | null): Promise<boolean> {
     const params = toNearbyParams(request);
+    const filterScene = request.filters.onlyLoaded || request.filters.onlyVisible;
+    const loaded = filterScene ? new Set(viewer ? resolveLoadedRefnos(viewer) : []) : null;
     const [initialTree, facets] = await Promise.all([
-      fetchTree(params),
+      loaded?.size ? fetchTree(params, { leafPage: 1 }) : fetchTree(params),
       querySpatialServer(request, 1, 1).catch(() => null),
     ]);
+    if (options.id !== queryId) return true;
     let treeResp = initialTree;
     if (!treeResp.success) {
       // 房间体制不可用 / 中心没盒这类是真错误（nearby 也会同样失败），直接抛；「源 / 构建没有这条路由」才退回平铺
@@ -2034,63 +2143,39 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
         throw new Error(treeResp.error);
       }
       if (request.mode === 'range') {
-        throw new Error(treeResp.error || '当前服务端不支持范围查询房间层级树，请更新 refactor 分支后端');
+        throw new Error(treeResp.error || '当前服务端不支持房间层级，请切换到构件列表');
       }
       return false;
     }
-    if (request.filters.onlyLoaded || request.filters.onlyVisible) {
-      if (!treeResp.leaves_inline) {
-        const selectors = new Map<string, SpatialTreeLeafSelector>();
-        for (const room of treeResp.rooms) for (const spec of room.specs) {
-          for (const group of spec.unit_types) for (const unit of group.units) {
-            if (!unit.elements) selectors.set(`unit:${unit.refno}`, { unit: unit.refno });
-          }
-          for (const group of spec.others.by_noun) {
-            if (!group.elements) selectors.set(`noun:${group.noun}`, { otherNoun: group.noun });
-          }
-        }
-        const pending = [...selectors.values()];
-        await Promise.all(Array.from({ length: Math.min(4, pending.length) }, async () => {
-          let selector: SpatialTreeLeafSelector | undefined;
-          while ((selector = pending.shift())) {
-            const partial = await fetchTree(params, selector);
-            if (!partial.success) throw new Error(partial.error || '无法读取层级树构件');
-            treeResp = mergeTreeLeaves(treeResp, partial);
-          }
-        }));
+    if (loaded) {
+      if (!treeResp.leaves_inline && loaded.size) {
+        treeResp = await completeSceneTree(treeResp, params, options.id);
+        if (options.id !== queryId) return true;
       }
-      const loaded = new Set(viewer ? resolveLoadedRefnos(viewer) : []);
-      treeResp = filterTreeLeaves(treeResp, (refno) => loaded.has(refno)
-        && (!request.filters.onlyVisible || Boolean(viewer && isViewerObjectVisible(viewer, refno))));
+      treeResp = filterTreeLeaves(treeResp,
+        (refno) => loaded.has(refno) && (!request.filters.onlyVisible || Boolean(viewer && isViewerObjectVisible(viewer, refno))),
+        (key) => {
+          const visible = viewer?.scene.isTubeSegmentVisible?.(key);
+          return request.filters.onlyVisible ? visible === true : visible != null;
+        },
+      );
     }
     if (facets?.success) {
       learnNegativeNounsFromFilterOptions(facets.filter_options);
     }
     const serverResp = treeToNearbyResult(treeResp, request.sortBy, facets?.success ? facets : null);
-    const serverCenter = normalizeServerCenter(serverResp.center);
-    const authoritativeRequest = serverCenter
-      ? { ...request, center: { x: serverCenter.x, y: serverCenter.y, z: serverCenter.z } }
-      : request;
-    if (serverCenter && options.syncDraft) {
-      draft.center = { x: serverCenter.x, y: serverCenter.y, z: serverCenter.z };
-      if (request.centerSource === 'selected') {
-        selectedCenterRefno.value = null;
-      }
-    }
+    const authoritativeRequest = resolveServerCenter(request, normalizeServerCenter(serverResp.center), options.syncDraft);
     const fullMatches = treeResp.leaves_inline ? fullMatchesFromTree(treeResp) : await fetchFullMatchSet(authoritativeRequest);
+    if (options.id !== queryId) return true;
     status.value = 'merging-results';
     const viewerLoadedRefnos = viewer ? new Set(resolveLoadedRefnos(viewer)) : null;
     const merged = mergeResults(authoritativeRequest, [], serverResp, viewerLoadedRefnos, {
       fullMatches,
       fullMatchesUnavailable: !treeResp.leaves_inline && !fullMatches,
       isVisible: viewer ? (refno) => isViewerObjectVisible(viewer, refno) : undefined,
-      nameSortExact: spatialSource().capabilities.nameSortExact,
     });
-    if (request.filters.onlyLoaded || request.filters.onlyVisible) {
-      merged.warnings = merged.warnings.filter((warning) => warning !== '「仅看已加载 / 仅看当前可见」只在本页内后筛，总数与页数按服务端全量计');
-    }
     if (!treeResp.leaves_inline) {
-      merged.warnings.push(`构件太多（${treeResp.leaf_count} 项，超过 ${treeResp.leaf_cap}），树里先只给计数；展开单元或构件类型时再取该组构件`);
+      merged.warnings.push(`共 ${treeResp.leaf_count} 行明细（跨房分别计，含直管），超过 ${treeResp.leaf_cap} 行。展开单元或构件类型查看明细。`);
     }
     commitResultSet({ ...merged, tree: treeResp, page: 1, totalPages: 1, hasMore: false });
     status.value = 'ready';
@@ -2099,11 +2184,15 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
 
   /**
    * 叶子未内联时，按选择器（单元 refno / 其他构件里的一个 noun）把那一组的构件补进树里；补进来的构件同时并进 `items`
-   * （loaded / visible 按查看器算），节点动作与行动作才有东西可动。失败只记 `error`，树照旧。
+   * （loaded / visible 按查看器算），节点动作与行动作才有东西可动。失败只标记该选择器，可原地重试。
    */
   async function expandTreeLeaves(only: SpatialTreeLeafSelector): Promise<void> {
     const current = resultSet.value;
     if (!current?.tree) return;
+    const key = treeLeafKey(only);
+    if (pendingLeaves.get(key) === current.request) return;
+    pendingLeaves.set(key, current.request);
+    treeLeafErrors.value.delete(key);
     try {
       const partial = await fetchTree(toNearbyParams(current.request), only);
       if (!partial.success) {
@@ -2112,6 +2201,13 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
       const latest = resultSet.value;
       if (!latest?.tree || latest.request !== current.request) return;
       const tree = mergeTreeLeaves(latest.tree, partial);
+      const missing = tree.rooms.some((room) => room.specs.some((spec) =>
+        'unit' in only
+          ? spec.unit_types.some((group) => group.units.some((unit) => unit.refno === only.unit && !unit.elements))
+          : spec.others.by_noun.some((group) => group.noun === only.otherNoun && !group.elements),
+      ));
+      if (missing) throw new Error('未返回该组构件，请重新查询');
+
       const viewer = viewerRef.value;
       const loadedRefnos = viewer ? new Set(resolveLoadedRefnos(viewer)) : new Set<string>();
       const known = new Set(latest.items.map((item) => item.refno));
@@ -2128,7 +2224,9 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
       });
       commitResultSet({ ...latest, tree, items: [...latest.items, ...added] });
     } catch (err) {
-      error.value = formatQueryError(err);
+      if (resultSet.value?.request === current.request) treeLeafErrors.value.set(key, formatQueryError(err));
+    } finally {
+      if (pendingLeaves.get(key) === current.request) pendingLeaves.delete(key);
     }
   }
 
@@ -2172,16 +2270,18 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
 
   /** 「执行空间查询」：按当前草稿重解中心再查；失败清掉旧结果（旧结果对应的不是这份草稿）。 */
   async function submitQuery(page = 1) {
+    const id = ++queryId;
     error.value = null;
     activeResultRefno.value = null;
 
     try {
       const { request } = await resolveRequest();
-      await runQuery(request, { page, syncDraft: true });
+      if (id === queryId) await runQuery(request, { id, page, syncDraft: true });
     } catch (err) {
+      if (id !== queryId) return;
+      clearResults();
       error.value = formatQueryError(err);
       status.value = 'error';
-      clearResults();
     }
   }
 
@@ -2191,19 +2291,27 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
    * 「共 N 项」也随之换掉；点空白清掉选中再翻页直接报「请先选中一个模型」并把第 1 页清空。
    * 失败（翻第 2 页撞上 503 `spatial_not_ready` / 网络抖动）保留旧结果，只显示错误条。
    */
-  async function requeryResults(options: { page?: number; sortBy?: SpatialQuerySortBy } = {}) {
+  async function requeryResults(options: { page?: number; sortBy?: SpatialQuerySortBy; resultView?: SpatialResultView } = {}) {
     const current = resultSet.value;
     if (!current) {
       await submitQuery(options.page ?? 1);
       return;
     }
-    const request: SpatialQueryRequest = { ...current.request, sortBy: options.sortBy ?? current.request.sortBy };
+    const request: SpatialQueryRequest = {
+      ...current.request,
+      resultView: options.resultView ?? current.request.resultView,
+      sortBy: options.sortBy ?? current.request.sortBy,
+    };
     error.value = null;
     activeResultRefno.value = null;
 
+    const id = ++queryId;
     try {
-      await runQuery(request, { page: options.page ?? 1, syncDraft: false });
+      await runQuery(request, { id, page: options.page ?? 1, syncDraft: false });
     } catch (err) {
+      if (id !== queryId) return;
+      if (options.resultView) draft.resultView = current.tree ? 'tree' : 'list';
+      if (options.sortBy) draft.sortBy = current.request.sortBy;
       error.value = formatQueryError(err);
       status.value = 'error';
     }
@@ -2747,6 +2855,8 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     setMode,
     applyCurrentSelection,
     startPickCenter,
+    pickingCenter,
+    cancelPickCenter,
     submitQuery,
     requeryResults,
     resetQuery,
@@ -2761,6 +2871,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     showOnlySceneObjects,
     isolateRefnos,
     expandTreeLeaves,
+    treeLeafErrors,
     focusTreeTube,
     toggleTreeTubeVisible,
     toggleResultVisible,
