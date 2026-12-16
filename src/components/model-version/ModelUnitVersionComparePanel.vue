@@ -140,12 +140,8 @@ const elementDiffs = ref(new Map<string, AttributeNetDiffView | 'loading' | stri
 let requestId = 0;
 let summaryRequestId = 0;
 let selfDiffRequestId = 0;
-/**
- * 只在进入浏览时推进。对比装载要几秒，装完比对它：期间进过浏览就不派 `open`——控制器的 `open` 先 `clear()`，
- * 会顺手 `browseExit()` 把浏览图层拆掉，而那时进入浏览的重试循环早已返回。
- * 退出浏览不推进：浏览中发起的对比，装载期间退出浏览，照常打开。
- */
-let browseEntryId = 0;
+/** 版本对、节点或浏览会话变化时，正在装载的普通对比不能再派发 open。 */
+let compareRequestId = 0;
 
 const normalizedRefno = computed(() => unitRefno.value.trim().replace(/\//g, '_'));
 
@@ -154,8 +150,18 @@ const normalizedRefno = computed(() => unitRefno.value.trim().replace(/\//g, '_'
  * 用户换 A / B 之前先收掉上一轮的三维对比；换范围后收起「所有子节点」下展开的构件那一格。
  */
 const nodeTimeline = useNodeVersionTimeline({
-  beforePairChange: () => closeCompare(),
-  afterScopeChange: () => { expandedElement.value = null; },
+  beforePairChange: () => {
+    if (frames.mode.value === 'compare') {
+      // 时间轴换钉复用未换的一侧，旧的列表与树不再属于新的版本对。
+      clearCompareResults();
+    } else {
+      closeCompare();
+    }
+  },
+  afterScopeChange: () => {
+    expandedElement.value = null;
+    if (browsing.value) void exitBrowse();
+  },
 });
 const {
   elementTimeline,
@@ -185,7 +191,8 @@ const timelineRows = nodeTimeline.rows;
 const timelineCounts = nodeTimeline.counts;
 const timelineSlice = nodeTimeline.slice;
 /** 对比按这个单元跑（几何只按单元生成）；查的是构件时它是解出来的所属单元根 */
-const comparedUnitRefno = computed(() => elementTimeline.value?.unitRefno ?? normalizedRefno.value);
+const queriedRefno = computed(() => elementTimeline.value?.refno ?? normalizedRefno.value);
+const comparedUnitRefno = computed(() => elementTimeline.value?.unitRefno ?? queriedRefno.value);
 
 const selectedBefore = computed(() => versionFor(beforeSesno.value));
 const selectedAfter = computed(() => versionFor(afterSesno.value));
@@ -302,6 +309,7 @@ async function reloadVersions(): Promise<void> {
 }
 
 async function loadVersions(): Promise<void> {
+  void exitBrowse();
   closeCompare();
   const run = ++requestId;
   error.value = null;
@@ -310,6 +318,8 @@ async function loadVersions(): Promise<void> {
   versions.value = [];
   // 时间线那一半（三条时间线、成员、A / B、折叠）一并清掉
   nodeTimeline.reset();
+  scrubber.cursor.value = null;
+  scrubUrlNotice.value = null;
   historyUnavailable.value = null;
   nodeVersionsUnavailable.value = null;
   diffSummary.value = null;
@@ -445,6 +455,7 @@ async function netDiffOf(refno: string, a: number, b: number, knownHistory: Mode
 /** `仅自身` 的属性对比：A/B 一变就重取；只在范围是 `仅自身` 时取（三块同进同出，`所有子节点` 下是构件清单） */
 async function loadSelfDiff(): Promise<void> {
   const run = ++selfDiffRequestId;
+  loadingSelfDiff.value = false;
   selfDiff.value = null;
   selfDiffError.value = null;
   if (dbnum.value === null || !pairReady.value || scope.value !== 'self' || !elementTimeline.value) return;
@@ -474,6 +485,7 @@ watch([beforeSesno, afterSesno, scope, dbnum], () => {
 /** 差异摘要（新路由）：A/B 或范围一变就重算；旧服务端没有这条路由只记一次，不再反复打 */
 async function loadDiffSummary(): Promise<void> {
   const run = ++summaryRequestId;
+  loadingSummary.value = false;
   diffSummary.value = null;
   diffSummaryError.value = null;
   elementDiffs.value = new Map();
@@ -524,12 +536,16 @@ async function toggleElementDiff(refno: string): Promise<void> {
   next.set(refno, 'loading');
   elementDiffs.value = next;
   const knownHistory = refno === elementTimeline.value?.refno ? attributeHistory.value : null;
+  // 每次重查、换范围或换版本都会更换摘要代次，同一代内允许多个构件并行展开。
+  const run = summaryRequestId;
   try {
     const view = await netDiffOf(refno, beforeSesno.value!, afterSesno.value!, knownHistory);
+    if (run !== summaryRequestId) return;
     const done = new Map(elementDiffs.value);
     done.set(refno, view);
     elementDiffs.value = done;
   } catch (cause) {
+    if (run !== summaryRequestId) return;
     const failed = new Map(elementDiffs.value);
     failed.set(refno, cause instanceof ModelVersionRouteUnavailableError ? `服务端既没有 element/attribute-diff 也没有 ${cause.route}` : messageOf(cause));
     elementDiffs.value = failed;
@@ -607,13 +623,11 @@ async function runCompareVersions(before: ModelVersion, after: ModelVersion, uni
 async function runCompareUnits(pairs: readonly ModelUnitComparePair[]): Promise<void> {
   // 换单元（容器逐组）/ 换版本重开：视口的单视口 / 分屏跟上一轮走，不用每组再点一次「双视口分屏」
   const keepViewMode = compareRuntime.value?.status === 'ready' ? compareRuntime.value.viewMode : undefined;
+  if (frames.mode.value === 'compare') void exitBrowse();
   closeCompare();
-  rows.value = [];
-  compareCompleted.value = false;
   if (dbnum.value === null || pairs.length === 0) return;
-  const run = ++requestId;
-  const entry = browseEntryId;
-  const current = (): boolean => run === requestId && entry === browseEntryId;
+  const run = compareRequestId;
+  const current = (): boolean => run === compareRequestId;
   comparing.value = true;
   error.value = null;
   activeTab.value = 'model';
@@ -623,7 +637,7 @@ async function runCompareUnits(pairs: readonly ModelUnitComparePair[]): Promise<
     load = await loadModelUnitComparePairs(pairs, {
       loadVersion: (version) => getModelSource().versions.loadVersion(version),
       shouldApply: current,
-      onProgress: (progress) => { compareProgress.value = progress; },
+      onProgress: (progress) => { if (current()) compareProgress.value = progress; },
     });
     if (!current()) return;
     const loaded = load.pairs;
@@ -632,18 +646,15 @@ async function runCompareUnits(pairs: readonly ModelUnitComparePair[]): Promise<
       pickModelUnitCompareGeometry(loaded, side, refno, 'lenient'), refno, { signal });
     const view = buildModelUnitCompareView(loaded, {
       dbnum: dbnum.value,
-      container: { unitRefno: normalizedRefno.value, unitNoun: nodeNoun.value },
+      container: { unitRefno: queriedRefno.value, unitNoun: nodeNoun.value },
       attributesAt,
       viewMode: keepViewMode,
       rawEntries: markRaw,
     });
+    if (browsing.value) void exitBrowse();
     heldGeometries = load.geometries;
     adopted = true;
-    rows.value = view.detail.rows;
-    compareCompleted.value = true;
-    compareActive.value = true;
-    comparedInViewer.value = view.units.map((unit) => unit.unitRefno);
-    dispatchTreeDiffContext(view.treeContext);
+    showCompareResults(view);
     dispatch(view.detail);
     focusQueriedElement();
   } catch (cause) {
@@ -652,7 +663,7 @@ async function runCompareUnits(pairs: readonly ModelUnitComparePair[]): Promise<
   } finally {
     // 作废或半路出错：本次已取到的几何不留，还给来源（装载器自己失败时已经还过）
     if (load && !adopted) void load.release();
-    if (run === requestId) {
+    if (current()) {
       comparing.value = false;
       compareProgress.value = null;
     }
@@ -705,17 +716,32 @@ function refreshCompareEnvironment(): void {
   dispatch({ action: 'refresh-environment' });
 }
 
+function showCompareResults(view: ReturnType<typeof buildModelUnitCompareView>): void {
+  rows.value = view.detail.rows;
+  compareCompleted.value = true;
+  compareActive.value = true;
+  comparedInViewer.value = view.units.map((unit) => unit.unitRefno);
+  dispatchTreeDiffContext(view.treeContext);
+}
+
+function clearCompareResults(): void {
+  if (compareCompleted.value) dispatchTreeDiffContext(null);
+  rows.value = [];
+  compareCompleted.value = false;
+  comparedInViewer.value = [];
+}
+
 function closeCompare(): void {
+  compareRequestId += 1;
+  comparing.value = false;
+  compareProgress.value = null;
   const wasActive = compareActive.value || compareRuntime.value !== null;
   // 先落自己的状态再派发：`handleCompareLifecycle` 会同步收到这一发 close，看到已不活跃就不再重复处理
   compareActive.value = false;
   compareRuntime.value = null;
-  comparedInViewer.value = [];
+  clearCompareResults();
   releaseHeldGeometries();
-  if (wasActive) {
-    dispatch({ action: 'close' });
-    dispatchTreeDiffContext(null);
-  }
+  if (wasActive) dispatch({ action: 'close' });
 }
 
 // ---------------------------------------------------------------------------
@@ -737,6 +763,12 @@ let offVersionBrowseApi: (() => void) | null = null;
 const frames = useVersionFrames({
   source: getModelSource().versions,
   controller: lazyBrowseApi,
+  closeCompare,
+  onCompare: (view) => {
+    if (frames.mode.value !== 'compare' || compareRuntime.value?.status === 'error') return;
+    activeTab.value = 'model';
+    showCompareResults(view);
+  },
 });
 const browsing = computed(() => frames.mode.value !== 'idle');
 
@@ -769,22 +801,21 @@ async function enterBrowse(): Promise<void> {
   const sesno = scrubber.cursor.value;
   if (sesno === null || dbnum.value === null) return;
   const run = ++browseRequestId;
-  browseEntryId += 1;
   browseLayerNotice.value = null;
   // 先进浏览之前必须把对比模式关掉：对比的 `open` 会走 `clear()` → `browseExit()`，
   // 把刚建好的浏览图层清掉，之后 `browseShow` 全部静默返回——几何进了缓存但一帧不显示，
   // 表现就是「浏览按钮点了、时间轴在动、视口永远不更新」。
   // 面板挂载时 `compare_autorun=1` 会自动进对比，这条尤其必要；那时对比多半还在装载，
-  // 装完的 `open` 由上面推进的 `browseEntryId` 挡住。
+  // 关闭时作废正在取数的对比。
   closeCompare();
   // `closeCompare` 只派事件，视口那边拆对比图层是异步的；让出几轮微任务再 `browseEnter`，
   // 否则视口仍在收尾，`host.viewer()` / `host.primaryLayer()` 拿不到，图层建不起来
   // （`browseLayerReady` 一直是 false，而 `__dtxViewer` / `__dtxLayer` 早已就绪）。没建起来就重进，最多 8 次。
   await nextTick();
   if (run !== browseRequestId) return;
-  const unitRefnos = scope.value === 'subtree' && geometryGroups.value.length > 0
-    ? geometryGroups.value.map((group) => group.unitRefno!)
-    : [comparedUnitRefno.value];
+  const unitRefnos = hasUnit.value
+    ? [comparedUnitRefno.value]
+    : geometryGroups.value.map((group) => group.unitRefno!);
   const layerReady = (): boolean => frames.debug.value.browseLayerReady;
   // 每轮都要等整帧加载完（秒级）。这期间退出、卸载、重新进入（都会推进 `browseRequestId`）或转去对比，
   // 再调 `frames.enterBrowse` 就会把浏览图层建回来——卸载后成了孤儿图层，对比也被改回浏览。
@@ -794,10 +825,13 @@ async function enterBrowse(): Promise<void> {
     await frames.enterBrowse({
       dbnum: dbnum.value,
       unitRefnos,
+      rootRefno: queriedRefno.value,
+      isContainer: !hasUnit.value,
+      pins: scrubber.pins.value,
       cursor: sesno,
       ordered: scrubber.versions.value.map((v) => v.sesno),
       scope: scope.value,
-      focusRefno: queriedIsUnitRoot.value ? null : queriedElementRefno.value,
+      focusRefno: scope.value === 'self' ? queriedElementRefno.value : null,
       latest: scrubber.versions.value.at(-1)?.sesno ?? null,
     });
     if (superseded() || layerReady()) return;
@@ -817,6 +851,7 @@ async function enterBrowse(): Promise<void> {
 async function exitBrowse(): Promise<void> {
   browseRequestId += 1;
   browseLayerNotice.value = null;
+  if (frames.mode.value === 'idle') return;
   await frames.exitBrowse();
 }
 
@@ -828,6 +863,14 @@ const offCursorChange = scrubber.onCursorChange((sesno, trigger) => {
 watch(() => scrubber.pins.value, (pins) => { frames.pinsChanged(pins); }, { deep: true });
 
 async function enterCompareFromScrubber(): Promise<void> {
+  if (!pairReady.value || dbnum.value === null) return;
+  if (comparing.value) closeCompare();
+  if (frames.mode.value === 'idle') {
+    const run = browseRequestId + 1;
+    await enterBrowse();
+    if (run !== browseRequestId || !frames.debug.value.browseLayerReady) return;
+  }
+  if (!pairReady.value) return;
   await frames.enterCompare();
 }
 
@@ -888,18 +931,18 @@ function handleCompareLifecycle(event: Event): void {
   // 视口侧关掉对比（ViewerPanel 的关闭按钮）：树的差异模式一并退出，持有的版本几何一并释放
   compareActive.value = false;
   compareRuntime.value = null;
-  comparedInViewer.value = [];
+  clearCompareResults();
   releaseHeldGeometries();
-  dispatchTreeDiffContext(null);
+  if (frames.mode.value === 'compare') void exitBrowse();
 }
 
 function handleCompareRuntime(event: Event): void {
   compareRuntime.value = (event as CustomEvent<ModelUnitVersionCompareRuntimeState | null>).detail ?? null;
   compareActive.value = compareRuntime.value !== null;
   // 三维装载失败：两侧几何已用不上，服务端快照现在就还；树差异模式的属性取数口随之失效，一并退出。错误卡留着，「退出」照旧收尾
-  if (compareRuntime.value?.status === 'error' && heldGeometries.length > 0) {
+  if (compareRuntime.value?.status === 'error') {
     releaseHeldGeometries();
-    dispatchTreeDiffContext(null);
+    clearCompareResults();
   }
 }
 
@@ -943,7 +986,7 @@ async function autorunFromUrl(): Promise<void> {
   }
   await runCompare();
   // runCompare 会先清 error；回落提示放在它之后，且不盖住真正的失败
-  if (fallbackNote && requestId === run + 1 && !error.value) error.value = fallbackNote;
+  if (fallbackNote && requestId === run && !error.value) error.value = fallbackNote;
 }
 
 /** 模型树右键「查看历史版本」/ 属性面板「历史」：把输入框换成那个节点并直接查一次（面板已开 / 刚被这一笔打开都走这里）。 */
@@ -1032,7 +1075,7 @@ onBeforeUnmount(() => {
         </button>
       </form>
       <p v-if="dbnum !== null" class="mt-1.5 text-[11px] text-muted-foreground" data-testid="model-unit-compare-scope">
-        DB {{ dbnum }} · {{ normalizedRefno }}<template v-if="nodeNoun">（{{ nodeNoun }}）</template>
+        DB {{ dbnum }} · {{ queriedRefno }}<template v-if="nodeNoun">（{{ nodeNoun }}）</template>
         <template v-if="queriedElementRefno">
           · 所属单元 {{ comparedUnitRefno }}（{{ elementTimeline?.unitNoun }}）
         </template>
@@ -1221,7 +1264,7 @@ onBeforeUnmount(() => {
           @run-group="runCompareGroup"
           @run-groups="runCompareGroups"
           @confirm="confirmGroups"
-          @close="closeCompare"
+          @close="frames.mode.value === 'compare' ? exitBrowse() : closeCompare()"
           @set-view-mode="setCompareViewMode"
           @set-side="setCompareSide"
           @set-diff-only="setCompareDiffOnly"

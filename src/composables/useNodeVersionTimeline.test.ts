@@ -132,7 +132,7 @@ describe('useNodeVersionTimeline', () => {
     expect(beforePairChange).toHaveBeenCalledTimes(3);
   });
 
-  it('applyManualPair：填错回文案、不动两端；填对按新旧摆正、不走 beforePairChange（容器兜底）', () => {
+  it('applyManualPair：填错不动两端，填对按新旧摆正并作废上一轮分组对比', () => {
     const beforePairChange = vi.fn();
     const state = useNodeVersionTimeline({ beforePairChange });
     state.setNode({ timeline: timelineOf('2_1', null, [[7, 'noop', null]]), history: null, nodeVersions: null, hasMembers: null });
@@ -144,9 +144,12 @@ describe('useNodeVersionTimeline', () => {
     expect(state.applyManualPair()).toBe('手填的 A / B 要是两个不同的会话号');
     state.manualA.value = '30';
     state.manualB.value = '12';
+    expect(beforePairChange).not.toHaveBeenCalled();
     expect(state.applyManualPair()).toBeNull();
     expect([state.beforeSesno.value, state.afterSesno.value]).toEqual([12, 30]);
-    expect(beforePairChange).not.toHaveBeenCalled();
+    expect(beforePairChange).toHaveBeenCalledTimes(1);
+    expect(state.applyManualPair()).toBeNull();
+    expect(beforePairChange).toHaveBeenCalledTimes(1);
   });
 
   it('徽章按范围取列、「仅属性」只在版本表没算成一版时；reset 清空；sessionTimeOf 从并起来的行里取', () => {

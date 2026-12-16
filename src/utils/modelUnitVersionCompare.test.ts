@@ -56,6 +56,18 @@ describe('modelUnitVersionCompare', () => {
     expect(shouldOpenModelUnitVersionCompareFromUrl('?unit_refno=24381_145018&compare_autorun=1')).toBe(true);
     expect(shouldOpenModelUnitVersionCompareFromUrl('?compare_autorun=1')).toBe(false);
     expect(shouldOpenModelUnitVersionCompareFromUrl('?unit_refno=24381_145018')).toBe(false);
+    expect(shouldOpenModelUnitVersionCompareFromUrl('?unit_refno=24381_145018&cursor=791')).toBe(true);
+    expect(shouldOpenModelUnitVersionCompareFromUrl('?cursor=791')).toBe(false);
+  });
+
+  it('从浏览页面复制普通 A/B 链接时移除旧游标与浏览范围', () => {
+    const url = new URL(buildModelUnitVersionCompareUrl(
+      'http://localhost/?cursor=700&scope=self&show_dbnum=7997', '24381_145018', 791, 897,
+    ));
+    expect(url.searchParams.has('cursor')).toBe(false);
+    expect(url.searchParams.has('scope')).toBe(false);
+    expect(url.searchParams.get('show_dbnum')).toBe('7997');
+    expect(shouldOpenModelUnitVersionCompareFromUrl(url.search)).toBe(true);
   });
 
   it('分享链接保留其它查询参数、规范化 refno，并把较早版本放在 A', () => {

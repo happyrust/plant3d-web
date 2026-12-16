@@ -153,8 +153,8 @@ export async function loadModelUnitComparePairs(
 
 /**
  * 「哪一侧、哪个 refno」该去哪份几何里取属性。
- * - `lenient`（面板）：多单元时按那一侧的 `refnos` 找，找不到（单元根自己 / 幽灵）退到第一份；
- * - `strict`（校审恢复）：按单元根、那一侧的 `refnos` 与属主表找，必须恰好一份，否则报错——不猜归属。
+ * 改挂后两侧可能属于不同单元，优先找当前侧。新增或删除时，仅用存在侧定位同一单元的另一份快照。
+ * 校审恢复要求唯一命中，面板在两侧都没有归属信息时才回落到第一份。
  */
 export function pickModelUnitCompareGeometry(
   loaded: readonly LoadedModelUnitComparePair[],
@@ -162,20 +162,18 @@ export function pickModelUnitCompareGeometry(
   refno: string,
   mode: 'lenient' | 'strict',
 ): ModelVersionGeometry {
-  if (mode === 'strict') {
-    const matches = loaded.filter(({ pair, geometries }) => pair.unitRefno === refno
-      || geometries[side].refnos.includes(refno) || geometries[side].ownerByRefno?.has(refno));
-    if (matches.length !== 1) throw new Error(`无法唯一确定 ${refno} 的历史单元`);
-    return matches[0]!.geometries[side];
-  }
-  const hit = loaded.length > 1 ? loaded.find(({ geometries }) => geometries[side].refnos.includes(refno)) : undefined;
-  return (hit ?? loaded[0]!).geometries[side];
+  const matchesFor = (at: ModelUnitCompareSide) => loaded.filter(({ pair, geometries }) =>
+    pair.unitRefno === refno || geometries[at].refnos.includes(refno) || geometries[at].ownerByRefno?.has(refno));
+  let matches = matchesFor(side);
+  if (!matches.length) matches = matchesFor(side === 'before' ? 'after' : 'before');
+  if (mode === 'strict' && matches.length !== 1) throw new Error(`无法唯一确定 ${refno} 的历史单元`);
+  return (matches[0] ?? loaded[0]!).geometries[side];
 }
 
 /**
  * 装好的几对 → 三维 `open` 的 detail 与模型树差异模式的上下文（ADR 0065 §1.4 / ADR 0066 三维联动）。
  * 单单元：detail 两侧就是那个单元的、不带 `units`；多单元：两侧按 `mergeModelUnitVersionSides` 并起来、`unitRefno` 是容器、`units` 各一份。
- * 每个单元各比一份几何差异、各折一份树模型拼起来（B 侧 tombstone 的单元根也进树，见 `buildTreeDiffModels`）。
+ * 分组明细保留单元内增删。全局列表、着色和树共用跨单元按 refno 对齐后的几何差异。
  */
 export function buildModelUnitCompareView(
   loaded: readonly LoadedModelUnitComparePair[],
@@ -209,7 +207,14 @@ export function buildModelUnitCompareView(
     after: sideOf(pair.after, geometries.after),
     rows: compareModelUnitGeometry(snapshotsOf(geometries.before), snapshotsOf(geometries.after)),
   }));
-  const rows = units.flatMap((unit) => unit.rows);
+  // refno 只出现在一组时，组内结果就是全局结果，保持面板的分组顺序。跨组时才需要重新对齐两端。
+  const groupRows = units.flatMap(unit => unit.rows);
+  const rows = new Set(groupRows.map(row => row.refno)).size === groupRows.length
+    ? groupRows
+    : compareModelUnitGeometry(
+      loaded.flatMap(({ geometries }) => snapshotsOf(geometries.before)),
+      loaded.flatMap(({ geometries }) => snapshotsOf(geometries.after)),
+    );
   const single = units.length === 1 && !options.asUnits ? units[0]! : null;
   const identity = { dbnum: options.dbnum, ...options.container };
   const detail: ModelUnitVersionCompareOpenDetail = {
@@ -224,14 +229,23 @@ export function buildModelUnitCompareView(
     ...(options.viewMode ? { viewMode: options.viewMode } : {}),
     ...(single ? {} : { units }),
   };
-  const models = units.flatMap((unit, index) => buildTreeDiffModels({
+  const ownersFor = (side: ModelUnitCompareSide) => {
+    if (loaded.length === 1) return loaded[0]!.geometries[side].ownerByRefno;
+    const owners = new Map<string, string>();
+    for (const { geometries } of loaded) {
+      geometries[side].ownerByRefno?.forEach((owner, child) => owners.set(child, owner));
+    }
+    return owners;
+  };
+  const models = buildTreeDiffModels({
     dbnum: options.dbnum,
-    before: unit.before.version,
-    after: unit.after.version,
-    rows: unit.rows,
-    beforeOwners: loaded[index]!.geometries.before.ownerByRefno,
-    afterOwners: loaded[index]!.geometries.after.ownerByRefno,
-  }));
+    before: detail.before.version,
+    after: detail.after.version,
+    afterUnits: units.map(unit => unit.after.version),
+    rows,
+    beforeOwners: ownersFor('before'),
+    afterOwners: ownersFor('after'),
+  });
   return {
     units,
     detail,

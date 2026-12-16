@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { Box3, PerspectiveCamera, Raycaster, Vector2, Vector3 } from 'three';
+import { Box3, Color, PerspectiveCamera, Raycaster, Vector2, Vector3 } from 'three';
 
 import { createModelUnitCompareController, type BrowseFrameDetail, type ModelUnitCompareHost } from './modelUnitCompareController';
 
@@ -23,8 +23,6 @@ import {
  */
 
 type FakeObject = { id: string; visible: boolean; box: Box3; material?: unknown };
-
-/** 够控制器用的假 DTXLayer：对象显隐、包围盒、射线命中按 id 表给 */
 class FakeLayer {
   objects = new Map<string, FakeObject>();
   disposed = false;
@@ -51,7 +49,10 @@ class FakeLayer {
     return distance === undefined ? null : { distance };
   }
   setObjectMaterial(id: string, material: unknown): void { const o = this.objects.get(id); if (o) o.material = material; }
+  getObjectColor(): Color { return new Color(0xff00ff); }
   dispose(): void { this.disposed = true; }
+  removeObjects(ids: string[]): number { return ids.filter((id) => this.objects.delete(id)).length; }
+  recompile(): void {}
   asLayer(): DTXLayer { return this as unknown as DTXLayer; }
 }
 
@@ -104,8 +105,6 @@ function detailOf(overrides: Partial<ModelUnitVersionCompareOpenDetail> = {}): M
 }
 
 type Harness = ReturnType<typeof harness>;
-
-/** 主图层里装着目标单元 1_1 的三个构件 + 环境里的 9_9；隔离图层装几何时按 refnos 造 `unit-compare:a|b:<refno>:0` */
 function harness(options: { isDev?: boolean; loadedObjects?: (prefix: string) => number } = {}) {
   const viewer = fakeViewer();
   const primary = new FakeLayer(['o:1_2:0', 'o:1_3:0', 'o:1_4:0', 'o:9_9:0']);
@@ -133,6 +132,7 @@ function harness(options: { isDev?: boolean; loadedObjects?: (prefix: string) =>
       const fake = layer as unknown as FakeLayer;
       const prefix = loadOptions.objectIdPrefix;
       if (!prefix) return { loadedObjects: refnos.length }; // 环境重取
+      if (loadOptions.replaceExistingObjects) fake.removeObjects(fake.getAllObjectIds().filter((id) => id.startsWith(`${prefix}:`)));
       const count = options.loadedObjects?.(prefix) ?? refnos.length;
       for (const refno of refnos.slice(0, count)) fake.objects.set(`${prefix}:${refno}:0`, { id: `${prefix}:${refno}:0`, visible: true, box: new Box3(new Vector3(0, 0, 0), new Vector3(2, 2, 2)) });
       return { loadedObjects: count };
@@ -255,6 +255,28 @@ describe('modelUnitCompareController', () => {
     expect(h.selection.clearSelection).toHaveBeenCalledTimes(1);
     await flush();
     expect(h.published.at(-1)).toBeNull();
+  });
+
+  it('清理也恢复 B 之后才新增、进入时按整单元隐藏的构件', async () => {
+    const h = current = harness();
+    await h.controller.open(detailOf({ before: side(10, ['1_2', '1_3']), rows: ROWS.slice(0, 2) }));
+    expect(h.primary.isObjectVisible('o:1_4:0')).toBe(false);
+    await h.controller.refreshEnvironment();
+    h.controller.clear();
+    expect(h.primary.isObjectVisible('o:1_4:0')).toBe(true);
+    expect(h.primary.isObjectVisible('o:1_3:0')).toBe(false);
+  });
+
+  it('部分网格缺失时提示具体的版本和构件，不把不完整的图层标为就绪', async () => {
+    const h = current = harness();
+    const load = h.host.loadInstances;
+    h.host.loadInstances = async (...args) => ({
+      ...await load(...args), missingRefnos: args[3].objectIdPrefix === 'unit-compare:b' ? ['1_2'] : [],
+    });
+    await h.controller.open(detailOf());
+    expect(h.controller.state.value?.status).toBe('error');
+    expect(h.toasts[0]).toMatch(/版本 B.*1_2/);
+    expect(h.primary.isObjectVisible('o:1_2:0')).toBe(true);
   });
 
   it('setSide / setDiffOnly / setViewMode：没 ready 不动；ready 后切 A 开 A 层关 B 层，只看差异藏 unchanged，切分屏先收工具', async () => {
@@ -588,6 +610,21 @@ describe('modelUnitCompareController', () => {
     expect(h.primary.isObjectVisible('o:1_2:0')).toBe(false);
   });
 
+  it('切帧撤掉已删除对象，回到最新时撤掉历史层内容并恢复环境原始显隐', async () => {
+    const h = current = harness();
+    h.controller.browseEnter({ dbnum: 8000, unitRefnos: ['1_1'] });
+    await h.controller.browseShow(browseFrame(10, 'g1', ['1_2']));
+    await h.controller.browseShow(browseFrame(11, 'g2', ['1_4']));
+    expect(h.created[0]!.getVisibleObjectIds()).toEqual(['unit-browse:1_1:1_4:0']);
+    await h.controller.browseShow({ ...browseFrame(20, null), units: [] });
+    expect(h.created[0]!.getVisibleObjectIds()).toEqual([]);
+    expect(h.primary.getVisibleObjectIds()).toEqual(['o:1_2:0', 'o:1_4:0', 'o:9_9:0']);
+    expect(h.controller.browse.value.installed).toEqual([]);
+    await h.controller.browseShow(browseFrame(10, 'g1', ['1_2']));
+    expect(h.primary.isObjectVisible('o:1_4:0')).toBe(false);
+    expect(h.created[0]!.getVisibleObjectIds()).toEqual(['unit-browse:1_1:1_2:0']);
+  });
+
   it('browseExit：卸图层、恢复环境显隐与相机、清角标（R3.14）', async () => {
     const h = current = harness();
     const cameraBefore = h.viewer.camera.position.clone();
@@ -629,7 +666,12 @@ describe('modelUnitCompareController', () => {
     const bObjectsBefore = b.getAllObjectIds().slice();
     const loadCallsBefore = (h.host.loadInstances as ReturnType<typeof vi.fn>).mock.calls.length;
 
-    await h.controller.replaceSide('before', side(30, ['1_2']));
+    const next = detailOf({ before: side(12, ['1_2']), rows: [
+      { refno: '1_2', noun: 'FTUB', status: 'unchanged' },
+      { refno: '1_3', noun: 'FTUB', status: 'added' },
+    ] });
+    h.controller.setDiffOnly(true);
+    await h.controller.replaceSide('before', next.before, next);
 
     const browseCalls = (h.host.loadInstances as ReturnType<typeof vi.fn>).mock.calls.slice(loadCallsBefore);
     expect(browseCalls).toHaveLength(1);
@@ -637,7 +679,62 @@ describe('modelUnitCompareController', () => {
     // B 侧一个对象都没动
     expect(b.getAllObjectIds()).toEqual(bObjectsBefore);
     // A 侧换了新的一版：1_2 装进去了
-    expect(a.getAllObjectIds()).toContain('unit-compare:a:1_2:0');
+    expect(a.disposed).toBe(true);
+    expect(h.created[2]!.getAllObjectIds()).toEqual(['unit-compare:a:1_2:0']);
+    expect(b.getVisibleObjectIds()).toEqual(['unit-compare:b:1_3:0']);
+    expect(h.controller.state.value!.detail.before.sesno).toBe(12);
+    expect(h.controller.statusCounts.value).toEqual({ added: 1, deleted: 0, modified: 0, unchanged: 1 });
+  });
+
+  it('新钉仍在等待历史数据时，已经过期的单侧装载不能进场', async () => {
+    const h = current = harness();
+    expect(await h.controller.open(detailOf())).toBe(true);
+    let latest = true;
+    const pending = h.controller.replaceSide('before', side(12, ['1_2']), undefined, () => latest);
+    latest = false;
+    await pending;
+    expect(h.controller.state.value!.detail.before.sesno).toBe(10);
+    expect(h.created[0]!.disposed).toBe(false);
+    expect(h.created[2]!.disposed).toBe(true);
+  });
+
+  it('换钉失败或被下一次替换取消，未完成的图层不会覆盖就绪结果', async () => {
+    const h = current = harness();
+    await h.controller.open(detailOf());
+    const original = h.host.loadInstances;
+    h.host.loadInstances = async () => ({ loadedObjects: 1, missingRefnos: ['1_4'] });
+    await expect(h.controller.replaceSide('before', side(12, ['1_4']))).rejects.toThrow('1_4');
+    expect(h.controller.state.value!.detail.before.sesno).toBe(10);
+    expect(h.created[0]!.disposed).toBe(false);
+    expect(h.created[2]!.disposed).toBe(true);
+
+    let finish!: () => void;
+    h.host.loadInstances = async (...args) => {
+      await new Promise<void>((resolve) => { finish = resolve; });
+      return original(...args);
+    };
+    const slow = h.controller.replaceSide('before', side(13, ['1_2']));
+    h.host.loadInstances = original;
+    await h.controller.replaceSide('before', side(15, ['1_3']));
+    finish();
+    await slow;
+    expect(h.controller.state.value!.detail.before.sesno).toBe(15);
+    expect(h.created[3]!.disposed).toBe(true);
+    expect(h.created.filter((layer) => !layer.disposed)).toEqual([h.created[1], h.created[4]]);
+  });
+
+  it('子树浏览只隐藏当前帧内的单元，空帧单元仍隐藏最新几何', async () => {
+    const h = current = harness();
+    const resolve = h.host.resolve.objectIdsByUnitRefno;
+    h.host.resolve.objectIdsByUnitRefno = (dbnum, root) => root === '9_1' ? ['o:9_9:0'] : resolve(dbnum, root);
+    h.controller.browseEnter({ dbnum: 8000, unitRefnos: [] });
+    await h.controller.browseShow(browseFrame(10, 'g:old'));
+    expect(h.primary.getVisibleObjectIds()).toEqual(['o:9_9:0']);
+    await h.controller.browseShow({ ...browseFrame(15, null), units: [{ unitRefno: '9_1', geometryKey: null, entries: new Map() }] });
+    expect(h.primary.getVisibleObjectIds()).toEqual(['o:1_2:0', 'o:1_4:0']);
+    expect(h.created[0]!.getAllObjectIds()).toEqual([]);
+    h.controller.browseExit();
+    expect(h.primary.getVisibleObjectIds()).toEqual(['o:1_2:0', 'o:1_4:0', 'o:9_9:0']);
   });
 
   it('clear 时浏览还开着：先收浏览再放对比图层，避免同一层被 dispose 两次', async () => {

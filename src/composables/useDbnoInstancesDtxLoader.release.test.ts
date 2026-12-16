@@ -61,6 +61,25 @@ afterEach(() => {
 });
 
 describe('整套替换：旧对象拿掉，不是隐藏', () => {
+  it('隔离图层按单元前缀替换整个版本，移除消失的构件和同 refno 的旧对象，保留其他单元', async () => {
+    const { loadDbnoInstancesForVisibleRefnosDtx } = await import('./useDbnoInstancesDtxLoader');
+    const layer = await newLayer();
+    const dbno = freshDbno();
+    const load = (unit: string, ids: string[], x: number) => loadDbnoInstancesForVisibleRefnosDtx(layer, dbno, ids, {
+      isolated: true, replaceExistingObjects: true, objectIdPrefix: `unit-browse:${unit}`,
+      instanceEntriesByRefno: new Map(ids.map((id) => [id, [entry(id, '1', x)]])) as never,
+    });
+    await load('1_11', ['1_5'], 1);
+    await load('1_1', ['1_2', '1_3'], 2);
+    await load('1_1', ['1_2'], 3);
+    await load('1_1', ['1_2'], 4);
+    const ids = layer.getVisibleObjectIds();
+    expect(ids).toHaveLength(2);
+    expect(layer.getStats().totalObjects).toBe(2);
+    expect(ids.map((id) => layer.getObjectMatrix(id)!.elements[12])).toEqual([1, 4]);
+    expect(ids.some((id) => id.includes(':1_3:'))).toBe(false);
+  });
+
   it('连续重载三次，图层里的对象数稳定不涨；旧对象不在了，构件指到的是新对象', async () => {
     const mod = await import('./useDbnoInstancesDtxLoader');
     const layer = await newLayer();
