@@ -4,7 +4,7 @@ import { createApp, h, nextTick } from 'vue';
 import SpatialResultTree from './SpatialResultTree.vue';
 
 import type { SpatialTreeResult, SpatialTreeTubeNode, SpatialTreeUnitNode } from '@/api/genModelSpatialApi';
-import type { SpatialQueryResultItem } from '@/types/spatialQuery';
+import type { SpatialQueryResultItem, SpatialTreeExpansion } from '@/types/spatialQuery';
 
 /**
  * 房间层级树组件（ADR 0068，plan 2026-09-20 spatial-room-hierarchy-tree §4.3）：五层渲染与计数、缺省折叠、
@@ -108,6 +108,7 @@ let unmountCurrent: (() => void) | null = null;
 
 function mountTree(options: {
   tree?: SpatialTreeResult;
+  resumeExpansion?: SpatialTreeExpansion;
   items?: SpatialQueryResultItem[];
   activeRefno?: string | null;
   leafErrors?: ReadonlyMap<string, string>;
@@ -122,6 +123,7 @@ function mountTree(options: {
   const app = createApp({
     render: () => h(SpatialResultTree, {
       tree: options.tree ?? tree(),
+      resumeExpansion: options.resumeExpansion,
       items: options.items ?? [],
       activeRefno: options.activeRefno ?? null,
       busy: options.busy ?? false,
@@ -341,6 +343,20 @@ describe('SpatialResultTree（ADR 0068 房间层级树）', () => {
     expect(emitted.focus[1]![0]).toMatchObject({ refno: 'x1', noun: 'ELBO', loaded: false, distance: 5000 });
   });
 
+  it('重查后只展开之前点击的房间路径，跨房单元不重复请求', () => {
+    const { host, emitted } = mountTree({ resumeExpansion: { roomRefno: 'r2', specValue: 3, selector: { unit: 'b1' } } });
+    const rooms = q(host, 'spatial-tree-room');
+    expect(q(rooms[0]!, 'spatial-tree-leaf')).toHaveLength(0);
+    expect(q(rooms[1]!, 'spatial-tree-leaf')).toHaveLength(1);
+    expect(emitted.expand).toEqual([]);
+  });
+
+  it('重查后恢复其他构件的类型路径', () => {
+    const { host } = mountTree({ resumeExpansion: { roomRefno: 'r1', specValue: 0, selector: { otherNoun: 'PANE' } } });
+    expect(q(host, 'spatial-tree-other-noun')).toHaveLength(1);
+    expect(q(host, 'spatial-tree-leaf')).toHaveLength(1);
+  });
+
   it('叶子未内联（服务端超上限）：单元第一次展开发 expand 且只发一次、显示「取构件中…」；高层动作不可点并给原因', async () => {
     const capped = tree({ leaves_inline: false, leaf_count: 9000 });
     for (const room of capped.rooms) {
@@ -406,6 +422,38 @@ describe('SpatialResultTree（ADR 0068 房间层级树）', () => {
     toggle.click();
     await nextTick();
     expect(emitted.expand).toHaveLength(3);
+  });
+
+  it('仅余直管时每层说明段数，仍可展开定位，不提供空构件动作', async () => {
+    const filtered = tree({ total_count: 0, total_tube_count: 1, leaf_count: 1 });
+    const room = filtered.rooms[0]!;
+    const spec = room.specs[1]!;
+    const type = spec.unit_types[0]!;
+    const unit = type.units[0]!;
+    filtered.rooms = [room];
+    room.specs = [spec];
+    spec.unit_types = [type];
+    spec.others = { by_noun: [], count: 0 };
+    unit.elements = [];
+    unit.tubes = [{ ordinal: 0, from: 't1', to: 'x1', from_noun: 'TUBI', to_noun: 'ELBO',
+      distance: 8, length: 275, aabb: { min: [0, 0, 0], max: [1, 1, 1] }, invalid: false }];
+    room.count = spec.count = type.count = unit.count = 0;
+    room.tube_count = spec.tube_count = type.tube_count = unit.tube_count = 1;
+    const { host, emitted } = mountTree({ tree: filtered });
+    const toggles = q(host, 'spatial-tree-toggle');
+    expect(toggles).toHaveLength(4);
+    for (const toggle of toggles) {
+      expect(toggle.getAttribute('aria-label')).toContain('1 段直管');
+      expect(text(q(toggle, 'spatial-tree-count')[0])).toBe('1 段直管');
+    }
+    expect(q(host, 'spatial-tree-more')).toHaveLength(0);
+    toggles[3]!.click();
+    await nextTick();
+    expect(q(host, 'spatial-tree-leaf')).toHaveLength(0);
+    expect(q(host, 'spatial-tree-leaves-pending')).toHaveLength(0);
+    expect(q(host, 'spatial-tree-tube-row')).toHaveLength(1);
+    q(host, 'spatial-tree-tube-locate')[0]!.click();
+    expect(emitted.focusTube).toHaveLength(1);
   });
 
   it('直段行（方案 B）：BRAN 单元展开后构件行之后列直段——「直管 · A → B · 长度」、无效小标、跨房小标；单元行尾「N 段直管」、各层 title 带「· M 段直管」；点行 / 箭头发 focusTube；老服务端没给就一切照旧', async () => {

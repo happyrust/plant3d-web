@@ -22,7 +22,7 @@ import type {
   SpatialTreeUnitNode,
 } from '@/api/genModelSpatialApi';
 
-import { countPhrase, formatTubeLength, treeNodeLeavesInline, tubeKey, tubeLabel } from '@/composables/spatialTree';
+import { countPhrase, formatTubeLength, tubeKey, tubeLabel } from '@/composables/spatialTree';
 import { getSpecValueName } from '@/types/spec';
 
 export type RoomTreeNodeKind = 'building' | 'floor' | 'room' | 'spec' | 'unitType' | 'unit' | 'others' | 'otherNoun' | 'element' | 'tube';
@@ -383,10 +383,21 @@ function tubeNode(roomRefno: string, parentId: string, unitRefno: string, tube: 
  * 回 `null` 表示响应里没有这间房。
  */
 export function flattenRoomTree(roomRefno: string, tree: SpatialTreeResult, root: SpatialRoomOption | null): Record<string, RoomTreeNode> | null {
-  const room: SpatialTreeRoomNode | undefined = tree.rooms.find((entry) => entry.refno === roomRefno) ?? tree.rooms[0];
+  const room: SpatialTreeRoomNode | undefined = tree.rooms.find((entry) => entry.refno === roomRefno);
   if (!room) return null;
 
   const nodes: Record<string, RoomTreeNode> = {};
+  // 只有计数的骨架仍可浏览，场景动作要等子分组与明细都到齐。
+  function hasAllChildren(node: RoomTreeNode): boolean {
+    let count = 0;
+    for (const id of node.childrenIds) {
+      const child = nodes[id]!;
+      if (!child.leavesInline) return false;
+      count += child.count ?? 0;
+    }
+    return count === node.count;
+  }
+
   const rootId = roomNodeId(roomRefno);
   const resolvedRoomNum = room.room_num.trim() || root?.room_num.trim() || roomRefno;
   const resolvedName = room.name?.trim() || root?.name?.trim() || null;
@@ -401,7 +412,7 @@ export function flattenRoomTree(roomRefno: string, tree: SpatialTreeResult, root
     refno: roomRefno,
     roomRefno,
     count: room.count,
-    leavesInline: treeNodeLeavesInline({ kind: 'room', node: room }),
+    leavesInline: false,
     title: [
       resolvedRoomNum,
       resolvedName,
@@ -423,7 +434,7 @@ export function flattenRoomTree(roomRefno: string, tree: SpatialTreeResult, root
       type: '',
       roomRefno,
       count: spec.count,
-      leavesInline: treeNodeLeavesInline({ kind: 'spec', node: spec }),
+      leavesInline: false,
       title: `${getSpecValueName(spec.spec_value)} · 专业 ${spec.spec_value} · ${countPhrase(spec.count, spec.tube_count)}`,
     };
     nodes[specId] = specNode;
@@ -440,7 +451,7 @@ export function flattenRoomTree(roomRefno: string, tree: SpatialTreeResult, root
         type: group.noun,
         roomRefno,
         count: group.count,
-        leavesInline: treeNodeLeavesInline({ kind: 'unitType', node: group }),
+        leavesInline: false,
         title: `${group.noun} · ${group.units.length} 个最小交付单元 · ${countPhrase(group.count, group.tube_count)}`,
       };
       nodes[groupId] = groupNode;
@@ -462,6 +473,7 @@ export function flattenRoomTree(roomRefno: string, tree: SpatialTreeResult, root
           node.childrenIds.push(child.id);
         }
       }
+      groupNode.leavesInline = hasAllChildren(groupNode);
     }
 
     if (spec.others.count > 0 || spec.others.by_noun.length > 0) {
@@ -475,7 +487,7 @@ export function flattenRoomTree(roomRefno: string, tree: SpatialTreeResult, root
         type: '',
         roomRefno,
         count: spec.others.count,
-        leavesInline: treeNodeLeavesInline({ kind: 'others', node: spec.others }),
+        leavesInline: false,
         title: `其他构件 · 不属任何最小交付单元的构件，按 noun 分 · ${spec.others.count} 个`,
       };
       nodes[othersId] = othersNode;
@@ -506,9 +518,12 @@ export function flattenRoomTree(roomRefno: string, tree: SpatialTreeResult, root
           groupNode.childrenIds.push(child.id);
         }
       }
+      othersNode.leavesInline = hasAllChildren(othersNode);
     }
+    specNode.leavesInline = hasAllChildren(specNode);
   }
 
+  roomNode.leavesInline = !tree.truncated_candidates && !tree.tubes_truncated && hasAllChildren(roomNode);
   return nodes;
 }
 

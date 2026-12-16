@@ -307,6 +307,173 @@ test('大范围按需展开，失败可以重试，跨房单元共享明细，�
   expect(pageErrors).toEqual([]);
 });
 
+test('展开时换版只重读一次，保留点击的路径和未提交半径', async ({ page }) => {
+  const { pageErrors } = await openSpatialUiPage(page, { mode: 'distance', withModel: false });
+  await page.getByTestId('spatial-refno-input').fill('24381_35580');
+  await setRadiusMeters(page, 3.5);
+  const calls: URLSearchParams[] = [];
+  let conflicts = 1;
+  await page.route('**/spatial/nearby/tree?*', async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    calls.push(params);
+    if (!params.has('unit') || conflicts === 0) return route.continue();
+    const response = await route.fetch();
+    const body = await response.json();
+    conflicts--;
+    await route.fulfill({ response, json: { ...body, tree_revision: 'different' } });
+  });
+  await page.getByTestId('spatial-submit').click();
+  await waitForSettled(page);
+  const first = page.getByTestId('spatial-tree-room').first();
+  const group = first.getByTestId('spatial-tree-unit-type').first();
+  const toggle = group.getByTestId('spatial-tree-toggle').first();
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+  const unit = group.getByTestId('spatial-tree-unit').first();
+  const id = (await unit.getAttribute('data-refno'))!;
+  const large = (await readStoreState(page)).items.length === 0;
+  test.skip(!large, '当前样例未超过明细上限');
+  await setRadiusMeters(page, 7.1);
+  await unit.getByTestId('spatial-tree-toggle').first().click();
+  await expect.poll(() => calls.length, { timeout: 60_000 }).toBe(4);
+  await waitForSettled(page);
+  await expect(unit.getByTestId('spatial-tree-leaf').first()).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId('spatial-radius-input')).toHaveValue('7.1');
+  await test.info().attach('query-reloaded', { body: await page.getByTestId('spatial-query-drawer').screenshot(), contentType: 'image/png' });
+  expect(calls.map(p => p.get('unit'))).toEqual([null, toSlashRefno(id), null, toSlashRefno(id)]);
+  expect(calls.map(p => p.get('radius'))).toEqual(['3500', '3500', '3500', '3500']);
+
+  // 连续两次冲突时，旧树与批量操作权限一起撤回。
+  conflicts = 2;
+  await setRadiusMeters(page, 3.5);
+  await page.getByTestId('spatial-submit').click();
+  await waitForSettled(page);
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+  await unit.getByTestId('spatial-tree-toggle').first().click();
+  await expect(page.getByRole('alert').filter({ hasText: '模型已变化' })).toBeVisible({ timeout: 60_000 });
+  await test.info().attach('query-revision-conflict', { body: await page.getByTestId('spatial-query-drawer').screenshot(), contentType: 'image/png' });
+  await expect(page.getByTestId('spatial-result-actions')).toHaveCount(0);
+  expect(calls).toHaveLength(8);
+  expect(pageErrors).toEqual([]);
+});
+
+test('同一物项区分旧版缺路由、无包围盒和房间体系不可用', async ({ page }) => {
+  const { pageErrors } = await openSpatialUiPage(page, { mode: 'distance', withModel: false });
+  await page.getByTestId('spatial-refno-input').fill('24381_35580');
+  await setRadiusMeters(page, 0.5);
+  const errors = [
+    { status: 404, json: { code: 'not_found', message: '构件没有包围盒' } },
+    { status: 422, json: { code: 'precondition', message: '房间未就绪', detail: { reason: 'rooms_unavailable', status: 'initializing' } } },
+    { status: 405, body: '' },
+    { status: 404, body: '' },
+  ];
+  await page.route('**/spatial/nearby/tree?*', route => route.fulfill(errors.shift()!));
+  const submit = async () => {
+    await page.getByTestId('spatial-submit').click();
+    await waitForSettled(page);
+  };
+  const drawer = page.getByTestId('spatial-query-drawer');
+  await submit();
+  await expect(drawer.getByRole('alert')).toContainText('请先显示该构件');
+  await test.info().attach('geometry-missing', { body: await drawer.screenshot(), contentType: 'image/png' });
+  await submit();
+  await expect(drawer.getByRole('alert')).toContainText('initializing');
+  await submit();
+  await expect(page.getByTestId('spatial-view-list')).toHaveAttribute('aria-pressed', 'true');
+  await expandResults(page);
+  await expect(drawer).toContainText('已切换为构件列表');
+  await test.info().attach('route-fallback', { body: await drawer.screenshot(), contentType: 'image/png' });
+  await page.getByTestId('spatial-mode-range').click();
+  await fillCenter(page, { x: -6379.57, y: -11350.16, z: 5030 });
+  await page.getByTestId('spatial-view-tree').click();
+  if (errors.length) await submit();
+  await expect(drawer.getByRole('alert')).toContainText('请切换到构件列表');
+  await test.info().attach('route-missing', { body: await drawer.screenshot(), contentType: 'image/png' });
+  expect(errors).toHaveLength(0);
+  expect(pageErrors).toEqual([]);
+});
+
+test('320 像素下负数坐标和操作按钮完整可见，键盘输入可执行查询', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 670 });
+  const { pageErrors } = await openSpatialUiPage(page, { mode: 'range', withModel: false });
+  await fillCenter(page, { x: -6379.57, y: -11350.16, z: 5030 });
+  await setRadiusMeters(page, 0.5);
+  const drawer = page.getByTestId('spatial-query-drawer');
+  for (const field of await drawer.locator('input[type="number"]').all()) {
+    expect(await field.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  }
+  await page.getByTestId('spatial-radius-input').press('Enter');
+  await expect(page.getByTestId('spatial-tree-summary')).toBeVisible({ timeout: 60_000 });
+  expect(await drawer.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  const more = page.getByTestId('spatial-tree-more').first();
+  await more.press('Enter');
+  await page.getByTestId('spatial-tree-node-load').first().press('Escape');
+  await expect(more).toBeFocused();
+  expect(pageErrors).toEqual([]);
+});
+
+test('R432 隐藏命中构件后保留跨房直管，隐藏末段后才为空', async ({ page }) => {
+  const { pageErrors } = await openSpatialUiPage(page, { mode: 'range', withModel: false });
+  await fillCenter(page, { x: -6379.57, y: -11350.16, z: 5030 });
+  await setRadiusMeters(page, 0.5);
+  const submit = async () => {
+    const pending = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/spatial/nearby/tree'));
+    await page.getByTestId('spatial-submit').click();
+    const response = await pending;
+    expect(response.ok()).toBe(true);
+    await waitForSettled(page);
+    return await response.json() as TreeResponseBody;
+  };
+  const tree = await submit();
+  const units = tree.rooms.flatMap(room => room.specs.flatMap(spec => spec.unit_types.flatMap(t => t.units)));
+  const keys = [...new Set(units.flatMap(unit => (unit.tubes ?? []).map(t => unit.refno + '#' + t.from + '-' + t.to + '#' + t.ordinal)))];
+  test.skip(!keys.length || !tree.leaves_inline, '当前样例没有内联直段');
+  expect(keys.length).toBe(tree.total_tube_count);
+  const hits = (await readStoreState(page)).items.map(item => item.refno);
+  expect(hits.length).toBe(tree.total_count);
+  await page.getByTestId('spatial-load-unloaded').click();
+  const confirm = page.getByRole('button', { name: /^加载 \d+ 个$/ });
+  if (await confirm.isVisible()) await confirm.click();
+  type TubeWindow = Window & { __xeokitViewer: { scene: {
+    setObjectsVisible: (ids: string[], visible: boolean) => void;
+    isTubeSegmentVisible: (key: string) => boolean | null;
+  } } };
+  const visibleKeys = () => page.evaluate(ids => ids.filter(k =>
+    (window as unknown as TubeWindow).__xeokitViewer.scene.isTubeSegmentVisible(k)), keys);
+  await expect.poll(visibleKeys, { timeout: 90_000 }).toEqual(keys);
+  await waitForSettled(page);
+  await page.evaluate(ids => (window as unknown as TubeWindow).__xeokitViewer.scene.setObjectsVisible(ids, false), hits);
+  expect(await visibleKeys()).toEqual(keys);
+  await expandAdvanced(page);
+  await page.getByLabel('仅看当前可见').check();
+  await submit();
+  await expect(page.getByTestId('spatial-summary')).toContainText('0 个构件 · ' + keys.length + ' 段直管');
+  await expect(page.getByTestId('spatial-load-unloaded')).toBeDisabled();
+  await expect(page.getByTestId('copy-refnos-menu')).toBeDisabled();
+  expect((await readStoreState(page)).fullMatchesCount).toBe(0);
+  const rooms = tree.rooms.filter(room => room.tube_count);
+  await expect(page.getByTestId('spatial-tree-room')).toHaveCount(rooms.length);
+  for (const key of keys) {
+    const root = key.split('#')[0]!;
+    const room = rooms.find(r => r.specs.some(s => s.unit_types.some(t => t.units.some(u => u.refno === root && u.tube_count))))!;
+    const parent = page.locator('[data-testid="spatial-tree-room"][data-room-refno="' + room.refno + '"]');
+    const toggle = parent.getByTestId('spatial-tree-toggle').first();
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+    const unit = parent.locator('[data-testid="spatial-tree-unit"][data-refno="' + root + '"]');
+    const open = unit.getByTestId('spatial-tree-toggle').first();
+    if (await open.getAttribute('aria-expanded') === 'false') await open.click();
+    const row = unit.locator('[data-tube-key="' + key + '"]');
+    await expect(row.getByTestId('spatial-tree-tube-locate')).toBeEnabled();
+    if (key === keys[0]) await test.info().attach('tubes-only', { body: await page.getByTestId('spatial-query-drawer').screenshot(), contentType: 'image/png' });
+    await row.getByTestId('spatial-tree-tube-visibility').click();
+    await expect.poll(visibleKeys).not.toContain(key);
+    await submit();
+    const count = (await visibleKeys()).length;
+    if (count) await expect(page.getByTestId('spatial-summary')).toContainText(count + ' 段直管');
+  }
+  await expect(page.getByTestId('spatial-tree')).toContainText('当前范围内没有命中的构件');
+  expect(pageErrors).toEqual([]);
+});
+
 test('大范围只看已加载时分批读取，计数与场景一致，切换列表和翻页不逐项查房', async ({ page }) => {
   const { pageErrors } = await openSpatialUiPage(page, { mode: 'range' });
   const calls: URLSearchParams[] = [];
@@ -786,6 +953,7 @@ test('大数量确认：「加载未加载」（平铺态 = 本页）超过 200 
   expect(count).toBe(summary.unloaded);
   if (fullCount !== null) expect(count).toBeLessThanOrEqual(fullCount);
   await expect(dialog.getByRole('button', { name: `加载 ${count} 个` })).toBeVisible();
+  await test.info().attach('load-confirmation', { body: await dialog.screenshot(), contentType: 'image/png' });
 
   await dialog.getByRole('button', { name: '取消', exact: true }).click();
   await expect(dialog).toBeHidden();

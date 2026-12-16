@@ -157,6 +157,33 @@ function nearbyResponse(overrides: Partial<SpatialNearbyResponse> = {}): Spatial
 }
 
 describe('gen-model-v1 spatialSource', () => {
+  it('同一物项编号下区分旧版裸 404/405 和无盒，树和列表均保留版本', async () => {
+    const api = {
+      nearby: vi.fn(async () => nearbyResponse({ match_revision: 'm' })),
+      nearbyRefnos: vi.fn(async (): Promise<SpatialNearbyRefnosResponse> => ({
+        refnos: [], by_dbnum: {}, total_count: 0, truncated_results: false, result_cap: 100000,
+        center: { x: 0, y: 0, z: 0, source: 'position' }, radius: 1, shape: 'sphere', match_revision: 'm',
+      })),
+      negativeNouns: vi.fn(async () => ({ nouns: [] })),
+      nearbyTree: vi.fn(async () => treeResponse({ match_revision: 'm', tree_revision: 't' })),
+      roomTree: vi.fn(async (_room: string, _options?: unknown, _selector?: unknown) => treeResponse({ match_revision: 'm', tree_revision: 't' })),
+    };
+    const source = createGenModelV1SpatialSource({ api });
+    const params = { refno: '24381_404', radius: 500 };
+    for (const status of [404, 405]) {
+      const absent = new GenModelV1ApiError({ code: status === 404 ? 'not_found' : 'unknown', status, path: 'tree', message: 'No route', hasEnvelope: false });
+      api.nearbyTree.mockRejectedValueOnce(absent);
+      api.roomTree.mockRejectedValueOnce(absent);
+      expect(await source.tree(params)).toMatchObject({ success: false, unsupported: true });
+      expect(await source.roomTree('24381_404')).toMatchObject({ success: false, unsupported: true });
+    }
+    expect((await source.nearby(params)).match_revision).toBe('m');
+    expect((await source.nearbyRefnos(params)).match_revision).toBe('m');
+    expect(await source.tree(params)).toMatchObject({ match_revision: 'm', tree_revision: 't' });
+    expect(await source.roomTree('24381_404', undefined, { leafPage: 2 })).toMatchObject({ match_revision: 'm', tree_revision: 't' });
+    expect(api.roomTree).toHaveBeenLastCalledWith('24381_404', expect.anything(), { leafPage: 2 });
+  });
+
   it('入参：点模式 x,y,z → position，nouns / spec_values / rooms 逗号串拆数组，sort=spec_distance 同名直通（服务端按专业再距离排全集），per_page 缺省用 max_results', () => {
     const req = toV1SpatialNearbyRequest({
       x: 1,
@@ -409,7 +436,7 @@ describe('gen-model-v1 spatialSource', () => {
       api: {
         ...api,
         rooms: vi.fn(async () => {
-          throw new GenModelV1ApiError({ code: 'not_found', status: 404, path: '/api/v1/spatial/rooms', message: 'no route' });
+          throw new GenModelV1ApiError({ code: 'not_found', status: 404, hasEnvelope: false, path: '/api/v1/spatial/rooms', message: 'no route' });
         }),
       },
     });
@@ -606,10 +633,10 @@ describe('gen-model-v1 spatialSource', () => {
     const bare = createGenModelV1SpatialSource({ api: { nearby: api.nearby, nearbyRefnos: api.nearbyRefnos, negativeNouns: api.negativeNouns } });
     expect(await bare.tree({ x: 1, y: 2, z: 3, radius: 800, rooms: '1_1' })).toMatchObject({ success: false, unsupported: true, error: SPATIAL_TREE_UNSUPPORTED_MESSAGE, rooms: [], total_count: 0 });
 
-    // 旧构建 404：点模式 = 没有这条路由（unsupported）；refno 模式 = 中心没盒（同 nearby 的那一句，不是 unsupported）
+    // 结构化的 404 是业务错误，只有裸 404 才判定为旧版。
     const notFound = new GenModelV1ApiError({ code: 'not_found', message: 'nope', status: 404, path: '/api/v1/spatial/nearby/tree' });
     const failing = createGenModelV1SpatialSource({ api: { ...api, nearbyTree: vi.fn(async () => { throw notFound; }) } });
-    expect(await failing.tree({ x: 1, y: 2, z: 3, radius: 800, rooms: '1_1' })).toMatchObject({ success: false, unsupported: true });
+    await expect(failing.tree({ x: 1, y: 2, z: 3, radius: 800, rooms: '1_1' })).rejects.toBe(notFound);
     const missingCenter = await failing.tree({ refno: '24381_404', radius: 800, rooms: '1_1' });
     expect(missingCenter).toMatchObject({ success: false, error: spatialCenterNotFoundMessage('24381_404') });
     expect(missingCenter.unsupported).toBeUndefined();
@@ -641,7 +668,10 @@ describe('gen-model-v1 spatialSource', () => {
     expect(api.roomTree).toHaveBeenLastCalledWith('24381_35580', { margin: undefined, nouns: undefined, keyword: undefined, includeNegative: undefined, dbnums: undefined, specValues: undefined }, undefined);
 
     const bare = createGenModelV1SpatialSource({ api: { nearby: api.nearby, nearbyRefnos: api.nearbyRefnos, negativeNouns: api.negativeNouns } });
-    expect(await bare.roomTree('24381_35580')).toMatchObject({ success: false, unsupported: true, error: SPATIAL_TREE_UNSUPPORTED_MESSAGE, rooms: [] });
+    const { signal } = new AbortController();
+    await source.roomTree('24381_35580', { signal }, { leafPage: 1 });
+    expect(api.roomTree).toHaveBeenLastCalledWith('24381_35580', expect.any(Object), { leafPage: 1 }, { signal });
+    expect(await bare.roomTree('24381_35580')).toMatchObject({ success: false, unsupported: true, error: '当前服务端版本不支持房间浏览，请升级服务端。', rooms: [] });
 
     // 404 = 房间查不出空间范围（在册但面板几何未就绪 / 无面板数据）；400 = 不在册 / 路径坏（服务端那句原样）；422 = 房间体制不可用
     const notFound = new GenModelV1ApiError({ code: 'not_found', message: 'nope', status: 404, path: '/api/v1/spatial/rooms/24381_35580/tree' });

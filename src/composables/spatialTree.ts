@@ -20,6 +20,8 @@ import type {
 } from '@/api/genModelSpatialApi';
 import type { SpatialQueryFullMatchSet, SpatialQuerySortBy } from '@/types/spatialQuery';
 
+export { assertCompatibleTree, assertMatchRevision, SpatialRevisionError } from './spatialTreeRevision';
+
 export const UNASSIGNED_ROOM = 'unassigned';
 
 /** 房间、已识别的专业和单元按各自的身份去重。未归属是一个构件分组，空房间没有命中。 */
@@ -203,9 +205,9 @@ export function branUnitRefnosCoveredBy(tree: SpatialTreeResult, refnos: Iterabl
       for (const group of spec.unit_types) {
         if (group.noun !== 'BRAN') continue;
         for (const unit of group.units) {
-          if (seen.has(unit.refno)) continue;
+          if (unit.noun !== 'BRAN' || seen.has(unit.refno)) continue;
           const leaves = unit.elements;
-          if (!Array.isArray(leaves) || leaves.length === 0) continue;
+          if (!leaves?.length || leaves.length !== unit.count) continue;
           if (!leaves.every((leaf) => set.has(leaf.refno))) continue;
           seen.add(unit.refno);
           out.push(unit.refno);
@@ -225,7 +227,7 @@ export function branUnitRefnosOfTree(tree: SpatialTreeResult): string[] {
       for (const group of spec.unit_types) {
         if (group.noun !== 'BRAN') continue;
         for (const unit of group.units) {
-          if (seen.has(unit.refno)) continue;
+          if (unit.noun !== 'BRAN' || seen.has(unit.refno)) continue;
           seen.add(unit.refno);
           out.push(unit.refno);
         }
@@ -299,6 +301,7 @@ export function treeToNearbyResult(
   return {
     success: true,
     results,
+    ...(tree.match_revision ? { match_revision: tree.match_revision } : {}),
     center: tree.center ?? undefined,
     radius: tree.radius,
     shape: tree.shape,
@@ -342,7 +345,8 @@ export function fullMatchesFromTree(tree: SpatialTreeResult): SpatialQueryFullMa
     refnos.push(leaf.refno);
     (bySpecValue[String(specValue)] ??= []).push(leaf.refno);
   });
-  return { refnos, byDbnum: {}, bySpecValue, total: tree.total_count, truncated: false, cap: null };
+  return { refnos, byDbnum: {}, bySpecValue, total: tree.total_count, truncated: false, cap: null,
+    ...(tree.match_revision ? { matchRevision: tree.match_revision } : {}) };
 }
 
 export function filterTreeLeaves(
@@ -364,20 +368,21 @@ export function filterTreeLeaves(
       const unitTypes = spec.unit_types.map((group) => {
         const units = group.units.map((unit) => {
           const elements = filterLeaves(unit.elements);
-          if (elements.length === 0) return null;
           const segments = unit.tubes?.filter((tube) => {
             const key = tubeKey(unit.refno, tube);
             if (!keepTube(key)) return false;
             tubes.add(key);
             return true;
           });
+          if (!elements.length && !segments?.length) return null;
           leafCount += segments?.length ?? 0;
-          return { ...unit, elements, count: elements.length, min_distance: elements[0]!.distance,
+          const nearest = segments?.reduce((min, tube) => Math.min(min, tube.distance), Infinity) ?? Infinity;
+          return { ...unit, elements, count: elements.length, min_distance: Math.min(elements[0]?.distance ?? Infinity, nearest),
             ...(segments ? { tubes: segments, tube_count: segments.length } : {}) };
         }).filter((unit): unit is NonNullable<typeof unit> => unit !== null);
         return { ...group, units, count: units.reduce((sum, unit) => sum + unit.count, 0),
-          ...(group.tube_count === undefined ? {} : { tube_count: units.reduce((sum, unit) => sum + (unit.tubes?.length ?? 0), 0) }) };
-      }).filter((group) => group.count > 0);
+          ...(group.tube_count === undefined && tree.total_tube_count === undefined ? {} : { tube_count: units.reduce((sum, unit) => sum + (unit.tubes?.length ?? 0), 0) }) };
+      }).filter((group) => group.count > 0 || (group.tube_count ?? 0) > 0);
       const byNoun = spec.others.by_noun.map((group) => {
         const elements = filterLeaves(group.elements);
         return { ...group, elements, count: elements.length,
@@ -385,11 +390,11 @@ export function filterTreeLeaves(
       }).filter((group) => group.count > 0);
       const others = { ...spec.others, by_noun: byNoun, count: byNoun.reduce((sum, group) => sum + group.count, 0) };
       return { ...spec, unit_types: unitTypes, others, count: others.count + unitTypes.reduce((sum, group) => sum + group.count, 0),
-        ...(spec.tube_count === undefined ? {} : { tube_count: unitTypes.reduce((sum, group) => sum + (group.tube_count ?? 0), 0) }) };
-    }).filter((spec) => spec.count > 0);
+        ...(spec.tube_count === undefined && tree.total_tube_count === undefined ? {} : { tube_count: unitTypes.reduce((sum, group) => sum + (group.tube_count ?? 0), 0) }) };
+    }).filter((spec) => spec.count > 0 || (spec.tube_count ?? 0) > 0);
     return { ...room, specs, count: specs.reduce((sum, spec) => sum + spec.count, 0),
-      ...(room.tube_count === undefined ? {} : { tube_count: specs.reduce((sum, spec) => sum + (spec.tube_count ?? 0), 0) }) };
-  }).filter((room) => room.count > 0);
+      ...(room.tube_count === undefined && tree.total_tube_count === undefined ? {} : { tube_count: specs.reduce((sum, spec) => sum + (spec.tube_count ?? 0), 0) }) };
+  }).filter((room) => room.count > 0 || (room.tube_count ?? 0) > 0);
   return { ...tree, rooms, total_count: refnos.size, leaf_count: leafCount, leaves_inline: true,
     leaf_pages: undefined, inlined: null,
     ...(tree.total_tube_count === undefined ? {} : { total_tube_count: tubes.size }) };

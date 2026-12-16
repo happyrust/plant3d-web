@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  assertCompatibleTree,
   branUnitRefnosCoveredBy,
   branUnitRefnosOfTree,
   countPhrase,
@@ -271,6 +272,36 @@ describe('spatialTree（ADR 0068 纯函数）', () => {
     b1InR2.tubes = [tube('t1', 'x1', 0, { shared_rooms: 2 })];
     return base;
   }
+
+  it('跨房只保留三段直管，全部构件隐藏时保留原路径直到最后一段消失', () => {
+    const original = treeWithTubes();
+    const result = filterTreeLeaves(original, () => false, () => true);
+    expect(result.rooms.map(room => [room.refno, room.count, room.tube_count])).toEqual([['r1', 0, 3], ['r2', 0, 1]]);
+    expect(result).toMatchObject({ total_count: 0, total_tube_count: 3, leaf_count: 4 });
+    expect(summarizeSpatialTree(result)).toMatchObject({ roomCount: 2, specCount: 1, unitCount: 1 });
+    expect(fullMatchesFromTree(result).refnos).toEqual([]);
+    expect(filterTreeLeaves(result, () => false, () => false).rooms).toHaveLength(0);
+  });
+
+  it.each(['构件', '直管'])('同组重复的%s不能用计数冒充完整明细', (kind) => {
+    const current = treeWithTubes();
+    const partial = treeWithTubes();
+    const unit = partial.rooms[0]!.specs[1]!.unit_types[0]!.units[0]!;
+    if (kind === '构件') unit.elements![1] = unit.elements![0]!;
+    else unit.tubes![1] = unit.tubes![0]!;
+    expect(() => assertCompatibleTree(current, partial, { unit: 'b1' })).toThrow();
+    expect(() => assertCompatibleTree(partial, partial, { leafPage: 1 })).toThrow();
+  });
+
+  it('补读时旧版房间分组计数变化或单元换专业，不能复用旧编号', () => {
+    const current = treeWithTubes();
+    const changed = treeWithTubes();
+    changed.rooms[0]!.count++;
+    expect(() => assertCompatibleTree(current, changed, { unit: 'b1' })).toThrow();
+    changed.rooms[0]!.count--;
+    changed.rooms[0]!.specs[1]!.spec_value = 8;
+    expect(() => assertCompatibleTree(current, changed, { unit: 'b1' })).toThrow();
+  });
 
   it('场景筛选同步各层直管计数，跨房的同一段只计一次，原树保持不变', () => {
     const original = treeWithTubes();

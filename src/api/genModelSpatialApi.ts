@@ -55,6 +55,7 @@ export type SpatialQuerySpecGroup = {
 };
 
 export type SpatialNearbyParams = {
+  signal?: AbortSignal;
   refno?: string;
   x?: number;
   y?: number;
@@ -218,6 +219,8 @@ export type SpatialTreeRead = SpatialTreeLeafSelector | { leafPage: number };
  * 按 `SpatialTreeLeafSelector` 再取一组（那一次响应 `inlined` 说明是哪一组）。
  */
 export type SpatialTreeResult = {
+  match_revision?: string;
+  tree_revision?: string;
   success: boolean;
   error?: string;
   /** `success:false` 里「源 / 服务端构建没有这条路由」那一档：store 据此退回平铺分组，别的失败是真错误 */
@@ -248,6 +251,7 @@ export type SpatialTreeResult = {
 };
 
 export type SpatialQueryResult = {
+  match_revision?: string;
   success: boolean;
   results?: SpatialQueryResultItem[];
   /** nearby 响应的服务端权威中心；legacy /query 可能没有该字段 */
@@ -515,6 +519,7 @@ export type BranNearestClearanceResponse = {
 };
 
 export type SpatialNearbyRefnosResult = {
+  match_revision?: string;
   success: boolean;
   /** 完整命中集合（未分页） */
   refnos: string[];

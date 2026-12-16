@@ -509,6 +509,7 @@ import { branAnnotationPointsMm } from '@/clearance/adapters/branClearanceEviden
 import { summarizeClearanceWarnings } from '@/clearance/services/clearanceContract';
 import { useClearanceStore } from '@/clearance/stores/useClearanceStore';
 import { deliveryUnitSceneRefnos } from '@/composables/deliveryUnitScene';
+import { confirmSpatialLoad } from '@/composables/spatialBatch';
 import { useGetWorkMeasurementSync } from '@/composables/useGetWorkMeasurementSync';
 import { usePipeDistanceStore } from '@/composables/usePipeDistanceStore';
 import { useSelectionStore } from '@/composables/useSelectionStore';
@@ -717,12 +718,21 @@ async function showBranRange() {
     spatialQuery.draft.includeNegative = false;
     spatialQuery.draft.onlyLoaded = false;
     spatialQuery.draft.onlyVisible = false;
-    await spatialQuery.submitQuery();
+    const submitted = spatialQuery.submitQuery();
+    const signal = spatialQuery.currentQuerySignal();
+    await submitted;
+    if (signal?.aborted && !spatialQuery.error.value) return;
     if (spatialQuery.error.value || !(spatialQuery.resultSet.value?.fullMatches?.refnos.length || spatialQuery.resultSet.value?.items.length)) {
       rangeError.value = spatialQuery.error.value || '范围内没有构件';
       return;
     }
-    await runWithPreservedResults(() => spatialQuery.loadResults({ onlyUnloaded: true, flyTo: true }));
+    const request = spatialQuery.resultSet.value.request;
+    const stale = () => Boolean(signal?.aborted) || spatialQuery.resultSet.value?.request !== request;
+    const options = { onlyUnloaded: true, flyTo: true };
+    const confirmed = await confirmSpatialLoad('范围显示', () => spatialQuery.countLoadTargets(options), stale, signal);
+    if (!confirmed || stale()) return;
+    await runWithPreservedResults(() => spatialQuery.loadResults(options));
+    if (stale()) return;
     spatialQuery.isolateResults([bran]);
     // 范围显示按它自己的命中集隔离了——「X 光 / 仅显示」的保实体集已失效，按钮归位
     branInspectMode.value = '';

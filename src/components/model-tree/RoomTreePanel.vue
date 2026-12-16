@@ -70,10 +70,10 @@ const searchPlaceholder = computed(() => (status.value.status === 'ready'
   : '搜索厂房 / 楼层 / 房间号 / 名称'));
 const filteredCount = computed(() => tree.filteredRoots.value.length);
 
-/** 展开过、取树 / 补叶子失败的节点：一句原因列在树上方 */
+/** 折叠的房间也能直接点眼睛，所有可见行取数失败时都要提供重试入口。 */
 const nodeErrors = computed(() => {
   const out: { id: string; label: string; message: string }[] = [];
-  for (const id of tree.expandedIds.value) {
+  for (const { id } of rows.value) {
     const message = tree.nodeError(id);
     if (!message) continue;
     const node = tree.nodesById.value[id];
@@ -110,6 +110,7 @@ const offGetWorkRooms = registerGetWorkDerived({
   },
 });
 onUnmounted(offGetWorkRooms);
+onUnmounted(tree.reset);
 
 function onSearchInput(ev: Event) {
   tree.setFilter((ev.target as HTMLInputElement).value);
@@ -190,6 +191,7 @@ function isGroupContainerRow(id: string): boolean {
 }
 
 function rowTag(id: string): string | undefined {
+  if (tree.nodeError(id)) return '明细未取全';
   const kind = tree.nodesById.value[id]?.kind;
   if (kind === 'building') return '厂房';
   if (kind === 'floor') return '楼层';
@@ -197,6 +199,8 @@ function rowTag(id: string): string | undefined {
 }
 
 function rowTitle(id: string): string | undefined {
+  const error = tree.nodeError(id);
+  if (error) return error;
   const node = tree.nodesById.value[id];
   if (!node) return undefined;
   if (node.kind === 'room' || node.kind === 'tube' || node.kind === 'building' || node.kind === 'floor') {
@@ -250,7 +254,7 @@ async function focusNode() {
   closeContextMenu();
   if (!id) return;
   const ok = await tree.flyTo(id);
-  if (!ok) emitToast({ message: '该节点下还没有已加载几何的构件，先「加载模型」再定位', level: 'info' });
+  if (!ok && !tree.nodeError(id)) emitToast({ message: '该节点下还没有已加载几何的构件，先「加载模型」再定位', level: 'info' });
 }
 
 function isolateNode() {
@@ -284,7 +288,7 @@ async function loadNodeModels() {
   if (!id) return;
   const refnos = await tree.collectRefnos(id);
   if (refnos.length === 0) {
-    emitToast({ message: '该节点下没有构件', level: 'info' });
+    if (!tree.nodeError(id)) emitToast({ message: '该节点下没有构件', level: 'info' });
     return;
   }
   if (refnos.length > LARGE_BATCH_LOAD_CONFIRM_THRESHOLD) {
@@ -413,9 +417,14 @@ defineExpose({ revealRoom });
         <span v-else-if="status.status === 'unavailable'" class="text-warning">{{ status.reason }}</span>
         <span v-else-if="status.status === 'error'" class="text-destructive">{{ status.reason }}</span>
       </div>
-      <div v-if="nodeErrors.length > 0" class="mt-1 space-y-0.5" data-testid="room-tree-node-errors">
-        <div v-for="item in nodeErrors" :key="item.id" class="truncate text-[11px] text-destructive" :title="`${item.label}：${item.message}`">
-          {{ item.label }}：{{ item.message }}
+      <div v-if="nodeErrors.length" class="mt-1 max-h-28 space-y-1 overflow-auto" role="alert" data-testid="room-tree-node-errors">
+        <div v-for="item in nodeErrors" :key="item.id" class="flex items-start gap-2 text-xs leading-5">
+          <span class="min-w-0 flex-1 break-words text-destructive">{{ item.label }}：{{ item.message }}</span>
+          <button type="button" class="shrink-0 rounded px-1 text-brand hover:underline focus-visible:ring-2"
+            :disabled="tree.isNodeLoading(item.id)" :aria-label="`重新读取 ${item.label} 的明细`"
+            data-testid="room-tree-retry" @click="tree.collectRefnos(item.id)">
+            重试
+          </button>
         </div>
       </div>
     </div>
