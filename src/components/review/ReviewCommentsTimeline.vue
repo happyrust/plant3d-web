@@ -40,6 +40,7 @@ const props = withDefaults(defineProps<{
   annotationType: AnnotationType | null;
   annotationId: string | null;
   annotationLabel?: string;
+  embedded?: boolean;
   composerPlaceholder?: string;
   composerSubmitLabel?: string;
   designerOnly?: boolean;
@@ -64,6 +65,7 @@ const props = withDefaults(defineProps<{
   showActionComposer?: boolean;
 }>(), {
   annotationLabel: undefined,
+  embedded: false,
   composerPlaceholder: '输入意见...',
   composerSubmitLabel: '发表',
   designerOnly: false,
@@ -394,13 +396,14 @@ function canEditComment(comment: AnnotationComment): boolean {
 </script>
 
 <template>
-  <div class="flex flex-col overflow-hidden border border-[#E5E7EB] bg-white"
-    :class="isDockDensity ? 'rounded-lg shadow-sm' : 'rounded-xl shadow-md'"
+  <div class="flex min-w-0 flex-col overflow-hidden border-y border-slate-200 bg-white"
     data-testid="review-comments-timeline"
-    :data-density="props.density">
+    :data-density="props.density"
+    role="region"
+    :aria-label="displayLabel">
     <!-- Header -->
-    <div class="flex items-center justify-between border-b border-[#E5E7EB]"
-      :class="isDockDensity ? 'px-2.5 py-1.5' : 'px-4 py-3'">
+    <div v-if="!embedded" class="flex items-center justify-between border-b border-[#E5E7EB]"
+      :class="isDockDensity ? 'py-1.5' : 'px-2 py-2'">
       <div class="flex min-w-0 items-center gap-2">
         <svg class="h-4 w-4 text-brand" viewBox="0 0 24 24" fill="currentColor">
           <path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H5.17L4 17.17V4h16v12zM7 9h2v2H7zm4 0h2v2h-2zm4 0h2v2h-2z" />
@@ -409,7 +412,8 @@ function canEditComment(comment: AnnotationComment): boolean {
       </div>
       <div class="flex items-center gap-1">
         <button type="button"
-          class="rounded p-1 text-[#9CA3AF] hover:bg-[#F3F4F6] hover:text-[#6B7280]"
+          aria-label="关闭批注讨论"
+          class="p-1 text-slate-500 hover:bg-slate-100"
           @click="emit('close')">
           <X class="h-4 w-4" />
         </button>
@@ -418,18 +422,18 @@ function canEditComment(comment: AnnotationComment): boolean {
 
     <!-- Empty state -->
     <div v-if="!annotationType || !annotationId"
-      class="text-center text-sm text-[#9CA3AF]"
+      class="text-center text-sm text-slate-500"
       :class="isDockDensity ? 'px-3 py-4' : 'px-4 py-8'">
       请先选择一个批注以查看讨论
     </div>
 
     <!-- Messages body -->
     <div v-else class="flex-1 overflow-y-auto">
-      <div class="border-b border-[#E5E7EB] bg-[#FCFCFD]"
-        :class="isDockDensity ? 'px-2.5 py-1.5' : 'px-4 py-3'">
+      <div class="border-b border-[#E5E7EB] bg-white"
+        :class="isDockDensity ? 'py-1.5' : 'px-2 py-2'">
         <div class="flex flex-wrap items-center gap-2">
           <span v-if="reviewDisplay"
-            class="inline-flex items-center rounded-full px-2 py-1 text-[11px] font-semibold"
+            class="inline-flex items-center px-1 py-0.5 text-xs font-semibold"
             :class="reviewDisplay.color">
             {{ reviewDisplay.label }}
           </span>
@@ -438,7 +442,7 @@ function canEditComment(comment: AnnotationComment): boolean {
           </span>
         </div>
         <div v-if="reviewState?.updatedByName"
-          class="mt-1 text-[11px] text-[#9CA3AF]"
+          class="mt-1 text-[11px] text-slate-500"
           :class="isDockDensity ? 'truncate' : ''">
           最近处理：{{ reviewState.updatedByName }}
           <span v-if="reviewState.updatedByRole">（{{ getRoleDisplayName(reviewState.updatedByRole) }}）</span>
@@ -452,10 +456,10 @@ function canEditComment(comment: AnnotationComment): boolean {
 
         <button v-if="screenshot?.url"
           type="button"
-          class="flex max-w-sm items-center gap-3 rounded-xl border border-slate-200 bg-white p-2 text-left hover:bg-slate-50"
+          class="flex max-w-sm items-center gap-3 border border-slate-200 bg-white p-2 text-left hover:bg-slate-50"
           :class="isDockDensity ? 'mt-1' : 'mt-3'"
           @click="screenshotPreviewUrl = screenshot.url">
-          <img :src="screenshot.url" alt="批注截图" class="h-14 w-20 rounded-lg object-cover" />
+          <img :src="screenshot.url" alt="批注截图" class="h-14 w-20 object-cover" />
           <span class="min-w-0">
             <span class="block text-[12px] font-semibold text-slate-700">批注截图</span>
             <span class="block truncate text-[11px] text-slate-400">{{ screenshot.name || '点击查看大图' }}</span>
@@ -463,8 +467,7 @@ function canEditComment(comment: AnnotationComment): boolean {
         </button>
 
         <div v-if="showReviewActions && showActionComposer" :class="isDockDensity ? 'mt-1.5' : 'mt-3'">
-          <div class="rounded-lg border border-[#E5E7EB] bg-white"
-            :class="isDockDensity ? 'p-1.5' : 'p-3'">
+          <div class="border-t border-slate-200 bg-white pt-2">
             <div class="flex flex-wrap items-center gap-1.5">
               <div class="mr-1 text-[12px] font-semibold text-[#111827]">处理结果</div>
               <template v-if="canDesignHandle">
@@ -518,21 +521,21 @@ function canEditComment(comment: AnnotationComment): boolean {
               </button>
             </div>
             <div v-if="isDockDensity && annotationType && annotationId"
-              class="mt-1.5 rounded-md border border-[#E5E7EB] bg-[#FAFAFA] p-1.5">
+              class="mt-1.5 bg-white">
               <div v-if="replyToComment"
                 class="mb-1.5 flex items-center gap-2 rounded bg-[#F3F4F6] px-2 py-1 text-[11px]">
-                <Reply class="h-3 w-3 shrink-0 text-[#9CA3AF]" />
+                <Reply class="h-3 w-3 shrink-0 text-slate-500" />
                 <span class="truncate text-[#6B7280]">
                   回复 {{ replyToComment.authorName }}:
                   "{{ replyToComment.content.slice(0, 30) }}{{ replyToComment.content.length > 30 ? '...' : '' }}"
                 </span>
-                <button type="button" class="ml-auto shrink-0 text-[#9CA3AF] hover:text-[#6B7280]" @click="cancelReply">
+                <button type="button" class="ml-auto shrink-0 text-slate-500 hover:text-[#6B7280]" @click="cancelReply">
                   <X class="h-3 w-3" />
                 </button>
               </div>
               <div class="flex items-end gap-1.5">
-                <textarea v-model="newCommentContent"
-                  class="min-h-[2rem] flex-1 resize-none rounded-md border border-[#D1D5DB] bg-white px-2 py-1 text-[12px] text-[#374151] placeholder:text-[#9CA3AF] focus:outline-none"
+                <textarea v-model="newCommentContent" aria-label="讨论意见"
+                  class="min-h-[2rem] flex-1 resize-none border border-slate-300 bg-white px-2 py-1 text-[12px] text-[#374151] placeholder:text-slate-500 focus:outline-none"
                   :placeholder="props.composerPlaceholder"
                   @keyup.enter.ctrl="submitComment" />
                 <button type="button"
@@ -552,9 +555,9 @@ function canEditComment(comment: AnnotationComment): boolean {
                 isDockDensity ? 'mt-1.5 px-2 py-1' : 'mt-2 px-3 py-2',
                 reviewActionNoteMissing ? 'border-amber-400' : 'border-[#D1D5DB]',
               ]">
-              <textarea v-model="actionNote"
+              <textarea v-model="actionNote" aria-label="处理说明"
                 data-testid="review-action-note"
-                class="w-full resize-none text-[12px] text-[#374151] placeholder:text-[#9CA3AF] focus:outline-none"
+                class="w-full resize-none text-[12px] text-[#374151] placeholder:text-slate-500 focus:outline-none"
                 :class="isDockDensity ? 'min-h-[1.75rem]' : 'min-h-[2.75rem]'"
                 :placeholder="reviewActionPlaceholder"
                 :aria-required="reviewActionNoteRequired ? 'true' : undefined" />
@@ -570,7 +573,7 @@ function canEditComment(comment: AnnotationComment): boolean {
               {{ reviewContextWarning }}
             </div>
             <div v-if="!isDockDensity" class="mt-2 flex items-center justify-between gap-3">
-              <div class="text-[11px] text-[#9CA3AF]">
+              <div class="text-[11px] text-slate-500">
                 {{ reviewActionHint }}
               </div>
             </div>
@@ -583,12 +586,12 @@ function canEditComment(comment: AnnotationComment): boolean {
         {{ commentError }}
       </div>
 
-      <div v-if="commentLoading && timelineItems.length === 0" class="text-center text-sm text-[#9CA3AF]"
+      <div v-if="commentLoading && timelineItems.length === 0" class="text-center text-sm text-slate-500"
         :class="isDockDensity ? 'px-3 py-4' : 'px-4 py-8'">
         正在加载讨论...
       </div>
 
-      <div v-else-if="timelineItems.length === 0" class="text-center text-sm text-[#9CA3AF]"
+      <div v-else-if="timelineItems.length === 0" class="text-center text-sm text-slate-500"
         :class="isDockDensity ? 'px-3 py-3' : 'px-4 py-8'">
         {{ isDockDensity ? '暂无评论，输入后发送' : '暂无处理记录或评论，发表第一条意见' }}
       </div>
@@ -615,15 +618,15 @@ function canEditComment(comment: AnnotationComment): boolean {
                   {{ getRoleTheme(item.comment.authorRole).label }}
                 </span>
                 <span class="text-xs font-semibold text-[#111827]">{{ item.comment.authorName }}</span>
-                <span class="text-[11px] text-[#9CA3AF]">{{ formatTime(item.comment.createdAt) }}</span>
-                <span v-if="item.comment.updatedAt" class="text-[11px] text-[#9CA3AF]">(已编辑)</span>
+                <span class="text-[11px] text-slate-500">{{ formatTime(item.comment.createdAt) }}</span>
+                <span v-if="item.comment.updatedAt" class="text-[11px] text-slate-500">(已编辑)</span>
               </div>
 
               <!-- Reply reference -->
               <div v-if="item.comment.replyToId && getReplyToComment(item.comment.replyToId)"
                 class="flex items-center gap-1 rounded border-l-2 border-[#E5E7EB] bg-[#F3F4F6] px-2 py-1 text-[11px]">
-                <Reply class="h-3 w-3 shrink-0 text-[#9CA3AF]" />
-                <span class="text-[#9CA3AF]">回复 {{ getReplyToComment(item.comment.replyToId)?.authorName }}:</span>
+                <Reply class="h-3 w-3 shrink-0 text-slate-500" />
+                <span class="text-slate-500">回复 {{ getReplyToComment(item.comment.replyToId)?.authorName }}:</span>
                 <span class="truncate text-[#6B7280]">
                   "{{ getReplyToComment(item.comment.replyToId)?.content.slice(0, 30) }}{{ (getReplyToComment(item.comment.replyToId)?.content.length || 0) > 30 ? '...' : '' }}"
                 </span>
@@ -656,18 +659,18 @@ function canEditComment(comment: AnnotationComment): boolean {
               <!-- Actions -->
               <div class="flex items-center gap-3">
                 <button type="button"
-                  class="text-[11px] text-[#9CA3AF] hover:text-brand"
+                  class="text-[11px] text-slate-500 hover:text-brand"
                   @click="setReplyTo(item.comment)">
                   回复
                 </button>
                 <template v-if="canEditComment(item.comment)">
                   <button type="button"
-                    class="text-[11px] text-[#9CA3AF] hover:text-brand"
+                    class="text-[11px] text-slate-500 hover:text-brand"
                     @click="startEdit(item.comment)">
                     编辑
                   </button>
                   <button type="button"
-                    class="text-[11px] text-[#9CA3AF] hover:text-danger"
+                    class="text-[11px] text-slate-500 hover:text-danger"
                     @click="deleteComment(item.comment.id)">
                     删除
                   </button>
@@ -679,7 +682,7 @@ function canEditComment(comment: AnnotationComment): boolean {
           <template v-else>
             <div class="w-[3px] shrink-0 self-stretch rounded-sm"
               :style="{ backgroundColor: getRoleTheme(item.event.operatorRole).barColor }" />
-            <div class="min-w-0 flex-1 rounded-lg border px-3 py-2"
+            <div class="min-w-0 flex-1 border-y px-2 py-1.5"
               :class="getActionTone(item.event.action)">
               <div class="flex flex-wrap items-center gap-1.5">
                 <span class="inline-flex items-center rounded px-1.5 py-px text-[10px] font-semibold"
@@ -707,25 +710,24 @@ function canEditComment(comment: AnnotationComment): boolean {
 
     <!-- Input area -->
     <div v-if="annotationType && annotationId && !isDockDensity"
-      class="border-t border-[#E5E7EB] bg-[#FAFAFA]"
-      :class="isDockDensity ? 'px-3 py-2' : 'px-4 py-3'">
+      class="border-t border-slate-200 bg-white py-2">
       <!-- Reply indicator -->
       <div v-if="replyToComment"
         class="mb-2 flex items-center gap-2 rounded bg-[#F3F4F6] px-2.5 py-1.5 text-xs">
-        <Reply class="h-3 w-3 shrink-0 text-[#9CA3AF]" />
+        <Reply class="h-3 w-3 shrink-0 text-slate-500" />
         <span class="truncate text-[#6B7280]">
           回复 {{ replyToComment.authorName }}:
           "{{ replyToComment.content.slice(0, 30) }}{{ replyToComment.content.length > 30 ? '...' : '' }}"
         </span>
-        <button type="button" class="ml-auto shrink-0 text-[#9CA3AF] hover:text-[#6B7280]" @click="cancelReply">
+        <button type="button" class="ml-auto shrink-0 text-slate-500 hover:text-[#6B7280]" @click="cancelReply">
           <X class="h-3 w-3" />
         </button>
       </div>
 
-      <div class="rounded-md border border-[#D1D5DB] bg-white"
+      <div class="border border-slate-300 bg-white"
         :class="isDockDensity ? 'px-2.5 py-1.5' : 'px-3 py-2'">
-        <textarea v-model="newCommentContent"
-          class="w-full resize-none text-[13px] text-[#374151] placeholder:text-[#9CA3AF] focus:outline-none"
+        <textarea v-model="newCommentContent" aria-label="讨论意见"
+          class="w-full resize-none text-[13px] text-[#374151] placeholder:text-slate-500 focus:outline-none"
           :class="isDockDensity ? 'min-h-[2.5rem]' : 'min-h-[3rem]'"
           :placeholder="props.composerPlaceholder"
           @keyup.enter.ctrl="submitComment" />

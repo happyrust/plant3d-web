@@ -98,27 +98,27 @@ function describeAttachment(): string {
 </script>
 
 <template>
-  <section class="flex h-full min-h-0 flex-col bg-slate-950 text-slate-100">
+  <section class="inspection-pane flex h-full min-h-0 flex-col">
     <header v-if="activeReviewAttachmentPreview"
-      class="flex shrink-0 items-center gap-2.5 border-b border-slate-800 px-3 py-2">
-      <FileSearch class="h-4 w-4 shrink-0 text-sky-400" aria-hidden="true" />
+      class="flex shrink-0 items-center gap-2.5 border-b border-slate-200 px-3 py-2">
+      <FileSearch class="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
       <div class="min-w-0 flex-1">
         <div class="truncate text-sm leading-tight" :title="activeReviewAttachmentPreview.attachment.name">
           {{ activeReviewAttachmentPreview.attachment.name }}
         </div>
         <div v-if="describeAttachment()"
-          class="truncate font-mono text-[11px] leading-tight tabular-nums text-slate-400">
+          class="truncate font-mono text-[11px] leading-tight tabular-nums text-muted-foreground">
           {{ describeAttachment() }}
         </div>
       </div>
       <span v-if="reviewAttachmentPreviewStatus === 'loading'"
-        class="flex shrink-0 items-center gap-1 text-xs text-slate-300"
+        class="flex shrink-0 items-center gap-1 text-xs text-muted-foreground"
         data-testid="review-attachment-preview-loading">
         <Loader2 class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
         校验中
       </span>
       <button type="button"
-        class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-slate-300 transition-colors hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/60"
+        class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/60"
         aria-label="下载附件"
         title="下载"
         @click="downloadAttachment">
@@ -126,7 +126,7 @@ function describeAttachment(): string {
       </button>
       <button v-if="params?.containerApi"
         type="button"
-        class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-slate-300 transition-colors hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/60"
+        class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/60"
         aria-label="弹出文档预览"
         title="弹出文档面板"
         data-testid="review-attachment-preview-popout"
@@ -135,7 +135,7 @@ function describeAttachment(): string {
       </button>
       <button v-if="canOpenInNewWindow"
         type="button"
-        class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-slate-300 transition-colors hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/60"
+        class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/60"
         aria-label="在新窗口打开附件"
         title="在新窗口打开"
         data-testid="review-attachment-preview-open-new-tab"
@@ -147,27 +147,27 @@ function describeAttachment(): string {
     <div class="min-h-0 flex-1">
       <!-- 加载失败：保留预览面板，提供重试 / 下载 / 新窗口打开降级操作 -->
       <div v-if="activeReviewAttachmentPreview && reviewAttachmentPreviewStatus === 'error'"
-        class="flex h-full flex-col items-center justify-center gap-4 p-6 text-center"
+        class="flex h-full flex-col items-center justify-center gap-3 overflow-auto p-3 text-center"
         role="alert"
         data-testid="review-attachment-preview-error">
         <div class="space-y-1.5">
-          <p class="max-w-sm text-sm text-slate-100">
+          <p class="max-w-sm text-sm text-foreground">
             {{ reviewAttachmentPreviewError || '附件加载失败' }}
           </p>
-          <p class="max-w-sm text-xs leading-relaxed text-slate-400">
+          <p class="max-w-sm text-xs leading-relaxed text-muted-foreground">
             文件可能已被删除或移动。可以重试一次，或改用下载 / 新窗口打开。
           </p>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center justify-center gap-2">
           <button type="button"
-            class="inline-flex h-8 items-center gap-1.5 rounded-md bg-sky-600 px-3 text-xs font-medium text-white transition-colors hover:bg-sky-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/60"
+            class="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-white transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/60"
             data-testid="review-attachment-preview-retry"
             @click="retryReviewAttachmentPreview">
             <RefreshCw class="h-3.5 w-3.5" aria-hidden="true" />
             重试
           </button>
           <button type="button"
-            class="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700 px-3 text-xs text-slate-200 transition-colors hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/60"
+            class="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 px-3 text-xs text-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/60"
             data-testid="review-attachment-preview-download"
             @click="downloadAttachment">
             <Download class="h-3.5 w-3.5" aria-hidden="true" />
@@ -175,7 +175,7 @@ function describeAttachment(): string {
           </button>
           <button v-if="canOpenInNewWindow"
             type="button"
-            class="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-700 px-3 text-xs text-slate-200 transition-colors hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/60"
+            class="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 px-3 text-xs text-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/60"
             data-testid="review-attachment-preview-open-window"
             @click="openInNewWindow">
             <ExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
@@ -184,7 +184,7 @@ function describeAttachment(): string {
         </div>
       </div>
       <div v-else-if="activeReviewAttachmentPreview && reviewAttachmentPreviewStatus === 'loading'"
-        class="flex h-full flex-col items-center justify-center gap-2 text-sm text-slate-300"
+        class="flex h-full flex-col items-center justify-center gap-2 text-sm text-muted-foreground"
         data-testid="review-attachment-preview-validating">
         <Loader2 class="h-5 w-5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
         验证文件格式后再打开预览…
@@ -198,16 +198,16 @@ function describeAttachment(): string {
           class="min-h-0 flex-1 border-0 bg-white">
           <p class="p-4 text-sm text-slate-700">浏览器无法内嵌此 PDF，请下载后查看。</p>
         </object>
-        <p class="shrink-0 border-t border-slate-800 px-3 py-1.5 text-[11px] text-slate-400">
+        <p class="shrink-0 border-t border-slate-200 px-3 py-1.5 text-[11px] text-muted-foreground">
           若浏览器无法内嵌此 PDF，请在新窗口打开或下载后查看。
         </p>
       </div>
       <div v-else-if="activeReviewAttachmentPreview?.kind === 'image' && reviewAttachmentPreviewStatus === 'ready'"
-        class="flex h-full items-center justify-center overflow-auto bg-slate-900 p-4">
+        class="flex h-full items-center justify-center overflow-auto bg-slate-100 p-2">
         <img data-testid="review-attachment-image"
           :src="activeReviewAttachmentPreview.url"
           :alt="activeReviewAttachmentPreview.attachment.name"
-          class="max-h-full max-w-full rounded-md object-contain shadow-lg shadow-black/40"
+          class="max-h-full max-w-full object-contain"
           @error="handleImageError" />
       </div>
       <WordDocumentViewer v-else-if="activeReviewAttachmentPreview?.kind === 'word' && reviewAttachmentPreviewStatus === 'ready' && reviewAttachmentWordFile"
@@ -216,10 +216,10 @@ function describeAttachment(): string {
         :label="activeReviewAttachmentPreview.attachment.name"
         @error="markReviewAttachmentPreviewFailed" />
       <div v-else
-        class="relative flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center">
+        class="relative flex h-full flex-col items-center justify-center gap-2.5 overflow-auto p-4 text-center">
         <button v-if="params?.containerApi"
           type="button"
-          class="absolute right-3 top-3 inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-300 transition-colors hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/60"
+          class="absolute right-3 top-3 inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/60"
           aria-label="弹出文档预览"
           title="弹出文档面板"
           data-testid="review-attachment-preview-popout"
@@ -227,9 +227,9 @@ function describeAttachment(): string {
           <AppWindow class="h-4 w-4" aria-hidden="true" />
         </button>
         <FileSearch class="h-7 w-7 text-slate-600" aria-hidden="true" />
-        <p class="text-sm text-slate-300">请从校审附件列表中选择文档</p>
-        <p class="max-w-[36ch] text-xs leading-relaxed text-slate-400">
-          在附件材料里点「查看」，PDF、Word 与图片会分在模型右侧。中间的分隔条可以拖宽度，弹出只拆走这一块。
+        <p class="text-sm text-muted-foreground">请从校审附件列表中选择文档</p>
+        <p class="max-w-[36ch] text-xs leading-relaxed text-muted-foreground">
+          可预览 PDF、Word 和图片。拖动分隔条可调整宽度。
           CAD 图纸与表格需下载后查看。
         </p>
       </div>

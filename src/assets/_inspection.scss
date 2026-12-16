@@ -1,0 +1,123 @@
+/* 仅用于校审和规范校验。Dock 的实际宽度与浏览器断点无关。 */
+.inspection-pane {
+  --foreground: 208 34% 21%;
+  --muted-foreground: 209 19% 39%;
+  --primary: 206 91% 36%;
+  --primary-foreground: 0 0% 100%;
+  --brand: var(--primary);
+  --brand-subtle: 210 78% 93%;
+  --border: 212 23% 84%;
+  --input: var(--border);
+  --muted: 210 33% 96%;
+  --radius: 3px;
+  container: inspection / inline-size;
+  min-width: 0;
+  background: white;
+  color: var(--workbench-ink);
+  font-size: 13px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+
+  :where(button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--workbench-blue);
+    outline-offset: -2px;
+  }
+
+  :is(input, textarea)::placeholder { color: #607285; }
+  :is(input, select, textarea) { min-width: 0; }
+  :is(button, select, input, textarea):not(.rounded-full) { border-radius: 2px; }
+  :is(.text-slate-400, .text-gray-400, .text-slate-500, .text-gray-500) { color: var(--workbench-muted); }
+  // Vuetify 的状态文字工具类带 !important，限定在校审面板内校正浅底对比度。
+  .text-warning { color: #92400e !important; }
+  .text-success { color: #116a48 !important; }
+  .text-orange-600 { color: #92400e; }
+  .text-blue-600 { color: var(--workbench-blue); }
+  :is(.text-red-600, .text-destructive, .text-danger) { color: #ad231f; }
+  .text-sm { font-size: 13px; line-height: 1.5; }
+  .text-\[11px\] { font-size: 12px; }
+  :is(.text-slate-900, .text-slate-950, .text-gray-900) { color: var(--workbench-ink); }
+
+  .inspection-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    flex: none;
+    gap: 4px 8px;
+    min-height: 38px;
+    padding: 5px 9px;
+    border-bottom: 1px solid var(--workbench-line);
+    background: #fff;
+    h2, h3 { margin: 0; font-size: 13px; font-weight: 600; }
+    button { min-height: 28px; white-space: nowrap; }
+  }
+
+  .inspection-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0 5px;
+    color: var(--workbench-blue);
+    font-size: 12px;
+    &:enabled:hover { background: var(--workbench-hover); }
+    &:disabled { opacity: .55; }
+  }
+
+  .inspection-fields {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 9px;
+    border-bottom: 1px solid var(--workbench-line);
+    :is(input, select) {
+      min-height: 28px;
+      background: white;
+      border: 1px solid var(--workbench-line);
+      font-size: 12px;
+      color: var(--workbench-ink);
+      padding: 3px 6px;
+    }
+    input { flex: 1 1 200px; }
+    select { flex: 1 1 100px; }
+  }
+
+  .inspection-row {
+    padding: 9px 10px;
+    border-bottom: 1px solid #dfe5ec;
+    cursor: pointer;
+    &:hover { background: #f2f7fc; }
+    &[aria-current='true'] { background: var(--workbench-selected); }
+  }
+
+  .inspection-section {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    min-height: 32px;
+    padding: 5px 9px;
+    background: var(--workbench-surface);
+    color: var(--workbench-ink);
+    font-size: 12px;
+    font-weight: 600;
+    text-align: left;
+    gap: 6px;
+    &:enabled:hover { background: var(--workbench-hover); }
+  }
+
+  .inspection-empty {
+    padding: 24px 12px;
+    color: var(--workbench-muted);
+    font-size: 12px;
+    line-height: 1.65;
+    text-align: center;
+  }
+}
+
+@container inspection (max-width: 239px) {
+  .inspection-refresh-label { display: none; }
+}

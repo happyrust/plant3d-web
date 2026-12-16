@@ -58,18 +58,19 @@ async function loadUrl() {
     <div v-if="dialog"
       class="fixed inset-0 z-50 flex flex-col bg-white dark:bg-gray-950">
       <!-- 顶部工具栏 -->
-      <div class="flex h-14 shrink-0 items-center justify-between border-b bg-gray-50 px-4 dark:bg-gray-900">
+      <div class="flex h-10 shrink-0 items-center justify-between border-b bg-gray-50 px-3 dark:bg-gray-900">
         <div class="flex items-center gap-3">
-          <span class="text-base font-semibold text-foreground">三维校审 (External Review)</span>
+          <span class="text-sm font-semibold text-foreground">三维校审</span>
         </div>
         <div class="flex items-center gap-2">
           <button type="button"
-            class="rounded-md border border-gray-300 px-4 py-1.5 text-sm hover:bg-gray-100 dark:border-gray-700 dark:hover:bg-gray-800"
+            class="rounded-sm border border-gray-300 px-3 py-1 text-sm hover:bg-gray-100 dark:border-gray-700 dark:hover:bg-gray-800"
             @click="handleClose">
             完成
           </button>
           <button type="button"
-            class="rounded-md p-1.5 hover:bg-gray-200 dark:hover:bg-gray-800"
+            aria-label="关闭三维校审"
+            class="rounded-sm p-1.5 hover:bg-gray-200 dark:hover:bg-gray-800"
             @click="handleClose">
             <X class="h-5 w-5 text-gray-500" />
           </button>
@@ -79,6 +80,7 @@ async function loadUrl() {
       <!-- 内容区域 -->
       <div class="flex-1">
         <iframe v-if="url"
+          title="外部三维校审"
           :src="url"
           frameborder="0"
           class="h-full w-full"

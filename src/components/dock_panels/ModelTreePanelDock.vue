@@ -27,7 +27,7 @@ watch(
 </script>
 
 <template>
-  <div class="h-full w-full overflow-auto p-2">
+  <div class="h-full w-full overflow-hidden">
     <ModelTreePanel :viewer="viewer" />
   </div>
 </template>

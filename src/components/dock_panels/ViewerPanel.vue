@@ -15,7 +15,7 @@ import {
   Search,
   Settings,
   Square,
-  Waypoints,
+  ChevronDown,
   X,
 } from 'lucide-vue-next';
 import {
@@ -195,7 +195,6 @@ import { fetchModelLinesForRoots } from '@/model-source/genModelV1/modelLines';
 import { mapWithConcurrency } from '@/model-source/genModelV1/modelRecords';
 import { onCommand } from '@/ribbon/commandBus';
 import { emitToast } from '@/ribbon/toastBus';
-import { DEFAULT_DROPDOWN_PLACEMENT, measureNaturalHeight, resolveDropdownPlacement, type DropdownPlacement } from '@/utils/dropdownPlacement';
 import {
   formatModelUnitVersionTime,
   MODEL_UNIT_GEOMETRY_STATUS_COLORS,
@@ -818,15 +817,10 @@ watch(
   { deep: true },
 );
 
-// 统一工具栏（显示 / 测量 / 视图 分组，原左右两条竖排图标条合并）
-const leftToolbarRef = ref<HTMLDivElement | null>(null);
-const leftToolbarOpenMeasureMenu = ref(false);
-// 「测量」下拉菜单的竖向落位（issue #81）：矮容器里按剩余空间向上翻 / 限高，不再固定 top-0 被容器底边裁掉
-const leftMeasureMenuRef = ref<HTMLDivElement | null>(null);
-const leftMeasureMenuPlacement = ref<DropdownPlacement>({ ...DEFAULT_DROPDOWN_PLACEMENT });
-// 「查看工具设置」弹层同法（issue #81 收尾）：内容较高，矮容器里同样按剩余空间翻向 / 限高滚动，别硬 bottom-0 顶出容器
-const leftSettingsPopupRef = ref<HTMLDivElement | null>(null);
-const leftSettingsPopupPlacement = ref<DropdownPlacement>({ up: true, maxHeight: null });
+const toolbarRef = ref<HTMLDivElement | null>(null);
+const measureTrigger = ref<HTMLButtonElement | null>(null);
+const measureMenuLeft = ref(0);
+const measureMenuOpen = ref(false);
 const hasSelectedRefno = computed(() => !!selectionStore.selectedRefno.value);
 const isMeasureModeActive = computed(() => {
   const mode = store.toolMode.value;
@@ -913,7 +907,7 @@ const modelUnitCompare = createModelUnitCompareController({
   requestRender: () => requestRender(),
   toast: (message) => emitToast({ message, level: 'error' }),
   beforeSplit: () => {
-    leftToolbarOpenMeasureMenu.value = false;
+    measureMenuOpen.value = false;
     dimensionSystem?.pointer.pointerCancel();
     toolsRef.value?.cancelMeasurementInteraction?.();
     exitXeokitMeasureMode();
@@ -2245,79 +2239,64 @@ function exitXeokitMeasureMode(): void {
   } else {
     store.setToolMode('none');
   }
-  leftToolbarOpenMeasureMenu.value = false;
+  measureMenuOpen.value = false;
   requestRender();
 }
 
-function placeLeftMeasureMenu(): void {
-  const menu = leftMeasureMenuRef.value;
-  const anchor = menu?.parentElement;
-  const container = containerRef.value;
-  if (!menu || !anchor || !container) return;
-  const a = anchor.getBoundingClientRect();
-  const c = container.getBoundingClientRect();
-  leftMeasureMenuPlacement.value = resolveDropdownPlacement({
-    anchorTop: a.top,
-    anchorBottom: a.bottom,
-    containerTop: c.top,
-    containerBottom: c.bottom,
-    // 开着重算时元素上还挂着上一轮的限高，要量不限高的自然高度（#83）
-    menuHeight: measureNaturalHeight(menu),
-  });
+function alignMeasureMenu() {
+  if (!measureMenuOpen.value || !measureTrigger.value || !toolbarRef.value) return;
+  const button = measureTrigger.value.getBoundingClientRect();
+  measureMenuLeft.value = button.left - toolbarRef.value.getBoundingClientRect().left;
 }
 
-function toggleLeftMeasureMenu(): void {
-  const next = !leftToolbarOpenMeasureMenu.value;
-  leftToolbarOpenMeasureMenu.value = next;
-  if (!next) return;
-  // 先按缺省（向下、不限高）渲染一帧量出自然高度，再决定翻不翻 / 限不限高
-  leftMeasureMenuPlacement.value = { ...DEFAULT_DROPDOWN_PLACEMENT };
-  void nextTick(placeLeftMeasureMenu);
+function toggleMeasureMenu() {
+  toolbarSettingsOpen.value = false;
+  measureMenuOpen.value = !measureMenuOpen.value;
+  alignMeasureMenu();
 }
 
-/**
- * 弹层开着时容器一变矮（拖控制台分隔条、缩窗、折叠面板）就重算落位（issue #83）：
- * 落位原来只在 toggle 打开那一刻算一次，缩矮后「测量」下拉不翻上、「查看工具设置」弹层仍按旧限高顶出容器。
- * 由容器的 ResizeObserver 回调调用；两个弹层都没开时什么也不做。
- */
-function replaceOpenLeftToolbarPopups(): void {
-  if (leftToolbarOpenMeasureMenu.value) placeLeftMeasureMenu();
-  if (toolbarSettingsOpen.value) placeLeftSettingsPopup();
+function closeToolbarMenus() {
+  toolbarSettingsOpen.value = false;
+  measureMenuOpen.value = false;
+}
+
+function reloadViewerPage() {
+  window.location.reload();
 }
 
 function onLeftMeasureDistanceClick(): void {
   setMeasureMode('xeokit_measure_distance');
-  leftToolbarOpenMeasureMenu.value = false;
+  measureMenuOpen.value = false;
 }
 
 function onLeftMeasureAngleClick(): void {
   setMeasureMode('xeokit_measure_angle');
-  leftToolbarOpenMeasureMenu.value = false;
+  measureMenuOpen.value = false;
 }
 
 function onLeftMeasureElevationPointClick(): void {
   setMeasureMode('xeokit_measure_elevation_point');
-  leftToolbarOpenMeasureMenu.value = false;
+  measureMenuOpen.value = false;
 }
 
 function onLeftMeasureElevationDeltaClick(): void {
   setMeasureMode('xeokit_measure_elevation_delta');
-  leftToolbarOpenMeasureMenu.value = false;
+  measureMenuOpen.value = false;
 }
 
 function onLeftMeasureObjectToObjectClick(): void {
   setAutoNearestMode('measure_object_to_object');
-  leftToolbarOpenMeasureMenu.value = false;
+  measureMenuOpen.value = false;
 }
 
 function onLeftMeasurePipeToStructureClick(): void {
   setAutoNearestMode('measure_pipe_to_structure');
-  leftToolbarOpenMeasureMenu.value = false;
+  measureMenuOpen.value = false;
 }
 
 function onLeftMeasurePipeToPipeClick(): void {
   setAutoNearestMode('measure_pipe_to_pipe');
-  leftToolbarOpenMeasureMenu.value = false;
+  measureMenuOpen.value = false;
 }
 
 function closeObjectMeasureMode(): void {
@@ -3946,35 +3925,10 @@ function onToolbarSpatialQueryClick(): void {
   openSpatialQueryDrawer(spatialQueryStore.draft.mode);
 }
 
-function onToolbarPipeNetworkClick(): void {
-  emitToast({ message: '管网（BRAN）功能建设中（占位）' });
-}
-
-function placeLeftSettingsPopup(): void {
-  const popup = leftSettingsPopupRef.value;
-  const anchor = popup?.parentElement;
-  const container = containerRef.value;
-  if (!popup || !anchor || !container) return;
-  const a = anchor.getBoundingClientRect();
-  const c = container.getBoundingClientRect();
-  leftSettingsPopupPlacement.value = resolveDropdownPlacement({
-    anchorTop: a.top,
-    anchorBottom: a.bottom,
-    containerTop: c.top,
-    containerBottom: c.bottom,
-    // 同「测量」下拉：开着重算时量不限高的自然高度（#83）
-    menuHeight: measureNaturalHeight(popup),
-  });
-}
-
 function toggleToolbarSettings(): void {
+  measureMenuOpen.value = false;
   toolbarSettingsOpen.value = !toolbarSettingsOpen.value;
-  if (toolbarSettingsOpen.value) {
-    spatialQueryOpen.value = false;
-    // 先按缺省向上（bottom-0，设置键在工具栏底部）渲染一帧量高度，再决定翻不翻 / 限不限高
-    leftSettingsPopupPlacement.value = { up: true, maxHeight: null };
-    void nextTick(placeLeftSettingsPopup);
-  }
+  if (toolbarSettingsOpen.value) spatialQueryOpen.value = false;
 }
 
 function handleOpenSpatialQueryEvent(event: Event): void {
@@ -5984,17 +5938,11 @@ onMounted(async () => {
   };
   initializeSpatialQueryFromUrl(window.location.search, spatialQueryStore, openSpatialQueryDrawer);
 
-  // 点击工具栏外部时关闭“测量”下拉菜单（不影响当前工具模式）
   const onDocPointerDown = (ev: PointerEvent) => {
-    if (!leftToolbarOpenMeasureMenu.value) return;
-    const el = leftToolbarRef.value;
-    const target = ev.target as Node | null;
-    if (!el || !target) {
-      leftToolbarOpenMeasureMenu.value = false;
-      return;
+    if (measureMenuOpen.value || toolbarSettingsOpen.value) {
+      const target = ev.target as Element | null;
+      if (!target?.closest('.viewer-tool-popup, .viewer-tools [aria-expanded]')) closeToolbarMenus();
     }
-    if (el.contains(target)) return;
-    leftToolbarOpenMeasureMenu.value = false;
   };
   document.addEventListener('pointerdown', onDocPointerDown, true);
   offDocPointerDown = () => {
@@ -6002,6 +5950,10 @@ onMounted(async () => {
   };
 
   const onKeydown = (ev: KeyboardEvent) => {
+    if (ev.key === 'Escape' && (measureMenuOpen.value || toolbarSettingsOpen.value)) {
+      closeToolbarMenus();
+      return;
+    }
     const target = ev.target as HTMLElement | null;
     const tag = target?.tagName?.toLowerCase() ?? '';
     const isEditable =
@@ -6121,8 +6073,7 @@ onMounted(async () => {
 
   resizeObserver = new ResizeObserver(() => {
     handleResize();
-    // 容器变矮 / 变高时把开着的「测量」下拉 / 「查看工具设置」弹层重新落位（#83）
-    replaceOpenLeftToolbarPopups();
+    alignMeasureMenu();
   });
   resizeObserver.observe(container);
   handleResize();
@@ -6382,729 +6333,791 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div ref="containerRef" class="viewer-panel-container">
-    <canvas ref="mainCanvas" class="viewer" />
-    <div v-show="modelUnitCompareState?.viewMode !== 'split'" ref="overlayContainer" class="xeokitOverlay" />
-    <RoomViewHudBar v-if="modelUnitCompareState?.viewMode !== 'split'" />
-
-    <!-- 版本对比的视口角标：分屏两枚 A / B、单视口一枚跟着 activeSide；下面一行是「模型几何差异」四态图例 + 「只看差异」 -->
-    <div v-if="modelUnitCompareState?.status === 'ready'"
-      class="pointer-events-none absolute inset-0"
-      style="z-index: 930"
-      :data-testid="modelUnitCompareState.viewMode === 'split' ? 'viewer-model-unit-split-overlay' : 'viewer-model-unit-single-overlay'">
-      <template v-if="modelUnitCompareState.viewMode === 'split'">
-        <div class="absolute inset-y-0 left-1/2 border-l border-white/80 shadow-[0_0_0_1px_rgba(15,23,42,0.35)]" />
-        <div class="absolute left-3 top-3 rounded bg-blue-600/90 px-2 py-1 text-xs font-semibold text-white shadow"
-          :title="`sesno ${modelUnitCompareState.detail.before.sesno}`">
-          A · {{ formatModelUnitVersionTime(modelUnitCompareState.detail.before.version.sessionTime ?? '') || '时间未知' }}
-          <span v-if="modelUnitCompareState.detail.before.version.impactKind === 'tombstone'" class="ml-1 font-normal opacity-80">· {{ modelUnitVersionAbsentNote('before') }}</span>
-        </div>
-        <div class="absolute left-[calc(50%+0.75rem)] top-3 rounded bg-emerald-600/90 px-2 py-1 text-xs font-semibold text-white shadow"
-          :title="`sesno ${modelUnitCompareState.detail.after.sesno}`">
-          B · {{ formatModelUnitVersionTime(modelUnitCompareState.detail.after.version.sessionTime ?? '') || '时间未知' }}
-          <span v-if="modelUnitCompareState.detail.after.version.impactKind === 'tombstone'" class="ml-1 font-normal opacity-80">· {{ modelUnitVersionAbsentNote('after') }}</span>
-        </div>
-      </template>
-      <div v-else
-        class="absolute left-3 top-3 rounded px-2 py-1 text-xs font-semibold text-white shadow"
-        :class="modelUnitCompareState.activeSide === 'before' ? 'bg-blue-600/90' : 'bg-emerald-600/90'"
-        :data-side="modelUnitCompareState.activeSide"
-        :title="`sesno ${modelUnitCompareState.activeSide === 'before' ? modelUnitCompareState.detail.before.sesno : modelUnitCompareState.detail.after.sesno}`"
-        data-testid="viewer-model-unit-side-badge">
-        {{ modelUnitCompareState.activeSide === 'before' ? 'A' : 'B' }} ·
-        {{ formatModelUnitVersionTime((modelUnitCompareState.activeSide === 'before' ? modelUnitCompareState.detail.before : modelUnitCompareState.detail.after).version.sessionTime ?? '') || '时间未知' }}
-        <span v-if="(modelUnitCompareState.activeSide === 'before' ? modelUnitCompareState.detail.before : modelUnitCompareState.detail.after).version.impactKind === 'tombstone'"
-          class="ml-1 font-normal opacity-80">· {{ modelUnitVersionAbsentNote(modelUnitCompareState.activeSide) }}</span>
-      </div>
-      <!-- 只读图例（开关在版本对比面板「三维查看」节）：右上角 100px 的视图 gizmo 与左侧竖排工具栏都吃指针，视口里不放可点的东西；限宽让窄视口换行 -->
-      <div class="absolute left-3 top-[2.45rem] flex max-w-[calc(100%-8.5rem)] flex-wrap items-center gap-x-2 gap-y-1 rounded bg-background/85 px-2 py-1 text-[11px] text-foreground shadow backdrop-blur"
-        :data-diff-only="modelUnitCompareState.diffOnly === true ? 'true' : 'false'"
-        data-testid="viewer-model-unit-compare-legend">
-        <span v-for="status in MODEL_UNIT_COMPARE_LEGEND_ORDER"
-          :key="status"
-          class="inline-flex items-center gap-1 tabular-nums"
-          :data-status="status">
-          <span class="inline-block h-2 w-2 rounded-full" :style="{ backgroundColor: modelUnitCompareStatusCss(status) }" />
-          {{ MODEL_UNIT_GEOMETRY_STATUS_LABELS[status] }} {{ modelUnitCompareStatusCounts?.[status] ?? 0 }}
-        </span>
-        <span v-if="modelUnitCompareState.diffOnly === true"
-          class="rounded bg-foreground/85 px-1.5 py-0.5 font-medium text-background"
-          data-testid="viewer-model-unit-compare-diff-only-tag">只看差异 · 未变已藏</span>
-      </div>
-    </div>
-
-    <!-- DEV：LOD 调参面板（屏幕相关阈值 + L2 预热） -->
-    <div v-if="lodDebugVisible"
-      class="pointer-events-auto absolute left-3 top-3 w-[260px] rounded-md border border-border bg-background/90 p-2 text-foreground shadow-lg backdrop-blur"
-      style="z-index: 950"
-      @pointerdown.stop
-      @wheel.stop>
-      <div class="flex items-center justify-between gap-2">
-        <div class="text-xs font-medium">DTX LOD Debug</div>
-        <button type="button"
-          class="inline-flex h-7 w-7 items-center justify-center rounded border border-input bg-background hover:bg-muted"
-          title="关闭"
-          @click.stop="closeLodDebugPanel">
-          <X class="h-4 w-4" />
-        </button>
-      </div>
-
-      <div class="mt-2 grid grid-cols-2 gap-2 text-xs">
-        <label class="flex flex-col gap-1">
-          <span class="text-muted-foreground">L1 px</span>
-          <input v-model.number="lodUiConfig.l1Px"
-            type="number"
-            min="1"
-            step="1"
-            class="h-8 rounded border border-input bg-background px-2" />
-        </label>
-        <label class="flex flex-col gap-1">
-          <span class="text-muted-foreground">L2 px</span>
-          <input v-model.number="lodUiConfig.l2Px"
-            type="number"
-            min="1"
-            step="1"
-            class="h-8 rounded border border-input bg-background px-2" />
-        </label>
-        <label class="flex flex-col gap-1">
-          <span class="text-muted-foreground">滞回</span>
-          <input v-model.number="lodUiConfig.hysteresis"
-            type="number"
-            min="0"
-            max="0.89"
-            step="0.01"
-            class="h-8 rounded border border-input bg-background px-2" />
-        </label>
-        <label class="flex flex-col gap-1">
-          <span class="text-muted-foreground">settle ms</span>
-          <input v-model.number="lodUiConfig.settleMs"
-            type="number"
-            min="0"
-            step="10"
-            class="h-8 rounded border border-input bg-background px-2" />
-        </label>
-      </div>
-
-      <div class="mt-2 border-t border-border pt-2">
-        <div class="text-xs font-medium">预热（L2，仅影响后续加载）</div>
-        <div class="mt-2 grid grid-cols-2 gap-2 text-xs">
-          <label class="flex items-center gap-2">
-            <input v-model="lodPrewarmUiConfig.enabled"
-              type="checkbox"
-              class="h-4 w-4" />
-            <span>启用</span>
-          </label>
-          <div class="text-[10px] text-muted-foreground">
-            keys: dtx_lod_prewarm*
-          </div>
-          <label class="flex flex-col gap-1">
-            <span class="text-muted-foreground">topK</span>
-            <input v-model.number="lodPrewarmUiConfig.topK"
-              type="number"
-              min="1"
-              step="1"
-              class="h-8 rounded border border-input bg-background px-2" />
-          </label>
-          <label class="flex flex-col gap-1">
-            <span class="text-muted-foreground">minCount</span>
-            <input v-model.number="lodPrewarmUiConfig.minCount"
-              type="number"
-              min="1"
-              step="1"
-              class="h-8 rounded border border-input bg-background px-2" />
-          </label>
-          <label class="flex flex-col gap-1">
-            <span class="text-muted-foreground">并发</span>
-            <input v-model.number="lodPrewarmUiConfig.concurrency"
-              type="number"
-              min="1"
-              step="1"
-              class="h-8 rounded border border-input bg-background px-2" />
-          </label>
-        </div>
-      </div>
-    </div>
-
-    <div v-if="dimensionHoverTooltip && modelUnitCompareState?.viewMode !== 'split'"
-      class="pointer-events-none absolute max-w-[26rem] rounded-md border border-border bg-background/95 px-2.5 py-1.5 text-xs text-foreground shadow-md backdrop-blur"
-      :style="{ left: `${dimensionHoverTooltip.x}px`, top: `${dimensionHoverTooltip.y}px`, zIndex: 945 }"
-      data-testid="dimension-hover-tooltip">
-      <div v-if="dimensionHoverTooltip.valueText" class="font-mono font-semibold text-brand">
-        {{ dimensionHoverTooltip.valueText }}
-      </div>
-      <div class="text-[11px] text-muted-foreground">
-        {{ dimensionHoverTooltip.label }}
-      </div>
-    </div>
-
-    <div v-if="store.toolMode.value !== 'none' && activeMeasureTools && modelUnitCompareState?.viewMode !== 'split'"
-      class="pointer-events-none absolute bottom-2 right-2 max-w-[min(30rem,calc(100%-4.5rem))] rounded-md border border-border bg-background/85 px-2 py-1 text-xs text-foreground shadow-sm backdrop-blur"
-      style="z-index: 940">
-      <div>{{ activeMeasureStatusText }}</div>
-      <div v-if="activeMeasureHoverText" class="mt-1 text-muted-foreground">
-        {{ activeMeasureHoverText }}
-      </div>
-    </div>
-
-    <!-- 加载 / 分块生成的进度（方案 2026-11-10 A3、B3）。加载中可以停（2026-11-11 用户定）：按节点显示的加载此刻能停时，
-         百分比旁边有个「停」——整个框不挡视口的鼠标，只有这颗按钮接点击。 -->
-    <div v-if="modelLoadStatus.state.value.visible"
-      class="pointer-events-none absolute bottom-2 left-2 w-[min(28rem,calc(100%-1rem))] rounded-md border border-border bg-background/90 px-3 py-2 text-xs text-foreground shadow-sm backdrop-blur"
-      style="z-index: 940"
-      data-testid="model-load-status">
-      <div class="flex items-center justify-between gap-3">
-        <div class="min-w-0">
-          <div class="truncate font-medium"
-            :title="modelLoadStatus.state.value.message"
-            data-testid="model-load-status-message">
-            {{ modelLoadStatus.state.value.message || '正在加载模型...' }}
-          </div>
-          <div v-if="modelLoadStatus.state.value.currentRefno" class="truncate text-[11px] text-muted-foreground">
-            {{ modelLoadStatus.state.value.currentRefno }}
-          </div>
-        </div>
-        <div class="flex shrink-0 items-center gap-2">
-          <span class="tabular-nums text-muted-foreground">{{ modelLoadStatus.state.value.progress }}%</span>
-          <button v-if="modelLoadStoppable"
-            type="button"
-            class="pointer-events-auto inline-flex h-5 items-center gap-1 rounded border border-border px-1.5 text-[11px] leading-4 text-foreground hover:bg-muted"
-            title="停：停掉剩下的批次，把这个节点这次画出来的收起来；已取到的数据留着，再点眼睛会更快"
-            data-testid="model-load-status-stop"
-            @mousedown.stop
-            @click.stop="stopCurrentModelLoad">
-            <Square class="h-2 w-2 fill-current" />
-            停
-          </button>
-        </div>
-      </div>
-      <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-muted/80">
-        <div class="h-full rounded-full bg-primary transition-all duration-200"
-          :style="{ width: `${modelLoadStatus.state.value.progress}%` }" />
-      </div>
-    </div>
-
-    <!-- 统一工具栏：显示 / 测量 / 视图 分组，图标+文字标签（原左右两条竖排图标条合并） -->
+  <div class="viewer-workspace">
     <div v-show="modelUnitCompareState?.viewMode !== 'split'"
-      ref="leftToolbarRef"
-      class="pointer-events-auto absolute left-3 top-1/2 flex -translate-y-1/2 flex-col items-stretch gap-0.5 rounded-2xl border border-border/80 bg-background/95 p-1 shadow-xl backdrop-blur"
-      style="z-index: 940"
+      ref="toolbarRef"
+      class="viewer-tools"
       @pointerdown.stop
       @wheel.stop>
-      <button type="button"
-        class="group relative inline-flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-        @click.stop="hideSelected">
-        <EyeOff class="h-[18px] w-[18px]" />
-        <span class="pointer-events-none absolute left-full top-1/2 z-[960] ml-2 -translate-y-1/2 whitespace-nowrap rounded-md bg-foreground px-2 py-1 text-[11px] leading-none text-background opacity-0 shadow-md transition-opacity duration-100 group-hover:opacity-100">隐藏（选中对象）</span>
-      </button>
-      <button type="button"
-        class="group relative inline-flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-        @click.stop="showSelected">
-        <Eye class="h-[18px] w-[18px]" />
-        <span class="pointer-events-none absolute left-full top-1/2 z-[960] ml-2 -translate-y-1/2 whitespace-nowrap rounded-md bg-foreground px-2 py-1 text-[11px] leading-none text-background opacity-0 shadow-md transition-opacity duration-100 group-hover:opacity-100">显示（选中对象）</span>
-      </button>
-      <button type="button"
-        class="group relative inline-flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-        @click.stop="toggleXraySelected">
-        <ScanEye class="h-[18px] w-[18px]" />
-        <span class="pointer-events-none absolute left-full top-1/2 z-[960] ml-2 -translate-y-1/2 whitespace-nowrap rounded-md bg-foreground px-2 py-1 text-[11px] leading-none text-background opacity-0 shadow-md transition-opacity duration-100 group-hover:opacity-100">X-ray（选中对象 / 已开启时点击取消）</span>
-      </button>
-      <button type="button"
-        class="group relative inline-flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-        @click.stop="hideAll">
-        <EyeClosed class="h-[18px] w-[18px]" />
-        <span class="pointer-events-none absolute left-full top-1/2 z-[960] ml-2 -translate-y-1/2 whitespace-nowrap rounded-md bg-foreground px-2 py-1 text-[11px] leading-none text-background opacity-0 shadow-md transition-opacity duration-100 group-hover:opacity-100">全部隐藏</span>
-      </button>
-      <button type="button"
-        class="group relative inline-flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-        @click.stop="locateShowSelected">
-        <Focus class="h-[18px] w-[18px]" />
-        <span class="pointer-events-none absolute left-full top-1/2 z-[960] ml-2 -translate-y-1/2 whitespace-nowrap rounded-md bg-foreground px-2 py-1 text-[11px] leading-none text-background opacity-0 shadow-md transition-opacity duration-100 group-hover:opacity-100">定位显示（选中对象）</span>
-      </button>
-      <button type="button"
-        class="group relative inline-flex h-9 w-9 items-center justify-center rounded-lg transition-colors"
-        :class="focusTransparencyEnabled
-          ? 'bg-primary/10 text-primary hover:bg-primary/15'
-          : 'text-muted-foreground hover:bg-muted hover:text-foreground'"
-        @click.stop="onFocusTransparencyEnabledChange(!focusTransparencyEnabled)">
-        <Aperture class="h-[18px] w-[18px]" />
-        <span class="pointer-events-none absolute left-full top-1/2 z-[960] ml-2 -translate-y-1/2 whitespace-nowrap rounded-md bg-foreground px-2 py-1 text-[11px] leading-none text-background opacity-0 shadow-md transition-opacity duration-100 group-hover:opacity-100">{{ focusTransparencyEnabled ? '关闭选中聚焦半透明' : '开启选中聚焦半透明' }}</span>
-      </button>
-      <button type="button"
-        class="group relative inline-flex h-9 w-9 items-center justify-center rounded-lg transition-colors"
-        :class="civilGlobalTranslucentEnabled
-          ? 'bg-primary/10 text-primary hover:bg-primary/15'
-          : 'text-muted-foreground hover:bg-muted hover:text-foreground'"
-        data-testid="toolbar-civil-global-translucent"
-        @click.stop="onCivilGlobalTranslucentChange(!civilGlobalTranslucentEnabled)">
-        <Layers class="h-[18px] w-[18px]" />
-        <span class="pointer-events-none absolute left-full top-1/2 z-[960] ml-2 -translate-y-1/2 whitespace-nowrap rounded-md bg-foreground px-2 py-1 text-[11px] leading-none text-background opacity-0 shadow-md transition-opacity duration-100 group-hover:opacity-100">{{ civilGlobalTranslucentEnabled ? '关闭全局土建半透明' : '开启全局土建半透明' }}</span>
-      </button>
-
-      <div class="mx-1.5 my-1 h-px bg-border/70" />
-      <!-- 测量（下拉：长度/角度） -->
-      <div class="relative">
-        <button type="button"
-          class="group relative inline-flex h-9 w-9 items-center justify-center rounded-lg transition-colors"
-          :class="isMeasureModeActive || leftToolbarOpenMeasureMenu
-            ? 'bg-primary/10 text-primary hover:bg-primary/15'
-            : 'text-muted-foreground hover:bg-muted hover:text-foreground'"
-          @click.stop="toggleLeftMeasureMenu">
-          <Ruler class="h-[18px] w-[18px]" />
-          <span v-if="!leftToolbarOpenMeasureMenu"
-            class="pointer-events-none absolute left-full top-1/2 z-[960] ml-2 -translate-y-1/2 whitespace-nowrap rounded-md bg-foreground px-2 py-1 text-[11px] leading-none text-background opacity-0 shadow-md transition-opacity duration-100 group-hover:opacity-100">测量（长度/角度/标高/间距）</span>
+      <div class="viewer-commands" role="group" aria-label="三维工具" @scroll="alignMeasureMenu">
+        <button type="button" title="隐藏选中对象" aria-label="隐藏选中对象" @click.stop="hideSelected">
+          <EyeOff /><span>隐藏</span>
         </button>
-
-        <!-- 落位由 placeLeftMeasureMenu 决定：下方放得下 top-0 向下开，否则 bottom-0 向上翻，两头都放不下就限高滚动（#81） -->
-        <div v-if="leftToolbarOpenMeasureMenu"
-          ref="leftMeasureMenuRef"
-          class="absolute left-full ml-1.5 flex w-32 flex-col gap-0.5 rounded-lg border border-border bg-background/95 p-1 shadow-lg backdrop-blur"
-          :class="leftMeasureMenuPlacement.up ? 'bottom-0' : 'top-0'"
-          :style="{
-            zIndex: 941,
-            maxHeight: leftMeasureMenuPlacement.maxHeight != null ? `${leftMeasureMenuPlacement.maxHeight}px` : undefined,
-            overflowY: leftMeasureMenuPlacement.maxHeight != null ? 'auto' : undefined,
-          }"
-          data-testid="left-measure-menu">
-          <button type="button"
-            class="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-left text-xs hover:bg-muted"
-            :class="store.toolMode.value === 'xeokit_measure_distance' ? 'bg-muted' : ''"
-            @click.stop="onLeftMeasureDistanceClick">
-            <Ruler class="h-3.5 w-3.5" />
-            <span>长度测量</span>
-          </button>
-          <button type="button"
-            class="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-left text-xs hover:bg-muted"
-            :class="store.toolMode.value === 'xeokit_measure_elevation_point' ? 'bg-muted' : ''"
-            @click.stop="onLeftMeasureElevationPointClick">
-            <Ruler class="h-3.5 w-3.5" />
-            <span>点标高</span>
-          </button>
-          <button type="button"
-            class="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-left text-xs hover:bg-muted"
-            :class="store.toolMode.value === 'xeokit_measure_elevation_delta' ? 'bg-muted' : ''"
-            @click.stop="onLeftMeasureElevationDeltaClick">
-            <Ruler class="h-3.5 w-3.5" />
-            <span>高差</span>
-          </button>
-          <button type="button"
-            class="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-left text-xs hover:bg-muted"
-            :class="store.toolMode.value === 'xeokit_measure_angle' ? 'bg-muted' : ''"
-            @click.stop="onLeftMeasureAngleClick">
-            <Ruler class="h-3.5 w-3.5" />
-            <span>角度测量</span>
-          </button>
-          <button type="button"
-            class="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-left text-xs hover:bg-muted"
-            :class="store.toolMode.value === 'measure_object_to_object' ? 'bg-muted' : ''"
-            @click.stop="onLeftMeasureObjectToObjectClick">
-            <Ruler class="h-3.5 w-3.5" />
-            <span>构件最近点</span>
-          </button>
-          <button type="button"
-            class="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-left text-xs hover:bg-muted"
-            :class="store.toolMode.value === 'measure_pipe_to_structure' ? 'bg-muted' : ''"
-            @click.stop="onLeftMeasurePipeToStructureClick">
-            <Ruler class="h-3.5 w-3.5" />
-            <span>管-墙/柱</span>
-          </button>
-          <button type="button"
-            class="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-left text-xs hover:bg-muted"
-            :class="store.toolMode.value === 'measure_pipe_to_pipe' ? 'bg-muted' : ''"
-            @click.stop="onLeftMeasurePipeToPipeClick">
-            <Ruler class="h-3.5 w-3.5" />
-            <span>管-管</span>
-          </button>
-        </div>
+        <button type="button" title="显示选中对象" aria-label="显示选中对象" @click.stop="showSelected">
+          <Eye /><span>显示</span>
+        </button>
+        <button type="button" title="选中对象透视（X-ray）" aria-label="选中对象透视" @click.stop="toggleXraySelected">
+          <ScanEye /><span>透视</span>
+        </button>
+        <button type="button" title="全部隐藏" aria-label="全部隐藏" @click.stop="hideAll">
+          <EyeClosed /><span>全部隐藏</span>
+        </button>
+        <div class="tool-divider" />
+        <button type="button" title="定位并显示选中对象" aria-label="定位并显示选中对象" @click.stop="locateShowSelected">
+          <Focus /><span>定位</span>
+        </button>
+        <button type="button" :aria-pressed="focusTransparencyEnabled"
+          title="选中聚焦半透明" aria-label="选中聚焦半透明"
+          @click.stop="onFocusTransparencyEnabledChange(!focusTransparencyEnabled)">
+          <Aperture /><span>聚焦</span>
+        </button>
+        <button type="button" :aria-pressed="civilGlobalTranslucentEnabled"
+          title="全局土建半透明" aria-label="全局土建半透明"
+          data-testid="toolbar-civil-global-translucent"
+          @click.stop="onCivilGlobalTranslucentChange(!civilGlobalTranslucentEnabled)">
+          <Layers /><span>土建半透明</span>
+        </button>
+        <div class="tool-divider" />
+        <button ref="measureTrigger" type="button" title="测量" aria-label="测量"
+          :aria-pressed="isMeasureModeActive" :aria-expanded="measureMenuOpen"
+          @click.stop="toggleMeasureMenu">
+          <Ruler /><span>测量</span><ChevronDown class="tool-chevron" />
+        </button>
+        <button type="button" title="空间查询" aria-label="空间查询" :aria-pressed="spatialQueryOpen"
+          @click.stop="onToolbarSpatialQueryClick">
+          <Search /><span>空间查询</span>
+        </button>
       </div>
-
-      <div class="mx-1.5 my-1 h-px bg-border/70" />
-      <button type="button"
-        class="group relative inline-flex h-9 w-9 items-center justify-center rounded-lg transition-colors"
-        :class="spatialQueryOpen
-          ? 'bg-primary/10 text-primary hover:bg-primary/15'
-          : 'text-muted-foreground hover:bg-muted hover:text-foreground'"
-        @click.stop="onToolbarSpatialQueryClick">
-        <Search class="h-[18px] w-[18px]" />
-        <span class="pointer-events-none absolute left-full top-1/2 z-[960] ml-2 -translate-y-1/2 whitespace-nowrap rounded-md bg-foreground px-2 py-1 text-[11px] leading-none text-background opacity-0 shadow-md transition-opacity duration-100 group-hover:opacity-100">空间查询</span>
+      <button type="button" class="viewer-settings-button" title="视图设置" aria-label="视图设置"
+        :aria-expanded="toolbarSettingsOpen" @click.stop="toggleToolbarSettings">
+        <Settings />
       </button>
-
-      <button type="button"
-        class="group relative inline-flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-        @click.stop="onToolbarPipeNetworkClick">
-        <Waypoints class="h-[18px] w-[18px]" />
-        <span class="pointer-events-none absolute left-full top-1/2 z-[960] ml-2 -translate-y-1/2 whitespace-nowrap rounded-md bg-foreground px-2 py-1 text-[11px] leading-none text-background opacity-0 shadow-md transition-opacity duration-100 group-hover:opacity-100">管网（建设中）</span>
-      </button>
-
-      <!-- 设置（弹出配置） -->
-      <div class="relative">
+      <div v-if="measureMenuOpen" class="viewer-tool-popup measure-options"
+        :style="{ left: `clamp(0px, ${measureMenuLeft}px, 100% - 156px)` }"
+        data-testid="left-measure-menu">
         <button type="button"
-          class="group relative inline-flex h-9 w-9 items-center justify-center rounded-lg transition-colors"
-          :class="toolbarSettingsOpen
-            ? 'bg-primary/10 text-primary hover:bg-primary/15'
-            : 'text-muted-foreground hover:bg-muted hover:text-foreground'"
-          @click.stop="toggleToolbarSettings">
-          <Settings class="h-[18px] w-[18px]" />
-          <span v-if="!toolbarSettingsOpen"
-            class="pointer-events-none absolute left-full top-1/2 z-[960] ml-2 -translate-y-1/2 whitespace-nowrap rounded-md bg-foreground px-2 py-1 text-[11px] leading-none text-background opacity-0 shadow-md transition-opacity duration-100 group-hover:opacity-100">视图设置</span>
+          class="flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-left text-[13px] hover:bg-muted"
+          :class="store.toolMode.value === 'xeokit_measure_distance' ? 'bg-muted' : ''"
+          @click.stop="onLeftMeasureDistanceClick">
+          <Ruler class="h-3.5 w-3.5" />
+          <span>长度测量</span>
         </button>
+        <button type="button"
+          class="flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-left text-[13px] hover:bg-muted"
+          :class="store.toolMode.value === 'xeokit_measure_elevation_point' ? 'bg-muted' : ''"
+          @click.stop="onLeftMeasureElevationPointClick">
+          <Ruler class="h-3.5 w-3.5" />
+          <span>点标高</span>
+        </button>
+        <button type="button"
+          class="flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-left text-[13px] hover:bg-muted"
+          :class="store.toolMode.value === 'xeokit_measure_elevation_delta' ? 'bg-muted' : ''"
+          @click.stop="onLeftMeasureElevationDeltaClick">
+          <Ruler class="h-3.5 w-3.5" />
+          <span>高差</span>
+        </button>
+        <button type="button"
+          class="flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-left text-[13px] hover:bg-muted"
+          :class="store.toolMode.value === 'xeokit_measure_angle' ? 'bg-muted' : ''"
+          @click.stop="onLeftMeasureAngleClick">
+          <Ruler class="h-3.5 w-3.5" />
+          <span>角度测量</span>
+        </button>
+        <button type="button"
+          class="flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-left text-[13px] hover:bg-muted"
+          :class="store.toolMode.value === 'measure_object_to_object' ? 'bg-muted' : ''"
+          @click.stop="onLeftMeasureObjectToObjectClick">
+          <Ruler class="h-3.5 w-3.5" />
+          <span>构件最近点</span>
+        </button>
+        <button type="button"
+          class="flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-left text-[13px] hover:bg-muted"
+          :class="store.toolMode.value === 'measure_pipe_to_structure' ? 'bg-muted' : ''"
+          @click.stop="onLeftMeasurePipeToStructureClick">
+          <Ruler class="h-3.5 w-3.5" />
+          <span>管-墙/柱</span>
+        </button>
+        <button type="button"
+          class="flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-left text-[13px] hover:bg-muted"
+          :class="store.toolMode.value === 'measure_pipe_to_pipe' ? 'bg-muted' : ''"
+          @click.stop="onLeftMeasurePipeToPipeClick">
+          <Ruler class="h-3.5 w-3.5" />
+          <span>管-管</span>
+        </button>
+      </div>
+      <div v-if="toolbarSettingsOpen" class="viewer-tool-popup viewer-settings"
+        data-testid="left-settings-popup">
+        <div class="text-sm font-medium">视图设置</div>
 
-        <!-- 落位由 placeLeftSettingsPopup 决定：下方放得下 top-0，否则 bottom-0 向上翻；两头都放不下限高滚动（#81 收尾） -->
-        <div v-if="toolbarSettingsOpen"
-          ref="leftSettingsPopupRef"
-          class="absolute left-full ml-1.5 w-72 rounded-xl border border-border bg-background/95 p-3 shadow-lg backdrop-blur"
-          :class="leftSettingsPopupPlacement.up ? 'bottom-0' : 'top-0'"
-          :style="{
-            zIndex: 941,
-            maxHeight: leftSettingsPopupPlacement.maxHeight != null ? `${leftSettingsPopupPlacement.maxHeight}px` : undefined,
-            overflowY: leftSettingsPopupPlacement.maxHeight != null ? 'auto' : undefined,
-          }"
-          data-testid="left-settings-popup"
-          @pointerdown.stop
-          @wheel.stop>
-          <div class="text-sm font-medium">视图设置</div>
-
-          <div class="mt-3 space-y-3">
-            <!-- 背景切换 -->
-            <div class="space-y-1">
-              <label class="text-xs text-muted-foreground">场景背景</label>
-              <div class="flex flex-wrap gap-1.5">
-                <button v-for="preset in backgroundStore.presets"
-                  :key="preset.mode"
-                  type="button"
-                  class="flex h-8 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors hover:bg-muted"
-                  :class="backgroundStore.mode.value === preset.mode ? 'border-ring bg-muted font-medium' : 'border-border'"
-                  :title="preset.label"
-                  @click.stop="onBackgroundChange(preset.mode)">
-                  <span class="inline-block h-4 w-4 shrink-0 rounded-sm border border-border"
-                    :style="{ background: `linear-gradient(to bottom, ${preset.topColor}, ${preset.bottomColor})` }" />
-                  <span>{{ preset.label }}</span>
-                </button>
-              </div>
+        <div class="mt-3 space-y-3">
+          <!-- 背景切换 -->
+          <div class="space-y-1">
+            <label class="text-xs text-muted-foreground">场景背景</label>
+            <div class="flex flex-wrap gap-1.5">
+              <button v-for="preset in backgroundStore.presets"
+                :key="preset.mode"
+                type="button"
+                class="flex h-8 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors hover:bg-muted"
+                :class="backgroundStore.mode.value === preset.mode ? 'border-ring bg-muted font-medium' : 'border-border'"
+                :title="preset.label"
+                @click.stop="onBackgroundChange(preset.mode)">
+                <span class="inline-block h-4 w-4 shrink-0 rounded-sm border border-border"
+                  :style="{ background: `linear-gradient(to bottom, ${preset.topColor}, ${preset.bottomColor})` }" />
+                <span>{{ preset.label }}</span>
+              </button>
             </div>
+          </div>
 
-            <!-- 显示主题 -->
-            <div class="space-y-1">
-              <label class="text-xs text-muted-foreground">显示主题</label>
-              <div class="flex flex-wrap gap-1.5">
-                <button v-for="preset in DISPLAY_THEME_PRESETS"
-                  :key="preset.mode"
-                  type="button"
-                  class="flex h-8 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors hover:bg-muted"
-                  :class="displayThemeStore.currentTheme.value === preset.mode ? 'border-ring bg-muted font-medium' : 'border-border'"
-                  :title="preset.title ?? preset.label"
-                  :data-testid="`viewer-display-theme-${preset.mode}`"
-                  @click.stop="onDisplayThemeChange(preset.mode)">
-                  <span class="inline-block h-4 w-4 shrink-0 rounded-full border border-border"
-                    :style="{ background: preset.colorHint }" />
-                  <span>{{ preset.label }}</span>
-                </button>
-              </div>
+          <!-- 显示主题 -->
+          <div class="space-y-1">
+            <label class="text-xs text-muted-foreground">显示主题</label>
+            <div class="flex flex-wrap gap-1.5">
+              <button v-for="preset in DISPLAY_THEME_PRESETS"
+                :key="preset.mode"
+                type="button"
+                class="flex h-8 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors hover:bg-muted"
+                :class="displayThemeStore.currentTheme.value === preset.mode ? 'border-ring bg-muted font-medium' : 'border-border'"
+                :title="preset.title ?? preset.label"
+                :data-testid="`viewer-display-theme-${preset.mode}`"
+                @click.stop="onDisplayThemeChange(preset.mode)">
+                <span class="inline-block h-4 w-4 shrink-0 rounded-full border border-border"
+                  :style="{ background: preset.colorHint }" />
+                <span>{{ preset.label }}</span>
+              </button>
             </div>
+          </div>
 
-            <!-- 绘制样式 -->
-            <div class="space-y-1">
-              <label class="text-xs text-muted-foreground">绘制样式</label>
-              <div class="flex flex-wrap gap-1.5">
-                <button v-for="preset in RENDER_STYLE_PRESETS"
-                  :key="preset.mode"
-                  type="button"
-                  class="flex h-8 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors hover:bg-muted"
-                  :class="renderStyleStore.currentStyle.value === preset.mode ? 'border-ring bg-muted font-medium' : 'border-border'"
-                  :title="preset.label"
-                  @click.stop="onRenderStyleChange(preset.mode)">
-                  <span class="inline-block h-4 w-4 shrink-0 rounded-full border border-border"
-                    :style="{ background: preset.colorHint }" />
-                  <span>{{ preset.label }}</span>
-                </button>
-              </div>
+          <!-- 绘制样式 -->
+          <div class="space-y-1">
+            <label class="text-xs text-muted-foreground">绘制样式</label>
+            <div class="flex flex-wrap gap-1.5">
+              <button v-for="preset in RENDER_STYLE_PRESETS"
+                :key="preset.mode"
+                type="button"
+                class="flex h-8 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors hover:bg-muted"
+                :class="renderStyleStore.currentStyle.value === preset.mode ? 'border-ring bg-muted font-medium' : 'border-border'"
+                :title="preset.label"
+                @click.stop="onRenderStyleChange(preset.mode)">
+                <span class="inline-block h-4 w-4 shrink-0 rounded-full border border-border"
+                  :style="{ background: preset.colorHint }" />
+                <span>{{ preset.label }}</span>
+              </button>
             </div>
+          </div>
 
-            <!-- 相机模式 -->
-            <div class="space-y-1">
-              <label class="text-xs text-muted-foreground">相机视角</label>
-              <div class="grid grid-cols-3 gap-1.5">
-                <button type="button"
-                  class="h-8 rounded-md border px-2 text-xs transition-colors hover:bg-muted"
-                  :class="cameraViewMode === 'cad_weak' ? 'border-ring bg-muted font-medium' : 'border-border'"
-                  @click.stop="onCameraViewModeChange('cad_weak')">
-                  弱透视
-                </button>
-                <button type="button"
-                  class="h-8 rounded-md border px-2 text-xs transition-colors hover:bg-muted"
-                  :class="cameraViewMode === 'cad_flat' ? 'border-ring bg-muted font-medium' : 'border-border'"
-                  @click.stop="onCameraViewModeChange('cad_flat')">
-                  近平行
-                </button>
-                <button type="button"
-                  class="h-8 rounded-md border px-2 text-xs transition-colors hover:bg-muted"
-                  :class="cameraViewMode === 'normal' ? 'border-ring bg-muted font-medium' : 'border-border'"
-                  @click.stop="onCameraViewModeChange('normal')">
-                  标准
-                </button>
-              </div>
+          <!-- 相机模式 -->
+          <div class="space-y-1">
+            <label class="text-xs text-muted-foreground">相机视角</label>
+            <div class="grid grid-cols-3 gap-1.5">
+              <button type="button"
+                class="h-8 rounded-md border px-2 text-xs transition-colors hover:bg-muted"
+                :class="cameraViewMode === 'cad_weak' ? 'border-ring bg-muted font-medium' : 'border-border'"
+                @click.stop="onCameraViewModeChange('cad_weak')">
+                弱透视
+              </button>
+              <button type="button"
+                class="h-8 rounded-md border px-2 text-xs transition-colors hover:bg-muted"
+                :class="cameraViewMode === 'cad_flat' ? 'border-ring bg-muted font-medium' : 'border-border'"
+                @click.stop="onCameraViewModeChange('cad_flat')">
+                近平行
+              </button>
+              <button type="button"
+                class="h-8 rounded-md border px-2 text-xs transition-colors hover:bg-muted"
+                :class="cameraViewMode === 'normal' ? 'border-ring bg-muted font-medium' : 'border-border'"
+                @click.stop="onCameraViewModeChange('normal')">
+                标准
+              </button>
             </div>
+          </div>
 
-            <!-- 全局工程边线 -->
-            <div class="space-y-1">
-              <div class="flex items-center justify-between">
-                <label class="text-xs text-muted-foreground">全局工程边线</label>
-                <button type="button"
-                  class="rounded-md border px-2 py-1 text-xs transition-colors hover:bg-muted"
-                  :class="globalEdgeEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
-                  @click.stop="onGlobalEdgeEnabledChange(!globalEdgeEnabled)">
-                  {{ globalEdgeEnabled ? '开' : '关' }}
-                </button>
-              </div>
-              <div class="flex items-center justify-between">
-                <label class="text-xs text-muted-foreground">边线角阈值</label>
-                <span class="text-xs tabular-nums text-foreground">{{ globalEdgeThresholdAngle }}°</span>
-              </div>
-              <input v-model.number="globalEdgeThresholdAngle"
-                type="range"
-                min="1"
-                max="60"
-                class="w-full"
-                :disabled="!globalEdgeEnabled"
-                @input="onGlobalEdgeThresholdInput(globalEdgeThresholdAngle)" />
+          <!-- 全局工程边线 -->
+          <div class="space-y-1">
+            <div class="flex items-center justify-between">
+              <label class="text-xs text-muted-foreground">全局工程边线</label>
+              <button type="button"
+                class="rounded-md border px-2 py-1 text-xs transition-colors hover:bg-muted"
+                :class="globalEdgeEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
+                @click.stop="onGlobalEdgeEnabledChange(!globalEdgeEnabled)">
+                {{ globalEdgeEnabled ? '开' : '关' }}
+              </button>
             </div>
-
-            <!-- E3D 外观 -->
-            <div class="space-y-1">
-              <div class="flex items-center justify-between">
-                <label class="text-xs text-muted-foreground">E3D 外观</label>
-                <button type="button"
-                  class="rounded-md border px-2 py-1 text-xs transition-colors hover:bg-muted"
-                  :class="sglLookEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
-                  data-testid="viewer-sgl-look-toggle"
-                  @click.stop="onSglLookEnabledChange(!sglLookEnabled)">
-                  {{ sglLookEnabled ? '开' : '关' }}
-                </button>
-              </div>
-              <div class="grid grid-cols-2 gap-1.5">
-                <button v-for="preset in SGL_LOOK_PRESETS" :key="preset.id" type="button"
-                  class="h-8 rounded-md border px-2 text-xs transition-colors hover:bg-muted"
-                  :class="sglLookPreset === preset.id ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
-                  :disabled="!sglLookEnabled"
-                  :title="preset.description"
-                  :data-testid="`viewer-sgl-look-preset-${preset.id}`"
-                  @click.stop="onSglLookPresetChange(preset.id)">
-                  {{ preset.label }}
-                </button>
-              </div>
-              <div class="grid grid-cols-4 gap-1.5">
-                <button type="button"
-                  class="h-8 rounded-md border px-2 text-xs transition-colors hover:bg-muted"
-                  :class="sglLookHlrEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
-                  :disabled="!sglLookEnabled"
-                  @click.stop="onSglLookHlrChange(!sglLookHlrEnabled)">
-                  边线 {{ sglLookHlrEnabled ? '开' : '关' }}
-                </button>
-                <button type="button"
-                  class="h-8 rounded-md border px-2 text-xs transition-colors hover:bg-muted"
-                  :class="sglLookAoEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
-                  :disabled="!sglLookEnabled"
-                  @click.stop="onSglLookAoChange(!sglLookAoEnabled)">
-                  伪阴影 {{ sglLookAoEnabled ? '开' : '关' }}
-                </button>
-                <button type="button"
-                  class="h-8 rounded-md border px-2 text-xs transition-colors hover:bg-muted"
-                  :class="sglLookGradientEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
-                  :disabled="!sglLookEnabled"
-                  @click.stop="onSglLookGradientChange(!sglLookGradientEnabled)">
-                  渐变 {{ sglLookGradientEnabled ? '开' : '关' }}
-                </button>
-                <button type="button"
-                  class="h-8 rounded-md border px-2 text-xs transition-colors hover:bg-muted"
-                  :class="sglLookAaEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
-                  :disabled="!sglLookEnabled"
-                  title="4× 抗锯齿"
-                  @click.stop="onSglLookAaChange(!sglLookAaEnabled)">
-                  抗锯齿 {{ sglLookAaEnabled ? '开' : '关' }}
-                </button>
-              </div>
+            <div class="flex items-center justify-between">
+              <label class="text-xs text-muted-foreground">边线角阈值</label>
+              <span class="text-xs tabular-nums text-foreground">{{ globalEdgeThresholdAngle }}°</span>
             </div>
+            <input v-model.number="globalEdgeThresholdAngle"
+              type="range"
+              min="1"
+              max="60"
+              class="w-full"
+              :disabled="!globalEdgeEnabled"
+              @input="onGlobalEdgeThresholdInput(globalEdgeThresholdAngle)" />
+          </div>
 
-            <div class="space-y-1.5 border-t border-border/60 pt-2">
-              <div class="flex items-center justify-between">
-                <label class="text-xs text-muted-foreground">3D 线框图层</label>
-                <span class="text-[11px] text-muted-foreground">独立于实体拾取与 X 光</span>
-              </div>
-              <div class="grid grid-cols-5 gap-1">
-                <button v-for="kind in MODEL_LINE_KINDS"
-                  :key="kind"
-                  type="button"
-                  class="h-7 rounded-md border px-1 text-[11px] transition-colors hover:bg-muted"
-                  :class="lineKindVisibility[kind] ? 'border-ring bg-muted font-medium text-foreground' : 'border-border text-muted-foreground'"
-                  @click.stop="onLineKindVisibilityToggle(kind)">
-                  {{ MODEL_LINE_KIND_LABELS[kind] }}
-                </button>
-              </div>
+          <!-- E3D 外观 -->
+          <div class="space-y-1">
+            <div class="flex items-center justify-between">
+              <label class="text-xs text-muted-foreground">E3D 外观</label>
+              <button type="button"
+                class="rounded-md border px-2 py-1 text-xs transition-colors hover:bg-muted"
+                :class="sglLookEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
+                data-testid="viewer-sgl-look-toggle"
+                @click.stop="onSglLookEnabledChange(!sglLookEnabled)">
+                {{ sglLookEnabled ? '开' : '关' }}
+              </button>
             </div>
-
-            <div class="space-y-1">
-              <div class="flex items-center justify-between">
-                <label class="text-xs text-muted-foreground">选中聚焦半透明</label>
-                <button type="button"
-                  class="rounded-md border px-2 py-1 text-xs transition-colors hover:bg-muted"
-                  :class="focusTransparencyEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
-                  @click.stop="onFocusTransparencyEnabledChange(!focusTransparencyEnabled)">
-                  {{ focusTransparencyEnabled ? '开' : '关' }}
-                </button>
-              </div>
-              <div class="flex items-center justify-between">
-                <label class="text-xs text-muted-foreground">未选中不透明度</label>
-                <span class="text-xs tabular-nums text-foreground">{{ focusDimOpacityPercent }}%</span>
-              </div>
-              <input v-model.number="focusDimOpacityPercent"
-                type="range"
-                min="5"
-                max="100"
-                class="w-full"
-                :disabled="!focusTransparencyEnabled"
-                @input="onFocusDimOpacityInput(focusDimOpacityPercent)" />
+            <div class="grid grid-cols-2 gap-1.5">
+              <button v-for="preset in SGL_LOOK_PRESETS" :key="preset.id" type="button"
+                class="h-8 rounded-md border px-2 text-xs transition-colors hover:bg-muted"
+                :class="sglLookPreset === preset.id ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
+                :disabled="!sglLookEnabled"
+                :title="preset.description"
+                :data-testid="`viewer-sgl-look-preset-${preset.id}`"
+                @click.stop="onSglLookPresetChange(preset.id)">
+                {{ preset.label }}
+              </button>
             </div>
+            <div class="grid grid-cols-2 gap-1.5">
+              <button type="button"
+                class="h-8 rounded-md border px-2 text-xs transition-colors hover:bg-muted"
+                :aria-pressed="sglLookHlrEnabled"
+                :class="sglLookHlrEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
+                :disabled="!sglLookEnabled"
+                @click.stop="onSglLookHlrChange(!sglLookHlrEnabled)">
+                边线 {{ sglLookHlrEnabled ? '开' : '关' }}
+              </button>
+              <button type="button"
+                class="h-8 rounded-md border px-2 text-xs transition-colors hover:bg-muted"
+                :aria-pressed="sglLookAoEnabled"
+                :class="sglLookAoEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
+                :disabled="!sglLookEnabled"
+                @click.stop="onSglLookAoChange(!sglLookAoEnabled)">
+                伪阴影 {{ sglLookAoEnabled ? '开' : '关' }}
+              </button>
+              <button type="button"
+                class="h-8 rounded-md border px-2 text-xs transition-colors hover:bg-muted"
+                :aria-pressed="sglLookGradientEnabled"
+                :class="sglLookGradientEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
+                :disabled="!sglLookEnabled"
+                @click.stop="onSglLookGradientChange(!sglLookGradientEnabled)">
+                渐变 {{ sglLookGradientEnabled ? '开' : '关' }}
+              </button>
+              <button type="button"
+                class="h-8 rounded-md border px-2 text-xs transition-colors hover:bg-muted"
+                :aria-pressed="sglLookAaEnabled"
+                :class="sglLookAaEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
+                :disabled="!sglLookEnabled"
+                title="4× 抗锯齿"
+                @click.stop="onSglLookAaChange(!sglLookAaEnabled)">
+                抗锯齿 {{ sglLookAaEnabled ? '开' : '关' }}
+              </button>
+            </div>
+          </div>
 
-            <div class="space-y-1.5 border-t border-border/60 pt-2" data-testid="viewer-civil-translucency-settings">
-              <div class="flex items-center justify-between">
-                <label class="text-xs text-muted-foreground">全局土建半透明</label>
-                <button type="button"
-                  class="rounded-md border px-2 py-1 text-xs transition-colors hover:bg-muted"
-                  :class="civilGlobalTranslucentEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
-                  data-testid="viewer-civil-global-translucent-toggle"
-                  @click.stop="onCivilGlobalTranslucentChange(!civilGlobalTranslucentEnabled)">
-                  {{ civilGlobalTranslucentEnabled ? '开' : '关' }}
-                </button>
-              </div>
-              <div class="flex items-center justify-between">
-                <label class="text-xs text-muted-foreground">选中土建半透明</label>
-                <button type="button"
-                  class="rounded-md border px-2 py-1 text-xs transition-colors hover:bg-muted"
-                  :class="civilSelectedTranslucentEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
-                  data-testid="viewer-civil-selected-translucent-toggle"
-                  @click.stop="onCivilSelectedTranslucentChange(!civilSelectedTranslucentEnabled)">
-                  {{ civilSelectedTranslucentEnabled ? '开' : '关' }}
-                </button>
-              </div>
-              <div class="flex items-center justify-between">
-                <label class="text-xs text-muted-foreground">土建不透明度</label>
-                <span class="text-xs tabular-nums text-foreground">{{ civilTranslucentOpacityPercent }}%</span>
-              </div>
-              <input :value="civilTranslucentOpacityPercent"
-                type="range"
-                min="5"
-                max="70"
-                class="w-full"
-                data-testid="viewer-civil-translucent-opacity-slider"
-                :disabled="!civilGlobalTranslucentEnabled && !civilSelectedTranslucentEnabled"
-                @input="onCivilTranslucentOpacityInput(($event.target as HTMLInputElement).value)" />
-              <div class="text-[11px] text-muted-foreground">
-                PANE / FLOOR / WALL 等，支持穿透点选
-              </div>
+          <div class="space-y-1.5 border-t border-border/60 pt-2">
+            <div class="flex items-center justify-between">
+              <label class="text-xs text-muted-foreground">3D 线框图层</label>
+              <span class="text-[11px] text-muted-foreground">独立于实体拾取与 X 光</span>
+            </div>
+            <div class="grid grid-cols-5 gap-1">
+              <button v-for="kind in MODEL_LINE_KINDS"
+                :key="kind"
+                type="button"
+                class="h-7 rounded-md border px-1 text-[11px] transition-colors hover:bg-muted"
+                :class="lineKindVisibility[kind] ? 'border-ring bg-muted font-medium text-foreground' : 'border-border text-muted-foreground'"
+                @click.stop="onLineKindVisibilityToggle(kind)">
+                {{ MODEL_LINE_KIND_LABELS[kind] }}
+              </button>
+            </div>
+          </div>
+
+          <div class="space-y-1">
+            <div class="flex items-center justify-between">
+              <label class="text-xs text-muted-foreground">选中聚焦半透明</label>
+              <button type="button"
+                class="rounded-md border px-2 py-1 text-xs transition-colors hover:bg-muted"
+                :class="focusTransparencyEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
+                @click.stop="onFocusTransparencyEnabledChange(!focusTransparencyEnabled)">
+                {{ focusTransparencyEnabled ? '开' : '关' }}
+              </button>
+            </div>
+            <div class="flex items-center justify-between">
+              <label class="text-xs text-muted-foreground">未选中不透明度</label>
+              <span class="text-xs tabular-nums text-foreground">{{ focusDimOpacityPercent }}%</span>
+            </div>
+            <input v-model.number="focusDimOpacityPercent"
+              type="range"
+              min="5"
+              max="100"
+              class="w-full"
+              :disabled="!focusTransparencyEnabled"
+              @input="onFocusDimOpacityInput(focusDimOpacityPercent)" />
+          </div>
+
+          <div class="space-y-1.5 border-t border-border/60 pt-2" data-testid="viewer-civil-translucency-settings">
+            <div class="flex items-center justify-between">
+              <label class="text-xs text-muted-foreground">全局土建半透明</label>
+              <button type="button"
+                class="rounded-md border px-2 py-1 text-xs transition-colors hover:bg-muted"
+                :class="civilGlobalTranslucentEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
+                data-testid="viewer-civil-global-translucent-toggle"
+                @click.stop="onCivilGlobalTranslucentChange(!civilGlobalTranslucentEnabled)">
+                {{ civilGlobalTranslucentEnabled ? '开' : '关' }}
+              </button>
+            </div>
+            <div class="flex items-center justify-between">
+              <label class="text-xs text-muted-foreground">选中土建半透明</label>
+              <button type="button"
+                class="rounded-md border px-2 py-1 text-xs transition-colors hover:bg-muted"
+                :class="civilSelectedTranslucentEnabled ? 'border-ring bg-muted font-medium' : 'border-border text-muted-foreground'"
+                data-testid="viewer-civil-selected-translucent-toggle"
+                @click.stop="onCivilSelectedTranslucentChange(!civilSelectedTranslucentEnabled)">
+                {{ civilSelectedTranslucentEnabled ? '开' : '关' }}
+              </button>
+            </div>
+            <div class="flex items-center justify-between">
+              <label class="text-xs text-muted-foreground">土建不透明度</label>
+              <span class="text-xs tabular-nums text-foreground">{{ civilTranslucentOpacityPercent }}%</span>
+            </div>
+            <input :value="civilTranslucentOpacityPercent"
+              type="range"
+              min="5"
+              max="70"
+              class="w-full"
+              data-testid="viewer-civil-translucent-opacity-slider"
+              :disabled="!civilGlobalTranslucentEnabled && !civilSelectedTranslucentEnabled"
+              @input="onCivilTranslucentOpacityInput(($event.target as HTMLInputElement).value)" />
+            <div class="text-[11px] text-muted-foreground">
+              PANE / FLOOR / WALL 等，支持穿透点选
             </div>
           </div>
         </div>
       </div>
     </div>
+    <div ref="containerRef" class="viewer-panel-container">
+      <canvas ref="mainCanvas" class="viewer" />
+      <div v-show="modelUnitCompareState?.viewMode !== 'split'" ref="overlayContainer" class="xeokitOverlay" />
+      <RoomViewHudBar v-if="modelUnitCompareState?.viewMode !== 'split'" />
 
-    <SpatialQueryDrawer v-model:open="spatialQueryOpen" />
-
-    <!-- 管道间距离标注控制面板 -->
-    <PipeDistanceDrawer v-model:open="pipeDistDrawerOpen" />
-
-    <!-- 模型生成 / 库初始化弹窗 -->
-    <ModelGenerationDialog v-model:open="modelGenerationOpen" />
-
-    <!-- 项目：一键完全重新部署 / E3D 连接设置 -->
-    <RedeployDialog v-model:open="projectRedeployOpen" @refresh-models="reloadLoadedModelsAfterRedeploy" />
-    <ProjectSettingsDialog v-model:open="projectSettingsOpen" />
-
-    <div v-if="initError"
-      class="pointer-events-auto absolute inset-0 flex items-center justify-center bg-background/80 backdrop-blur"
-      style="z-index: 950">
-      <div class="max-w-[520px] rounded-lg border border-border bg-background p-4 text-sm shadow">
-        <div class="font-medium text-destructive">
-          三维查看器初始化失败
+      <!-- 版本对比的视口角标：分屏两枚 A / B、单视口一枚跟着 activeSide；下面一行是「模型几何差异」四态图例 + 「只看差异」 -->
+      <div v-if="modelUnitCompareState?.status === 'ready'"
+        class="pointer-events-none absolute inset-0"
+        style="z-index: 930"
+        :data-testid="modelUnitCompareState.viewMode === 'split' ? 'viewer-model-unit-split-overlay' : 'viewer-model-unit-single-overlay'">
+        <template v-if="modelUnitCompareState.viewMode === 'split'">
+          <div class="absolute inset-y-0 left-1/2 border-l border-white/80 shadow-[0_0_0_1px_rgba(15,23,42,0.35)]" />
+          <div class="absolute left-3 top-3 rounded bg-blue-600/90 px-2 py-1 text-xs font-semibold text-white shadow"
+            :title="`sesno ${modelUnitCompareState.detail.before.sesno}`">
+            A · {{ formatModelUnitVersionTime(modelUnitCompareState.detail.before.version.sessionTime ?? '') || '时间未知' }}
+            <span v-if="modelUnitCompareState.detail.before.version.impactKind === 'tombstone'" class="ml-1 font-normal opacity-80">· {{ modelUnitVersionAbsentNote('before') }}</span>
+          </div>
+          <div class="absolute left-[calc(50%+0.75rem)] top-3 rounded bg-emerald-600/90 px-2 py-1 text-xs font-semibold text-white shadow"
+            :title="`sesno ${modelUnitCompareState.detail.after.sesno}`">
+            B · {{ formatModelUnitVersionTime(modelUnitCompareState.detail.after.version.sessionTime ?? '') || '时间未知' }}
+            <span v-if="modelUnitCompareState.detail.after.version.impactKind === 'tombstone'" class="ml-1 font-normal opacity-80">· {{ modelUnitVersionAbsentNote('after') }}</span>
+          </div>
+        </template>
+        <div v-else
+          class="absolute left-3 top-3 rounded px-2 py-1 text-xs font-semibold text-white shadow"
+          :class="modelUnitCompareState.activeSide === 'before' ? 'bg-blue-600/90' : 'bg-emerald-600/90'"
+          :data-side="modelUnitCompareState.activeSide"
+          :title="`sesno ${modelUnitCompareState.activeSide === 'before' ? modelUnitCompareState.detail.before.sesno : modelUnitCompareState.detail.after.sesno}`"
+          data-testid="viewer-model-unit-side-badge">
+          {{ modelUnitCompareState.activeSide === 'before' ? 'A' : 'B' }} ·
+          {{ formatModelUnitVersionTime((modelUnitCompareState.activeSide === 'before' ? modelUnitCompareState.detail.before : modelUnitCompareState.detail.after).version.sessionTime ?? '') || '时间未知' }}
+          <span v-if="(modelUnitCompareState.activeSide === 'before' ? modelUnitCompareState.detail.before : modelUnitCompareState.detail.after).version.impactKind === 'tombstone'"
+            class="ml-1 font-normal opacity-80">· {{ modelUnitVersionAbsentNote(modelUnitCompareState.activeSide) }}</span>
         </div>
-        <div class="mt-2 text-muted-foreground">{{ initError }}</div>
+        <!-- 只读图例（开关在版本对比面板「三维查看」节）：右上角 100px 的视图 gizmo 与左侧竖排工具栏都吃指针，视口里不放可点的东西；限宽让窄视口换行 -->
+        <div class="absolute left-3 top-[2.45rem] flex max-w-[calc(100%-8.5rem)] flex-wrap items-center gap-x-2 gap-y-1 rounded bg-background/85 px-2 py-1 text-[11px] text-foreground shadow backdrop-blur"
+          :data-diff-only="modelUnitCompareState.diffOnly === true ? 'true' : 'false'"
+          data-testid="viewer-model-unit-compare-legend">
+          <span v-for="status in MODEL_UNIT_COMPARE_LEGEND_ORDER"
+            :key="status"
+            class="inline-flex items-center gap-1 tabular-nums"
+            :data-status="status">
+            <span class="inline-block h-2 w-2 rounded-full" :style="{ backgroundColor: modelUnitCompareStatusCss(status) }" />
+            {{ MODEL_UNIT_GEOMETRY_STATUS_LABELS[status] }} {{ modelUnitCompareStatusCounts?.[status] ?? 0 }}
+          </span>
+          <span v-if="modelUnitCompareState.diffOnly === true"
+            class="rounded bg-foreground/85 px-1.5 py-0.5 font-medium text-background"
+            data-testid="viewer-model-unit-compare-diff-only-tag">只看差异 · 未变已藏</span>
+        </div>
       </div>
-    </div>
 
-    <ObjectMeasureDrawer v-if="store.toolMode.value === 'measure_object_to_object' && toolsRef"
-      :title="'构件最近点测量'"
-      :subtitle="'点击模型或在模型树中双选两个构件'"
-      :status-text="toolsRef.objectToObjectUiState.value.statusText"
-      :source-refno="toolsRef.objectToObjectUiState.value.sourceRefno"
-      :target-refno="toolsRef.objectToObjectUiState.value.targetRefno"
-      :busy="toolsRef.objectToObjectUiState.value.busy"
-      :can-reset="toolsRef.objectToObjectUiState.value.canReset"
-      @close="closeObjectMeasureMode"
-      @reset="resetObjectMeasureSelection" />
-
-    <MeasurementWizard v-else-if="isNearestMeasurementWizardMode && toolsRef"
-      :title="
-        store.toolMode.value === 'measure_point_to_object'
-          ? '点到面测量'
-          : store.toolMode.value === 'measure_pipe_to_structure'
-            ? '管-结构/墙 最近点测量'
-            : '管-管 最近点测量'
-      "
-      :status-text="toolsRef.statusText.value"
-      @pointerdown.stop
-      @wheel.stop />
-
-    <AnnotationOverlayBar v-if="toolsRef && modelUnitCompareState?.viewMode !== 'split'" :tools="toolsRef">
-      <template #footer="{ canvasDragArmed }">
-        <!-- 问题7：批注上下文中「待保存证据」停靠进批注浮层栈底，右上只保留一列面板；
-             画布等拖拽（云线锚点已就绪 / 矩形框画 / 框选目标）时停靠卡让路，拖拽直接落到画布 -->
-        <ReviewConfirmation variant="docked" :canvas-drag-armed="canvasDragArmed" />
-      </template>
-    </AnnotationOverlayBar>
-
-    <MeasurementOverlayBar v-if="isXeokitMeasureMode && xeokitMeasurementToolsRef && modelUnitCompareState?.viewMode !== 'split'" :tools="xeokitMeasurementToolsRef" />
-
-    <MeasurementContextMenu v-if="measurementContextMenu && measurementContextMenuRecord"
-      :x="measurementContextMenu.x"
-      :y="measurementContextMenu.y"
-      :record="measurementContextMenuRecord"
-      :axis-breakdown-enabled="measurementStyle.state.distanceShowAxisBreakdown"
-      :display-unit="unitSettings.displayUnit.value"
-      @close="closeMeasurementContextMenu"
-      @toggle-axis="onMeasurementMenuToggleAxis"
-      @change-unit="onMeasurementMenuChangeUnit"
-      @copy-value="onMeasurementMenuCopyValue"
-      @copy-components="onMeasurementMenuCopyComponents"
-      @repeat="onMeasurementMenuRepeat"
-      @locate="onMeasurementMenuLocate"
-      @toggle-visible="onMeasurementMenuToggleVisible"
-      @remove="onMeasurementMenuRemove" />
-
-    <!-- 构件右键菜单（plant-ui 视口右键「查看所属房间」对应入口）：整幅蒙层负责点外面/再右键关菜单 -->
-    <div v-if="objectContextMenu" class="absolute inset-0" style="z-index: 950" data-testid="object-context-menu-root">
-      <div class="absolute inset-0"
-        data-testid="object-context-menu-backdrop"
-        @pointerdown.stop="closeObjectContextMenu"
-        @contextmenu.prevent.stop="closeObjectContextMenu" />
-      <div class="absolute min-w-40 rounded-xl border border-border bg-background/95 py-1 text-sm shadow-xl backdrop-blur"
-        data-testid="object-context-menu"
-        :style="{ left: `${objectContextMenu.x}px`, top: `${objectContextMenu.y}px` }"
+      <!-- DEV：LOD 调参面板（屏幕相关阈值 + L2 预热） -->
+      <div v-if="lodDebugVisible"
+        class="pointer-events-auto absolute left-3 top-3 w-[260px] rounded-md border border-border bg-background/90 p-2 text-foreground shadow-lg backdrop-blur"
+        style="z-index: 950"
         @pointerdown.stop
-        @contextmenu.prevent.stop>
-        <div class="px-3 py-1.5 text-xs text-muted-foreground">{{ objectContextMenu.refno }}</div>
-        <button type="button"
-          class="flex w-full items-center px-3 py-1.5 text-left hover:bg-muted"
-          data-testid="object-menu-view-rooms"
-          @click="onObjectMenuViewRooms">
-          查看关联房间
-        </button>
-        <button type="button"
-          class="flex w-full items-center px-3 py-1.5 text-left hover:bg-muted"
-          data-testid="object-menu-view-properties"
-          @click="onObjectMenuViewProperties">
-          查看属性
-        </button>
-      </div>
-    </div>
+        @wheel.stop>
+        <div class="flex items-center justify-between gap-2">
+          <div class="text-xs font-medium">DTX LOD Debug</div>
+          <button type="button"
+            class="inline-flex h-7 w-7 items-center justify-center rounded border border-input bg-background hover:bg-muted"
+            title="关闭"
+            @click.stop="closeLodDebugPanel">
+            <X class="h-4 w-4" />
+          </button>
+        </div>
 
-    <ReviewConfirmation v-if="!store.annotationOverlayVisible.value" />
+        <div class="mt-2 grid grid-cols-2 gap-2 text-xs">
+          <label class="flex flex-col gap-1">
+            <span class="text-muted-foreground">L1 px</span>
+            <input v-model.number="lodUiConfig.l1Px"
+              type="number"
+              min="1"
+              step="1"
+              class="h-8 rounded border border-input bg-background px-2" />
+          </label>
+          <label class="flex flex-col gap-1">
+            <span class="text-muted-foreground">L2 px</span>
+            <input v-model.number="lodUiConfig.l2Px"
+              type="number"
+              min="1"
+              step="1"
+              class="h-8 rounded border border-input bg-background px-2" />
+          </label>
+          <label class="flex flex-col gap-1">
+            <span class="text-muted-foreground">滞回</span>
+            <input v-model.number="lodUiConfig.hysteresis"
+              type="number"
+              min="0"
+              max="0.89"
+              step="0.01"
+              class="h-8 rounded border border-input bg-background px-2" />
+          </label>
+          <label class="flex flex-col gap-1">
+            <span class="text-muted-foreground">settle ms</span>
+            <input v-model.number="lodUiConfig.settleMs"
+              type="number"
+              min="0"
+              step="10"
+              class="h-8 rounded border border-input bg-background px-2" />
+          </label>
+        </div>
+
+        <div class="mt-2 border-t border-border pt-2">
+          <div class="text-xs font-medium">预热（L2，仅影响后续加载）</div>
+          <div class="mt-2 grid grid-cols-2 gap-2 text-xs">
+            <label class="flex items-center gap-2">
+              <input v-model="lodPrewarmUiConfig.enabled"
+                type="checkbox"
+                class="h-4 w-4" />
+              <span>启用</span>
+            </label>
+            <div class="text-[10px] text-muted-foreground">
+              keys: dtx_lod_prewarm*
+            </div>
+            <label class="flex flex-col gap-1">
+              <span class="text-muted-foreground">topK</span>
+              <input v-model.number="lodPrewarmUiConfig.topK"
+                type="number"
+                min="1"
+                step="1"
+                class="h-8 rounded border border-input bg-background px-2" />
+            </label>
+            <label class="flex flex-col gap-1">
+              <span class="text-muted-foreground">minCount</span>
+              <input v-model.number="lodPrewarmUiConfig.minCount"
+                type="number"
+                min="1"
+                step="1"
+                class="h-8 rounded border border-input bg-background px-2" />
+            </label>
+            <label class="flex flex-col gap-1">
+              <span class="text-muted-foreground">并发</span>
+              <input v-model.number="lodPrewarmUiConfig.concurrency"
+                type="number"
+                min="1"
+                step="1"
+                class="h-8 rounded border border-input bg-background px-2" />
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="dimensionHoverTooltip && modelUnitCompareState?.viewMode !== 'split'"
+        class="pointer-events-none absolute max-w-[26rem] rounded-md border border-border bg-background/95 px-2.5 py-1.5 text-xs text-foreground shadow-md backdrop-blur"
+        :style="{ left: `${dimensionHoverTooltip.x}px`, top: `${dimensionHoverTooltip.y}px`, zIndex: 945 }"
+        data-testid="dimension-hover-tooltip">
+        <div v-if="dimensionHoverTooltip.valueText" class="font-mono font-semibold text-brand">
+          {{ dimensionHoverTooltip.valueText }}
+        </div>
+        <div class="text-[11px] text-muted-foreground">
+          {{ dimensionHoverTooltip.label }}
+        </div>
+      </div>
+
+      <div v-if="store.toolMode.value !== 'none' && store.toolMode.value !== 'annotation_cloud' && activeMeasureTools && modelUnitCompareState?.viewMode !== 'split'"
+        class="pointer-events-none absolute bottom-2 right-2 max-w-[min(30rem,calc(100%-1rem))] rounded-sm border border-border bg-white px-2 py-1 text-xs text-foreground"
+        style="z-index: 940">
+        <div>{{ activeMeasureStatusText }}</div>
+        <div v-if="activeMeasureHoverText" class="mt-1 text-muted-foreground">
+          {{ activeMeasureHoverText }}
+        </div>
+      </div>
+
+      <!-- 加载 / 分块生成的进度（方案 2026-11-10 A3、B3）。加载中可以停（2026-11-11 用户定）：按节点显示的加载此刻能停时，
+         百分比旁边有个「停」——整个框不挡视口的鼠标，只有这颗按钮接点击。 -->
+      <div v-if="modelLoadStatus.state.value.visible"
+        class="pointer-events-none absolute bottom-2 left-2 w-[min(28rem,calc(100%-1rem))] rounded-md border border-border bg-background/90 px-3 py-2 text-xs text-foreground shadow-sm backdrop-blur"
+        style="z-index: 940"
+        data-testid="model-load-status">
+        <div class="flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <div class="truncate font-medium"
+              :title="modelLoadStatus.state.value.message"
+              data-testid="model-load-status-message">
+              {{ modelLoadStatus.state.value.message || '正在加载模型...' }}
+            </div>
+            <div v-if="modelLoadStatus.state.value.currentRefno" class="truncate text-[11px] text-muted-foreground">
+              {{ modelLoadStatus.state.value.currentRefno }}
+            </div>
+          </div>
+          <div class="flex shrink-0 items-center gap-2">
+            <span class="tabular-nums text-muted-foreground">{{ modelLoadStatus.state.value.progress }}%</span>
+            <button v-if="modelLoadStoppable"
+              type="button"
+              class="pointer-events-auto inline-flex h-5 items-center gap-1 rounded border border-border px-1.5 text-[11px] leading-4 text-foreground hover:bg-muted"
+              title="停：停掉剩下的批次，把这个节点这次画出来的收起来；已取到的数据留着，再点眼睛会更快"
+              data-testid="model-load-status-stop"
+              @mousedown.stop
+              @click.stop="stopCurrentModelLoad">
+              <Square class="h-2 w-2 fill-current" />
+              停
+            </button>
+          </div>
+        </div>
+        <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-muted/80">
+          <div class="h-full rounded-full bg-primary transition-all duration-200"
+            :style="{ width: `${modelLoadStatus.state.value.progress}%` }" />
+        </div>
+      </div>
+
+      <SpatialQueryDrawer v-model:open="spatialQueryOpen" />
+
+      <!-- 管道间距离标注控制面板 -->
+      <PipeDistanceDrawer v-model:open="pipeDistDrawerOpen" />
+
+      <!-- 模型生成 / 库初始化弹窗 -->
+      <ModelGenerationDialog v-model:open="modelGenerationOpen" />
+
+      <!-- 项目：一键完全重新部署 / E3D 连接设置 -->
+      <RedeployDialog v-model:open="projectRedeployOpen" @refresh-models="reloadLoadedModelsAfterRedeploy" />
+      <ProjectSettingsDialog v-model:open="projectSettingsOpen" />
+
+      <div v-if="initError" class="viewer-error" role="alert">
+        <div>
+          <h2>三维视图加载失败</h2>
+          <button type="button" @click="reloadViewerPage">刷新页面</button>
+          <details>
+            <summary>错误详情</summary>
+            {{ initError }}
+          </details>
+        </div>
+      </div>
+
+      <ObjectMeasureDrawer v-if="store.toolMode.value === 'measure_object_to_object' && toolsRef"
+        :title="'构件最近点测量'"
+        :subtitle="'点击模型或在模型树中双选两个构件'"
+        :status-text="toolsRef.objectToObjectUiState.value.statusText"
+        :source-refno="toolsRef.objectToObjectUiState.value.sourceRefno"
+        :target-refno="toolsRef.objectToObjectUiState.value.targetRefno"
+        :busy="toolsRef.objectToObjectUiState.value.busy"
+        :can-reset="toolsRef.objectToObjectUiState.value.canReset"
+        @close="closeObjectMeasureMode"
+        @reset="resetObjectMeasureSelection" />
+
+      <MeasurementWizard v-else-if="isNearestMeasurementWizardMode && toolsRef"
+        :title="
+          store.toolMode.value === 'measure_point_to_object'
+            ? '点到面测量'
+            : store.toolMode.value === 'measure_pipe_to_structure'
+              ? '管-结构/墙 最近点测量'
+              : '管-管 最近点测量'
+        "
+        :status-text="toolsRef.statusText.value"
+        @pointerdown.stop
+        @wheel.stop />
+
+      <AnnotationOverlayBar v-if="toolsRef && modelUnitCompareState?.viewMode !== 'split'" :tools="toolsRef">
+        <template #footer="{ canvasDragArmed }">
+          <!-- 问题7：批注上下文中「待保存证据」停靠进批注浮层栈底，右上只保留一列面板；
+             画布等拖拽（云线锚点已就绪 / 矩形框画 / 框选目标）时停靠卡让路，拖拽直接落到画布 -->
+          <ReviewConfirmation variant="docked" :canvas-drag-armed="canvasDragArmed" />
+        </template>
+      </AnnotationOverlayBar>
+
+      <MeasurementOverlayBar v-if="isXeokitMeasureMode && xeokitMeasurementToolsRef && modelUnitCompareState?.viewMode !== 'split'" :tools="xeokitMeasurementToolsRef" />
+
+      <MeasurementContextMenu v-if="measurementContextMenu && measurementContextMenuRecord"
+        :x="measurementContextMenu.x"
+        :y="measurementContextMenu.y"
+        :record="measurementContextMenuRecord"
+        :axis-breakdown-enabled="measurementStyle.state.distanceShowAxisBreakdown"
+        :display-unit="unitSettings.displayUnit.value"
+        @close="closeMeasurementContextMenu"
+        @toggle-axis="onMeasurementMenuToggleAxis"
+        @change-unit="onMeasurementMenuChangeUnit"
+        @copy-value="onMeasurementMenuCopyValue"
+        @copy-components="onMeasurementMenuCopyComponents"
+        @repeat="onMeasurementMenuRepeat"
+        @locate="onMeasurementMenuLocate"
+        @toggle-visible="onMeasurementMenuToggleVisible"
+        @remove="onMeasurementMenuRemove" />
+
+      <!-- 构件右键菜单（plant-ui 视口右键「查看所属房间」对应入口）：整幅蒙层负责点外面/再右键关菜单 -->
+      <div v-if="objectContextMenu" class="absolute inset-0" style="z-index: 950" data-testid="object-context-menu-root">
+        <div class="absolute inset-0"
+          data-testid="object-context-menu-backdrop"
+          @pointerdown.stop="closeObjectContextMenu"
+          @contextmenu.prevent.stop="closeObjectContextMenu" />
+        <div class="absolute min-w-40 rounded-xl border border-border bg-background/95 py-1 text-sm shadow-xl backdrop-blur"
+          data-testid="object-context-menu"
+          :style="{ left: `${objectContextMenu.x}px`, top: `${objectContextMenu.y}px` }"
+          @pointerdown.stop
+          @contextmenu.prevent.stop>
+          <div class="px-3 py-1.5 text-xs text-muted-foreground">{{ objectContextMenu.refno }}</div>
+          <button type="button"
+            class="flex w-full items-center px-3 py-1.5 text-left hover:bg-muted"
+            data-testid="object-menu-view-rooms"
+            @click="onObjectMenuViewRooms">
+            查看关联房间
+          </button>
+          <button type="button"
+            class="flex w-full items-center px-3 py-1.5 text-left hover:bg-muted"
+            data-testid="object-menu-view-properties"
+            @click="onObjectMenuViewProperties">
+            查看属性
+          </button>
+        </div>
+      </div>
+
+      <ReviewConfirmation v-if="!store.annotationOverlayVisible.value" />
+    </div>
   </div>
 </template>
+
+<style scoped>
+.viewer-workspace {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  container-type: inline-size;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+.viewer-panel-container {
+  flex: 1;
+  min-height: 0;
+  isolation: isolate;
+}
+.viewer-tools,
+.viewer-commands,
+.viewer-commands button,
+.viewer-settings-button {
+  display: flex;
+  align-items: center;
+}
+.viewer-tools {
+  height: 38px;
+  flex: none;
+  padding: 0 5px;
+  color: var(--workbench-ink);
+  background: white;
+  border-bottom: 1px solid var(--workbench-line);
+  font-size: 13px;
+}
+.viewer-commands {
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.viewer-commands button,
+.viewer-settings-button {
+  flex: none;
+  height: 30px;
+  min-width: 30px;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 7px;
+  white-space: nowrap;
+  border-radius: 3px;
+}
+.viewer-commands svg,
+.viewer-settings-button svg {
+  width: 17px;
+  height: 17px;
+  stroke-width: 1.8;
+}
+.viewer-commands .tool-chevron {
+  width: 13px;
+}
+.viewer-commands button:hover,
+.viewer-settings-button:hover {
+  background: var(--workbench-hover);
+}
+.viewer-tools button:is([aria-pressed='true'], [aria-expanded='true']) {
+  background: var(--workbench-selected);
+  color: var(--workbench-blue);
+}
+.tool-divider {
+  height: 18px;
+  border-left: 1px solid var(--workbench-line);
+  margin: 0 5px;
+}
+.viewer-tool-popup {
+  position: absolute;
+  z-index: 2;
+  top: 37px;
+  max-width: 100%;
+  max-height: calc(100% - 40px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: white;
+  border: 1px solid var(--workbench-line);
+  border-radius: 0 0 3px 3px;
+  box-shadow: 0 5px 14px rgb(23 42 63 / 15%);
+}
+.measure-options {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  width: 156px;
+}
+.viewer-settings {
+  right: 0;
+  width: 300px;
+  padding: 12px;
+}
+.viewer-error {
+  position: absolute;
+  inset: 0;
+  z-index: 950;
+  display: grid;
+  place-items: center;
+  background: var(--workbench-surface);
+  color: var(--workbench-muted);
+  font-size: 13px;
+  text-align: center;
+  overflow: auto;
+  padding: 20px;
+}
+.viewer-error h2 {
+  color: var(--workbench-ink);
+  font-size: 15px;
+  font-weight: 500;
+}
+.viewer-error button {
+  color: var(--workbench-blue);
+  margin: 10px 0;
+}
+.viewer-error details {
+  max-width: 420px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+@container (max-width: 715px) {
+  .viewer-commands button:not([aria-expanded]) span { display: none; }
+}
+@container (max-width: 420px) {
+  .viewer-commands button span { display: none; }
+  .viewer-commands button { padding: 0 5px; gap: 1px; }
+  .tool-divider { margin: 0 2px; }
+}
+</style>

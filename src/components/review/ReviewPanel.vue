@@ -48,12 +48,10 @@ import {
   buildSubmitBlockingReviewConfirmPayload,
   canReturnAtCurrentNode,
   canSubmitAtCurrentNode,
-  confirmCurrentDataSafely,
   getReviewConfirmRestoreBlockReason,
   getSubmitActionLabel,
   getWorkflowSubmitBridgeAction,
   hasSubmitBlockingReviewConfirmPayloadData,
-  resolveReviewEvidenceSaveErrorMessage,
   runReviewSubmitPreflight,
   submitTaskToNextNodeSafely,
 } from './reviewPanelActions';
@@ -222,8 +220,6 @@ function handleEmbedLandingStateUpdated() {
 }
 
 syncEmbedLandingStateFromStorage();
-
-const confirmNote = ref('');
 
 const showMeasurementMenu = ref(false);
 const workflowRefreshing = ref(false);
@@ -1228,9 +1224,10 @@ const {
   currentDraftConfirmPayload,
   confirmedSnapshotPayload,
   hasUnsavedChanges,
-  buildConfirmRecord,
-  captureReceiptStamp,
-  isReceiptCurrent,
+  panelNote,
+  confirmSaving,
+  confirmError,
+  saveEvidence,
 } = useReviewConfirmSession({
   confirmedRecords: () => currentTaskConfirmedRecords.value,
 });
@@ -1251,8 +1248,6 @@ const submitBlockingConfirmPayload = computed(() => (
 const hasUnsavedBlockingSubmitData = computed(() => (
   hasSubmitBlockingReviewConfirmPayloadData(submitBlockingConfirmPayload.value)
 ));
-const confirmSaving = ref(false);
-const confirmError = ref<string | null>(null);
 
 async function confirmCurrentData() {
   if (confirmSaving.value || !hasUnsavedPendingData.value) return;
@@ -1261,33 +1256,16 @@ async function confirmCurrentData() {
     return;
   }
 
-  confirmSaving.value = true;
-  confirmError.value = null;
-  // U0 回执守卫：POST /records 期间用户可能切到别的任务——回放 / 重拉状态都不能落到别的任务上
-  const confirmStamp = captureReceiptStamp();
-  try {
-    const saved = await confirmCurrentDataSafely({
-      hasPendingData: hasUnsavedPendingData.value,
-      payload: buildConfirmRecord(confirmNote.value),
-      addConfirmedRecord: reviewStore.addConfirmedRecord,
-      // 保存成功时内存里即刚保存的那一份；不先 clearAll，避免后续回放因净距冲突/版本校验中断时把页面批注清空。
-      clearDraftData: () => {},
-      resetNote: () => {
-        confirmNote.value = '';
-      },
-    });
-    if (saved) {
+  await saveEvidence({
+    hasPendingData: hasUnsavedPendingData.value,
+    failureMessage: '确认当前数据失败',
+    onSaved: async () => {
       emitToast({ message: '确认数据已保存', level: 'success' });
-      if (!isReceiptCurrent(confirmStamp)) return;
       await nextTick();
       await restoreConfirmedRecordsIntoScene(true);
       await refreshAnnotationReviewStatesForCurrentTask();
-    }
-  } catch (e) {
-    confirmError.value = resolveReviewEvidenceSaveErrorMessage(e, '确认当前数据失败');
-  } finally {
-    confirmSaving.value = false;
-  }
+    },
+  });
 }
 
 function exportData() {
@@ -1461,7 +1439,7 @@ onMounted(() => {
         return id;
       },
       async confirmData(note?: string) {
-        confirmNote.value = note || 'E2E 自动化批注确认';
+        panelNote.value = note || 'E2E 自动化批注确认';
         await confirmCurrentData();
       },
       async refreshAnnotationCommentThread(annotationType?: AnnotationType, annotationId?: string) {
@@ -1792,23 +1770,23 @@ function handleAnnotationQueueCompleted() {
 </script>
 
 <template>
-  <div class="flex h-full flex-col gap-3 overflow-y-auto p-3" data-panel="review" :data-density="props.density">
+  <div class="inspection-pane flex h-full flex-col overflow-y-auto" data-panel="review" :data-density="props.density">
     <!-- ═══════ A. 任务头部 (紧凑) ═══════ -->
     <div v-if="currentTask"
-      class="shrink-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+      class="shrink-0 border-b px-2.5 py-2"
       data-testid="reviewer-landing-workspace">
       <!-- 标题行: 任务名 + 节点徽章 + 操作 -->
-      <div class="flex items-center justify-between gap-2" data-guide="review-panel-header">
-        <div class="flex items-center gap-2 min-w-0">
-          <ClipboardCheck class="h-5 w-5 shrink-0 text-primary" />
-          <h2 class="truncate text-base font-semibold text-slate-950">{{ currentTask.title }}</h2>
-          <span class="shrink-0 rounded-full bg-brand-subtle px-2 py-0.5 text-[11px] font-medium text-brand">
+      <div class="flex flex-wrap items-center justify-between gap-1" data-guide="review-panel-header">
+        <div class="flex min-w-0 flex-1 items-center gap-1.5">
+          <ClipboardCheck class="h-4 w-4 shrink-0 text-muted-foreground" />
+          <h2 class="truncate text-sm font-semibold" :title="currentTask.title">{{ currentTask.title }}</h2>
+          <span class="shrink-0 text-xs font-medium text-brand">
             {{ currentTaskNodeLabel }}
           </span>
         </div>
         <div class="flex shrink-0 items-center gap-1.5">
           <button type="button"
-            class="inline-flex h-7 items-center gap-1 rounded-full border border-slate-200 bg-white text-xs font-medium text-slate-600 hover:bg-slate-50"
+            class="inline-flex h-7 items-center gap-1 rounded-sm border border-slate-200 bg-white text-xs font-medium text-slate-600 hover:bg-slate-50"
             :class="isDock ? 'w-7 justify-center' : 'px-3'"
             title="查看校审面板操作指南"
             aria-label="操作指南"
@@ -1817,7 +1795,7 @@ function handleAnnotationQueueCompleted() {
             <span v-if="!isDock">操作指南</span>
           </button>
           <button v-if="isFilteringByTask" type="button" title="显示所有模型"
-            class="h-7 rounded-full bg-warning-subtle px-3 text-xs font-medium text-warning hover:bg-warning"
+            class="h-7 rounded-sm bg-warning-subtle px-1 text-xs font-medium text-warning hover:bg-warning"
             @click="clearModelFilter">
             <Filter class="mr-1 inline h-3 w-3" />已过滤
           </button>
@@ -1829,26 +1807,20 @@ function handleAnnotationQueueCompleted() {
       </div>
 
       <!-- 流程步骤条 -->
-      <WorkflowStepBar v-if="taskContext" :current-node="taskContext.currentNodeCode" class="mt-3" data-guide="workflow-step-bar" />
+      <WorkflowStepBar v-if="taskContext" :current-node="taskContext.currentNodeCode" class="mt-1.5" data-guide="workflow-step-bar" />
 
       <!-- 打回原因提示 -->
       <div v-if="taskContext?.returnReason"
-        class="mt-2 rounded-lg border border-warning bg-warning-subtle px-3 py-2 text-sm text-warning">
+        class="mt-1.5 border-y border-amber-200 bg-amber-50 px-2 py-1 text-xs leading-5 text-amber-900">
         <span class="font-semibold">打回原因：</span>{{ taskContext.returnReason }}
       </div>
 
       <!-- 核心操作按钮组 -->
-      <div class="mt-3 flex flex-wrap items-center gap-2" data-testid="review-workbench-workflow-zone" data-guide="workflow-actions">
+      <div class="mt-1.5 flex flex-wrap items-center gap-1.5" data-testid="review-workbench-workflow-zone" data-guide="workflow-actions">
         <template v-if="isPassiveWorkflow">
-          <div class="min-w-[18rem] flex-1 rounded-lg border border-brand bg-brand-subtle px-3 py-2 text-sm text-brand">
-            <div class="font-medium">外部流程模式</div>
-            <div class="mt-1 text-xs text-brand">
-              当前流程由外部平台驱动，此处仅展示状态，不提供提交、驳回等内部操作。
-            </div>
-            <div class="mt-2 flex flex-wrap items-center gap-3 text-xs text-brand">
-              <span>当前节点：{{ currentTaskNodeLabel }}</span>
-              <span>当前状态：{{ currentTaskStatusLabel }}</span>
-            </div>
+          <div class="min-w-0 flex-1 text-xs text-muted-foreground">
+            <div>外部流程模式 · {{ currentTaskStatusLabel }}</div>
+            <div>在外部平台提交或驳回。</div>
           </div>
           <button type="button"
             class="h-8 rounded-md border border-input px-3 text-sm hover:bg-muted disabled:opacity-50"
@@ -1859,30 +1831,30 @@ function handleAnnotationQueueCompleted() {
           </button>
         </template>
         <template v-else>
-          <!-- dock 档三颗按钮等分撑满一行，避免 wrap 后孤零零挂一颗在第二行 -->
+          <!-- 工具区按实际可用宽度换行，保留完整的操作名。 -->
           <button type="button"
             class="h-8 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
-            :class="isDock ? 'min-w-0 flex-1 truncate' : ''"
+            :class="isDock ? 'grow whitespace-nowrap !px-1.5 !text-xs' : ''"
             :disabled="workflowLoading || workflowActionLoading || !canSubmitToNextNode"
             @click="toggleSubmitDialog">
             {{ submitActionLabel }}
           </button>
           <button type="button"
             class="h-8 rounded-md border border-danger px-3 text-sm font-medium text-danger hover:bg-danger-subtle disabled:opacity-50"
-            :class="isDock ? 'min-w-0 flex-1 truncate' : ''"
+            :class="isDock ? 'grow whitespace-nowrap !px-1.5 !text-xs' : ''"
             :disabled="workflowLoading || workflowActionLoading || !canReturnToPrevNode"
             @click="toggleReturnDialog">
             驳回…
           </button>
           <button v-if="!isFilteringByTask || !isDock" type="button"
             class="h-8 rounded-md border border-input px-3 text-sm hover:bg-muted"
-            :class="isDock ? 'min-w-0 flex-1 truncate' : ''"
+            :class="isDock ? 'grow whitespace-nowrap !px-1.5 !text-xs' : ''"
             @click="filterModelByTask">
             <Filter class="mr-1 inline h-3 w-3" />只显示任务构件
           </button>
           <button v-if="isFilteringByTask" type="button"
             class="h-8 rounded-md border border-input px-3 text-sm hover:bg-muted"
-            :class="isDock ? 'min-w-0 flex-1 truncate' : ''"
+            :class="isDock ? 'grow whitespace-nowrap !px-1.5 !text-xs' : ''"
             @click="clearModelFilter">
             显示全部
           </button>
@@ -1894,7 +1866,7 @@ function handleAnnotationQueueCompleted() {
     <!-- 嵌入模式落点 -->
     <div v-else-if="embedLandingState?.target === 'reviewer'"
       data-testid="reviewer-landing-workspace"
-      class="rounded-md border border-brand bg-brand-subtle p-3 text-brand">
+      class="border-b bg-muted p-2.5 text-foreground">
       <div class="flex items-center justify-between gap-2">
         <div>
           <div class="text-sm font-semibold" data-testid="reviewer-landing-cta">自动进入校审/待处理工作区</div>
@@ -1904,20 +1876,21 @@ function handleAnnotationQueueCompleted() {
         </div>
         <div v-if="embedLandingState.formId"
           data-testid="reviewer-lineage-form-id"
-          class="rounded-full bg-white px-3 py-1 text-xs text-brand">
+          class="text-xs text-muted-foreground">
           单据编号：{{ embedLandingState.formId }}
         </div>
       </div>
-      <div class="mt-3 rounded-lg bg-white/70 px-3 py-2 text-sm text-brand">
+      <div class="mt-1 text-sm text-muted-foreground">
         {{ reviewerEmbedEmptyStateTitle }}
       </div>
     </div>
 
     <!-- ═══════ B. 任务详情 (可折叠) ═══════ -->
-    <div v-if="currentTask" class="shrink-0 rounded-lg border border-slate-200 bg-slate-50"
+    <div v-if="currentTask" class="shrink-0 border-b"
       data-testid="review-workbench-context-zone">
       <button type="button"
-        class="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm font-semibold text-slate-700 hover:bg-slate-100 rounded-lg"
+        class="inspection-section"
+        :aria-expanded="expandedTaskDetails"
         @click="expandedTaskDetails = !expandedTaskDetails">
         <div class="flex min-w-0 items-center gap-2">
           <ClipboardCheck class="h-4 w-4 shrink-0 text-primary" />
@@ -1930,10 +1903,10 @@ function handleAnnotationQueueCompleted() {
             <span :class="currentTaskHasFormalFormId ? 'text-brand' : 'text-warning'">{{ currentTaskFormId }}</span>
           </span>
           <template v-else>
-            <span class="rounded-full bg-slate-200 px-2 py-0.5 text-[11px] text-slate-500">
+            <span class="min-w-0 truncate text-xs font-normal text-slate-500">
               {{ taskContext?.modelName || '-' }} · {{ taskContext?.componentCount || 0 }} 构件
             </span>
-            <span class="rounded-full px-2 py-0.5 text-[11px]"
+            <span class="px-1 py-0.5 text-xs font-normal"
               :class="currentTaskHasFormalFormId ? 'bg-brand-subtle text-brand' : 'bg-warning-subtle text-warning'">
               {{ currentTaskFormId }}
             </span>
@@ -1941,43 +1914,31 @@ function handleAnnotationQueueCompleted() {
         </div>
         <ChevronDown class="h-4 w-4 shrink-0 transition-transform" :class="{ 'rotate-180': expandedTaskDetails }" />
       </button>
-      <div v-show="expandedTaskDetails" class="border-t border-slate-200 p-4 space-y-4">
-        <section>
-          <div class="text-xs font-medium uppercase tracking-[0.16em] text-slate-400 mb-2">流程上下文</div>
-          <div class="grid gap-2 sm:grid-cols-2">
-            <div class="rounded-lg border border-slate-200 bg-white px-4 py-3">
-              <div class="text-[11px] uppercase tracking-[0.14em] text-slate-400">编校审发起人</div>
-              <div class="mt-1 text-sm font-semibold text-slate-900">{{ taskContext?.requesterName || '-' }}</div>
-            </div>
-            <div class="rounded-lg border border-slate-200 bg-white px-4 py-3">
-              <div class="text-[11px] uppercase tracking-[0.14em] text-slate-400">校核人</div>
-              <div class="mt-1 text-sm font-semibold text-slate-900">{{ taskContext?.checkerName || '-' }}</div>
-            </div>
-            <div class="rounded-lg border border-slate-200 bg-white px-4 py-3">
-              <div class="text-[11px] uppercase tracking-[0.14em] text-slate-400">审核人</div>
-              <div class="mt-1 text-sm font-semibold text-slate-900">{{ taskContext?.approverName || '-' }}</div>
-            </div>
-            <div class="rounded-lg border border-slate-200 bg-white px-4 py-3">
-              <div class="text-[11px] uppercase tracking-[0.14em] text-slate-400">当前节点</div>
-              <div class="mt-1 text-sm font-semibold text-slate-900">{{ currentTaskNodeLabel }}</div>
-            </div>
-          </div>
-        </section>
+      <div v-show="expandedTaskDetails" class="space-y-3 border-t p-2.5">
+        <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
+          <dt class="text-muted-foreground">编校审发起人</dt><dd>{{ taskContext?.requesterName || '-' }}</dd>
+          <dt class="text-muted-foreground">校核人</dt><dd>{{ taskContext?.checkerName || '-' }}</dd>
+          <dt class="text-muted-foreground">审核人</dt><dd>{{ taskContext?.approverName || '-' }}</dd>
+          <dt class="text-muted-foreground">当前节点</dt><dd>{{ currentTaskNodeLabel }}</dd>
+        </dl>
 
         <!-- 模型清单 -->
         <section>
-          <div class="text-xs font-medium uppercase tracking-[0.16em] text-slate-400 mb-2">模型清单</div>
-          <div class="rounded-lg border border-slate-200 bg-white px-4 py-3">
+          <div class="text-xs font-medium text-muted-foreground mb-2">模型清单</div>
+          <div class="flex flex-wrap items-baseline justify-between gap-1">
             <div class="text-sm font-semibold text-slate-900">{{ taskContext?.modelName || '-' }}</div>
             <div class="mt-1 text-xs text-slate-500">共 {{ taskContext?.componentCount || 0 }} 个构件</div>
           </div>
           <div v-if="currentTask.components && currentTask.components.length > 0"
-            class="mt-2 max-h-48 space-y-1.5 overflow-y-auto">
+            class="mt-1 max-h-48 divide-y overflow-y-auto border-y">
             <div v-for="comp in currentTask.components" :key="comp.id"
-              class="flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 transition-colors"
+              class="flex cursor-pointer items-center gap-2 py-1"
+              role="button" tabindex="0" :aria-pressed="isTaskComponentSelected(comp.refNo)"
               :class="isTaskComponentSelected(comp.refNo)
                 ? 'border-primary/40 bg-primary/5'
                 : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'"
+              @keydown.enter.prevent="void handleTaskComponentSelect(comp.refNo)"
+              @keydown.space.prevent="void handleTaskComponentSelect(comp.refNo)"
               @click="void handleTaskComponentSelect(comp.refNo)">
               <Box class="h-4 w-4 shrink-0 text-slate-400" />
               <div class="min-w-0 flex-1">
@@ -1999,22 +1960,22 @@ function handleAnnotationQueueCompleted() {
     </div>
 
     <!-- ═══════ C. 录入工具条：起手工具 + 计数 + 任务级确认压成表格上方一行 ═══════ -->
-    <div class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-border bg-background px-3 py-2"
+    <div class="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-2 py-1.5"
       data-testid="review-entry-toolbar">
       <!-- 第一组：起手工具 + 待确认计数。normal 档与第二组同占一行；dock 档独占第一行 -->
-      <div class="flex min-w-0 items-center gap-3" :class="isDock ? 'w-full' : ''">
+      <div class="flex min-w-0 flex-wrap items-center gap-1" :class="isDock ? 'w-full' : ''">
         <!-- 工具按钮：只负责在模型上起一条批注 / 测量，内容录入回表格行内完成 -->
         <div v-if="canCreateReviewEvidence"
-          class="flex flex-wrap items-center gap-1.5"
+          class="flex flex-wrap items-center gap-0.5"
           data-guide="review-panel-tools"
           data-testid="reviewer-direct-launch-annotation-zone">
           <button v-for="action in reviewerDirectLaunchActions"
             :key="action.id"
             type="button"
-            class="h-7 rounded-md border px-2.5 text-xs font-medium"
+            class="h-7 rounded-sm border px-1.5 text-xs font-medium"
             :class="toolStore.toolMode.value === action.mode
               ? 'border-primary bg-primary/10 text-primary'
-              : 'border-input bg-background text-slate-700 hover:bg-muted'"
+              : 'border-transparent bg-white text-slate-700 hover:bg-muted'"
             :data-testid="`reviewer-direct-launch-${action.id}`"
             :aria-pressed="toolStore.toolMode.value === action.mode"
             :aria-label="action.label"
@@ -2024,13 +1985,14 @@ function handleAnnotationQueueCompleted() {
           </button>
           <div class="relative" data-testid="reviewer-direct-launch-measurement-zone">
             <button type="button"
-              class="h-7 rounded-md border border-input bg-background px-2.5 text-xs font-medium text-slate-700 hover:bg-muted"
-              title="创建测量"
+              class="h-7 px-1.5 text-xs font-medium text-slate-700 hover:bg-muted"
+              title="创建测量" :aria-expanded="showMeasurementMenu"
+              @keydown.esc="showMeasurementMenu = false"
               @click="showMeasurementMenu = !showMeasurementMenu">
               <Plus class="mr-0.5 inline h-3 w-3" />测量
             </button>
             <div v-if="showMeasurementMenu"
-              class="absolute left-0 top-full z-10 mt-1 rounded-md border border-border bg-background p-1 shadow-md">
+              class="absolute right-0 top-full z-10 mt-1 w-max border border-border bg-background p-1 shadow-sm">
               <button v-for="action in reviewerMeasurementActions"
                 :key="action.id"
                 type="button"
@@ -2044,7 +2006,7 @@ function handleAnnotationQueueCompleted() {
         </div>
 
         <!-- 待确认数据计数：dock 档只留图标 + 数字，靠右 -->
-        <div class="flex shrink-0 items-center gap-3 text-xs text-slate-600" :class="isDock ? 'ml-auto' : ''">
+        <div class="flex shrink-0 items-center gap-1.5 text-xs text-slate-600" :class="isDock ? 'ml-auto' : ''">
           <span class="inline-flex items-center gap-1" title="待确认批注">
             <MessageSquare class="h-3.5 w-3.5 text-brand" /><span v-if="!isDock">批注</span> <strong>{{ pendingAnnotationCount }}</strong>
           </span>
@@ -2055,15 +2017,15 @@ function handleAnnotationQueueCompleted() {
       </div>
 
       <!-- 第二组：任务级确认（备注 · 确认 · 校审开关）。dock 档独占第二行，备注框吃掉剩余宽度 -->
-      <div class="flex items-center gap-1.5" :class="isDock ? 'w-full justify-end' : 'ml-auto flex-wrap'">
+      <div class="flex min-w-0 flex-wrap items-center gap-1" :class="isDock ? 'w-full justify-end' : 'ml-auto flex-wrap'">
         <template v-if="hasPendingData && canCreateReviewEvidence">
-          <input v-model="confirmNote"
+          <input v-model="panelNote" :disabled="confirmSaving"
             class="h-7 rounded-md border border-input bg-background px-2 text-xs"
-            :class="isDock ? 'min-w-0 flex-1' : 'w-44'"
-            placeholder="备注（可选）" />
+            :class="isDock ? 'min-w-0 basis-16 grow' : 'w-44'"
+            aria-label="确认备注" placeholder="备注（可选）" />
           <button type="button"
             data-command="review.confirm"
-            class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 text-xs text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+            class="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-primary px-2 text-xs text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
             :disabled="!hasUnsavedPendingData || confirmSaving || Boolean(confirmRestoreBlockReason)"
             :title="confirmRestoreBlockReason ?? undefined"
             @click="confirmCurrentData">
@@ -2072,7 +2034,7 @@ function handleAnnotationQueueCompleted() {
           </button>
         </template>
         <button v-if="canCreateReviewEvidence" type="button"
-          class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs"
+          class="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs"
           :class="
             reviewStore.reviewMode.value
               ? 'bg-primary text-primary-foreground'
@@ -2090,19 +2052,15 @@ function handleAnnotationQueueCompleted() {
           {{ isDock ? '校审' : `校审${reviewStore.reviewMode.value ? '已启用' : '已关闭'}` }}
         </button>
         <span v-else
-          class="rounded-full border border-brand bg-brand-subtle px-2.5 py-1 text-xs font-medium text-brand">
+          class="px-1 py-1 text-xs font-medium text-brand">
           仅处理已有批注
         </span>
       </div>
 
       <div v-if="isExternalSjFormFocused"
-        class="w-full rounded-lg border border-brand bg-brand-subtle px-3 py-1.5 text-xs leading-5 text-brand"
+        class="w-full border-l-2 border-brand bg-muted px-3 py-1.5 text-xs leading-5 text-brand"
         data-testid="external-sj-existing-annotations-only">
         外部流程 SJ 入口仅支持查看和处理当前单据已有批注，不能新增批注或测量证据。
-      </div>
-      <div v-if="hasPendingData && canCreateReviewEvidence && !hasUnsavedPendingData && !confirmError && !hasUnsavedChanges"
-        class="w-full text-xs text-muted-foreground">
-        当前批注/测量已保存，新增或修改后可再次确认
       </div>
       <div v-if="restoreError" role="alert" class="w-full text-xs text-danger">
         {{ restoreError }}
@@ -2130,7 +2088,7 @@ function handleAnnotationQueueCompleted() {
 
     <!-- ═══════ C2. 页面主体：批注表格，编辑就在行内展开成处理卡 ═══════ -->
     <div v-if="currentTask || isExternalFormFocused"
-      class="flex min-h-[480px] flex-1 flex-col"
+      class="flex min-h-[340px] flex-1 flex-col"
       data-guide="annotation-list-zone"
       data-testid="reviewer-annotation-sheet-container">
       <UnattributedDraftNotice />
@@ -2169,6 +2127,13 @@ function handleAnnotationQueueCompleted() {
         @queue-completed="handleAnnotationQueueCompleted" />
     </div>
 
+    <div v-else-if="!embedLandingState" class="inspection-empty border-b">
+      <p>未选择校审任务</p>
+      <button class="inspection-action mt-1" type="button" @click="ensurePanelAndActivate('reviewerTasks')">
+        打开校审待办
+      </button>
+    </div>
+
     <!-- 弹窗组件 -->
     <WorkflowSubmitDialog v-if="!isPassiveWorkflow"
       :visible="showSubmitDialog"
@@ -2186,33 +2151,34 @@ function handleAnnotationQueueCompleted() {
       @confirm="(targetNode, reason) => { returnTargetNode = targetNode; returnReason = reason; void handleReturnToNode(); }" />
 
     <!-- ═══════ D. 审核档案：默认收起的辅助区，不再分 Tab ═══════ -->
-    <div class="shrink-0 rounded-lg border border-slate-200 bg-white"
+    <div class="shrink-0 border-b"
       data-testid="review-archive-zone">
       <button type="button"
-        class="flex w-full items-center justify-between rounded-lg px-4 py-2.5 text-left text-sm font-semibold text-slate-700 hover:bg-slate-50"
+        class="inspection-section"
+        :aria-expanded="expandedReviewArchive"
         data-testid="review-archive-toggle"
         @click="expandedReviewArchive = !expandedReviewArchive">
         <span class="flex flex-wrap items-center gap-2">
           <span>审核档案</span>
-          <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-normal text-slate-500">
-            审核记录 {{ confirmedRecordListCount }} · 历史流转 {{ workflowHistoryCount }} · {{ isDock ? '附件' : '附件材料' }}
+          <span class="text-xs font-normal text-muted-foreground">
+            记录 {{ confirmedRecordListCount }} · 流转 {{ workflowHistoryCount }} · {{ isDock ? '附件' : '附件材料' }}
           </span>
         </span>
         <ChevronDown class="h-4 w-4 shrink-0 transition-transform" :class="{ 'rotate-180': expandedReviewArchive }" />
       </button>
 
       <!-- 审核记录 -->
-      <div v-show="expandedReviewArchive" class="border-t border-slate-200 p-4"
+      <div v-show="expandedReviewArchive" class="border-t px-2.5 py-2"
         data-testid="review-workbench-confirmed-records-zone">
-        <div class="mb-2 text-xs font-semibold uppercase tracking-[0.14em] text-slate-400">审核记录</div>
+        <div class="mb-2 text-xs font-semibold text-muted-foreground">审核记录</div>
         <div v-if="confirmedRecordListCount === 0" class="py-4 text-center text-sm text-muted-foreground">暂无确认记录</div>
-        <div v-else class="flex max-h-72 flex-col gap-2 overflow-y-auto">
+        <div v-else class="max-h-72 divide-y divide-slate-200 overflow-y-auto">
           <div v-for="record in reviewStore.sortedConfirmedRecords.value"
             :key="record.id"
-            class="rounded-xl border border-slate-200 bg-slate-50/80 p-3 shadow-sm">
+            class="py-2 first:pt-0">
             <div class="flex items-start justify-between gap-3">
-              <div class="space-y-1">
-                <div class="text-xs font-medium uppercase tracking-[0.16em] text-slate-400">确认时间</div>
+              <div class="space-y-0.5">
+                <div class="text-xs font-medium text-muted-foreground">确认时间</div>
                 <span class="block text-sm font-semibold text-slate-900">{{ formatDateTime(record.confirmedAt) }}</span>
               </div>
               <button type="button" class="rounded p-1 text-destructive hover:bg-muted" title="删除"
@@ -2220,28 +2186,19 @@ function handleAnnotationQueueCompleted() {
                 <Trash2 class="h-3.5 w-3.5" />
               </button>
             </div>
-            <div class="mt-3 grid gap-2 text-xs sm:grid-cols-3">
-              <div class="rounded-lg border border-slate-200 bg-white px-3 py-2.5">
-                <div class="text-[11px] uppercase tracking-[0.14em] text-slate-400">批注</div>
-                <div class="mt-1 text-base font-semibold text-slate-900">{{ getConfirmedAnnotationCount(record) }}</div>
-              </div>
-              <div class="rounded-lg border border-slate-200 bg-white px-3 py-2.5">
-                <div class="text-[11px] uppercase tracking-[0.14em] text-slate-400">测量</div>
-                <div class="mt-1 text-base font-semibold text-slate-900">{{ getConfirmedMeasurementCount(record) }}</div>
-              </div>
-              <div class="rounded-lg border border-slate-200 bg-white px-3 py-2.5">
-                <div class="text-[11px] uppercase tracking-[0.14em] text-slate-400">备注</div>
-                <div class="mt-1 break-words text-sm font-medium text-slate-900">{{ getConfirmedRecordNote(record) }}</div>
-              </div>
+            <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs">
+              <span>批注 {{ getConfirmedAnnotationCount(record) }}</span>
+              <span>测量 {{ getConfirmedMeasurementCount(record) }}</span>
+              <span class="break-words">备注 {{ getConfirmedRecordNote(record) }}</span>
             </div>
             <div v-if="record.measurements.length > 0"
-              class="mt-3 space-y-1.5"
+              class="mt-2 space-y-1.5"
               data-testid="review-workbench-confirmed-measurements">
               <div v-for="measurement in record.measurements"
                 :key="measurement.id"
-                class="rounded-lg border border-slate-200 bg-white px-3 py-2">
+                class="border-t py-1.5">
                 <div class="flex flex-wrap items-center gap-2">
-                  <span class="rounded-full bg-success-subtle px-2 py-0.5 text-[11px] font-medium text-success">
+                  <span class="text-xs font-medium text-foreground">
                     {{ formatMeasurementKindLabel(measurement.kind) }}
                   </span>
                   <span class="text-[11px] text-slate-400">{{ measurement.id }}</span>
@@ -2256,10 +2213,10 @@ function handleAnnotationQueueCompleted() {
             <div v-if="getConfirmedAnnotationCount(record) > 0"
               data-testid="confirmed-record-severity-breakdown"
               class="mt-2 flex flex-wrap items-center gap-1.5">
-              <span class="text-[10px] uppercase tracking-[0.14em] text-slate-400">严重度</span>
+              <span class="text-xs text-muted-foreground">严重度</span>
               <template v-for="bucket in CONFIRMED_SEVERITY_ORDER" :key="bucket">
                 <span v-if="getConfirmedSeverityBreakdown(record)[bucket] > 0"
-                  class="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px]"
+                  class="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-xs"
                   :class="bucket === 'unset' ? 'border-border text-muted-foreground' : getAnnotationSeverityDisplay(bucket as AnnotationSeverity).color"
                   :title="bucket === 'unset' ? '未设置' : getAnnotationSeverityDisplay(bucket as AnnotationSeverity).label">
                   {{ bucket === 'unset' ? '未设置' : getAnnotationSeverityDisplay(bucket as AnnotationSeverity).label }}
@@ -2270,21 +2227,21 @@ function handleAnnotationQueueCompleted() {
           </div>
         </div>
         <!-- 统计 + 操作 -->
-        <div class="mt-3 flex items-center justify-between border-t border-slate-100 pt-3">
-          <div class="flex items-center gap-3 text-xs text-slate-500">
+        <div class="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2">
+          <div class="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
             <span>{{ reviewStore.confirmedRecordCount.value }} 批次</span>
             <span>批注 {{ reviewStore.totalConfirmedAnnotations.value }}</span>
             <span>测量 {{ reviewStore.totalConfirmedMeasurements.value }}</span>
           </div>
-          <div class="flex gap-1.5">
+          <div class="ml-auto flex gap-1">
             <button type="button"
-              class="h-7 rounded-md border border-input bg-background px-2.5 text-xs hover:bg-muted disabled:opacity-50"
+              class="h-7 border border-input bg-background px-1.5 text-xs hover:bg-muted disabled:opacity-50"
               :disabled="reviewStore.confirmedRecordCount.value === 0"
               @click="exportData">
               <Download class="mr-0.5 inline h-3 w-3" />导出
             </button>
             <button type="button"
-              class="h-7 rounded-md border border-input bg-background px-2.5 text-xs text-destructive hover:bg-muted disabled:opacity-50"
+              class="h-7 border border-input bg-background px-1.5 text-xs text-destructive hover:bg-muted disabled:opacity-50"
               :disabled="reviewStore.confirmedRecordCount.value === 0"
               @click="handleClearConfirmedRecords()">
               <Trash2 class="mr-0.5 inline h-3 w-3" />清空
@@ -2294,51 +2251,35 @@ function handleAnnotationQueueCompleted() {
       </div>
 
       <!-- 历史流转 -->
-      <div v-show="expandedReviewArchive" class="border-t border-slate-200 p-4"
+      <div v-show="expandedReviewArchive" class="border-t px-2.5 py-2"
         data-testid="review-workbench-workflow-history-zone">
-        <div class="mb-2 text-xs font-semibold uppercase tracking-[0.14em] text-slate-400">历史流转</div>
+        <div class="mb-2 text-xs font-semibold text-muted-foreground">历史流转</div>
         <div v-if="workflowLoading" class="py-4 text-center text-sm text-muted-foreground">正在加载工作流...</div>
         <div v-else-if="workflowError" class="py-4 text-center text-sm text-danger">{{ workflowError }}</div>
         <div v-else-if="!workflow || workflow.history.length === 0" class="py-4 text-center text-sm text-muted-foreground">暂无历史记录</div>
-        <div v-else class="flex max-h-72 flex-col gap-2 overflow-y-auto">
-          <div v-for="(step, idx) in workflow.history"
+        <ol v-else class="max-h-72 list-none divide-y divide-slate-200 overflow-y-auto">
+          <li v-for="(step, idx) in workflow.history"
             :key="`${step.operatorId}-${step.timestamp}-${idx}`"
-            class="relative rounded-xl border border-slate-200 bg-slate-50/80 p-3 pl-8 text-xs before:absolute before:left-3 before:top-3 before:h-full before:w-px before:bg-slate-200 before:content-[''] first:before:top-6 last:before:h-6">
-            <span class="absolute left-[7px] top-4 h-3 w-3 rounded-full border-2 border-white bg-primary shadow-sm" />
-            <div class="flex items-start justify-between gap-3">
-              <div>
-                <div class="font-medium text-foreground">{{ getWorkflowNodeLabel(step) }}</div>
-                <div class="mt-1 text-muted-foreground">动作：{{ getWorkflowActionLabel(step.action) }}</div>
-              </div>
-              <span class="text-right text-muted-foreground">{{ formatDateTime(step.timestamp) }}</span>
+            class="py-2 text-xs first:pt-0 last:pb-0">
+            <div class="flex flex-wrap items-baseline justify-between gap-1">
+              <span class="font-medium text-foreground">{{ getWorkflowNodeLabel(step) }} · 动作：{{ getWorkflowActionLabel(step.action) }}</span>
+              <span class="text-muted-foreground">{{ formatDateTime(step.timestamp) }}</span>
             </div>
             <div class="mt-1 text-muted-foreground">操作人: {{ step.operatorName || step.operatorId || '-' }}</div>
-            <div class="mt-1 text-muted-foreground">备注: {{ step.comment?.trim() || '-' }}</div>
-          </div>
-        </div>
+            <div v-if="step.comment?.trim()" class="mt-1 whitespace-pre-wrap text-foreground">备注: {{ step.comment.trim() }}</div>
+          </li>
+        </ol>
       </div>
 
-      <!-- 附件材料 -->
-      <div v-show="expandedReviewArchive" class="space-y-4 border-t border-slate-200 p-4">
-        <div class="text-xs font-semibold uppercase tracking-[0.14em] text-slate-400">附件材料</div>
-
-        <!-- 辅助校审数据 -->
-        <section class="rounded-lg border border-slate-200 bg-slate-50 p-4"
-          data-testid="review-workbench-aux-zone">
-          <div class="mb-3 text-sm font-semibold text-slate-900">辅助校审数据</div>
+      <div v-show="expandedReviewArchive" class="divide-y border-t">
+        <section class="px-2.5 py-2" data-testid="review-workbench-aux-zone">
           <ReviewAuxData />
         </section>
-
-        <!-- 数据同步 -->
-        <section class="rounded-lg border border-slate-200 bg-slate-50 p-4"
-          data-testid="review-workbench-sync-zone">
-          <div class="mb-3 text-sm font-semibold text-slate-900">数据同步（后端）</div>
+        <section class="px-2.5 py-2" data-testid="review-workbench-sync-zone">
           <ReviewDataSync />
         </section>
-
-        <!-- 附件列表（统一走 AssociatedFilesList；固定展示总数与空状态） -->
         <section v-if="currentTask"
-          class="rounded-lg border border-slate-200 bg-slate-50 p-4"
+          class="px-2.5 py-2"
           data-testid="review-workbench-attachments-zone">
           <AssociatedFilesList :attachments="currentTask.attachments ?? []"
             title="附件材料"

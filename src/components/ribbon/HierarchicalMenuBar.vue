@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 
+import { Menu } from 'lucide-vue-next';
+
 import { useUserStore } from '@/composables/useUserStore';
 import { emitCommand } from '@/ribbon/commandBus';
 import { buildHierarchicalMenuTabs } from '@/ribbon/hierarchicalMenu';
@@ -15,6 +17,29 @@ const openTabId = ref<string | null>(null);
 const openMode = ref<'hover' | 'pinned' | null>(null);
 const menuRootRef = ref<HTMLElement | null>(null);
 const MENU_CLOSE_DELAY_MS = 120;
+const menuLeft = ref(0);
+const compactTrigger = ref<HTMLButtonElement | null>(null);
+
+function isCompact() {
+  return !!compactTrigger.value?.offsetWidth;
+}
+
+function toggleCompactMenu() {
+  if (openTabId.value) closeMenu(undefined, { force: true, immediate: true });
+  else if (activeTab.value) openTab(activeTab.value.id, 'pinned');
+}
+
+function alignMenu() {
+  if (!openTabId.value) return;
+  if (isCompact()) {
+    openMode.value = 'pinned';
+    return;
+  }
+  const button = menuRootRef.value?.querySelector<HTMLElement>(`[data-ribbon-tab="${openTabId.value}"]`);
+  if (!button) return;
+  const { left } = button.getBoundingClientRect();
+  menuLeft.value = Math.max(4, Math.min(left, window.innerWidth - 232));
+}
 
 const activeTab = computed(() => {
   return menuTabs.value.find((tab) => tab.id === activeTabId.value) ?? menuTabs.value[0] ?? null;
@@ -48,24 +73,29 @@ function applyClose(tabId?: string, force = false) {
 function handlePointerDownOutside(event: PointerEvent) {
   if (!openTabId.value) return;
   const target = event.target as Node | null;
-  if (target && menuRootRef.value?.contains(target)) return;
+  if (target && (menuRootRef.value?.querySelector('.hierarchical-menu-tabs')?.contains(target)
+    || compactTrigger.value?.contains(target))) return;
   closeMenu(undefined, { force: true, immediate: true });
 }
 
 function handleWindowKeydown(event: KeyboardEvent) {
   if (event.key !== 'Escape' || !openTabId.value) return;
+  if (isCompact()) compactTrigger.value?.focus();
+  else menuRootRef.value?.querySelector<HTMLElement>(`[data-ribbon-tab="${openTabId.value}"]`)?.focus();
   closeMenu(undefined, { force: true, immediate: true });
 }
 
 onMounted(() => {
   document.addEventListener('pointerdown', handlePointerDownOutside, { capture: true });
   window.addEventListener('keydown', handleWindowKeydown);
+  window.addEventListener('resize', alignMenu);
 });
 
 onUnmounted(() => {
   clearCloseTimer();
   document.removeEventListener('pointerdown', handlePointerDownOutside, { capture: true });
   window.removeEventListener('keydown', handleWindowKeydown);
+  window.removeEventListener('resize', alignMenu);
 });
 
 function resolveIcon(name?: string) {
@@ -74,9 +104,11 @@ function resolveIcon(name?: string) {
 }
 
 function openTab(tabId: string, mode: 'hover' | 'pinned' = 'hover') {
+  if (mode === 'hover' && isCompact()) return;
   clearCloseTimer();
   activeTabId.value = tabId;
   openTabId.value = tabId;
+  alignMenu();
   if (mode === 'pinned') {
     openMode.value = 'pinned';
     return;
@@ -102,7 +134,7 @@ function closeMenu(tabId?: string, options: { force?: boolean; immediate?: boole
 }
 
 function toggleTab(tabId: string) {
-  if (openTabId.value === tabId && openMode.value === 'pinned') {
+  if (!isCompact() && openTabId.value === tabId && openMode.value === 'pinned') {
     closeMenu(tabId, { force: true, immediate: true });
     activeTabId.value = tabId;
     return;
@@ -121,7 +153,13 @@ function onClickCommand(commandId: string) {
     <div class="hierarchical-menu-bar">
       <div class="hierarchical-menu-start">
         <slot name="header-left" />
-        <div class="hierarchical-menu-tabs" role="menubar">
+        <button ref="compactTrigger" type="button" class="compact-menu-trigger"
+          :aria-expanded="!!openTabId" aria-controls="workspace-menu" aria-label="主菜单" @click="toggleCompactMenu">
+          <Menu :size="16" aria-hidden="true" />
+          <span>菜单</span>
+        </button>
+        <nav id="workspace-menu" class="hierarchical-menu-tabs" :class="{ 'is-open': openTabId }"
+          :style="{ '--tab-count': menuTabs.length }" aria-label="主菜单" @scroll="alignMenu">
           <div v-for="tab in menuTabs"
             :key="tab.id"
             class="hierarchical-menu-tab"
@@ -139,12 +177,13 @@ function onClickCommand(commandId: string) {
 
             <div v-if="openTabId === tab.id"
               class="hierarchical-menu-dropdown"
+              :style="{ '--menu-left': menuLeft + 'px' }"
               @mouseenter="openTab(tab.id)"
               @mouseleave="closeMenu(tab.id)">
               <section v-for="group in tab.groups"
                 :key="group.id"
                 class="hierarchical-menu-group">
-                <div class="hierarchical-menu-group__label">{{ group.label }}</div>
+                <div v-if="group.commands.length > 1" class="hierarchical-menu-group__label">{{ group.label }}</div>
                 <button v-for="command in group.commands"
                   :key="command.id"
                   type="button"
@@ -162,7 +201,7 @@ function onClickCommand(commandId: string) {
               </section>
             </div>
           </div>
-        </div>
+        </nav>
       </div>
 
       <div class="hierarchical-menu-actions">
@@ -178,212 +217,195 @@ function onClickCommand(commandId: string) {
 
 <style scoped>
 .hierarchical-menu-root {
-  display: flex;
   width: 100%;
-  background:
-    linear-gradient(180deg, rgb(255 255 255 / 0.92), rgb(244 247 251 / 0.94)),
-    hsl(var(--background));
-  border-bottom: 1px solid rgb(148 163 184 / 0.28);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.7);
+  background: white;
+  border-bottom: 1px solid var(--workbench-line);
+}
+
+.hierarchical-menu-bar,
+.hierarchical-menu-start,
+.hierarchical-menu-tabs,
+.hierarchical-menu-actions {
+  display: flex;
+  align-items: center;
+  min-width: 0;
 }
 
 .hierarchical-menu-bar {
-  display: flex;
-  align-items: center;
+  height: 39px;
+  padding: 0 8px 0 12px;
   justify-content: space-between;
-  width: 100%;
-  min-height: 46px;
-  padding: 0 10px 0 8px;
-  gap: 16px;
+  gap: 10px;
 }
 
 .hierarchical-menu-start {
-  display: flex;
-  align-items: center;
   gap: 8px;
-  min-width: 0;
+}
+
+.hierarchical-menu-actions,
+.hierarchical-menu-tab {
+  flex: none;
 }
 
 .hierarchical-menu-tabs {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-}
-
-.hierarchical-menu-tab {
-  position: relative;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
 .hierarchical-menu-tab__trigger {
-  position: relative;
-  height: 30px;
-  padding: 0 12px;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  background: transparent;
-  color: rgb(30 41 59);
-  cursor: pointer;
-  font-size: 12px;
-  letter-spacing: 0.01em;
-  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  height: 39px;
+  white-space: nowrap;
+  padding: 0 clamp(7px, 0.85vw, 14px);
+  color: var(--workbench-ink);
+  font-size: 13px;
 }
 
-.hierarchical-menu-tab__trigger:hover {
-  background: rgb(226 232 240 / 0.7);
-  border-color: rgb(203 213 225 / 0.95);
+.hierarchical-menu-tab__trigger:hover,
+.hierarchical-menu-item:hover:enabled {
+  background: var(--workbench-hover);
 }
 
 .hierarchical-menu-tab__trigger--active {
-  background: linear-gradient(180deg, rgb(255 255 255), rgb(235 241 247));
-  border-color: rgb(186 200 214);
-  color: rgb(15 23 42);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.8);
+  box-shadow: inset 0 -2px var(--workbench-blue);
+  color: var(--workbench-blue);
 }
 
-.hierarchical-menu-tab__trigger--active::after {
-  content: '';
-  position: absolute;
-  inset: auto 8px -7px;
-  height: 2px;
-  border-radius: 999px;
-  background: linear-gradient(90deg, rgb(37 99 235), rgb(14 165 233));
+.hierarchical-menu-tab__trigger[aria-expanded='true'],
+.hierarchical-menu-item--current {
+  background: var(--workbench-selected);
+  color: var(--workbench-blue);
 }
 
 .hierarchical-menu-dropdown {
-  position: absolute;
-  top: calc(100% + 1px);
-  left: 0;
-  z-index: 40;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 14px;
-  min-width: 420px;
-  max-width: min(82vw, 760px);
-  padding: 12px 12px 10px;
-  border: 1px solid rgb(191 219 254 / 0.9);
-  border-radius: 8px;
-  background:
-    linear-gradient(180deg, rgb(255 255 255 / 0.98), rgb(245 248 252 / 0.98)),
-    hsl(var(--background));
-  box-shadow:
-    0 18px 50px rgb(15 23 42 / 0.18),
-    0 2px 6px rgb(15 23 42 / 0.08);
+  position: fixed;
+  top: 39px;
+  left: var(--menu-left);
+  z-index: 10;
+  width: min(228px, 100vw - 8px);
+  max-height: calc(100dvh - 48px);
+  overflow: auto;
+  background: white;
+  color: var(--workbench-ink);
+  border: 1px solid var(--workbench-line);
+  border-radius: 0 0 3px 3px;
+  box-shadow: 0 5px 14px rgb(23 42 63 / 15%);
 }
 
 .hierarchical-menu-group {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-  padding-left: 1px;
+  padding: 2px 4px;
 }
 
-.hierarchical-menu-group + .hierarchical-menu-group {
-  position: relative;
+.hierarchical-menu-group:has(.hierarchical-menu-group__label) {
+  padding-block: 4px;
 }
 
-.hierarchical-menu-group + .hierarchical-menu-group::before {
-  content: '';
-  position: absolute;
-  left: -8px;
-  top: 2px;
-  bottom: 2px;
-  width: 1px;
-  background: linear-gradient(180deg, transparent, rgb(203 213 225), transparent);
+.hierarchical-menu-group + .hierarchical-menu-group:has(.hierarchical-menu-group__label),
+.hierarchical-menu-group:has(.hierarchical-menu-group__label) + .hierarchical-menu-group {
+  border-top: 1px solid var(--workbench-line);
 }
 
 .hierarchical-menu-group__label {
-  padding: 2px 8px 6px;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: rgb(100 116 139);
+  padding: 3px 8px;
+  color: var(--workbench-muted);
+  font-size: 12px;
 }
 
 .hierarchical-menu-item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  width: 100%;
   min-height: 32px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  background: transparent;
-  color: rgb(15 23 42);
+  gap: 10px;
+  padding: 4px 8px;
+  border-radius: 2px;
   text-align: left;
-  cursor: pointer;
-  transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
-}
-
-.hierarchical-menu-item:hover {
-  background: linear-gradient(180deg, rgb(239 246 255), rgb(226 232 240));
-  border-color: rgb(186 230 253);
-  transform: translateX(1px);
+  font-size: 13px;
 }
 
 .hierarchical-menu-item:disabled {
   opacity: 0.5;
-  cursor: not-allowed;
 }
 
-.hierarchical-menu-item__icon {
+.hierarchical-menu-item__icon,
+.hierarchical-menu-item__check {
+  flex: none;
   width: 16px;
   height: 16px;
-  flex-shrink: 0;
-}
-
-.hierarchical-menu-item__text {
-  font-size: 12px;
-  line-height: 1.2;
-}
-
-/* 当前态（如显示主题指示当前主题） */
-.hierarchical-menu-item--current {
-  color: rgb(37 99 235);
-  font-weight: 600;
 }
 
 .hierarchical-menu-item__check {
-  width: 14px;
-  height: 14px;
   margin-left: auto;
-  flex-shrink: 0;
 }
 
-.hierarchical-menu-actions {
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
+.compact-menu-trigger {
+  display: none;
 }
 
-@media (max-width: 960px) {
-  .hierarchical-menu-bar {
-    flex-wrap: wrap;
-    align-items: stretch;
-    padding-top: 6px;
-    padding-bottom: 6px;
+@media (max-width: 900px) {
+  .compact-menu-trigger {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 5px;
+    padding: 0 8px;
+    height: 32px;
+    white-space: nowrap;
+    border-radius: 3px;
   }
-
+  .compact-menu-trigger[aria-expanded='true'] {
+    color: var(--workbench-blue);
+    background: var(--workbench-selected);
+  }
   .hierarchical-menu-tabs {
-    overflow-x: auto;
-    padding-bottom: 2px;
-  }
-
-  .hierarchical-menu-dropdown {
+    display: none;
     position: fixed;
-    left: 12px;
-    right: 12px;
-    top: 56px;
-    min-width: auto;
-    max-width: none;
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    top: 39px;
+    left: 4px;
+    z-index: 10;
+    width: min(330px, 100vw - 8px);
+    max-height: calc(100dvh - 48px);
+    background: var(--workbench-surface);
+    border: 1px solid var(--workbench-line);
+    box-shadow: 0 5px 14px rgb(23 42 63 / 15%);
+  }
+  .hierarchical-menu-tabs.is-open {
+    display: grid;
+    grid-template-columns: 88px minmax(0, 1fr);
+    grid-template-rows: repeat(var(--tab-count), 38px) auto;
+    overflow-y: auto;
+    align-items: stretch;
+  }
+  .hierarchical-menu-tab { display: contents; }
+  .hierarchical-menu-tab__trigger {
+    grid-column: 1;
+    height: 38px;
+    text-align: left;
+    padding-inline: 14px;
+    box-shadow: none;
+  }
+  .hierarchical-menu-dropdown {
+    position: static;
+    grid-column: 2;
+    grid-row: 1 / -1;
+    width: auto;
+    max-height: calc(100dvh - 50px);
+    border: 0;
+    box-shadow: none;
+  }
+  .hierarchical-menu-item { min-height: 34px; }
+}
+
+@media (max-width: 740px) {
+  .hierarchical-menu-bar {
+    padding: 0 4px;
+    gap: 2px;
   }
 
-  .hierarchical-menu-actions {
-    width: 100%;
-    justify-content: flex-end;
+  .hierarchical-menu-start {
+    gap: 2px;
   }
+}
+@media (max-width: 375px) {
+  .compact-menu-trigger span { display: none; }
 }
 </style>

@@ -15,6 +15,7 @@ import type { ReviewTask } from '@/types/auth';
 
 import { reviewTaskStartReview } from '@/api/reviewApi';
 import { normalizeReviewTask } from '@/api/reviewApi';
+import { setDockApi } from '@/composables/useDockApi';
 import { isApproverRole, isCheckerRole, resolveEffectiveUserId } from '@/composables/useUserStore';
 
 function createLocalStorageMock() {
@@ -132,6 +133,26 @@ describe('reviewerTaskListActions', () => {
       ['panel.reviewerTasks'],
       ['panel.review'],
     ]);
+  });
+
+  it('待办打开已存在的校审页时激活该页，不触发关闭命令', async () => {
+    const setActive = vi.fn();
+    const reveal = vi.fn();
+    const emitCommand = vi.fn();
+    setDockApi({ getPanel: (id) => id === 'review' ? { api: { setActive } } : null }, reveal);
+    try {
+      await startReviewerTask({
+        task: createTask({ id: 'task-existing', status: 'in_review' }),
+        setCurrentTask: vi.fn(async () => {}),
+        emitCommand,
+        scheduleOpenReviewPanel: (callback) => callback(),
+      });
+      expect(reveal).toHaveBeenCalledWith('review');
+      expect(setActive).toHaveBeenCalledTimes(1);
+      expect(emitCommand.mock.calls).toEqual([['panel.reviewerTasks']]);
+    } finally {
+      setDockApi(null);
+    }
   });
 
   it('in_review task reopens workbench without calling start-review again', async () => {

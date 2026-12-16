@@ -5,7 +5,7 @@ import type { DraftSaveStatus } from '@/composables/useAnnotationDraftSession';
  * 决策 d-565 #4「云端 ACK 才叫已保存」）。
  *
  * - **本机**：来自草稿会话（`useToolStore.annotationDraftJournal` → `useAnnotationDraftSession`）：内容变了写进去没有、写失败了没有。
- *   「未落库」只在与最近确认记录不一致时加——本机存的东西已经全部确认过了，就只说「本机已存」。
+ *   「待确认」只在与最近确认记录不一致时加——本机存的东西已经全部确认过了，就只说「本机已存」。
  * - **云端草稿**：U3 之前 `capability = 'unavailable'`，这一行**不显示**，不假装有云端草稿。
  * - **已确认**：按内容比（面板的 `hasUnsavedChanges` = 当前 payload key ≠ 最近确认 payload key），与「确认当前数据」按钮同一口径；
  *   「修订 N」在 U3 之前 = 本任务确认记录条数（每次确认落一条记录 = 一次修订），U3 后换成服务端 `record_revision`。
@@ -62,7 +62,7 @@ function buildLocalRow(input: AnnotationDraftStatusRowsInput): DraftStatusRow {
       id: 'local',
       state: 'write-failed',
       label: '本机写入失败',
-      detail: input.localWriteError?.trim() || '本机存储写不进去，草稿只在内存里，刷新会丢',
+      detail: input.localWriteError?.trim() || '刷新会丢失草稿，请先确认当前数据',
       tone: 'danger',
     };
   }
@@ -76,8 +76,8 @@ function buildLocalRow(input: AnnotationDraftStatusRowsInput): DraftStatusRow {
     return {
       id: 'local',
       state: 'saved-unconfirmed',
-      label: '本机已存 · 未落库',
-      detail: '只在这台电脑的浏览器里，确认当前数据后才进服务端',
+      label: '已存本机 · 待确认',
+      detail: '确认后保存到服务器',
       tone: 'warn',
     };
   }
@@ -100,7 +100,7 @@ function buildConfirmedRow(input: AnnotationDraftStatusRowsInput): DraftStatusRo
   const format = input.formatTime ?? defaultFormatStatusTime;
   if (input.confirmedRecordCount <= 0) {
     return input.hasUnconfirmedChanges
-      ? { id: 'confirmed', state: 'never-pending', label: '未确认 · 有待确认内容', detail: null, tone: 'warn' }
+      ? { id: 'confirmed', state: 'never-pending', label: '等待首次确认', detail: null, tone: 'warn' }
       : { id: 'confirmed', state: 'never', label: '未确认', detail: null, tone: 'neutral' };
   }
   const when = input.lastConfirmedAt !== null ? format(input.lastConfirmedAt) : '';

@@ -47,17 +47,23 @@ type ZoneState = {
 }
 
 const STORAGE_KEY = 'plant3d-web-zone-state';
-const DEFAULT_ZONE_SIZE: Record<ZoneName, number> = {
-  left: 350,
-  right: 350,
-  bottom: 200,
+export const DEFAULT_ZONE_SIZE: Record<ZoneName, number> = {
+  left: 272,
+  right: 280,
+  bottom: 172,
+};
+
+const DEFAULT_ZONE_PANEL: Record<ZoneName, string> = {
+  left: 'modelTree',
+  right: 'properties',
+  bottom: 'console',
 };
 
 function loadState(): Record<ZoneName, ZoneState> {
   const defaults: Record<ZoneName, ZoneState> = {
     left: { collapsed: false, hiddenPanelIds: [], size: DEFAULT_ZONE_SIZE.left },
     right: { collapsed: false, hiddenPanelIds: [], size: DEFAULT_ZONE_SIZE.right },
-    bottom: { collapsed: false, hiddenPanelIds: [], size: DEFAULT_ZONE_SIZE.bottom },
+    bottom: { collapsed: true, hiddenPanelIds: [], size: DEFAULT_ZONE_SIZE.bottom },
   };
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -68,7 +74,7 @@ function loadState(): Record<ZoneName, ZoneState> {
           defaults[z] = {
             collapsed: !!parsed[z].collapsed,
             hiddenPanelIds: Array.isArray(parsed[z].hiddenPanelIds)
-              ? parsed[z].hiddenPanelIds
+              ? parsed[z].hiddenPanelIds.filter((id) => getZoneForPanel(id) === z)
               : [],
             size: Number.isFinite(parsed[z].size) && parsed[z].size > 0
               ? parsed[z].size
@@ -85,7 +91,14 @@ function loadState(): Record<ZoneName, ZoneState> {
 
 function saveState(state: Record<ZoneName, ZoneState>) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    // 临时收起的分组仍有面板，不能当成用户手动关闭写入偏好。
+    const saved = { ...state };
+    for (const zone of ['left', 'right'] as const) {
+      if (state[zone].collapsed && ZONE_PANELS[zone].some((id) => _dockApi?.getPanel(id))) {
+        saved[zone] = { ...state[zone], collapsed: false };
+      }
+    }
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
   } catch {
     // ignore
   }
@@ -109,6 +122,7 @@ type PanelLike = {
   api: { close: () => void; setActive: () => void };
   group?: {
     api: {
+      readonly isVisible?: boolean;
       width: number;
       height: number;
       setSize: (size: { width?: number; height?: number }) => void;
@@ -131,6 +145,7 @@ export function initPanelZones(
 ) {
   _dockApi = dockApi;
   _ensurePanel = ensurePanelFn;
+  syncPanelZones();
 }
 
 export function disposePanelZones() {
@@ -142,61 +157,59 @@ export function disposePanelZones() {
 // Public API
 // ---------------------------------------------------------------------------
 
-/**
- * Returns a reactive boolean indicating whether at least one panel
- * in the given zone is currently visible (or the zone is not collapsed).
- */
-export function isZoneActive(zone: ZoneName) {
-  return computed(() => {
-    if (zoneState[zone].collapsed) return false;
-    if (!_dockApi) return false;
-    return ZONE_PANELS[zone].some((id) => !!_dockApi!.getPanel(id));
+function visiblePanels(zone: ZoneName) {
+  return ZONE_PANELS[zone].filter((id) => {
+    const panel = _dockApi?.getPanel(id);
+    return panel && panel.group?.api.isVisible !== false;
   });
 }
 
-/**
- * Toggle a zone: collapse all its panels or restore them.
- */
-export function toggleZone(zone: ZoneName) {
-  if (!_dockApi) return;
-
-  if (!zoneState[zone].collapsed) {
-    // --- Collapse: close all panels in this zone and remember them ---
-    const openIds: string[] = [];
-    for (const panelId of ZONE_PANELS[zone]) {
-      const panel = _dockApi.getPanel(panelId);
-      if (panel) {
-        const size = zone === 'bottom' ? panel.group?.api.height : panel.group?.api.width;
-        if (size && size > 0) zoneState[zone].size = size;
-        openIds.push(panelId);
-        panel.api.close();
-      }
-    }
-    zoneState[zone].collapsed = true;
-    zoneState[zone].hiddenPanelIds = openIds;
-    saveState(zoneState);
-  } else {
-    // --- Expand: recreate previously hidden panels ---
-    const toRestore = zoneState[zone].hiddenPanelIds;
-    zoneState[zone].collapsed = false;
-    zoneState[zone].hiddenPanelIds = [];
-    saveState(zoneState);
-
-    if (_ensurePanel && toRestore.length > 0) {
-      let restoredPanel: PanelLike | undefined;
-      for (const panelId of toRestore) {
-        const panel = _ensurePanel(panelId);
-        restoredPanel ??= panel;
-      }
-      if (restoredPanel?.group) {
-        restoredPanel.group.api.setSize(
-          zone === 'bottom'
-            ? { height: zoneState[zone].size }
-            : { width: zoneState[zone].size },
-        );
-      }
-    }
+// Dockview 标签上的关闭按钮、布局恢复和窗口缩放也会改变面板可见性。
+export function syncPanelZones() {
+  for (const zone of ['left', 'right', 'bottom'] as const) {
+    const state = zoneState[zone];
+    state.collapsed = visiblePanels(zone).length === 0;
+    if (!state.collapsed) state.hiddenPanelIds = [];
   }
+}
+
+export function isZoneActive(zone: ZoneName) {
+  return computed(() => !zoneState[zone].collapsed);
+}
+
+export function getZoneSize(zone: ZoneName) {
+  return zoneState[zone].size;
+}
+
+export function toggleZone(zone: ZoneName, preferredSize?: number) {
+  if (!_dockApi || !_ensurePanel) return;
+  const state = zoneState[zone];
+  const openIds = visiblePanels(zone);
+  if (openIds.length) {
+    const group = _dockApi.getPanel(openIds[0]!)?.group;
+    const size = preferredSize ?? (zone === 'bottom' ? group?.api.height : group?.api.width);
+    if (size && size > 0) state.size = size;
+    for (const id of openIds) _dockApi.getPanel(id)?.api.close();
+    state.hiddenPanelIds = openIds;
+  } else {
+    const existing = ZONE_PANELS[zone].find((id) => _dockApi?.getPanel(id));
+    if (existing) {
+      _ensurePanel(existing);
+      syncPanelZones();
+      return;
+    }
+    const toRestore = state.hiddenPanelIds.length ? [...state.hiddenPanelIds] : [DEFAULT_ZONE_PANEL[zone]];
+    let restoredPanel: PanelLike | undefined;
+    for (const id of toRestore) {
+      const panel = _ensurePanel(id);
+      restoredPanel ??= panel;
+    }
+    restoredPanel?.group?.api.setSize(
+      zone === 'bottom' ? { height: state.size } : { width: state.size },
+    );
+  }
+  syncPanelZones();
+  saveState(zoneState);
 }
 
 /**
@@ -214,11 +227,12 @@ export function onPanelOpened(panelId: string) {
 }
 
 /**
- * Reset zone state to all-visible (used by layout.reset).
+ * Reset to the default workspace, with the console available on demand.
  */
 export function resetZoneState() {
   for (const z of ['left', 'right', 'bottom'] as ZoneName[]) {
-    zoneState[z].collapsed = false;
+    zoneState[z].collapsed = z === 'bottom';
+    zoneState[z].size = DEFAULT_ZONE_SIZE[z];
     zoneState[z].hiddenPanelIds = [];
   }
   saveState(zoneState);

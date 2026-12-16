@@ -61,17 +61,12 @@ function handleMouseLeave() {
 <template>
   <div class="relative" @mouseleave="handleMouseLeave">
     <!-- 用户头像按钮 -->
-    <button class="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-gray-100 transition-colors"
-      @click="toggleDropdown"
-      @mouseenter="handleMouseEnter">
-      <div :class="[
-        'flex h-8 w-8 items-center justify-center rounded-full text-white text-sm font-medium',
-        roleColor,
-      ]">
-        {{ userInitial }}
-      </div>
-      <span class="text-sm font-medium text-gray-700 hidden sm:inline">{{ user?.name }}</span>
-      <ChevronDown class="h-4 w-4 text-gray-500" />
+    <button type="button" class="user-trigger" :aria-expanded="showDropdown"
+      :aria-label="user?.name || '用户菜单'" @click="toggleDropdown" @mouseenter="handleMouseEnter"
+      @keydown.esc="showDropdown = false">
+      <span class="user-initial">{{ userInitial }}</span>
+      <span class="user-name">{{ user?.name }}</span>
+      <ChevronDown :size="14" />
     </button>
 
     <!-- 用户信息卡片 (hover) -->
@@ -82,7 +77,7 @@ function handleMouseLeave() {
       leave-from-class="transform opacity-100 scale-100"
       leave-to-class="transform opacity-0 scale-95">
       <div v-if="showUserCard && !showDropdown && user"
-        class="absolute right-0 top-full mt-2 w-72 rounded-lg border bg-white shadow-lg z-50">
+        class="absolute right-0 top-full mt-2 w-72 rounded-sm border bg-white shadow-md z-50">
         <div class="p-4">
           <div class="flex items-start gap-3">
             <div :class="[
@@ -135,7 +130,7 @@ function handleMouseLeave() {
       leave-from-class="transform opacity-100 scale-100"
       leave-to-class="transform opacity-0 scale-95">
       <div v-if="showDropdown"
-        class="absolute right-0 top-full mt-2 w-56 rounded-lg border bg-white shadow-lg z-50">
+        class="absolute right-0 top-full mt-2 w-56 rounded-sm border bg-white shadow-md z-50">
         <div class="p-2">
           <div class="px-2 py-1.5 text-xs font-medium text-gray-500 uppercase tracking-wider">
             切换用户
@@ -190,3 +185,39 @@ function handleMouseLeave() {
       @click="showDropdown = false" />
   </div>
 </template>
+
+<style scoped>
+.user-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 3px;
+  height: 32px;
+  padding: 0 5px;
+  margin-left: 4px;
+}
+.user-trigger:hover, .user-trigger[aria-expanded="true"] {
+  background: var(--workbench-hover);
+}
+.user-initial {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #395974;
+  color: white;
+  font-size: 12px;
+  line-height: 24px;
+}
+.user-name {
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 1050px) {
+  .user-name, .user-trigger > svg { display: none; }
+}
+@media (max-width: 440px) {
+  .user-trigger { margin-left: 0; padding: 0 2px; }
+}
+</style>

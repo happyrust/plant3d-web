@@ -3,6 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   disposePanelZones,
   initPanelZones,
+  getCollapsedZones,
+  getZoneSize,
+  syncPanelZones,
   resetZoneState,
   toggleZone,
   type ZoneName,
@@ -41,6 +44,22 @@ describe('usePanelZones', () => {
     disposePanelZones();
   });
 
+  it('在临时压缩时收起侧栏，重新打开时使用拖动后的首选宽度', () => {
+    const panels = new Map<string, ReturnType<typeof createPanel>>();
+    const ensurePanel = (id: string) => {
+      const panel = createPanel('left', 280, () => panels.delete(id));
+      panels.set(id, panel);
+      return panel;
+    };
+    ensurePanel('modelTree');
+    initPanelZones({ getPanel: (id) => panels.get(id) }, ensurePanel);
+    toggleZone('left', 650);
+    expect(getZoneSize('left')).toBe(650);
+    toggleZone('left');
+    expect(panels.get('modelTree')?.group.api.setSize).toHaveBeenCalledWith({ width: 650 });
+    disposePanelZones();
+  });
+
   it('restores every panel that was open in a zone', () => {
     // 面板的回调要引用容器本身，所以先建空 Map 再填，避免自引用把类型推断打穿。
     const panels = new Map<string, ReturnType<typeof createPanel>>();
@@ -59,6 +78,32 @@ describe('usePanelZones', () => {
 
     expect(ensurePanel.mock.calls.map(([id]) => id)).toEqual(['measurement', 'dimension']);
     disposePanelZones();
+  });
+
+  it.each([['left', 'modelTree'], ['right', 'properties'], ['bottom', 'console']] as const)(
+    '%s 区为空时一次点击即可打开默认面板，再次关闭时按钮同步',
+    (zone, panelId) => {
+      const panels = new Map<string, ReturnType<typeof createPanel>>();
+      const ensure = vi.fn((id: string) => {
+        const panel = createPanel(zone, 300, () => panels.delete(id));
+        panels.set(id, panel);
+        return panel;
+      });
+      initPanelZones({ getPanel: (id) => panels.get(id) }, ensure);
+      expect(getCollapsedZones()).toContain(zone);
+      toggleZone(zone);
+      expect(ensure).toHaveBeenCalledWith(panelId);
+      expect(getCollapsedZones()).not.toContain(zone);
+      panels.get(panelId)!.api.close();
+      syncPanelZones();
+      expect(getCollapsedZones()).toContain(zone);
+      disposePanelZones();
+    },
+  );
+
+  it('重置后只收起控制台', () => {
+    resetZoneState();
+    expect(getCollapsedZones()).toEqual(['bottom']);
   });
 
   it('收起右侧区时不关掉文档预览', () => {

@@ -63,14 +63,14 @@ function optionClass(action: 'fixed' | 'wont_fix'): string {
 
 <template>
   <section v-if="showReviewActions"
-    class="rounded-lg border border-solid border-brand/30 bg-white p-3"
+    class="bg-white"
     data-testid="annotation-decision-form">
     <div class="flex flex-wrap items-center gap-2">
       <span class="text-xs font-semibold text-slate-700">处理结论</span>
-      <div class="flex items-center gap-2" role="radiogroup" aria-label="处理结论">
+      <div class="flex flex-wrap items-center gap-1" role="radiogroup" aria-label="处理结论">
         <button type="button"
           role="radio"
-          class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-solid px-3 py-1.5 text-xs font-semibold"
+          class="inline-flex items-center gap-1 whitespace-nowrap border border-solid px-2 py-1.5 text-xs font-semibold"
           :class="optionClass('fixed')"
           :aria-checked="selectedReviewAction === 'fixed'"
           data-testid="annotation-decision-fixed"
@@ -80,7 +80,7 @@ function optionClass(action: 'fixed' | 'wont_fix'): string {
         </button>
         <button type="button"
           role="radio"
-          class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-solid px-3 py-1.5 text-xs font-semibold"
+          class="inline-flex items-center gap-1 whitespace-nowrap border border-solid px-2 py-1.5 text-xs font-semibold"
           :class="optionClass('wont_fix')"
           :aria-checked="selectedReviewAction === 'wont_fix'"
           data-testid="annotation-decision-wont-fix"
@@ -90,7 +90,7 @@ function optionClass(action: 'fixed' | 'wont_fix'): string {
         </button>
       </div>
       <span v-if="reviewDisplay"
-        class="ml-auto whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold"
+        class="ml-auto whitespace-nowrap px-1 py-0.5 text-[11px] font-semibold"
         :class="reviewDisplay.color">
         当前：{{ reviewDisplay.label }}
       </span>
@@ -98,7 +98,7 @@ function optionClass(action: 'fixed' | 'wont_fix'): string {
 
     <textarea v-model="actionNote"
       rows="2"
-      class="mt-2 box-border w-full resize-y rounded-lg border border-solid px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-1"
+      class="mt-1.5 block box-border w-full resize-y border border-solid px-2 py-1.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-1"
       :class="reviewActionNoteMissing ? 'border-amber-400 focus:ring-amber-400' : 'border-slate-200 focus:border-brand focus:ring-brand'"
       :placeholder="reviewActionPlaceholder"
       :aria-required="reviewActionNoteRequired ? 'true' : undefined"
@@ -117,11 +117,12 @@ function optionClass(action: 'fixed' | 'wont_fix'): string {
       {{ reviewContextWarning }}
     </div>
 
-    <div class="mt-2 flex items-center gap-2">
-      <span class="text-[11px] text-slate-400">Ctrl + Enter 保存</span>
+    <div class="mt-1.5 flex flex-wrap items-center gap-1">
+      <span class="whitespace-nowrap text-xs text-slate-500">Ctrl + Enter</span>
       <button type="button"
-        class="ml-auto inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border-0 bg-brand px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand/90 disabled:cursor-not-allowed disabled:bg-slate-300"
+        class="ml-auto inline-flex items-center gap-1.5 whitespace-nowrap border-0 bg-brand px-2 py-1.5 text-xs font-semibold text-white hover:bg-brand/90 disabled:cursor-not-allowed disabled:bg-slate-300"
         :disabled="!selectedReviewAction || !canSubmitReviewAction || actionSubmitting || reviewActionNoteMissing"
+        title="保存并处理下一条 (Ctrl + Enter)"
         data-testid="annotation-decision-submit"
         @click="submitSelectedReviewAction">
         <Check class="h-3.5 w-3.5" />
