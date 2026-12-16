@@ -516,8 +516,7 @@ describe('InitiateReviewPanel 最小交付单元约束', () => {
     const componentButton = Array.from(document.body.querySelectorAll('button'))
       .find((node) => node.textContent?.includes('24381_145018')) as HTMLButtonElement | undefined;
     expect(componentButton).toBeTruthy();
-    const componentRow = componentButton?.closest('div.rounded-\\[8px\\]') as HTMLDivElement | null;
-    expect(componentRow).toBeTruthy();
+    expect(componentButton?.getAttribute('aria-pressed')).toBe('false');
 
     const autoLocateListener = vi.fn();
     window.addEventListener('autoLocateRefno', autoLocateListener as EventListener);
@@ -525,7 +524,7 @@ describe('InitiateReviewPanel 最小交付单元约束', () => {
     componentButton?.click();
     await flushUi();
 
-    expect(componentRow?.className).toContain('border-[#3B82F6]');
+    expect(componentButton?.getAttribute('aria-pressed')).toBe('true');
     expect(mocks.ensurePanelAndActivate).toHaveBeenCalledWith('modelTree');
     expect(mocks.showModelByRefnosWithAck).toHaveBeenCalledWith(expect.objectContaining({
       refnos: ['24381/145018'],
@@ -537,7 +536,7 @@ describe('InitiateReviewPanel 最小交付单元约束', () => {
     await flushUi();
     window.removeEventListener('autoLocateRefno', autoLocateListener as EventListener);
 
-    expect(componentRow?.className).not.toContain('border-[#3B82F6]');
+    expect(componentButton?.getAttribute('aria-pressed')).toBe('false');
     expect(mocks.showModelByRefnosWithAck).toHaveBeenCalledTimes(1);
   });
 });

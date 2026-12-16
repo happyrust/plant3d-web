@@ -23,10 +23,11 @@ const activeTabVisibleGroups = computed(() => {
   const tab = activeTab.value;
   if (!tab) return [];
   const userRole = userStore.currentUser.value?.role;
-  return tab.groups.map((group) => ({
-    ...group,
-    items: filterRibbonItemsForUser(group.items, userRole),
-  }));
+  return tab.groups.map((group) => {
+    const items = filterRibbonItemsForUser(group.items, userRole);
+    const single = items.length === 1 && items[0]?.kind === 'button' && items[0].label === group.label;
+    return { ...group, items, single };
+  }).filter((group) => group.items.length > 0);
 });
 
 function toggleCollapse() {
@@ -74,19 +75,25 @@ function onTabClick(tabId: string) {
     <!-- Tab Header -->
     <div class="ribbon-tab-header">
       <slot name="header-left" />
-      <button v-for="tab in visibleTabs"
-        :key="tab.id"
-        type="button"
-        class="ribbon-tab-btn"
-        :class="{ 'ribbon-tab-btn--active': tab.id === activeTabId }"
-        :data-ribbon-tab="tab.id"
-        @click="onTabClick(tab.id)">
-        {{ tab.label }}
-      </button>
+      <select class="ribbon-tab-select" aria-label="功能区选项卡"
+        :value="activeTab?.id" @change="onTabClick(($event.target as HTMLSelectElement).value)">
+        <option v-for="tab in visibleTabs" :key="tab.id" :value="tab.id">{{ tab.label }}</option>
+      </select>
+      <div class="ribbon-tabs">
+        <button v-for="tab in visibleTabs"
+          :key="tab.id"
+          type="button"
+          class="ribbon-tab-btn"
+          :class="{ 'ribbon-tab-btn--active': tab.id === activeTab?.id }"
+          :data-ribbon-tab="tab.id"
+          @click="onTabClick(tab.id)">
+          {{ tab.label }}
+        </button>
+      </div>
       <!-- Spacer to push right-side items to the right -->
       <div class="ribbon-tab-spacer" />
       <!-- Collapse/Expand Button -->
-      <button type="button" class="ribbon-collapse-btn" :title="collapsed ? '展开' : '折叠'" @click="toggleCollapse">
+      <button type="button" class="ribbon-collapse-btn" :aria-expanded="!collapsed" :title="collapsed ? '展开' : '折叠'" @click="toggleCollapse">
         <component :is="collapsed ? ribbonIcons.chevron_down : ribbonIcons.chevron_up" class="ribbon-collapse-icon" />
       </button>
       <!-- Slot for extra right-side content (toggle buttons, avatar, etc.) -->
@@ -94,10 +101,11 @@ function onTabClick(tabId: string) {
     </div>
 
     <!-- Tab Content Panel -->
-    <div v-show="!collapsed" class="ribbon-content-panel">
+    <div v-show="!collapsed" :key="activeTab?.id" class="ribbon-content-panel">
       <div v-for="group in activeTabVisibleGroups"
         :key="group.id"
-        class="ribbon-group">
+        class="ribbon-group"
+        :class="{ 'ribbon-group--single': group.single }">
         <!-- Group Content -->
         <div class="ribbon-group__content">
           <template v-for="item in group.items" :key="item.id">
@@ -133,7 +141,7 @@ function onTabClick(tabId: string) {
           </template>
         </div>
         <!-- Group Label -->
-        <div class="ribbon-group__label">{{ group.label }}</div>
+        <div v-if="!group.single" class="ribbon-group__label">{{ group.label }}</div>
       </div>
     </div>
 
@@ -149,7 +157,7 @@ function onTabClick(tabId: string) {
   flex-direction: column;
   width: 100%;
   background-color: hsl(var(--background));
-  border-bottom: 1px solid hsl(var(--border));
+  border-bottom: 1px solid var(--workbench-line);
 }
 
 /* Tab Header */
@@ -157,15 +165,24 @@ function onTabClick(tabId: string) {
   display: flex;
   flex-direction: row;
   align-items: center;
-  padding: 0 4px;
-  gap: 2px;
+  height: 39px;
+  flex: none;
+  padding: 0 8px 0 12px;
+  gap: 4px;
+}
+
+.ribbon-tabs {
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  white-space: nowrap;
 }
 
 .ribbon-tab-btn {
   position: relative;
-  padding: 6px 16px;
+  padding: 7px 10px;
   font-size: 13px;
-  color: hsl(var(--foreground));
+  color: var(--workbench-ink);
   background: transparent;
   border: none;
   cursor: pointer;
@@ -173,7 +190,7 @@ function onTabClick(tabId: string) {
 }
 
 .ribbon-tab-btn:hover {
-  background-color: hsl(var(--muted));
+  background-color: var(--workbench-hover);
 }
 
 .ribbon-tab-btn--active {
@@ -187,7 +204,7 @@ function onTabClick(tabId: string) {
   left: 8px;
   right: 8px;
   height: 2px;
-  background-color: hsl(var(--primary));
+  background-color: var(--workbench-blue);
 }
 
 /* Spacer to push collapse button to the right */
@@ -206,12 +223,12 @@ function onTabClick(tabId: string) {
   border: none;
   border-radius: 4px;
   cursor: pointer;
-  color: hsl(var(--muted-foreground));
+  color: var(--workbench-muted);
 }
 
 .ribbon-collapse-btn:hover {
-  background-color: hsl(var(--muted));
-  color: hsl(var(--foreground));
+  background-color: var(--workbench-hover);
+  color: var(--workbench-ink);
 }
 
 .ribbon-collapse-icon {
@@ -221,11 +238,12 @@ function onTabClick(tabId: string) {
 
 /* Content Panel */
 .ribbon-content-panel {
+  height: 88px;
   display: flex;
   flex-direction: row;
   overflow-x: auto;
   background-color: hsl(var(--background));
-  border-top: 1px solid hsl(var(--border));
+  border-top: 1px solid var(--workbench-line);
 }
 
 .ribbon-content-panel::-webkit-scrollbar {
@@ -233,7 +251,7 @@ function onTabClick(tabId: string) {
 }
 
 .ribbon-content-panel::-webkit-scrollbar-thumb {
-  background: hsl(var(--muted-foreground));
+  background: var(--workbench-muted);
   border-radius: 5px;
 }
 
@@ -241,10 +259,15 @@ function onTabClick(tabId: string) {
 .ribbon-group {
   position: relative;
   display: grid;
-  grid-template-rows: 1fr auto;
+  grid-template-rows: minmax(0, 1fr) 20px;
   justify-items: center;
   flex-shrink: 0;
-  padding: 0 8px;
+  padding: 0 6px;
+}
+
+.ribbon-group--single {
+  grid-template-rows: minmax(0, 1fr);
+  padding: 0 1px;
 }
 
 .ribbon-group::after {
@@ -254,9 +277,10 @@ function onTabClick(tabId: string) {
   top: 8px;
   bottom: 8px;
   width: 1px;
-  background-color: hsl(var(--border));
+  background-color: var(--workbench-line);
 }
 
+.ribbon-group--single:has(+ .ribbon-group--single)::after,
 .ribbon-group:last-child::after {
   display: none;
 }
@@ -266,15 +290,16 @@ function onTabClick(tabId: string) {
   flex-direction: row;
   align-items: center;
   justify-content: center;
-  height: 72px;
-  gap: 4px;
-  padding: 4px 0;
+  min-height: 0;
+  gap: 2px;
+  color: var(--workbench-ink);
 }
 
 .ribbon-group__label {
   font-size: 11px;
-  color: hsl(var(--muted-foreground));
-  padding: 2px 4px 4px;
+  color: var(--workbench-muted);
+  line-height: 16px;
+  padding: 0 4px 4px;
   text-align: center;
 }
 
@@ -284,10 +309,9 @@ function onTabClick(tabId: string) {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 4px 8px;
+  padding: 2px 6px;
   min-width: 48px;
-  max-width: 72px;
-  height: auto;
+  height: 56px;
   border: none;
   background: transparent;
   border-radius: 4px;
@@ -296,22 +320,22 @@ function onTabClick(tabId: string) {
 }
 
 .ribbon-btn--large:hover {
-  background-color: hsl(var(--muted));
+  background-color: var(--workbench-hover);
 }
 
 .ribbon-btn--large:active {
-  background-color: hsl(var(--accent));
+  background-color: var(--workbench-selected);
 }
 
 /* 当前态（如显示主题指示当前主题） */
 .ribbon-btn--current {
-  background-color: hsl(var(--muted));
-  box-shadow: inset 0 0 0 1px hsl(var(--ring));
+  background-color: var(--workbench-hover);
+  box-shadow: inset 0 0 0 1px var(--workbench-blue);
 }
 
 .ribbon-btn--current .ribbon-btn__text--large,
 .ribbon-btn--current .ribbon-btn__text--small {
-  color: hsl(var(--primary));
+  color: var(--workbench-blue);
   font-weight: 600;
 }
 
@@ -321,24 +345,24 @@ function onTabClick(tabId: string) {
 }
 
 .ribbon-btn__icon--large {
-  width: 28px;
-  height: 28px;
+  width: 22px;
+  height: 22px;
   flex-shrink: 0;
 }
 
 .ribbon-btn__text--large {
-  font-size: 11px;
-  color: hsl(var(--foreground));
+  font-size: 12px;
+  color: var(--workbench-ink);
   text-align: center;
-  white-space: normal;
-  word-break: break-word;
+  white-space: nowrap;
   line-height: 1.2;
 }
 
 /* Stack */
 .ribbon-stack {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-rows: repeat(2, 28px);
+  grid-auto-flow: column;
   gap: 2px;
 }
 
@@ -347,7 +371,7 @@ function onTabClick(tabId: string) {
   display: flex;
   flex-direction: row;
   align-items: center;
-  padding: 4px 8px;
+  padding: 2px 6px;
   border: none;
   background: transparent;
   border-radius: 4px;
@@ -356,11 +380,11 @@ function onTabClick(tabId: string) {
 }
 
 .ribbon-btn--small:hover {
-  background-color: hsl(var(--muted));
+  background-color: var(--workbench-hover);
 }
 
 .ribbon-btn--small:active {
-  background-color: hsl(var(--accent));
+  background-color: var(--workbench-selected);
 }
 
 .ribbon-btn--small:disabled {
@@ -376,7 +400,7 @@ function onTabClick(tabId: string) {
 
 .ribbon-btn__text--small {
   font-size: 12px;
-  color: hsl(var(--foreground));
+  color: var(--workbench-ink);
   white-space: nowrap;
 }
 
@@ -385,6 +409,30 @@ function onTabClick(tabId: string) {
   width: 1px;
   height: 48px;
   margin: 0 4px;
-  background-color: hsl(var(--border));
+  background-color: var(--workbench-line);
+}
+.ribbon-tab-select { display: none; }
+
+@media (max-width: 960px) {
+  .ribbon-tabs { display: none; }
+  .ribbon-tab-select {
+    display: block;
+    appearance: auto;
+    flex: none;
+    width: 84px;
+    height: 28px;
+    padding: 0 4px;
+    border: 1px solid var(--workbench-line);
+    border-radius: 3px;
+    color: var(--workbench-ink);
+  }
+}
+@media (max-width: 740px) {
+  .ribbon-tab-header { padding: 0 4px; gap: 2px; }
+  .ribbon-collapse-btn { padding: 4px; margin: 0; }
+}
+@media (max-width: 440px) {
+  .ribbon-tab-header { gap: 0; }
+  .ribbon-tab-select { width: 76px; padding: 0 2px; font-size: 12px; }
 }
 </style>

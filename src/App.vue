@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue';
 
+import { Box, CircleHelp, Menu, PanelTop } from 'lucide-vue-next';
+
 import { authVerifyToken } from '@/api/reviewApi';
 import AboutDialog from '@/components/AboutDialog.vue';
 import DockLayout from '@/components/DockLayout.vue';
@@ -24,7 +26,7 @@ const { isRibbonMode, toggleMenuMode } = useMenuMode();
 const ribbonBarRef = ref<InstanceType<typeof RibbonBar> | null>(null);
 const ribbonCollapsed = computed(() => ribbonBarRef.value?.collapsed ?? false);
 const extensionHeight = computed(() => {
-  return isRibbonMode.value ? (ribbonCollapsed.value ? 32 : 120) : 48;
+  return isRibbonMode.value && !ribbonCollapsed.value ? 128 : 40;
 });
 
 const urlParams = new URLSearchParams(window.location.search);
@@ -36,6 +38,8 @@ const hasRequestedOutputProject = requestedOutputProject.length > 0;
 
 const { currentProject, loadProjects, switchProjectById, projects } = useModelProjects();
 
+const projectLabel = computed(() => currentProject.value?.name || requestedOutputProject || 'Plant3D');
+const menuModeLabel = computed(() => isRibbonMode.value ? '切换到普通菜单' : '切换到 Ribbon 菜单');
 const onboarding = useOnboardingGuide();
 // 带 user_token 的嵌入链接一进来就置 pending：否则首帧先挂一次 DockLayout，onMounted 里置 pending
 // 又把它卸掉、预选完项目再挂第二次——第一份实例的异步启动链还在跑，会把 postMessage 桥泄漏成两份。
@@ -116,52 +120,38 @@ onMounted(() => {
       <div v-else-if="embedBootstrapPending" class="h-screen w-full" data-testid="embed-bootstrap-loading" />
     
       <template v-else>
-        <v-app-bar class="ribbon-app-bar" :class="{ 'hierarchical-app-bar': !isRibbonMode }"
-          :height="0"
-          :extension-height="extensionHeight">
+        <v-app-bar class="ribbon-app-bar" :height="0" :extension-height="extensionHeight">
           <template #extension>
-            <RibbonBar v-if="isRibbonMode" ref="ribbonBarRef" class="w-full">
+            <component :is="isRibbonMode ? RibbonBar : HierarchicalMenuBar" ref="ribbonBarRef" class="w-full">
               <template #header-left>
-                <SelectionHistoryButtons class="mr-1" />
-              </template>
-              <template #header-right>
-                <div class="flex items-center gap-2 px-2">
-                  <v-btn size="small" variant="text" title="切换到普通菜单" @click="toggleMenuMode">
-                    <v-icon size="18">mdi-menu</v-icon>
-                  </v-btn>
-                  <v-btn size="small" variant="text" title="三维校审导航" @click="onboarding.startContextualGuide('currentRole')">
-                    <v-icon size="18">mdi-help-circle-outline</v-icon>
-                  </v-btn>
-                  <LayoutToggleButtons />
-                  <AboutDialog />
-                  <ReleaseNotesDialog />
-                  <UserAvatar />
+                <div class="project-title" :title="projectLabel">
+                  <Box :size="21" aria-hidden="true" />
+                  <span>{{ projectLabel }}</span>
                 </div>
-              </template>
-            </RibbonBar>
-            <HierarchicalMenuBar v-else class="w-full">
-              <template #header-left>
                 <SelectionHistoryButtons />
               </template>
               <template #header-right>
-                <div class="flex items-center gap-2 px-2">
-                  <v-btn size="small" variant="text" title="切换到 Ribbon 菜单" @click="toggleMenuMode">
-                    <v-icon size="18">mdi-ribbon</v-icon>
-                  </v-btn>
-                  <v-btn size="small" variant="text" title="三维校审导航" @click="onboarding.startContextualGuide('currentRole')">
-                    <v-icon size="18">mdi-help-circle-outline</v-icon>
-                  </v-btn>
+                <div class="workspace-actions">
                   <LayoutToggleButtons />
+                  <button type="button" :title="menuModeLabel" :aria-label="menuModeLabel" @click="toggleMenuMode">
+                    <component :is="isRibbonMode ? Menu : PanelTop" :size="17" />
+                  </button>
+                  <button type="button" title="三维校审导航" aria-label="三维校审导航"
+                    @click="onboarding.startContextualGuide('currentRole')">
+                    <CircleHelp :size="17" />
+                  </button>
                   <AboutDialog />
                   <ReleaseNotesDialog />
                   <UserAvatar />
                 </div>
               </template>
-            </HierarchicalMenuBar>
+            </component>
           </template>
         </v-app-bar>
 
-        <v-main class="flex-1 min-h-0 d-flex flex-row" style="flex: 1 1 auto;">
+        <!-- 首帧工具栏还未向 Vuetify 注册高度。提前预留同一高度，防止画布拾取后再缩小。 -->
+        <v-main class="workbench-main flex-1 min-h-0 d-flex flex-row"
+          :style="{ flex: '1 1 auto', paddingTop: extensionHeight + 'px' }">
           <!-- min-w-0：窗口变窄时这一列要能跟着变窄。没有它，这一列被停靠布局上一次排好的宽度撑着缩不动，
                右边超出窗口的那一截（停靠布局的右侧，和状态栏最右端的「取最新」）被切掉、看不见也点不到 -->
           <div class="flex-1 min-h-0 min-w-0 flex flex-col">
@@ -182,13 +172,85 @@ onMounted(() => {
 </template>
 
 <style>
-.ribbon-app-bar {
-  transition: height 0.2s ease;
+.workbench-main.v-main,
+.ribbon-app-bar .v-toolbar__extension {
+  transition: none;
 }
 
-.ribbon-app-bar.hierarchical-app-bar .v-toolbar__extension {
-  height: 48px !important;
-  min-height: 48px !important;
+.ribbon-app-bar {
+  color: var(--workbench-ink);
+  font-size: 13px;
+}
+
+.project-title,
+.workspace-actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+
+.project-title {
+  gap: 8px;
+  max-width: min(21vw, 320px);
+  padding-right: 14px;
+  margin-right: 4px;
+  border-right: 1px solid var(--workbench-line);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.project-title svg {
+  flex: none;
+  color: var(--workbench-blue);
+}
+
+.project-title span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-actions > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 3px;
+  color: var(--workbench-ink);
+}
+
+.workspace-actions > button:hover {
+  background: var(--workbench-hover);
+}
+
+@media (max-width: 960px) {
+  .project-title {
+    padding-right: 8px;
+    max-width: 16vw;
+  }
+}
+
+@media (max-width: 740px) {
+  .project-title {
+    max-width: 32px;
+    gap: 0;
+  }
+  .project-title span {
+    display: none;
+  }
+  .workspace-actions > button {
+    width: 26px;
+  }
+}
+
+@media (max-width: 440px) {
+  /* 校审导航和关于依然能从「帮助」打开。 */
+  .project-title,
+  .workspace-actions > [aria-label="三维校审导航"],
+  .workspace-actions > [aria-label="关于"] {
+    display: none;
+  }
 }
 
 /*

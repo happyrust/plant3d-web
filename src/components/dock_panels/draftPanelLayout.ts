@@ -20,7 +20,7 @@ export type DraftDockPanel = {
   api?: DraftDockPanelLocation & {
     setActive?: () => void;
     close?: () => void;
-    moveTo?: (options: { group?: DraftDockGroup; position?: string }) => void;
+    moveTo?(options: { group: DraftDockGroup; position: 'left' | 'right' }): void;
     updateParameters?: (params: Record<string, unknown>) => void;
   };
   group?: DraftDockGroup;

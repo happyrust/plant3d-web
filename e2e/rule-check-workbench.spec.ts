@@ -173,13 +173,13 @@ test('从 Ribbon 空间计算打开规范校验面板，自动拉取四套引擎
   await expect(page.getByText('ELEC-282')).toBeVisible();
 
   // 按专业过滤：电气应仅剩 ELEC-250 与 ELEC-282
-  await page.getByRole('button', { name: /^电气\s+2$/ }).click();
+  await page.getByTestId('rule-check-discipline-select').selectOption('电气');
   await expect(page.getByText('ELEC-250')).toBeVisible();
   await expect(page.getByText('ELEC-282')).toBeVisible();
   await expect(page.getByText('LAY-189')).toHaveCount(0);
 
   // 按工单号关键词过滤：#282 应仅剩 ELEC-282
-  const searchInput = page.getByPlaceholder('搜索规则 id / 标题 / 规范要求 / #工单号…');
+  const searchInput = page.getByTestId('rule-check-catalog-search');
   await searchInput.fill('#282');
   await expect(page.getByText('ELEC-282')).toBeVisible();
   await expect(page.getByText('ELEC-250')).toHaveCount(0);
@@ -358,8 +358,8 @@ test('全量运行四套引擎校验，验证徽标渲染、火灾分区着色�
   await expect(page.getByTestId('rule-check-total-count')).toHaveText('5 条');
 
   // 填写带斜杠的 BRAN refno 与交互有序选集，验证自动规整为下划线格式
-  await page.getByPlaceholder('如 24381_145018（BRAN 拓扑规则必填）').fill('24381/145018');
-  await page.getByPlaceholder('可选：逗号分隔 refno（通道/火灾/点选支架）').fill('24381/10, 24381/20');
+  await page.getByTestId('rule-check-bran-input').fill('24381/145018');
+  await page.getByLabel('选集参考号（可选）').fill('24381/10, 24381/20');
 
   await page.getByTestId('rule-check-run-btn').click();
 
@@ -495,7 +495,7 @@ test('单引擎目录 503 时容错降级加载其余三引擎，单独运行 BR
   await expect(page.getByTestId('rule-check-total-count')).toHaveText('4 条');
   await expect(page.getByText(/BRAN 拓扑规则目录加载失败/)).toBeVisible();
 
-  await page.getByRole('button', { name: /BRAN 拓扑/ }).click();
+  await page.getByTestId('rule-check-engine-select').selectOption('bran');
   await page.getByTestId('rule-check-run-btn').click();
   await expect(page.getByText(/请先输入或从三维选择一条 BRAN 的 refno/)).toBeVisible();
 

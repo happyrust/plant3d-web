@@ -34,7 +34,7 @@ describe('buildAnnotationDraftStatusRows（三行状态文案）', () => {
     expect(rows[1]).toMatchObject({ state: 'never', label: '未确认', tone: 'neutral' });
   });
 
-  it('编辑了还没刷盘：本机 · 未存；刷盘后与确认记录不一致：本机已存 · 未落库 + 未确认 · 有待确认内容', () => {
+  it('编辑了还没刷盘：本机 · 未存；刷盘后与确认记录不一致：已存本机 · 待确认 + 等待首次确认', () => {
     const unsaved = buildAnnotationDraftStatusRows({
       status: deriveDraftSaveStatus(stateAfter([{ type: 'edit', at: 1 }])),
       draftCount: 1,
@@ -53,12 +53,12 @@ describe('buildAnnotationDraftStatusRows（三行状态文案）', () => {
       lastConfirmedAt: null,
       formatTime: fmt,
     });
-    expect(saved[0]).toMatchObject({ state: 'saved-unconfirmed', label: '本机已存 · 未落库', tone: 'warn' });
-    expect(saved[0]?.detail).toContain('确认当前数据后才进服务端');
-    expect(saved[1]).toMatchObject({ state: 'never-pending', label: '未确认 · 有待确认内容', tone: 'warn' });
+    expect(saved[0]).toMatchObject({ state: 'saved-unconfirmed', label: '已存本机 · 待确认', tone: 'warn' });
+    expect(saved[0]?.detail).toContain('确认后保存到服务器');
+    expect(saved[1]).toMatchObject({ state: 'never-pending', label: '等待首次确认', tone: 'warn' });
   });
 
-  it('本机内容全部确认过：本机已存（不再说未落库）+ 已确认到修订 N · 最近时间', () => {
+  it('本机内容全部确认过：本机已存（不再提示待确认）+ 已确认到修订 N · 最近时间', () => {
     const rows = buildAnnotationDraftStatusRows({
       status: deriveDraftSaveStatus(stateAfter([{ type: 'edit', at: 1 }, { type: 'local-persisted', revision: 1, at: 2 }])),
       draftCount: 3,

@@ -10,7 +10,6 @@ import {
   FileImage,
   FileSpreadsheet,
   FileText,
-  FolderOpen,
   Trash2,
 } from 'lucide-vue-next';
 
@@ -160,13 +159,13 @@ function getTypeLabel(attachment: ReviewAttachment): string {
 </script>
 
 <template>
-  <div class="rounded-xl border border-border bg-card p-4"
+  <div class="border-b bg-white px-2.5 py-2"
     data-testid="associated-files-list">
     <!-- Header -->
-    <div class="mb-2">
+    <div :class="{ 'mb-2': attachments.length }">
       <h3 class="flex items-center gap-2 text-sm font-semibold text-foreground">
         {{ title }}
-        <span class="rounded-full bg-muted px-2 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground"
+        <span class="bg-muted px-1 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground"
           data-testid="associated-files-count">
           {{ attachments.length }}
         </span>
@@ -176,10 +175,9 @@ function getTypeLabel(attachment: ReviewAttachment): string {
 
     <!-- Empty state -->
     <div v-if="attachments.length === 0"
-      class="flex flex-col items-center gap-2 px-4 py-8 text-center"
+      class="text-xs text-muted-foreground"
       data-testid="associated-files-empty">
-      <FolderOpen class="h-6 w-6 text-muted-foreground/60" aria-hidden="true" />
-      <p class="text-sm text-muted-foreground">{{ emptyText }}</p>
+      <p>{{ emptyText }}</p>
       <p v-if="emptyHint" class="max-w-[42ch] text-xs leading-relaxed text-muted-foreground">
         {{ emptyHint }}
       </p>
@@ -206,7 +204,7 @@ function getTypeLabel(attachment: ReviewAttachment): string {
 
         <ul v-show="isGroupExpanded(group.label)" class="pb-1.5">
           <li v-for="item in group.items" :key="item.id"
-            class="flex items-center gap-2.5 rounded-md px-1.5 py-2 transition-colors"
+            class="flex items-center flex-wrap gap-1 px-1 py-1 transition-colors"
             :class="isPreviewing(item) ? 'bg-brand-subtle' : 'hover:bg-muted'">
             <component :is="getFileIcon(item.name)"
               class="h-4 w-4 shrink-0"

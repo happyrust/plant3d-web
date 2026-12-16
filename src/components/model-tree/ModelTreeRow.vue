@@ -321,8 +321,8 @@ onUnmounted(() => {
 
 <template>
   <div :class="cn(
-         'flex h-8 items-center rounded-sm pr-2 text-sm transition-colors',
-         selected ? 'bg-accent text-accent-foreground' : 'hover:bg-muted/50'
+         'flex h-8 items-center pr-1 text-[13px] text-[var(--workbench-ink)]',
+         selected ? 'bg-[var(--workbench-selected)]' : 'hover:bg-[var(--workbench-surface)]'
        )"
     data-testid="model-tree-row"
     :data-node-type="row.type"
@@ -340,8 +340,10 @@ onUnmounted(() => {
       <span v-for="n in safeDepth" :key="n" class="h-full border-r border-border/40" data-testid="model-tree-indent" :style="{ width: `${indentPx}px` }" />
     </div>
 
-    <div class="flex min-w-0 flex-1 items-center gap-1.5 pl-1">
-      <button v-if="row.hasChildren && !ghost" type="button" class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground/70 hover:bg-muted hover:text-foreground" @mousedown.stop @click="onToggleExpand">
+    <div class="flex min-w-0 flex-1 items-center gap-1 pl-1">
+      <button v-if="row.hasChildren && !ghost" type="button"
+        :aria-expanded="expanded" :aria-label="(expanded ? '折叠 ' : '展开 ') + displayName"
+        class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground/70 hover:bg-muted hover:text-foreground" @mousedown.stop @click="onToggleExpand">
         <ChevronDown v-if="expanded" class="h-3.5 w-3.5" />
         <ChevronRight v-else class="h-3.5 w-3.5" />
       </button>
@@ -359,7 +361,7 @@ onUnmounted(() => {
         <div v-if="ghost" class="truncate text-xs text-muted-foreground/70">
           <span class="line-through">{{ displayName }}</span> {{ ghostSuffix }}
         </div>
-        <div v-else class="truncate" :class="isNameFallback ? 'text-muted-foreground text-xs' : 'font-medium'">{{ displayName }}</div>
+        <div v-else class="truncate" :title="rowTitle ?? fullNameTitle ?? displayName" :class="{ 'text-muted-foreground text-xs': isNameFallback }">{{ displayName }}</div>
       </div>
 
       <span v-if="tag && !ghost"

@@ -1,3 +1,69 @@
+@use './inspection';
+
+/* 工作台外框、工具栏和停靠面板共用的界面色，独立于三维场景主题。 */
+:root {
+  --workbench-ink: #243749;
+  --workbench-muted: #516578;
+  --workbench-blue: #0867ae;
+  --workbench-line: #ccd5df;
+  --workbench-surface: #f3f6f9;
+  --workbench-hover: #e4ebf2;
+  --workbench-selected: #dfedfb;
+}
+
+:is(.ribbon-app-bar, .dockview-container, [data-testid='app-status-bar']) {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  accent-color: var(--workbench-blue);
+  caret-color: var(--workbench-blue);
+
+  :is(button, input, select, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--workbench-blue);
+    outline-offset: -2px;
+  }
+
+  ::selection {
+    background: #c6dff9;
+    color: #142b3d;
+  }
+}
+
+[data-testid='app-status-bar'] {
+  background: var(--workbench-surface);
+  color: var(--workbench-ink);
+  border-color: var(--workbench-line);
+  font-variant-numeric: tabular-nums;
+}
+
+.dockview-root .dockview-theme-light {
+  --dv-tabs-and-actions-container-height: 32px;
+  --dv-tab-font-size: 13px;
+  --dv-group-view-background-color: white;
+  --dv-tabs-and-actions-container-background-color: var(--workbench-surface);
+  --dv-separator-border: var(--workbench-line);
+  --dv-activegroup-visiblepanel-tab-background-color: white;
+  --dv-inactivegroup-visiblepanel-tab-background-color: white;
+  --dv-tab-divider-color: var(--workbench-line);
+  --dv-activegroup-visiblepanel-tab-color: var(--workbench-ink);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--workbench-ink);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--workbench-muted);
+  --dv-activegroup-hiddenpanel-tab-color: var(--workbench-muted);
+  --dv-activegroup-hiddenpanel-tab-background-color: var(--workbench-surface);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--workbench-surface);
+
+  .dv-tabs-and-actions-container {
+    border-bottom: 1px solid var(--workbench-line);
+  }
+
+  .dv-tab.dv-active-tab {
+    font-weight: 600;
+    box-shadow: inset 0 2px var(--workbench-blue);
+  }
+
+  .dv-default-tab-action {
+    color: var(--workbench-muted);
+  }
+}
+
 .navCube {
   position: absolute;
   width: 200px;

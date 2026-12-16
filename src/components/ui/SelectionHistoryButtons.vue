@@ -203,10 +203,7 @@ watch(
   flex-direction: row;
   align-items: center;
   flex-shrink: 0;
-  border: 1px solid hsl(var(--border));
-  border-radius: 6px;
-  overflow: hidden;
-  background: hsl(var(--background));
+  margin-right: 4px;
 }
 
 .selection-history-btn {
@@ -214,7 +211,8 @@ watch(
   align-items: center;
   justify-content: center;
   width: 28px;
-  height: 22px;
+  height: 28px;
+  border-radius: 3px;
   padding: 0;
   border: none;
   background: transparent;
@@ -223,8 +221,8 @@ watch(
   transition: background-color 0.15s ease, color 0.15s ease;
 }
 
-.selection-history-btn + .selection-history-btn {
-  border-left: 1px solid hsl(var(--border));
+@media (max-width: 740px) {
+  .selection-history-btn { width: 24px; }
 }
 
 .selection-history-btn:hover:not(:disabled) {
@@ -242,8 +240,8 @@ watch(
 }
 
 .selection-history-icon {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   flex-shrink: 0;
 }
 

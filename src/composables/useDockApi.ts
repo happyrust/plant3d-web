@@ -10,7 +10,10 @@ const dockApiRef = shallowRef<DockApiLike | null>(null);
 type LayoutChangeCallback = () => void;
 const layoutChangeListeners: LayoutChangeCallback[] = [];
 
-export function setDockApi(api: DockApiLike | null) {
+let revealPanel: ((panelId: string) => void) | undefined;
+
+export function setDockApi(api: DockApiLike | null, reveal?: (panelId: string) => void) {
+  revealPanel = reveal;
   dockApiRef.value = api;
 }
 
@@ -43,30 +46,22 @@ export function dockPanelExists(panelId: string): boolean {
   return !!api.getPanel(panelId);
 }
 
-export function dockActivatePanelIfExists(panelId: string) {
+export function dockActivatePanelIfExists(panelId: string): boolean {
   const api = dockApiRef.value;
-  if (!api) return;
+  if (!api) return false;
   const panel = api.getPanel(panelId) as unknown as { api?: { setActive?: () => void } } | null;
-  if (!panel) return;
+  if (!panel) return false;
+  revealPanel?.(panelId);
   panel.api?.setActive?.();
+  return true;
 }
 
 /**
  * 确保面板存在并激活。如果面板不存在，通过 commandBus 发送命令来创建它。
  */
 export function ensurePanelAndActivate(panelId: string) {
-  const api = dockApiRef.value;
-  if (!api) return;
-
-  const panel = api.getPanel(panelId);
-  if (panel) {
-    // 面板已存在，直接激活
-    (panel as { api?: { setActive?: () => void } }).api?.setActive?.();
-  } else {
-    // 面板不存在，通过 commandBus 发送命令来创建并激活
-    // commandBus 的 togglePanel 逻辑会创建面板并激活它
-    import('@/ribbon/commandBus').then(({ emitCommand }) => {
-      emitCommand(`panel.${panelId}`);
-    });
-  }
+  if (!dockApiRef.value || dockActivatePanelIfExists(panelId)) return;
+  import('@/ribbon/commandBus').then(({ emitCommand }) => {
+    emitCommand(`panel.${panelId}`);
+  });
 }

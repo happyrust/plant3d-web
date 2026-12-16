@@ -91,7 +91,7 @@ function onClick(): void {
 </script>
 
 <template>
-  <span class="inline-flex min-w-0 items-center justify-end gap-1.5"
+  <span class="inline-flex min-w-[80px] items-center justify-end gap-1.5"
     data-testid="model-getwork">
     <span v-if="last && !running"
       data-testid="model-getwork-result"
@@ -104,7 +104,7 @@ function onClick(): void {
       data-testid="model-getwork-button"
       :data-running="running ? 'true' : 'false'"
       :data-queued="getWork.state.queued ? 'true' : 'false'"
-      class="inline-flex h-5 max-w-[360px] shrink-0 items-center gap-1 rounded-sm border border-border px-1.5 text-[11px] text-foreground hover:bg-muted"
+      class="inline-flex h-6 max-w-[min(44vw,360px)] shrink-0 items-center gap-1 rounded-sm px-1.5 text-xs text-slate-700 hover:bg-slate-200"
       :title="buttonTitle"
       @mousedown.stop
       @click="onClick">

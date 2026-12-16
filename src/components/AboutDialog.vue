@@ -1,7 +1,7 @@
 <template>
   <v-dialog v-model="dialog" max-width="500">
     <template #activator="{ props }">
-      <v-btn v-bind="props" icon="mdi-information-outline" size="small" />
+      <v-btn v-bind="props" icon="mdi-information-outline" size="small" variant="text" title="关于" aria-label="关于" />
     </template>
     <v-card>
       <v-card-title>关于</v-card-title>
