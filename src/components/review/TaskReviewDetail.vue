@@ -145,7 +145,7 @@ function formatMeasurementSummary(measurement: ConfirmedRecord['measurements'][n
     return `起点 ${measurement.origin.entityId} -> 终点 ${measurement.target.entityId}`;
   }
   if (measurement.kind === 'angle') {
-    return `起点 ${measurement.origin.entityId} -> 拐点 ${measurement.corner.entityId} -> 终点 ${measurement.target.entityId}`;
+    return `起点 ${measurement.origin.entityId} -> 顶点 ${measurement.corner.entityId} -> 终点 ${measurement.target.entityId}`;
   }
   if (measurement.kind === 'elevation_point') {
     return `绝对 ${formatSignedLengthMeters(measurement.absoluteElevation, unitSettings.displayUnit.value, unitSettings.precision.value)} -> 相对基准 ${formatSignedLengthMeters(measurement.relativeElevation, unitSettings.displayUnit.value, unitSettings.precision.value)}`;
@@ -431,7 +431,7 @@ onMounted(() => {
                   <div class="mt-1 text-xs text-slate-500">确认时间：{{ formatDateTime(record.confirmedAt) }}</div>
                 </div>
                 <span class="font-mono text-xs text-muted-foreground">
-                  {{ record.formId || record.taskId || '未绑定谱系' }}
+                  {{ record.formId || record.taskId || '未关联单据或任务' }}
                 </span>
               </div>
               <div v-if="record.note?.trim()" class="mt-1 whitespace-pre-wrap">

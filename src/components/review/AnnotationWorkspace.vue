@@ -484,7 +484,7 @@ watch(
                 </div>
                 <div class="mt-2 flex flex-wrap items-center text-[11px] text-slate-400"
                   :class="isDockDensity ? 'gap-2' : 'gap-3'">
-                  <span v-if="item.refnos.length">RefNo {{ item.refnos.join(', ') }}</span>
+                  <span v-if="item.refnos.length">构件编号 {{ item.refnos.join(', ') }}</span>
                   <span>{{ new Date(item.activityAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) }}</span>
                   <span v-if="item.commentCount > 0">{{ item.commentCount }} 条意见</span>
                 </div>
@@ -558,7 +558,7 @@ watch(
                 </button>
                 <div class="flex flex-wrap items-center text-slate-400"
                   :class="isDockDensity ? 'mt-1 gap-2 text-[11px]' : 'mt-3 gap-3 text-xs'">
-                  <span v-if="selectedAnnotation.refnos.length">RefNo {{ selectedAnnotation.refnos.join(', ') }}</span>
+                  <span v-if="selectedAnnotation.refnos.length">构件编号 {{ selectedAnnotation.refnos.join(', ') }}</span>
                   <span>{{ new Date(selectedAnnotation.activityAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) }}</span>
                   <span>{{ selectedAnnotation.commentCount }} 条意见</span>
                 </div>
@@ -575,7 +575,7 @@ watch(
             <div class="border border-warning bg-warning-subtle px-3 py-2 text-xs leading-5 text-warning"
               :class="isDockDensity ? 'mt-1 rounded-md px-2 py-1 text-[11px] leading-4' : 'mt-4 rounded-2xl'">
               <AlertCircle class="mr-1 inline h-3.5 w-3.5" />
-              {{ isDockDensity ? '先处理批注，再做任务流转。' : '当前批注处理与任务流转分离；请先完成单条批注处理，再执行底部任务流转。' }}
+              处理完批注后，再流转任务。
             </div>
 
             <div class="border border-slate-200 bg-slate-50"
@@ -702,7 +702,7 @@ watch(
             <div class="mt-3 flex flex-wrap items-center justify-between gap-3">
               <div v-if="confirmError" class="text-xs text-rose-300">{{ confirmError }}</div>
               <div v-else class="text-xs text-slate-400">
-                {{ canConfirm ? confirmHint : '当前没有新的处理数据需要确认。' }}
+                {{ canConfirm ? confirmHint : '暂无待确认的改动' }}
               </div>
               <button type="button"
                 class="inline-flex items-center gap-2 rounded-xl bg-emerald-500 font-semibold text-white transition hover:bg-emerald-600 disabled:cursor-not-allowed disabled:bg-slate-700"
@@ -710,7 +710,7 @@ watch(
                 :disabled="!canConfirm || confirmSaving"
                 @click="emit('confirm')">
                 <CheckCircle class="h-4 w-4" />
-                {{ confirmSaving ? '保存中...' : confirmActionLabel }}
+                {{ confirmSaving ? '保存中…' : confirmActionLabel }}
               </button>
             </div>
           </div>
@@ -719,8 +719,8 @@ watch(
         <div v-else class="flex h-full flex-col items-center justify-center border border-dashed border-slate-200 bg-slate-50 text-center"
           :class="isDockDensity ? 'min-h-[320px] rounded-xl px-4 py-8' : 'min-h-[520px] rounded-[24px]'">
           <MessageSquare class="h-10 w-10 text-slate-300" />
-          <div class="mt-4 text-base font-semibold text-slate-700">先选择一条批注</div>
-          <div class="mt-2 max-w-sm text-sm leading-6 text-slate-500">左侧列表会按状态和错误类型自动排序；选择后可继续回复、补测量和确认处理数据。</div>
+          <div class="mt-4 text-base font-semibold text-slate-700">请选择批注</div>
+          <div class="mt-2 max-w-sm text-sm leading-6 text-slate-500">选择后可回复、补充测量或确认处理结果。</div>
         </div>
 
         <div v-if="showWorkflow && $slots.workflow && layout !== 'list'" class="border border-slate-200 bg-white shadow-sm"

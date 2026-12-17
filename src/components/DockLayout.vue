@@ -962,8 +962,6 @@ function ensurePanel(panelId: string) {
 
   const viewer = dockApi.getPanel('viewer');
   const viewerPanel = viewer?.group && !isGridDockGroup(viewer.group) ? undefined : viewer;
-  const measurement = dockApi.getPanel('measurement');
-  const measurementPanel = measurement?.group && !isGridDockGroup(measurement.group) ? undefined : measurement;
   revealSidePanel(normalizedPanelId);
   const rightZoneAnchorPanel = findRightZoneAnchorPanel(dockApi);
   const rightZonePosition = () => (rightZoneAnchorPanel
@@ -1067,11 +1065,7 @@ function ensurePanel(panelId: string) {
       id: 'renderModeSettings',
       component: 'RenderModeSettingsPanel',
       title: '渲染模式',
-      position: measurementPanel
-        ? { referencePanel: measurementPanel, direction: 'within' }
-        : viewerPanel
-          ? { referencePanel: viewerPanel, direction: 'right' }
-          : undefined,
+      ...rightZoneExtras(),
     });
   }
   if (normalizedPanelId === 'review') {
@@ -1159,7 +1153,7 @@ function ensurePanel(panelId: string) {
     return addPanelSafely(dockApi, {
       id: 'spatialCompute',
       component: 'SpatialComputePanel',
-      title: '中心线净距',
+      title: '结构净距',
       ...rightZoneExtras(),
     });
   }
@@ -1574,7 +1568,7 @@ function handleRibbonCommand(commandId: string) {
       const source = commandId.slice('treeSource.'.length) as ModelTreeDataSource;
       modelTreeSourceStore.setSource(source);
       const label = MODEL_TREE_SOURCE_PRESETS.find((preset) => preset.source === source)?.fullLabel ?? source;
-      emitToast({ message: `模型树数据源已切换为「${label}」`, level: 'info' });
+      emitToast({ message: `模型树已切换到${label}`, level: 'info' });
       return;
     }
     case 'panel.review':

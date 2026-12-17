@@ -100,7 +100,7 @@ export function elementAttributesToUiAttr(refno: string, resp: ElementAttributes
  */
 export function modelVersionAttributesToUiAttr(refno: string, attributes: ModelVersionAttributes): PdmsUiAttrResponse {
   if (!attributes.exists) {
-    return { success: false, refno, attrs: {}, error_message: `该构件在 sesno ${attributes.sesno} 那一版不存在` };
+    return { success: false, refno, attrs: {}, error_message: `版本 ${attributes.sesno} 中没有该构件` };
   }
   return elementAttributesToUiAttr(refno, {
     source: `history@${attributes.sesno}`,

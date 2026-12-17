@@ -22,6 +22,7 @@ import { parseServerWarning } from '@/clearance/services/clearanceService';
 import { DEFAULT_PARALLEL_ANGLE_TOLERANCE_DEG, buildStraightRuns, findParallelRunPairs } from '@/composables/branParallelSpacing';
 import { findOwnerBranRefnoAcrossAllDbnos, getDtxRefnoTransform, resolveDtxObjectIdsByRefno } from '@/composables/useDbnoInstancesDtxLoader';
 import { commitDtxObjectToObjectClearance, commitDtxPointToObjectMeasurement } from '@/measurement/adapters/dtxDistanceRecords';
+import { modelOperationError } from '@/utils/modelOperationError';
 import { formatLengthMeters } from '@/utils/unitFormat';
 
 export type MeasureControllerHooks = {
@@ -59,7 +60,7 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
 
   function pipeToPipeSourceStatus(candidate: PipeToPipeBranCandidate): string {
     const picked = candidate.pickedRefno !== candidate.branRefno ? `（点选 ${candidate.pickedRefno}）` : '';
-    return `管-管间距：已选第一条 BRAN ${candidate.branRefno}${picked}，请点第二条 BRAN 上的管件`;
+    return `已选管道 ${candidate.branRefno}${picked}，请选择另一根管道`;
   }
 
   function applyPipeToPipeSourceCandidate(candidate: PipeToPipeBranCandidate): void {
@@ -83,7 +84,7 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
     objectToObjectSourceCandidate.value = candidate;
     objectToObjectTargetCandidate.value = null;
     if (!candidate) return;
-    setObjectMeasureStatus(`构件最近点测量：已选第一个构件 ${candidate.refno}，请选择第二个构件`);
+    setObjectMeasureStatus('请选择第二个构件。');
   }
 
   function createObjectMeasureCandidateFromHit(hit: {
@@ -107,7 +108,7 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
   ): boolean {
     const layer = ctx.dtxLayerRef.value;
     if (!layer) {
-      setObjectMeasureStatus('DTX 图层未就绪');
+      setObjectMeasureStatus('模型图层未就绪');
       return false;
     }
     if (source.objectId === target.objectId || source.refno === target.refno) {
@@ -117,7 +118,7 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
     }
 
     objectToObjectBusy.value = true;
-    setObjectMeasureStatus('构件最近点测量：正在计算…');
+    setObjectMeasureStatus('正在估算最近距离…');
 
     try {
       const approx = computeApproxNearestBetweenObjects(layer, {
@@ -128,7 +129,7 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
       });
       if (!approx) {
         objectToObjectTargetCandidate.value = null;
-        setObjectMeasureStatus('未能计算两个构件之间的最近点');
+        setObjectMeasureStatus('无法计算最近点');
         return false;
       }
 
@@ -149,14 +150,14 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
       } catch (error) {
         objectToObjectTargetCandidate.value = null;
         setObjectMeasureStatus(
-          `构件最近点记录失败：${error instanceof Error ? error.message : String(error)}`,
+          `构件最近点记录失败：${modelOperationError(error, '请重新选择构件')}`,
         );
         return false;
       }
       lastAppliedObjectMeasurePairKey.value = buildObjectMeasurePairKey(source.refno, target.refno);
       clearObjectMeasureCandidates();
       setObjectMeasureStatus(
-        `已生成构件最近点测量：${source.refno} ↔ ${target.refno}，距离 ${formatLengthMeters(approx.distance, ctx.unitSettings.displayUnit.value, ctx.unitSettings.precision.value)}`,
+        `${source.refno} ↔ ${target.refno}，估算距离 ${formatLengthMeters(approx.distance, ctx.unitSettings.displayUnit.value, ctx.unitSettings.precision.value)}`,
       );
       ctx.requestRender?.();
       return true;
@@ -184,7 +185,7 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
     const layer = ctx.dtxLayerRef.value;
     if (!layer) {
       clearObjectMeasureCandidates();
-      setObjectMeasureStatus('DTX 图层未就绪');
+      setObjectMeasureStatus('模型图层未就绪');
       return;
     }
 
@@ -211,7 +212,7 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
     objectToObjectSourceCandidate.value = sourceCandidate;
     objectToObjectTargetCandidate.value = targetCandidate;
     if (lastAppliedObjectMeasurePairKey.value === pairKey) {
-      setObjectMeasureStatus(`构件最近点测量：已选 ${sourceCandidate.refno} 与 ${targetCandidate.refno}`);
+      setObjectMeasureStatus(`已选 ${sourceCandidate.refno} 与 ${targetCandidate.refno}`);
       return;
     }
 
@@ -408,7 +409,7 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
     const isStale = () =>
       requestSeq !== pipeMeasureRequestSeq || ctx.store.toolMode.value !== 'measure_pipe_to_pipe';
     const pair = `${source.branRefno} ↔ ${target.branRefno}`;
-    setPipeMeasureStatus(`管-管间距：正在取 ${pair} 两条 BRAN 的中心线…`);
+    setPipeMeasureStatus(`正在读取中心线 ${pair}…`);
     const [sourceLine, targetLine] = await Promise.all([
       genModelV1SpatialCenterline(source.branRefno),
       genModelV1SpatialCenterline(target.branRefno),
@@ -439,13 +440,13 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
       });
     } catch (error) {
       if (isStale()) return false;
-      setPipeMeasureStatus(`管-管间距：${pair} 中心距记录生成失败：${error instanceof Error ? error.message : String(error)}`);
+      setPipeMeasureStatus(`${pair} 中心距记录生成失败：${modelOperationError(error, '请重新选择构件')}`);
       return false;
     }
 
     setPipeMeasureStatus(pairs.length > 0
-      ? `管-管间距：${pair} 找到 ${pairs.length} 对平行直段（${runsText}），中心距 ${distanceText}，已生成 ${pairs.length} 条中心距记录`
-      : `管-管间距：${pair} 没有平行的直段（${runsText}，夹角容差 ${DEFAULT_PARALLEL_ANGLE_TOLERANCE_DEG}°），上一次这一对的中心距记录已清掉`);
+      ? `${pair}，${pairs.length} 对平行直段，中心距 ${distanceText}`
+      : `${pair} 无平行直段（${runsText}，容差 ${DEFAULT_PARALLEL_ANGLE_TOLERANCE_DEG}°），已清除这对管道的旧记录`);
     ctx.requestRender?.();
     return pairs.length > 0;
   }
@@ -478,19 +479,19 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
         targetNoun: params.targetNoun,
         warnings: [{
           code: 'mesh_sampling',
-          message: '源侧参考点/网格采样 + 目标表面最近点，估算距离非外表面净距',
+          message: '按参考点和网格采样估算，仅供参考',
         }],
         sourceAnnotation: ctx.store.activeAnnotationContext.value,
         computedAt: new Date(),
         upsertRecord: ctx.clearanceStore.upsertRecord,
       });
     } catch (error) {
-      setPipeMeasureStatus(`${params.kindLabel}：${pair} 净距记录生成失败：${error instanceof Error ? error.message : String(error)}`);
+      setPipeMeasureStatus(`${params.kindLabel}：${pair} 净距记录生成失败：${modelOperationError(error, '请重新选择构件')}`);
       return;
     }
 
     setPipeMeasureStatus(
-      `${params.kindLabel}：${pair} 估算最近距离 ${distanceText}（网格采样），已生成净距记录`,
+      `${pair}，估算净距 ${distanceText}（网格采样）`,
     );
     ctx.requestRender?.();
   }
@@ -508,7 +509,7 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
 
     const hit = hooks.pickSurfacePoint(canvas, e);
     if (!hit) {
-      setPipeMeasureStatus('管-管间距：未拾取到有效管道对象');
+      setPipeMeasureStatus('请选择管件或直管');
       return;
     }
 
@@ -518,7 +519,7 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
       const candidate = resolvePipeToPipeBranCandidate(hit);
       if (!candidate) {
         const picked = normalizeRefnoKey(hit.entityId || parseRefnoFromDtxObjectId(hit.objectId) || '') || hit.objectId;
-        setPipeMeasureStatus(`管-管间距：${picked} 不属于任何 BRAN——只能量两条 BRAN 之间的平行直段，请点管件或直管`);
+        setPipeMeasureStatus(`${picked} 不属于管道，请选择管件或直管`);
         return;
       }
 
@@ -528,14 +529,14 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
         return;
       }
       if (source.branRefno === candidate.branRefno) {
-        setPipeMeasureStatus(`管-管间距：${candidate.pickedRefno} 与第一根同属 BRAN ${source.branRefno}，请点另一条 BRAN 上的管件`);
+        setPipeMeasureStatus(`${candidate.pickedRefno} 也属于管道 ${source.branRefno}，请选择另一根管道`);
         return;
       }
 
       await completePipeToPipeSpacing(source, candidate, requestSeq);
     } catch (error) {
       if (requestSeq !== pipeMeasureRequestSeq || ctx.store.toolMode.value !== 'measure_pipe_to_pipe') return;
-      setPipeMeasureStatus(`管-管间距计算失败：${error instanceof Error ? error.message : String(error)}`);
+      setPipeMeasureStatus(`中心距计算失败：${modelOperationError(error, '无法读取中心线')}`);
     } finally {
       if (requestSeq === pipeMeasureRequestSeq) {
         pipeMeasureBusy.value = false;
@@ -551,27 +552,27 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
 
     const hit = hooks.pickSurfacePoint(canvas, e);
     if (!hit) {
-      setPipeMeasureStatus('未拾取到有效管道对象');
+      setPipeMeasureStatus('请选择管道');
       return;
     }
 
     const layer = ctx.dtxLayerRef.value;
     if (!layer) {
-      setPipeMeasureStatus('DTX 图层未就绪');
+      setPipeMeasureStatus('模型图层未就绪');
       return;
     }
 
     const sourceRefno = normalizeRefnoKey(hit.entityId);
     const dbnum = parseDbnumFromRefno(sourceRefno);
     if (!dbnum) {
-      setPipeMeasureStatus(`无法解析 dbnum：${sourceRefno}`);
+      setPipeMeasureStatus(`无法识别管道编号：${sourceRefno}`);
       return;
     }
 
     const loadedSourceObjectIds = resolveDtxObjectIdsByRefno(dbnum, sourceRefno);
     const sourceObjectId = hit.objectId || loadedSourceObjectIds[0];
     if (!sourceObjectId) {
-      setPipeMeasureStatus(`源管道未加载几何：${sourceRefno}`);
+      setPipeMeasureStatus(`管道模型未加载：${sourceRefno}`);
       return;
     }
 
@@ -625,7 +626,7 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
         return;
       }
 
-      setPipeMeasureStatus('阶段A：参考点最近距离计算…');
+      setPipeMeasureStatus('正在计算参考点距离…');
       let best = findBestPipeMeasureResult(layer, referencePoints, targetPairs);
 
       const samplePoints = collectSourceSamplePointsWorld(
@@ -634,7 +635,7 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
         PIPE_STRUCTURE_SOURCE_SAMPLE_LIMIT,
       );
       if (samplePoints.length > 0) {
-        setPipeMeasureStatus('阶段B：采样点精化…');
+        setPipeMeasureStatus('正在细化采样…');
         const refined = findBestPipeMeasureResult(
           layer,
           samplePoints,
@@ -662,7 +663,7 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
       });
     } catch (error) {
       if (isStale()) return;
-      setPipeMeasureStatus(`计算失败：${error instanceof Error ? error.message : String(error)}`);
+      setPipeMeasureStatus(`净距计算失败：${modelOperationError(error, '请重新选择管道')}`);
     } finally {
       if (requestSeq === pipeMeasureRequestSeq) {
         pipeMeasureBusy.value = false;
@@ -674,45 +675,45 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
     const mode = ctx.store.toolMode.value;
     if (mode === 'none') return '未启用工具';
     if (!ctx.dtxViewerRef.value) return '三维查看器未初始化';
-    if (!ctx.dtxLayerRef.value) return 'DTX 图层未初始化';
+    if (!ctx.dtxLayerRef.value) return '模型图层未就绪';
     if (!ctx.selectionRef.value) return '拾取控制器未就绪';
     if (!ctx.ready.value) return '等待模型加载完成…';
 
     if (mode === 'measure_point_to_object') {
-      return pointToObjectStart.value ? '点到面测量：请点击选择目标对象（自动计算最近距离）' : '点到面测量：请点击选择起始点';
+      return pointToObjectStart.value ? '选择目标构件，计算最近距离。' : '请选择起点。';
     }
     if (mode === 'measure_object_to_object') {
       if (objectToObjectBusy.value) {
-        return objectToObjectStatus.value || '构件最近点测量：正在计算…';
+        return objectToObjectStatus.value || '正在估算最近距离…';
       }
       if (objectToObjectStatus.value) {
         return objectToObjectStatus.value;
       }
       if (objectToObjectSourceCandidate.value) {
-        return `构件最近点测量：已选第一个构件 ${objectToObjectSourceCandidate.value.refno}，请选择第二个构件`;
+        return '请选择第二个构件。';
       }
-      return '构件最近点测量：请选择第一个构件（可点三维或在模型树选中）';
+      return '在视图中依次选择两个构件，或在模型树中双选。';
     }
     if (mode === 'measure_pipe_to_structure') {
       if (pipeMeasureBusy.value) {
-        return pipeMeasureStatus.value || '管-墙/柱净距测量：正在计算…';
+        return pipeMeasureStatus.value || '正在估算净距…';
       }
       return pipeMeasureStatus.value
-        || '管-墙/柱净距测量：点击管道，估算到最近墙/柱的距离，生成净距记录（网格采样）';
+        || '选择管道，按网格采样估算到最近墙柱的净距。';
     }
     if (mode === 'measure_pipe_to_pipe') {
       if (pipeMeasureBusy.value) {
-        return pipeMeasureStatus.value || '管-管间距：正在计算…';
+        return pipeMeasureStatus.value || '正在计算中心距…';
       }
       if (pipeMeasureStatus.value) {
         return pipeMeasureStatus.value;
       }
       return pipeToPipeSourceCandidate.value
         ? pipeToPipeSourceStatus(pipeToPipeSourceCandidate.value)
-        : '管-管间距：点第一根管道（量两条 BRAN 平行直段之间的中心距，一对平行直段一条中心距记录）';
+        : '选择第一根管道，测量平行直段的中心距。';
     }
     if (mode === 'pick_query_center') {
-      return '请点击模型拾取查询中心点';
+      return '单击模型指定查询中心';
     }
     if (mode === 'pick_refno') {
       const filter = ctx.store.pickRefnoFilter.value;
@@ -736,15 +737,15 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
     }
     if (mode === 'annotation_cloud') {
       const targetCount = ctx.store.cloudTargetRefnos.value.length;
-      if (targetCount === 0) return '云线批注：请先选择目标元素';
+      if (targetCount === 0) return '云线批注：请选择构件';
       return ctx.pendingCloudAnchor.value
-        ? `云线批注：已选 ${targetCount} 个目标元素，锚点已就绪，请拖拽绘制云线轮廓`
-        : `云线批注：已选 ${targetCount} 个目标元素，请点击模型选择锚点`;
+        ? `云线批注：已选 ${targetCount} 个构件，拖动绘制云线`
+        : `云线批注：已选 ${targetCount} 个构件，点选锚点`;
     }
     if (mode === 'annotation_rect') {
-      return '矩形批注：点击对象生成 OBB 包围框批注';
+      return '点选构件添加矩形批注';
     }
-    return '批注：点击模型表面创建';
+    return '点击模型表面添加批注';
   });
 
   const objectToObjectUiState = computed(() => {

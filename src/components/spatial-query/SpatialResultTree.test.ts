@@ -200,7 +200,7 @@ describe('SpatialResultTree（ADR 0068 房间层级树）', () => {
     const branRow = bran.querySelector<HTMLElement>('[title^="BRAN"]')!;
     expect(branRow.title).toBe('BRAN · 1 个单元 · 2 个构件');
     const [branNoun, branTail] = Array.from(branRow.children) as [HTMLElement, HTMLElement];
-    expect(text(branNoun)).toBe('BRAN');
+    expect(text(branNoun)).toBe('管道分支');
     expect(branNoun.className).toContain('truncate');
     expect(text(branTail)).toBe('1 个单元');
     expect(branTail.className).toContain('shrink-0');
@@ -221,9 +221,9 @@ describe('SpatialResultTree（ADR 0068 房间层级树）', () => {
 
     // 其他构件行：四个字，说明进 title
     const others = q(r1, 'spatial-tree-others')[0]!;
-    const othersRow = others.querySelector<HTMLElement>('[title^="其他构件"]')!;
+    const othersRow = others.querySelector<HTMLElement>('[title^="未归入交付单元"]')!;
     expect(text(othersRow)).toBe('其他构件');
-    expect(othersRow.title).toBe('其他构件 · 不属任何最小交付单元的构件，按 noun 分 · 1 个');
+    expect(othersRow.title).toBe('未归入交付单元，按构件类型分组 · 1 个');
   });
 
   it('操作可用独立按钮打开，Escape 关闭并把焦点还给触发按钮，不影响节点展开', async () => {
@@ -287,12 +287,13 @@ describe('SpatialResultTree（ADR 0068 房间层级树）', () => {
     q(b1, 'spatial-tree-node-isolate')[0]!.click();
     expect(emitted.isolate).toEqual([[['t1', 'x1']]]);
 
-    // 单元类型 EQUI 的「加载」标签是 noun
+    // 操作反馈用中文，加载的构件编号和分组代码不变
     const equi = q(r1, 'spatial-tree-unit-type')[1]!;
     q(equi, 'spatial-tree-more')[0]!.click();
     await nextTick();
     q(equi, 'spatial-tree-node-load')[0]!.click();
-    expect(emitted.load[1]).toEqual([['n1'], 'EQUI']);
+    expect(equi.dataset.noun).toBe('EQUI');
+    expect(emitted.load[1]).toEqual([['n1'], '设备']);
   });
 
   it('展开单元出叶子：refno 是唯一可截段、noun / 距离 shrink-0，title 带 refno · noun · 距离（· 跨 N 房）（· 未加载）；点行定位、眼睛切显隐', async () => {
@@ -373,14 +374,14 @@ describe('SpatialResultTree（ADR 0068 房间层级树）', () => {
     await nextTick();
     const roomLoad = q(r1, 'spatial-tree-node-load')[0] as HTMLButtonElement;
     expect(roomLoad.disabled).toBe(true);
-    expect(roomLoad.title).toBe('构件太多未全部下发，先展开单元或构件类型取构件');
+    expect(roomLoad.title).toBe('请先展开单元或构件类型');
 
     const b1 = q(r1, 'spatial-tree-unit')[0]!;
     q(b1, 'spatial-tree-more')[0]!.click();
     await nextTick();
     const b1Load = q(b1, 'spatial-tree-node-load')[0] as HTMLButtonElement;
     expect(b1Load.disabled).toBe(true);
-    expect(b1Load.title).toBe('先展开取该组构件');
+    expect(b1Load.title).toBe('请先展开此组');
 
     const toggle = q(b1, 'spatial-tree-toggle')[0]!;
     toggle.click();
@@ -495,11 +496,11 @@ describe('SpatialResultTree（ADR 0068 房间层级树）', () => {
     expect(leaves[1]!.compareDocumentPosition(rows[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const firstButton = rows[0]!.querySelector<HTMLButtonElement>('button[title]')!;
     const [mark, label, length] = Array.from(firstButton.children) as [HTMLElement, HTMLElement, HTMLElement];
-    expect([text(mark), text(label), text(length)]).toEqual(['直管', 'BRAN → ELBO', '142 mm']);
+    expect([text(mark), text(label), text(length)]).toEqual(['直管', '管道分支 → 弯头', '142 mm']);
     expect(label.className, '两端 noun 是唯一可截段').toContain('truncate');
     expect(mark.className).toContain('shrink-0');
     expect(length.className).toContain('shrink-0');
-    expect(firstButton.title).toBe('直管 BRAN → ELBO · 142 mm · 距 0.21 m · b1 → t1');
+    expect(firstButton.title).toBe('直管 管道分支 → 弯头 · 142 mm · 距 0.21 m · b1 → t1');
     expect(text(q(rows[1]!, 'spatial-tree-shared')[0])).toBe('跨 2 房');
     expect(text(rows[1]!.querySelector('button[title]'))).toContain('2.5 m');
     expect(q(rows[2]!, 'spatial-tree-tube-invalid')).toHaveLength(1);
@@ -508,7 +509,7 @@ describe('SpatialResultTree（ADR 0068 房间层级树）', () => {
     // 直段行的眼睛是自己的一颗（逐段，T4），不是构件行那颗；没装进场景时画淡、title 说先加载
     expect(q(rows[0]!, 'spatial-tree-leaf-visibility')).toHaveLength(0);
     const eye0 = q(rows[0]!, 'spatial-tree-tube-visibility')[0] as HTMLButtonElement;
-    expect(eye0.title).toContain('还没装进场景');
+    expect(eye0.title).toContain('请先加载所属管道');
     expect(rows[0]!.dataset.tubeLoaded).toBe('false');
     expect(rows[0]!.dataset.tubeHidden).toBeUndefined();
 
@@ -528,7 +529,7 @@ describe('SpatialResultTree（ADR 0068 房间层级树）', () => {
     expect(emitted.focusTube).toHaveLength(2);
     unmountCurrent?.();
 
-    // 逐段眼睛的三态（状态桩）：装进来且可见 → 亮眼睛「隐藏这段直管」；被单独藏起来 → 暗眼睛「显示这段直管」+ data-tube-hidden，行文字变灰
+    // 逐段眼睛的三态（状态桩）：装进来且可见 → 亮眼睛「仅隐藏此段」；被单独藏起来 → 暗眼睛「显示这段直管」+ data-tube-hidden，行文字变灰
     const hidden = new Set(['b1#t1-x1#0']);
     const loaded = new Set(['b1#b1-t1#0', 'b1#t1-x1#0']);
     const staged = mountTree({ tree: withTubes, tubeSegmentHidden: (key) => hidden.has(key), tubeSegmentLoaded: (key) => loaded.has(key) });
@@ -537,7 +538,7 @@ describe('SpatialResultTree（ADR 0068 房间层级树）', () => {
     await nextTick();
     const stagedRows = q(stagedUnit, 'spatial-tree-tube-row');
     expect(stagedRows.map((el) => [el.dataset.tubeLoaded, el.dataset.tubeHidden ?? null])).toEqual([['true', null], ['true', 'true'], ['false', null]]);
-    expect((q(stagedRows[0]!, 'spatial-tree-tube-visibility')[0] as HTMLButtonElement).title).toContain('隐藏这段直管');
+    expect((q(stagedRows[0]!, 'spatial-tree-tube-visibility')[0] as HTMLButtonElement).title).toContain('仅隐藏此段');
     expect((q(stagedRows[1]!, 'spatial-tree-tube-visibility')[0] as HTMLButtonElement).title).toBe('显示这段直管');
     expect(stagedRows[1]!.querySelector<HTMLButtonElement>('button[title]')!.className).toContain('text-muted-foreground');
     expect(stagedRows[0]!.querySelector<HTMLButtonElement>('button[title]')!.className).not.toContain('text-muted-foreground');
@@ -569,7 +570,7 @@ describe('SpatialResultTree（ADR 0068 房间层级树）', () => {
     unmountCurrent?.();
 
     const empty = mountTree({ tree: tree({ rooms: [], total_count: 0, leaf_count: 0 }) });
-    expect(text(q(empty.host, 'spatial-tree')[0])).toContain('当前范围内没有命中的构件。');
+    expect(text(q(empty.host, 'spatial-tree')[0])).toContain('未找到构件。');
     expect(q(empty.host, 'spatial-tree-room')).toHaveLength(0);
   });
 });

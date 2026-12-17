@@ -38,7 +38,7 @@
       </button>
       <button type="button"
         class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-foreground hover:bg-background hover:text-foreground"
-        title="飞行定位（选中所属 BRAN）"
+        title="定位并选中所属管道"
         data-testid="spatial-tree-tube-locate"
         @click.stop="emit('focusTube', unit, tube)">
         <ArrowUpRight class="h-3.5 w-3.5" />
@@ -90,8 +90,8 @@ function segmentState(tube: SpatialTreeTubeNode): SegmentState {
 function eyeTitle(tube: SpatialTreeTubeNode): string {
   switch (segmentState(tube)) {
     case 'hidden': return '显示这段直管';
-    case 'visible': return '隐藏这段直管（只这一段；所属 BRAN 的显隐动作会整条覆盖）';
-    default: return '这段直管还没装进场景：先对所属 BRAN 单元「加载」';
+    case 'visible': return '仅隐藏此段，切换整根管道显隐时重置';
+    default: return '请先加载所属管道';
   }
 }
 

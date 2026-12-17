@@ -85,6 +85,7 @@ export function normalizeExternalDimension(
 ): NormalizedDimensionInput | ExplicitLayoutInput {
   return {
     ...record.layout,
+    ...('authoritativeText' in record.layout ? { textSource: 'external' } : {}),
     id: record.id,
     role: record.role,
     labelPinned: externalLayoutAuthority(record) === 'solver',

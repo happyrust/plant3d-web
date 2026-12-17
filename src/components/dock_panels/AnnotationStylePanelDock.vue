@@ -11,7 +11,5 @@ defineProps<{
 </script>
 
 <template>
-  <div class="h-full w-full overflow-auto p-2">
-    <AnnotationStylePanel />
-  </div>
+  <AnnotationStylePanel />
 </template>

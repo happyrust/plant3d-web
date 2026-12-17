@@ -13,7 +13,7 @@ import {
 
 // -----------------------------------------------------------------------------------------------
 // 属性面板 × 「已删除」选中（模型版本差异模式的幽灵行）：
-// 幽灵行点进全局选中后，面板不去拉当前会话的属性（拉了只会 404），改给「该构件已删除，属性见底部属性历史对比」；
+// 幽灵行点进全局选中后，面板不去拉当前会话的属性（拉了只会 404），改给「该构件已删除，请查看属性历史对比」；
 // 同一 refno 之前正常选中时缓存下来的 404 也不能漏出来；任何一次正常选中都把登记复位。
 // 2026-09-18 真机 602→604：右侧属性面板红条「not_found (404): dbnum 8000 会话 Some(636) 的索引里没有 24384/26481」。
 // -----------------------------------------------------------------------------------------------
@@ -77,7 +77,7 @@ describe('PropertiesPanel × 已删除选中（幽灵行）', () => {
     expect(uiAttr).toHaveBeenCalledTimes(1);
     expect(uiAttr).toHaveBeenCalledWith(ALIVE);
     expect(host.textContent).toContain(`/N-${ALIVE}`);
-    expect(host.textContent).toContain('NAME');
+    expect(host.querySelector('th[title="NAME"]')?.textContent).toBe('名称');
     expect(notice(host)).toBeNull();
     expect(getGlobalSelectedIsDeleted()).toBe(false);
 
@@ -86,7 +86,7 @@ describe('PropertiesPanel × 已删除选中（幽灵行）', () => {
     await flushUi();
     expect(uiAttr).toHaveBeenCalledTimes(1);
     expect(getGlobalSelectedIsDeleted()).toBe(true);
-    expect(notice(host)?.textContent).toContain('该构件已删除，属性见底部属性历史对比');
+    expect(notice(host)?.textContent).toContain('该构件已删除，请查看属性历史对比');
     expect(host.textContent).toContain(DELETED);
     expect(host.textContent).not.toContain('not_found');
     expect(host.textContent).not.toContain('加载中');
@@ -109,7 +109,8 @@ describe('PropertiesPanel × 已删除选中（幽灵行）', () => {
     setGlobalSelectedRefno(DELETED);
     await flushUi();
     expect(uiAttr).toHaveBeenCalledWith(DELETED);
-    expect(host.textContent).toContain('not_found (404)');
+    expect(host.textContent).toContain('未找到模型数据（404）');
+    expect(host.textContent).not.toContain('not_found');
     expect(notice(host)).toBeNull();
 
     // 同一 refno 改按幽灵行登记：错误让位给提示，也不再重发查询
@@ -125,6 +126,6 @@ describe('PropertiesPanel × 已删除选中（幽灵行）', () => {
     await flushUi();
     expect(getGlobalSelectedIsDeleted()).toBe(false);
     expect(notice(host)).toBeNull();
-    expect(host.textContent).toContain('点击选择对象');
+    expect(host.textContent).toContain('选择构件查看属性');
   });
 });

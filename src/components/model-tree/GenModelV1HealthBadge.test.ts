@@ -116,16 +116,16 @@ afterEach(() => {
 });
 
 describe('K10 状态栏更新提示条', () => {
-  it('没有提示时不画；来了一批就画出 10-26 复验时那一句，悬停说明点名任务与生成根', async () => {
+  it('没有提示时不画；批次更新后显示可重载单元数，悬停说明点名任务与生成根', async () => {
     const view = await mountBadge();
     try {
       expect(view.bar()).toBeNull();
       await handleGenModelV1TaskEnvelopeForNotice(finished({}, MOVED));
       await nextTick();
-      expect(view.text()).toBe('库 8000 已更新到会话 726→727（改 2 项，场景内 1 根受影响）');
+      expect(view.text()).toBe('库 8000 已更新到会话 726→727（改 2 项，可重载 1 个单元）');
       const title = view.bar()?.getAttribute('title') ?? '';
-      expect(title).toContain('gen-model 任务 db-20261026-212127-000047');
-      expect(title).toContain('批次里的生成根：24384_24776');
+      expect(title).toContain('更新任务 db-20261026-212127-000047');
+      expect(title).toContain('生成单元：24384_24776');
       expect(view.reloadButton()).not.toBeNull();
     } finally {
       view.unmount();
@@ -151,7 +151,7 @@ describe('K10 状态栏更新提示条', () => {
     }
   });
 
-  it('批次里的根没有一个认得出在场景里：只提示、没有「重载」，换成一句「点「取最新」同步」；「×」忽略后提示条消失', async () => {
+  it('批次里的根没有一个认得出在场景里：只提示、没有「重载」，换成一句「点击“取最新”同步」；「×」忽略后提示条消失', async () => {
     const view = await mountBadge();
     try {
       await handleGenModelV1TaskEnvelopeForNotice(finished({}, [{ root_refno: '24384/23257', status: 'generated' }]));
@@ -159,12 +159,12 @@ describe('K10 状态栏更新提示条', () => {
       expect(view.text()).toBe('库 8000 已更新到会话 726→727（改 2 项）');
       expect(view.reloadButton()).toBeNull();
       // 没有动作可点的时候把人引到「取最新」：单独一段，不跟着前面那句一起被截断
-      expect(view.getWorkHint()?.textContent?.trim()).toBe('点「取最新」同步');
+      expect(view.getWorkHint()?.textContent?.trim()).toBe('点击“取最新”同步');
       expect(view.getWorkHint()?.className).toContain('shrink-0');
       // 认不出不等于不在场景里（经上层节点装进来的单元认不出）：不再说「不用重载」
       const title = view.bar()?.getAttribute('title') ?? '';
       expect(title).not.toContain('不在场景里');
-      expect(title).toContain('这一批改到的单元里没有本页单独装过的（经上层的 SITE / ZONE 装进来的在这里认不出），所以没有「重载」可点');
+      expect(title).toContain('未找到可单独重载的单元。随上级节点加载的单元需整体同步。');
       view.dismissButton()!.click();
       await nextTick();
       expect(view.bar()).toBeNull();
@@ -190,8 +190,8 @@ describe('K10 状态栏更新提示条', () => {
         { taskId: 't2', state: 'partial' },
       ));
       await nextTick();
-      expect(view.text()).toBe('库 8000、7997 已更新（改 4 项，场景内 1 根受影响，1 根生成失败）');
-      expect(view.bar()?.getAttribute('title')).toContain('生成失败、重载不换（场景里保留旧几何）：24381_109449');
+      expect(view.text()).toBe('库 8000、7997 已更新（改 4 项，可重载 1 个单元，1 个单元生成失败）');
+      expect(view.bar()?.getAttribute('title')).toContain('生成失败，保留原模型：24381_109449');
     } finally {
       view.unmount();
     }
@@ -223,7 +223,7 @@ describe('更新提示条把人引到「取最新」（2026-11-12）', () => {
       await handleGenModelV1TaskEnvelopeForNotice(finished({}, MOVED));
       await nextTick();
       const lines = (view.bar()?.getAttribute('title') ?? '').split('\n');
-      expect(lines.at(-1)).toBe('要把模型树和已装的模型一起同步到最新，点右边的「取最新」');
+      expect(lines.at(-1)).toBe('“取最新”可同步模型树和已加载的模型。');
       expect(lines.length).toBeGreaterThan(1);
     } finally {
       view.unmount();
@@ -236,14 +236,14 @@ describe('更新提示条把人引到「取最新」（2026-11-12）', () => {
       await handleGenModelV1TaskEnvelopeForNotice(finished({}, [{ root_refno: '24384/23257', status: 'generated' }]));
       await nextTick();
       const lines = (view.bar()?.getAttribute('title') ?? '').split('\n');
-      expect(lines.at(-1)).toBe('要把模型树和已装的模型一起同步到最新，点右边的「取最新」');
-      expect(lines.at(-2)).toBe('这一批改到的单元里没有本页单独装过的（经上层的 SITE / ZONE 装进来的在这里认不出），所以没有「重载」可点');
+      expect(lines.at(-1)).toBe('“取最新”可同步模型树和已加载的模型。');
+      expect(lines.at(-2)).toBe('未找到可单独重载的单元。随上级节点加载的单元需整体同步。');
     } finally {
       view.unmount();
     }
   });
 
-  it('有「重载」可点的时候不画那句「点「取最新」同步」（两样只出一样）', async () => {
+  it('有「重载」可点的时候不画那句「点击“取最新”同步」（两样只出一样）', async () => {
     const view = await mountBadge();
     try {
       await handleGenModelV1TaskEnvelopeForNotice(finished({}, MOVED));
@@ -274,7 +274,7 @@ describe('更新提示条把人引到「取最新」（2026-11-12）', () => {
       await handleGenModelV1TaskEnvelopeForNotice(finished({}, [{ root_refno: '24384/23257', status: 'generated' }], { taskId: 't1' }));
       await nextTick();
       expect(view.reloadButton()).toBeNull();
-      expect(view.getWorkHint()?.textContent?.trim()).toBe('点「取最新」同步');
+      expect(view.getWorkHint()?.textContent?.trim()).toBe('点击“取最新”同步');
 
       await handleGenModelV1TaskEnvelopeForNotice(finished({ start_sesno: 728, end_sesno: 729 }, MOVED, { taskId: 't2' }));
       await nextTick();

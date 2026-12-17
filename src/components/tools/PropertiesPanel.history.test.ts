@@ -99,6 +99,43 @@ describe('PropertiesPanel 标题栏「历史」', () => {
     expect(ensurePanelAndActivate).toHaveBeenCalledWith('modelVersionCompare');
   });
 
+  it('显示中文属性，支持按中文、原字段和原值筛选，保留自定义属性', async () => {
+    uiAttr.mockResolvedValue({
+      success: true,
+      attrs: {
+        NAME: '/A', LOCK: 'False', BUIL: true, ':NAME': 'True', POS: 'E 12 N 8', REFNO: '1_2',
+        HEIG: 0, WIDT: 64, TYPE: 'EQUI', ':TYPE': 'EQUI', UNKNOWN: '原始文本',
+      },
+    });
+    mounted = mountPanel();
+    const { host } = mounted;
+    setGlobalSelectedRefno(REFNO);
+    await flushUi();
+    const row = (key: string) => host.querySelector(`[data-attr-key="${key}"]`);
+    await vi.waitFor(() => expect(row('LOCK')).not.toBeNull());
+    expect(row('LOCK')?.querySelector('th')?.title).toBe('LOCK');
+    expect(row('LOCK')?.textContent).toContain('已锁定否');
+    expect(row('BUIL')?.textContent).toContain('已建造是');
+    expect(row('NAME')?.textContent).toContain('名称/A');
+    expect(row(':NAME')?.textContent).toContain(':NAMETrue');
+    expect(row('POS')?.textContent).toContain('位置E 12 N 8');
+    expect(row('TYPE')?.textContent).toContain('类型设备');
+    expect(row('TYPE')?.querySelector('td')?.title).toContain('EQUI');
+    expect(row(':TYPE')?.textContent).toContain(':TYPEEQUI');
+    expect(row('HEIG')?.textContent).toContain('高度0');
+    expect(row('WIDT')?.textContent).toContain('宽度64');
+    expect(row('UNKNOWN')?.textContent).toContain('UNKNOWN原始文本');
+    expect(row('REFNO')?.textContent).toContain('构件编号=1/2');
+    const input = host.querySelector<HTMLInputElement>('input[type="search"]')!;
+    for (const term of ['锁定', 'lock', '否', 'False']) {
+      input.value = term;
+      input.dispatchEvent(new Event('input'));
+      await nextTick();
+      expect(row('LOCK')).not.toBeNull();
+      expect(row('NAME')).toBeNull();
+    }
+  });
+
   it('已删除的幽灵行也能查历史（它的历史正是要看的东西）', async () => {
     mounted = mountPanel();
     const { host } = mounted;

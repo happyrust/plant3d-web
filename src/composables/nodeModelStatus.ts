@@ -23,6 +23,7 @@ import {
   type SourceChangedRetrySleep,
 } from '@/api/genModelV1Api';
 import { judgeDbnumFreshness } from '@/composables/dbnumFreshness';
+import { modelOperationError } from '@/utils/modelOperationError';
 import { toRefnoKey } from '@/utils/refnoKey';
 
 /**
@@ -278,12 +279,12 @@ export function judgeNodeModelStatus(input: {
     ...NO_FACTS,
     checkedAt: input.now ?? Date.now(),
   };
-  if (!row) return { ...base, reason: '库状态还没取到' };
+  if (!row) return { ...base, reason: '暂未获取数据库状态' };
   const freshness = judgeDbnumFreshness(row);
   if (freshness.kind === 'updating') return { ...base, verdict: 'updating' };
   if (!freshness.initialized) return { ...base, verdict: 'untracked' };
   const model = freshness.model;
-  if (model === null || model <= 0) return { ...base, reason: '这个库还没有模型水位' };
+  if (model === null || model <= 0) return { ...base, reason: '暂无模型版本' };
   const fileLatest = freshness.fileLatest ?? model;
   const known: NodeModelStatus = {
     ...base,
@@ -295,7 +296,7 @@ export function judgeNodeModelStatus(input: {
   if (input.changedSessions === null) {
     return {
       ...known,
-      reason: input.error || '变化查询没有应答',
+      reason: input.error || '变更查询无响应',
       ...(input.errorCode ? { errorCode: input.errorCode } : {}),
     };
   }
@@ -309,10 +310,16 @@ export function judgeNodeModelStatus(input: {
 
 /** 后端判不了时给的原因码 → 给人看的话 */
 const UNKNOWN_REASON_TEXT: Record<string, string> = {
-  watermarks_inconsistent: '这个库的数据水位和模型水位对不上',
-  model_watermark_unavailable: '这个库的模型水位读不到',
-  changes_unreadable: '生成之后的改动算不出来（会话不在链上或超时）',
+  watermarks_inconsistent: '数据版本与模型版本不一致',
+  model_watermark_unavailable: '无法读取模型版本',
+  changes_unreadable: '无法读取生成后的变更记录',
 };
+
+export function nodeStatusReason(code: string | null): string {
+  return code && Object.prototype.hasOwnProperty.call(UNKNOWN_REASON_TEXT, code)
+    ? UNKNOWN_REASON_TEXT[code]!
+    : '暂时无法核对节点状态';
+}
 
 /**
  * 本页装的那一版比库现在的模型水位旧——要不要再问一次「其间改没改到本节点」。只对靠库的模型水位担保的节点问
@@ -383,7 +390,7 @@ export function judgeNodeModelFacts(input: {
     case 'unknown':
       return {
         ...base,
-        reason: UNKNOWN_REASON_TEXT[String(facts.verdictReason ?? '')] ?? (facts.verdictReason ? `后端判不了（${facts.verdictReason}）` : '后端判不了'),
+        reason: nodeStatusReason(facts.verdictReason),
       };
     default:
       break;
@@ -396,7 +403,7 @@ export function judgeNodeModelFacts(input: {
   if (input.changedSinceLoaded === null) {
     return {
       ...base,
-      reason: input.error || '库里的模型比本页装的新，其间改没改到本节点没有问到',
+      reason: input.error || '模型已有新版本，无法核对节点变更',
       ...(input.errorCode ? { errorCode: input.errorCode } : {}),
     };
   }
@@ -430,10 +437,10 @@ function errorText(error: unknown): string {
 
 /** 节点模型状态接口的业务错误码 → 给人看的话（后端的原话里带着库文件的路径，不照搬） */
 const FACTS_ERROR_TEXT: Record<string, string> = {
-  REFNO_NOT_FOUND: '库文件最新会话上没有这个节点（可能已被删除）',
-  SOURCE_NOT_FOUND: '库文件打不开，或水位暂时读不到',
+  REFNO_NOT_FOUND: '最新会话中未找到节点，可能已删除',
+  SOURCE_NOT_FOUND: '无法读取库文件或模型版本',
   SOURCE_CHANGED: '库文件正在写入，请稍后重试',
-  INVALID_REFNO: '节点编号解不出',
+  INVALID_REFNO: '节点编号无效',
 };
 
 function errorCodeOf(error: unknown): string | null {
@@ -452,7 +459,7 @@ function factsErrorText(error: unknown): string {
 }
 
 function versionsErrorText(error: unknown): string {
-  if (isSourceChangedError(error)) return '库文件正在写入，版本核对暂不可用（请稍后重试）';
+  if (isSourceChangedError(error)) return '库文件正在写入，请稍后重试';
   return errorText(error);
 }
 
@@ -567,8 +574,8 @@ function generatedText(status: NodeModelStatus): string {
   if (generated && generated.basis !== 'library_watermark') {
     const range = generated.sesnoMin === generated.sesnoMax ? `${generated.sesnoMin}` : `${generated.sesnoMin}–${generated.sesnoMax}`;
     const how = generated.basis === 'own_generation'
-      ? '模型是后端这次运行期间按需生成的'
-      : '模型一部分在库里、一部分是后端这次运行期间按需生成的';
+      ? '本次运行按需生成'
+      : '整库与按需生成的模型并存';
     return `${how}，对应会话 ${range}${fileLatest}`;
   }
   if (status.modelSesno === null) return '';
@@ -577,11 +584,11 @@ function generatedText(status: NodeModelStatus): string {
   return `${model}${fileLatest}`;
 }
 
-/** 「12 个单元里有 7 个没有模型（其中 2 个上次生成失败）」 */
+/** 缺少模型的单元包含最近一次生成失败的单元。 */
 function missingText(units: NodeModelUnits): string {
   const lacking = units.missing + units.failed;
-  const failed = units.failed > 0 ? `（其中 ${units.failed} 个上次生成失败）` : '';
-  return `${units.total} 个单元里有 ${lacking} 个没有模型${failed}`;
+  const failed = units.failed > 0 ? `（上次失败 ${units.failed} 个）` : '';
+  return `${units.total} 个单元，缺少 ${lacking} 个模型${failed}`;
 }
 
 /** 接口给的净变化：「会话 738 之后到 748，改到 3 个交付单元（新增 1、删除 1）」 */
@@ -590,7 +597,7 @@ export function nodeModelChangesText(changes: NodeModelChanges): string {
     changes.unitsAdded > 0 ? `新增 ${changes.unitsAdded}` : '',
     changes.unitsRemoved > 0 ? `删除 ${changes.unitsRemoved}` : '',
   ].filter(Boolean).join('、');
-  return `会话 ${changes.fromSesno} 之后到 ${changes.toSesno}，改到 ${changes.unitsChanged} 个交付单元${parts ? `（${parts}）` : ''}`;
+  return `会话 ${changes.fromSesno} 之后至 ${changes.toSesno}，共变更 ${changes.unitsChanged} 个交付单元${parts ? `（${parts}）` : ''}`;
 }
 
 /**
@@ -613,7 +620,7 @@ export function missingUnitsNeedLibraryUpdate(library: {
 function missingRemedy(status: NodeModelStatus): string {
   if (!missingUnitsNeedLibraryUpdate(status)) return '';
   const ahead = (status.fileLatestSesno ?? 0) - (status.modelSesno ?? 0);
-  return `库文件比模型水位新 ${ahead} 个会话，没有模型的单元多半是之后才有的：点「更新」让后端把这个库更新到最新`;
+  return `库中有 ${ahead} 个新会话，“更新”将同步整库`;
 }
 
 /**
@@ -622,15 +629,15 @@ function missingRemedy(status: NodeModelStatus): string {
  */
 function laggingRemedy(status: NodeModelStatus): string {
   const action = nodeModelStatusAction(status);
-  if (action === 'update') return '点「更新」让后端把这个库更新到最新';
+  if (action === 'update') return '“更新”将同步整库';
   if (action !== 'update-node') return '';
   const why = status.generated?.basis === 'own_generation'
-    ? '这个库的模型按需生成'
-    : '这个库不在后端的更新范围里（不参与）';
+    ? '模型按需生成'
+    : '不支持整库更新';
   const removed = status.changes && status.changes.unitsRemoved > 0
-    ? `；有 ${status.changes.unitsRemoved} 个单元已被删，要先清后生成，点了会先说明再问`
+    ? `；已删除 ${status.changes.unitsRemoved} 个单元，需先清空节点模型再生成`
     : '';
-  return `${why}：点「更新」让后端把这个节点下的单元按库文件最新会话重新生成，做完自动换到屏幕上${removed}`;
+  return `${why}，“更新”仅同步当前节点并刷新视图${removed}`;
 }
 
 /** 状态 → 行尾提示里的两句话（结论、说明）。 */
@@ -644,12 +651,12 @@ export function describeNodeModelStatus(status: NodeModelStatus): { headline: st
       };
     case 'lagging': {
       const reloadable = status.reloadableSessions.length > 0
-        ? `；另有${sessionsText(status.reloadableSessions)}的改动库里已经生成，点「重载」可先换上`
+        ? `；另有${sessionsText(status.reloadableSessions)}已生成模型，可重载查看`
         : '';
       if (status.source === 'model-status') {
         const what = units && units.lagging > 0
-          ? `生成之后有 ${units.lagging} 个单元被改到`
-          : '生成之后这个节点下有改动（不在某个生成单元名下，或有单元被删）';
+          ? `生成后 ${units.lagging} 个单元有变更`
+          : '节点有变更或单元已删除';
         const changes = status.changes ? `${nodeModelChangesText(status.changes)}。` : '';
         return {
           headline: `落后：${what}`,
@@ -657,37 +664,37 @@ export function describeNodeModelStatus(status: NodeModelStatus): { headline: st
         };
       }
       return {
-        headline: `落后：${sessionsText(status.laggingSessions)}改到了本节点`,
-        detail: `${generatedText(status)}。点「更新到最新」让后端生成新模型${reloadable}`,
+        headline: `落后：${sessionsText(status.laggingSessions)}涉及本节点`,
+        detail: `${generatedText(status)}。选择“更新到最新”生成模型${reloadable}`,
       };
     }
     case 'reloadable':
       return {
-        headline: `有更新可重载：${sessionsText(status.reloadableSessions)}改到了本节点`,
-        detail: `本页装的是会话 ${status.loadedModelSesno} 的模型，库里已到 ${status.modelSesno}。点「重载」换上`,
+        headline: `有更新可重载：${sessionsText(status.reloadableSessions)}涉及本节点`,
+        detail: `当前会话 ${status.loadedModelSesno}，库内会话 ${status.modelSesno}。选择“重载”刷新视图`,
       };
     case 'updating':
-      return { headline: '库正在更新，稍后再看', detail: '' };
+      return { headline: '库正在更新，请稍后重试', detail: '' };
     case 'untracked':
-      return { headline: '库未初始化：模型按需生成，暂不跟踪新旧', detail: '' };
+      return { headline: '库未初始化，模型按需生成，暂不跟踪版本', detail: '' };
     case 'partial': {
-      const lagging = units && units.lagging > 0 ? `；已生成的里有 ${units.lagging} 个在生成之后被改到` : '';
+      const lagging = units && units.lagging > 0 ? `；${units.lagging} 个单元生成后有变更` : '';
       return {
         headline: units ? `部分生成：${missingText(units)}` : '部分生成',
-        detail: [generatedText(status), `${missingRemedy(status) || '点「生成」补齐（不重算已有的）'}${lagging}`].filter(Boolean).join('。'),
+        detail: [generatedText(status), `${missingRemedy(status) || '选择“生成”补齐模型'}${lagging}`].filter(Boolean).join('。'),
       };
     }
     case 'not_generated': {
-      const failed = units && units.failed > 0 ? `（其中 ${units.failed} 个上次生成失败）` : '';
+      const failed = units && units.failed > 0 ? `（上次失败 ${units.failed} 个）` : '';
       return {
-        headline: units ? `未生成：${units.total} 个单元都没有模型${failed}` : '未生成',
-        detail: missingRemedy(status) || '点眼睛或「生成」：生成并显示',
+        headline: units ? `未生成：${units.total} 个单元${failed}` : '未生成',
+        detail: missingRemedy(status) || '选择“生成”或“显示”即可生成并显示模型',
       };
     }
     case 'empty':
-      return { headline: '没有要生成的模型（这个节点下没有生成单元）', detail: '' };
+      return { headline: '无可生成的单元', detail: '' };
     default:
-      return { headline: `新旧未知（${status.reason || '没有可比的水位'}）`, detail: generatedText(status) };
+      return { headline: `版本未知（${modelOperationError(status.reason, '暂无版本信息')}）`, detail: generatedText(status) };
   }
 }
 

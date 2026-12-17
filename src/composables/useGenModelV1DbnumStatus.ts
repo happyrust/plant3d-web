@@ -20,6 +20,7 @@ import { describeDbnumFreshness, judgeDbnumFreshness, type DbnumFreshnessKind } 
 import { useGenModelV1Health } from '@/composables/useGenModelV1Health';
 import { subscribeGenModelV1FinishedBatches } from '@/composables/useGenModelV1UpdateNotice';
 import { getGenModelV1ServiceSnapshot } from '@/model-source/genModelV1/serviceLifecycle';
+import { modelOperationError } from '@/utils/modelOperationError';
 
 /**
  * 单库状态（图标怎么画）：`current` 绿（三枚水位对齐）；`file_ahead` 蓝（模型与已入库数据一致，库文件还有新会话）；
@@ -80,16 +81,16 @@ function refreshRows(): void {
 }
 
 export function dbnumModelStatusView(dbnum: number): DbnumModelStatusView {
-  const prefix = `DB ${dbnum} · `;
+  const prefix = `数据库 ${dbnum} · `;
   const row = rowOf(dbnum);
   const evidence = liveEvidence(dbnum);
   const seen = evidence
-    ? evidence.source === 'generated' ? '；本页面已按需生成过模型' : '；本页面已查到模型记录'
+    ? evidence.source === 'generated' ? ' · 本页已生成模型' : ' · 本页已查到模型记录'
     : '';
   if (!row) {
     const { state } = useGenModelV1Health();
-    const why = state.verdict.error ? `（${state.verdict.error}）` : '';
-    return { kind: 'unknown', title: `${prefix}库状态还没取到${why}${seen}` };
+    const reason = state.verdict.error ? modelOperationError(state.verdict.error, '暂时无法获取状态') : '尚未获取状态';
+    return { kind: 'unknown', title: `${prefix}${reason}${seen}` };
   }
   const freshness = judgeDbnumFreshness(row);
   const text = describeDbnumFreshness(freshness);

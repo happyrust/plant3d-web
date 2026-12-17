@@ -228,8 +228,8 @@ describe('modelUnitCompareController', () => {
     await failing.controller.open(detailOf());
     const state = failing.controller.state.value!;
     expect(state.status).toBe('error');
-    expect(state.error).toBe('版本 A（sesno 10）没有可显示的几何对象');
-    expect(failing.toasts).toEqual(['最小交付单元版本加载失败：版本 A（sesno 10）没有可显示的几何对象']);
+    expect(state.error).toBe('版本 A（10）没有可显示的几何对象');
+    expect(failing.toasts).toEqual(['最小交付单元版本加载失败：版本 A（10）没有可显示的几何对象']);
     expect(failing.created.every((layer) => layer.disposed)).toBe(true);
     expect(failing.forgotten).toHaveLength(2);
     // 目标单元的显隐按打开前还回去（1_3 本来就藏着）

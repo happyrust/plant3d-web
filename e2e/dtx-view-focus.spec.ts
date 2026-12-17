@@ -231,7 +231,7 @@ async function installProbe(page: Page): Promise<void> {
         }
         return { hits, empties };
       },
-      selected: () => [...(w.__xeokitViewer?.scene?.selectedObjectIds ?? [])],
+      selected: () => w.__xeokitViewer.__dtxSelection.getSelected(),
       snap: (points: number[][]) => ({
         pose: pose(),
         screens: points.map(project),
@@ -1052,7 +1052,7 @@ test.describe('视图操作焦点', () => {
     await expect.poll(() => dimensionActive(page), { message: '点「线性」之后应该进入创建会话' }).toBe(true);
     expectUntouched('尺寸创建中', await holdThenDrag(page, live, first));
 
-    // 上面那一下拖动在尺寸工具里算什么由它自己定：取消掉，干干净净地用两次单击建一条
+    // 上面那一下拖动在尺寸工具里算什么由它自己定：取消后重新拾取两点，再单击放置尺寸线
     await page.getByTestId('dimension.cancel').click();
     await expect.poll(() => dimensionActive(page), { message: '取消之后会话应该结束' }).toBe(false);
     await linear.click();
@@ -1060,16 +1060,15 @@ test.describe('视图操作焦点', () => {
     const beforeCreate = await snap(page);
     await press(page, live, first);
     await press(page, live, second);
-    await expect.poll(async () => (await dimensionState(page)).records, { message: '两次单击之后应该建出一条尺寸' }).toBe(1);
+    await press(page, live, { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 - 60 });
+    await expect.poll(async () => (await dimensionState(page)).records, { message: '拾取两点并放置后应该建出一条尺寸' }).toBe(1);
     const afterCreate = await snap(page);
-    expectCameraStill(beforeCreate.pose, afterCreate.pose, '建尺寸的两次单击');
+    expectCameraStill(beforeCreate.pose, afterCreate.pose, '拾点和放置尺寸');
     expect(afterCreate.remembered, '建尺寸不该改记住的旋转中心').toEqual(remembered);
 
-    // 二、拖动已有尺寸的标签。演示场景只有几毫米大，新建尺寸的默认偏移是 150 mm，标签在画布外很远的地方：
-    // 把相机沿视线拉远，直到标签进到画布里。尺寸系统只跟「渲染帧里 controls.update() 挪出来」的相机变化，
-    // 这里是直接摆的相机，所以手动通知它一次。
+    // 二、优先使用原视角拖动已有尺寸的标签，若被面板遮挡再后退相机并刷新投影。
     let label: DimensionState['label'] = null;
-    for (const factor of [12, 16, 24, 32, 48, 64]) {
+    for (const factor of [1, 1.5, 2, 4, 8]) {
       const far: CameraSpot = {
         pos: add(scene.basePose.target, mul(sub(scene.basePose.pos, scene.basePose.target), factor)),
         target: scene.basePose.target,
@@ -1084,7 +1083,7 @@ test.describe('视图操作焦点', () => {
       label = at;
       break;
     }
-    expect(label, '拉远之后尺寸的标签应该进到画布里').not.toBeNull();
+    expect(label, '尺寸标签应该位于画布内').not.toBeNull();
     const placementBefore = (await dimensionState(page)).placement;
 
     const x = live.rect.left + label!.x;

@@ -216,7 +216,7 @@ vi.mock('@/composables/usePanelZones', () => ({
     left: ['modelTree'],
     right: [
       'measurement', 'dimension', 'annotation', 'manager', 'properties',
-      'ptset', 'annotationStyle', 'materialConfig', 'review',
+      'ptset', 'annotationStyle', 'renderModeSettings', 'materialConfig', 'review',
       'initiateReview', 'reviewerTasks', 'myTasks', 'designerCommentHandling',
       'modelVersionCompare', 'hydraulic', 'spatialCompute', 'ruleCheck',
     ],

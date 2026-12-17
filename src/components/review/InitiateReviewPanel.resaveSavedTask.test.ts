@@ -185,16 +185,17 @@ describe('InitiateReviewPanel 二次保存文案（外部流程 + 已保存单�
 
     expect(textOf('[data-testid="initiate-review-panel-title"]')).toBe('修改已保存的编校审单');
     const hint = textOf('[data-testid="initiate-review-editing-saved-task"]');
-    expect(hint).toContain('正在修改已保存的编校审单');
+    expect(hint).toContain('保存后将覆盖构件、描述和附件');
+    expect(hint).toContain('已送审的单据须先由 PMS 退回编制');
     expect(hint).toContain('task-resave-ui-1');
     const submit = document.querySelector('[data-guide="submit-btn"]');
     expect(submit?.textContent).toContain('保存修改');
-    expect(submit?.textContent).not.toContain('保存编校审单数据');
+    expect(submit?.textContent).not.toContain('保存编校审单');
     // 草稿构件已回填到已选列表
     expect(document.body.textContent).toContain('24381_1');
   });
 
-  it('未恢复出 task（首次建单）时：仍是「发起编校审单」+「保存编校审单数据」，不显示修改提示', async () => {
+  it('未恢复出 task（首次建单）时：仍是「发起编校审单」+「保存编校审单」，不显示修改提示', async () => {
     installStorage({
       plant3d_workflow_mode: 'external',
       [EMBED_MODE_PARAMS_STORAGE_KEY]: JSON.stringify(embedParams),
@@ -205,7 +206,7 @@ describe('InitiateReviewPanel 二次保存文案（外部流程 + 已保存单�
 
     expect(textOf('[data-testid="initiate-review-panel-title"]')).toBe('发起编校审单');
     expect(document.querySelector('[data-testid="initiate-review-editing-saved-task"]')).toBeNull();
-    expect(document.querySelector('[data-guide="submit-btn"]')?.textContent).toContain('保存编校审单数据');
+    expect(document.querySelector('[data-guide="submit-btn"]')?.textContent).toContain('保存编校审单');
   });
 
   it('后端 409（单据已送审）的原文进 notification.details，不被「编校审单保存失败」盖掉', async () => {

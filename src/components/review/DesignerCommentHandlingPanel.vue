@@ -544,7 +544,7 @@ function locateMeasurement(item: LinkedMeasurementItem) {
 }
 
 function handleCopyFeedback(payload: { kind: 'refno' | 'row'; result: 'copied' | 'fallback' | 'failed' }) {
-  const label = payload.kind === 'refno' ? 'RefNo' : '批注行';
+  const label = payload.kind === 'refno' ? '构件编号' : '批注行';
   emitToast({
     message: payload.result === 'failed' ? `复制${label}失败` : `已复制${label}`,
     level: payload.result === 'failed' ? 'warning' : 'success',
@@ -852,7 +852,7 @@ onMounted(() => {
             data-testid="designer-state-1">
             <h2 class="text-sm font-semibold">外部批注单</h2>
             <p class="mt-2 text-sm text-slate-600">
-              当前按正式单据 {{ activeReviewFormId || '—' }} 展示批注；未匹配内部任务前只能查看和讨论。
+              单据 {{ activeReviewFormId || '—' }} 未关联任务，仅可查看和讨论。
             </p>
           </div>
 

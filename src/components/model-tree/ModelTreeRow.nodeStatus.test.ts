@@ -48,8 +48,8 @@ const LATEST: NodeView = {
   verdict: 'latest', iconKind: 'current', action: null, checking: false,
   title: '本节点：最新（库有 10 个新会话，未涉及本节点）\n模型按会话 738 生成；库文件最新 748',
 };
-const LAGGING: NodeView = { verdict: 'lagging', iconKind: 'stale', action: 'update', checking: false, title: '本节点：落后：会话 742（3 个单元）改到了本节点' };
-const RELOADABLE: NodeView = { verdict: 'reloadable', iconKind: 'reloadable', action: 'reload', checking: false, title: '本节点：有更新可重载：会话 742（2 个单元）改到了本节点' };
+const LAGGING: NodeView = { verdict: 'lagging', iconKind: 'stale', action: 'update', checking: false, title: '本节点：落后：会话 742（3 个单元）涉及本节点' };
+const RELOADABLE: NodeView = { verdict: 'reloadable', iconKind: 'reloadable', action: 'reload', checking: false, title: '本节点：有更新可重载：会话 742（2 个单元）涉及本节点' };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -118,7 +118,7 @@ describe('ModelTreeRow 节点一级状态', () => {
       expect(busy.action()?.textContent?.trim()).toBe('更新中');
       expect((busy.action() as HTMLButtonElement).disabled).toBe(true);
       expect(busy.action()?.getAttribute('data-busy')).toBe('true');
-      expect(busy.action()?.getAttribute('title')).toContain('库 1112 更新到最新：模型生成 3/10');
+      expect(busy.action()?.getAttribute('title')).toContain('库 1112 更新进度：模型生成 3/10');
     } finally {
       busy.unmount();
     }
@@ -128,7 +128,7 @@ describe('ModelTreeRow 节点一级状态', () => {
     try {
       expect(rejected.action()?.textContent?.trim()).toBe('更新');
       expect((rejected.action() as HTMLButtonElement).disabled).toBe(false);
-      expect(rejected.action()?.getAttribute('title')).toContain('上一次更新到最新：后端没有受理：库不在更新范围里');
+      expect(rejected.action()?.getAttribute('title')).toContain('上次更新：后端没有受理：库不在更新范围里');
     } finally {
       rejected.unmount();
       state.__resetUpdateToLatestStateForTests();
@@ -157,7 +157,7 @@ describe('ModelTreeRow 节点一级状态', () => {
       const pending = host.querySelector('[data-testid="model-tree-node-action-pending"]');
       expect(pending?.tagName).toBe('SPAN');
       expect(pending?.textContent?.trim()).toBe('核对中');
-      expect(pending?.getAttribute('title')).toContain('答复回来再给动作');
+      expect(pending?.getAttribute('title')).toContain('完成后显示可用操作');
       expect(status()?.getAttribute('data-node-status')).toBe('lagging');
       expect(status()?.querySelector('svg')?.getAttribute('class')).toContain('fill-warning');
       expect(status()?.getAttribute('title')).toContain('（这是上一次的结论，正在重新核对）');
@@ -361,7 +361,7 @@ describe('ModelTreeRow 未生成 / 部分生成 / 没有生成单元（接上后
       expect(status()?.getAttribute('title')).toContain('未生成：21 个单元都没有模型');
       expect(action()?.textContent?.trim()).toBe('生成');
       expect(action()?.getAttribute('data-action')).toBe('generate');
-      expect(action()?.getAttribute('title')).toContain('不重算已有的');
+      expect(action()?.getAttribute('title')).toContain('保留已有模型');
       action()!.click();
       expect(onNodeAction).toHaveBeenCalledWith('24381_535', 'generate');
     } finally {
@@ -440,7 +440,7 @@ describe('ModelTreeRow 未生成 / 部分生成 / 没有生成单元（接上后
 describe('ModelTreeRow 节点一级的「更新」（方案第 12 节：按需生成的库 / 不在更新范围里的库里落后的节点）', () => {
   const LAGGING_ON_DEMAND: NodeView = {
     verdict: 'lagging', iconKind: 'stale', action: 'update-node', checking: false,
-    title: '本节点：落后：生成之后有 1 个单元被改到\n这个库的模型按需生成：点「更新」让后端把这个节点下的单元按库文件最新会话重新生成，做完自动换到屏幕上',
+    title: '本节点：落后：生成后有 1 个单元发生变更\n这个库的模型按需生成：点「更新」让后端把这个节点下的单元按库文件最新会话重新生成，做完自动换到屏幕上',
   };
 
   it('落后、没有库一级的更新可走：行上照样是「更新」（琥珀色），点了交出 node-action(update-node)；提示写明只动这个节点', async () => {
@@ -451,8 +451,8 @@ describe('ModelTreeRow 节点一级的「更新」（方案第 12 节：按需�
       expect(action()?.textContent?.trim()).toBe('更新');
       expect(action()?.getAttribute('data-action')).toBe('update-node');
       expect(action()?.getAttribute('class')).toContain('border-amber-500/50');
-      expect(action()?.getAttribute('title')).toContain('让后端把这个节点下的单元按库文件最新会话重新生成');
-      expect(action()?.getAttribute('title')).toContain('只动这个节点');
+      expect(action()?.getAttribute('title')).toContain('按最新会话重新生成有变化的模型');
+      expect(action()?.getAttribute('title')).toContain('仅更新当前节点');
       expect((action() as HTMLButtonElement).disabled).toBe(false);
       action()!.click();
       expect(onNodeAction).toHaveBeenCalledWith('17496_8516', 'update-node');

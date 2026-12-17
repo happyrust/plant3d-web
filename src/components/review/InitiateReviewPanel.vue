@@ -41,6 +41,8 @@ import { showModelByRefnosWithAck, useViewerContext, waitForViewerReady } from '
 import { getModelSource } from '@/model-source';
 import { emitToast } from '@/ribbon/toastBus';
 import { getRoleDisplayName, WORKFLOW_NODE_NAMES, type ReviewAttachment, type WorkflowNode } from '@/types/auth';
+import { modelOperationError } from '@/utils/modelOperationError';
+import { nounLabel } from '@/utils/propertyDisplay';
 
 type InitiateReviewAutomationCreateResult = {
   taskId: string | null;
@@ -327,13 +329,13 @@ async function handleManualComponentSubmit() {
     const resp = await getModelSource().tree.search({ keyword, limit: 20 });
     if (requestSeq !== componentSearchRequestSeq) return;
     if (!resp.success) {
-      componentSearchError.value = resp.error_message || '构件搜索失败，请稍后重试。';
+      componentSearchError.value = modelOperationError(resp.error_message, '构件搜索失败，请重试');
       return;
     }
 
     const items = Array.isArray(resp.items) ? resp.items : [];
     if (items.length === 0) {
-      componentSearchError.value = '未找到匹配构件，请改用参考号或更完整的名称重试。';
+      componentSearchError.value = '未找到构件，请用编号或完整名称重试。';
       return;
     }
 
@@ -350,7 +352,7 @@ async function handleManualComponentSubmit() {
     highlightedSearchIndex.value = 0;
   } catch (error) {
     if (requestSeq !== componentSearchRequestSeq) return;
-    componentSearchError.value = error instanceof Error ? error.message : '构件搜索失败，请稍后重试。';
+    componentSearchError.value = modelOperationError(error, '构件搜索失败，请重试');
   } finally {
     if (requestSeq === componentSearchRequestSeq) {
       componentSearchLoading.value = false;
@@ -619,13 +621,13 @@ const currentProjectId = computed<string>(() => {
 
 function summarizeSelectedComponents(components: { type?: string }[]): string {
   const count = components.length;
-  if (count === 0) return '还没有选择构件';
+  if (count === 0) return '未选择构件';
   const labels = components.map((item) => item.type?.trim() || '构件');
   const unique = [...new Set(labels)];
   if (unique.length === 1 && unique[0] !== '构件') {
-    return `已选中 ${count} 个 ${unique[0]}`;
+    return `已选 ${count} 个${nounLabel(unique[0])}`;
   }
-  return `已选中 ${count} 个构件`;
+  return `已选 ${count} 个构件`;
 }
 
 const selectedComponentSummary = computed(() => summarizeSelectedComponents(selectedComponents.value));
@@ -686,7 +688,7 @@ function validateForm() {
   const assignees = resolvedAssignees.value;
   const nextErrors: FormErrors = {
     packageName: formData.packageName.trim() ? '' : '请输入数据包名称',
-    checkerId: assignees.valid ? '' : 'HumanCode 须为 2-6 位大写字母（如 SJ、JH），请检查校对人和审核·批准人配置',
+    checkerId: assignees.valid ? '' : '请检查校对人、审核人和批准人的人员编码，需为 2–6 位大写字母',
   };
   formErrors.value = nextErrors;
   return !nextErrors.packageName && !nextErrors.checkerId;
@@ -715,7 +717,7 @@ const canSubmit = computed(() => {
 
 const missingFields = computed(() => {
   const fields: string[] = [];
-  if (selectedComponents.value.length === 0) fields.push('选择模型构件');
+  if (selectedComponents.value.length === 0) fields.push('模型构件');
   if (!formData.packageName.trim()) fields.push('数据包名称');
   if (!externalWorkflowMode.value) {
     if (!formData.checkerId) fields.push('校对人');
@@ -740,26 +742,24 @@ const panelTitle = computed(() => (
 ));
 const editingSavedTaskHint = computed(() => (
   restoredSavedTaskId.value
-    ? `正在修改已保存的编校审单（task ${restoredSavedTaskId.value}）：保存会覆盖构件、描述与附件；单据已送审时后端会拒绝，需由 PMS 驳回到编制节点后再改。`
+    ? `任务 ${restoredSavedTaskId.value} 保存后将覆盖构件、描述和附件。已送审的单据须先由 PMS 退回编制。`
     : ''
 ));
 const submitButtonLabel = computed(() => {
   if (isEditingSavedTask.value) return '保存修改';
-  return externalWorkflowMode.value ? '保存编校审单数据' : '创建并提交编校审单';
+  return externalWorkflowMode.value ? '保存编校审单' : '提交编校审单';
 });
 const submitLoadingLabel = computed(() => (
-  externalWorkflowMode.value ? '正在保存...' : '正在创建...'
+  externalWorkflowMode.value ? '正在保存…' : '正在提交…'
 ));
 const attachmentUploadHint = computed(() => (
-  externalWorkflowMode.value
-    ? '保存编校审单后自动上传附件。'
-    : '创建编校审单后自动上传附件。'
+  externalWorkflowMode.value ? '保存后自动上传' : '提交后自动上传'
 ));
 const submitSuccessTitle = computed(() => (
   externalWorkflowMode.value ? '编校审单保存成功' : '编校审单创建成功'
 ));
 const submitSuccessDetails = computed(() => (
-  externalWorkflowMode.value ? '已保存到编校审单，后续流转将由外部系统继续处理。' : '已提交到校审流程。'
+  externalWorkflowMode.value ? '已保存，由 PMS 送审。' : '已提交校审。'
 ));
 const submitButtonAriaLabel = computed(() => (
   externalWorkflowMode.value ? '验证并保存编校审单' : '验证并提交编校审单'
@@ -950,7 +950,7 @@ async function handleSubmit() {
     notification.value = {
       type: 'error',
       message: externalWorkflowMode.value ? '编校审单保存失败' : '编校审单创建失败',
-      details: error instanceof Error ? error.message : '未知错误，请重试',
+      details: modelOperationError(error, '请稍后重试'),
     };
   } finally {
     isSubmitting.value = false;
@@ -1012,7 +1012,7 @@ function closePanel() {
           <p>数据包「<span class="font-medium">{{ lastCreatedTask.title }}</span>」{{ submitSuccessDetails }}</p>
           <div class="space-y-1 text-xs text-muted-foreground">
             <template v-if="externalWorkflowMode">
-              <p>负责人由 PMS 送审时指定</p>
+              <p>送审时由 PMS 指定负责人</p>
             </template>
             <template v-else>
               <p>校对人：{{ lastCreatedTask.checkerName }}</p>
@@ -1027,21 +1027,21 @@ function closePanel() {
       <AssociatedFilesList v-if="lastCreatedTask.attachments.length > 0"
         :attachments="lastCreatedTask.attachments"
         title="已上传附件"
-        description="点击「查看」可在右侧分屏预览 PDF、Word 或图片文档"
+        description="点“查看”预览附件"
         :previewable="true"
         @preview="previewSubmittedAttachment" />
 
       <div v-if="externalWorkflowMode" class="border-b pb-2">
         <p class="text-xs font-medium text-blue-700">流程提示</p>
         <p class="mt-1 text-xs text-muted-foreground">
-          编校审单已保存；若后续被外部流程退回，请进入设计批注处理页，对批注执行“已修改”或“不需解决”。如补充测量或几何证据，请先保存新增证据，再继续外部流转。
+          退回后，在“批注处理”中标记“已修改”或“不需解决”。保存证据后再送审。
         </p>
       </div>
 
       <div v-else class="border-b pb-2">
         <p class="text-xs font-medium text-blue-700">下一步</p>
         <p class="mt-1 text-xs text-muted-foreground">
-          可在「<button type="button" class="font-medium text-blue-700 underline underline-offset-2 hover:text-blue-900" @click="goToTaskMonitor">任务监控</button>」面板中查看流转进度，或在「<button type="button" class="font-medium text-blue-700 underline underline-offset-2 hover:text-blue-900" @click="goToReviewWorkbench">审核工作台</button>」中查看校审详情。
+          在<button type="button" class="font-medium text-blue-700 underline underline-offset-2 hover:text-blue-900" @click="goToTaskMonitor">任务监控</button>查看进度，或在<button type="button" class="font-medium text-blue-700 underline underline-offset-2 hover:text-blue-900" @click="goToReviewWorkbench">审核工作台</button>查看详情。
         </p>
       </div>
 
@@ -1070,7 +1070,7 @@ function closePanel() {
       </div>
 
       <div v-if="showDebugUi && embedModeParams.isEmbedMode" class="flex flex-wrap gap-2 text-xs">
-        <span class="rounded-sm bg-blue-100 px-2 py-1 text-blue-800">表单 ID: {{ formId || '（由后端生成）' }}</span>
+        <span class="rounded-sm bg-blue-100 px-2 py-1 text-blue-800">单据编号 {{ formId || '自动生成' }}</span>
         <span class="rounded-sm bg-green-100 px-2 py-1 text-green-800">项目: {{ currentProjectId }}</span>
         <span v-if="embedLandingState?.formId"
           data-testid="designer-lineage-form-id"
@@ -1087,11 +1087,11 @@ function closePanel() {
       <div v-else-if="showDebugUi && embedModeParams.isEmbedMode && embedLandingState?.restoreStatus === 'missing'"
         class="rounded-sm border border-warning bg-warning-subtle px-3 py-2 text-xs text-warning"
         data-testid="designer-restored-task-missing">
-        当前 form_id 尚未绑定内部任务，可继续在此创建或补齐编校审数据。
+        单据未绑定任务，可新建或补充编校审信息。
       </div>
       <div v-if="showDebugUi && externalWorkflowMode" data-testid="external-workflow-mode-banner"
         class="text-xs text-muted-foreground">
-        外部流程模式 · 送审由 PMS 发起。退回后请在批注处理页保存修改及补充证据。
+        由 PMS 送审。退回后在“批注处理”中保存修改和证据。
       </div>
 
       <div class="space-y-1.5 border-b pb-2">
@@ -1099,10 +1099,10 @@ function closePanel() {
           <h4 class="font-semibold">构件明细</h4>
           <button type="button" class="inspection-action" data-guide="add-component-btn"
             :disabled="!selectionStore.selectedRefno || addingComponent"
-            :title="selectionStore.selectedRefno ? '将选中的构件添加到列表' : '请先在三维视图中点击选中一个构件'"
+            :title="selectionStore.selectedRefno ? '添加所选构件' : '请先选择构件'"
             @click="addSelectedComponent">
             <Plus class="h-3.5 w-3.5" />
-            {{ addingComponent ? '获取中…' : '添加当前选中' }}
+            {{ addingComponent ? '获取中…' : '添加所选' }}
           </button>
         </div>
         <div class="flex items-start">
@@ -1111,9 +1111,9 @@ function closePanel() {
               <Input v-model="componentQuery"
                 data-testid="manual-component-input"
                 class="h-8 min-w-0 flex-1 rounded-sm px-2 py-1 shadow-none"
-                aria-label="构件名称或参考号"
+                aria-label="构件名称或编号"
                 :disabled="addingComponent || componentSearchLoading"
-                placeholder="构件名称或参考号"
+                placeholder="构件名称或编号"
                 @keydown="handleComponentQueryKeydown" />
               <Button variant="secondary"
                 size="sm"
@@ -1121,7 +1121,7 @@ function closePanel() {
                 data-testid="manual-component-submit"
                 :disabled="!componentQuery.trim() || addingComponent || componentSearchLoading"
                 @click="handleManualComponentSubmit">
-                {{ componentSearchLoading ? '搜索中...' : '搜索/添加' }}
+                {{ componentSearchLoading ? '搜索中…' : extractDirectComponentRefno(componentQuery) ? '添加' : '搜索' }}
               </Button>
             </div>
             <div v-if="componentSearchOpen && (componentSearchError || componentSearchResults.length > 0)"
@@ -1138,7 +1138,7 @@ function closePanel() {
                   @mouseenter="highlightedSearchIndex = index"
                   @click="void handleManualComponentPick(item)">
                   <p class="truncate text-sm font-medium text-[#111827]">{{ getComponentSearchItemLabel(item) }}</p>
-                  <p class="mt-1 text-xs text-[#6B7280]">{{ item.noun || '构件' }} · RefNo: {{ getComponentSearchItemRefno(item) }}</p>
+                  <p class="mt-1 text-xs text-[#6B7280]">{{ nounLabel(item.noun) || '构件' }} · 编号 {{ getComponentSearchItemRefno(item) }}</p>
                 </button>
               </div>
             </div>
@@ -1157,10 +1157,10 @@ function closePanel() {
                 <button type="button"
                   class="block w-full min-w-0 text-left"
                   :aria-pressed="isComponentSelected(comp.refNo) ? 'true' : 'false'"
-                  :title="isComponentSelected(comp.refNo) ? '再次点击取消选中' : '点击选中并定位到三维'"
+                  :title="isComponentSelected(comp.refNo) ? '取消选中' : '选中并定位'"
                   @click="void handleComponentSelect(comp.refNo)">
                   <p class="truncate text-sm font-medium text-[#111827]">{{ comp.name }}</p>
-                  <p class="mt-1 text-xs text-[#6B7280]">RefNo: {{ comp.refNo }}</p>
+                  <p class="mt-1 text-xs text-[#6B7280]">构件编号 {{ comp.refNo }}</p>
                 </button>
               </div>
               <button type="button"
@@ -1179,7 +1179,7 @@ function closePanel() {
         <Input v-model="formData.packageName"
           aria-label="数据包名称"
           class="h-8 rounded-sm px-2 py-1 shadow-none"
-          placeholder="输入编校审数据包名称..."
+          placeholder="如 冷却水管线校审"
           :error="!!formErrors.packageName" />
         <p v-if="formErrors.packageName" class="text-xs text-[#EF4444]">
           {{ formErrors.packageName }}
@@ -1191,7 +1191,7 @@ function closePanel() {
         <textarea v-model="formData.description"
           aria-label="编校审说明"
           rows="2"
-          placeholder="添加补充说明或设计注意事项..."
+          placeholder="填写校审要点"
           class="block min-h-14 w-full border border-input px-2 py-1 text-sm" />
       </div>
 
@@ -1284,13 +1284,13 @@ function closePanel() {
           :previewable="true"
           accept-types=".pdf,.dwg,.dxf,.xlsx,.xls,.csv,.doc,.docx,.png,.jpg,.jpeg"
           @preview="previewUploadedFile" />
-        <p class="text-xs text-[#6B7280]">支持 PDF、DWG、DXF、表格、文档和图片。</p>
-        <p v-if="!canAutoUploadAttachments" class="text-xs text-muted-foreground">
+        <p class="text-xs text-[#6B7280]">支持 PDF、DWG、DXF、表格、文档和图片</p>
+        <p v-if="!canAutoUploadAttachments && uploadedFiles.length" class="text-xs text-muted-foreground">
           {{ attachmentUploadHint }}
         </p>
       </div>
 
-      <p v-if="externalWorkflowMode && !showDebugUi" class="text-xs text-muted-foreground">保存后由 PMS 继续送审。</p>
+      <p v-if="externalWorkflowMode && !showDebugUi" class="text-xs text-muted-foreground">保存后由 PMS 送审</p>
       <Button class="h-8 w-full rounded-sm shadow-none" data-guide="submit-btn" :disabled="!canSubmit || isSubmitting" @click="handleSubmit">
         <template v-if="isSubmitting">
           {{ submitLoadingLabel }}
@@ -1326,7 +1326,7 @@ function closePanel() {
       <button type="button"
         class="w-full text-center text-xs font-medium text-[#3B82F6] hover:text-[#2563EB]"
         @click="showExternalReview = true">
-        打开三维校审视图
+        打开三维校审
       </button>
     </div>
 

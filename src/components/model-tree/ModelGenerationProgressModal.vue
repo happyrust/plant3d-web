@@ -60,7 +60,7 @@ const completedCount = computed(() => {
         <div v-if="!error">
           <!-- 当前处理的 refno -->
           <div v-if="currentRefno" class="mb-2 truncate text-xs text-muted-foreground">
-            当前: <span class="font-mono">{{ currentRefno }}</span>
+            当前构件 <span class="font-mono">{{ currentRefno }}</span>
           </div>
           
           <div class="mb-2 flex justify-between text-sm text-muted-foreground">

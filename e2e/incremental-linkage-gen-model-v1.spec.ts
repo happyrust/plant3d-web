@@ -362,11 +362,7 @@ async function readPos(page: Page): Promise<string | null> {
     // 只在属性面板里找：全文扫 tr/li/div 会把任何带 POS 的短元素都算成属性行
     const panel = document.querySelector('[data-testid="properties-panel"]');
     if (!panel) return null;
-    for (const el of Array.from(panel.querySelectorAll('tr'))) {
-      const text = ((el as HTMLElement).innerText ?? '').trim();
-      if (/^POS\b/.test(text) && text.length < 120 && !text.includes('\n\n')) return text.replace(/\s+/g, ' ');
-    }
-    return null;
+    return panel.querySelector<HTMLElement>('tr[data-attr-key="POS"] td')?.innerText.trim() || null;
   });
 }
 
@@ -485,7 +481,7 @@ test.describe('增量更新 K 组：回放（L2）', () => {
     const truthUp = await rvmTruth(stack, 727);
     await expect(notice(page)).toBeVisible({ timeout: 3 * 60_000 });
     await expect(page.getByTestId('gen-model-v1-update-notice-text')).toContainText('库 8000 已更新到会话');
-    await expect(page.getByTestId('gen-model-v1-update-notice-text')).toContainText('场景内 1 根受影响');
+    await expect(page.getByTestId('gen-model-v1-update-notice-text')).toContainText('可重载 1 个单元');
     await logNotice(page, '727');
     // 不点重载，场景不动：只提示、不被动重载
     expect(diffBoxes(await unitBoxesMm(page, stack.dbnum, MOVE_ROOT), truthBase)).toEqual([]);
@@ -541,7 +537,7 @@ test.describe('增量更新 K 组：回放（L2）', () => {
     await expect(notice(page)).toBeVisible({ timeout: 3 * 60_000 });
     await expect(page.getByTestId('gen-model-v1-update-notice-reload')).toHaveCount(0);
     await logNotice(page, '26');
-    expect(await notice(page).getAttribute('title')).toContain('受影响的构件都不在场景里');
+    expect(await notice(page).getAttribute('title')).toContain('未找到可单独重载的单元。随上级节点加载的单元需整体同步。');
     expect(await unitBoxesMm(page, stack.dbnum, DELETE_ROOT)).toEqual({});
     await clearToast(page);
     await page.getByTestId('gen-model-v1-update-notice-dismiss').click(ACTION);

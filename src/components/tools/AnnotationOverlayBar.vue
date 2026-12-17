@@ -46,6 +46,7 @@ import {
   UserRole,
 } from '@/types/auth';
 import { MODEL_UNIT_VERSION_COMPARE_EVENT } from '@/utils/modelUnitVersionCompare';
+import { nounLabel } from '@/utils/propertyDisplay';
 
 /** 云线闸门被拦下的步骤，由 useDtxTools 外发，用于把对应步骤闪红 */
 type CloudGateBlock = { step: 'target' | 'anchor'; at: number };
@@ -537,27 +538,17 @@ function stepBackToAnchor(): void {
   props.tools.clearPendingCloudAnchor?.();
 }
 
-/** noun 代码到中文名，便于用户直接看懂选中的是什么构件，而不是只看到参考号 */
-const CLOUD_TARGET_NOUN_LABELS: Record<string, string> = {
-  VALV: '阀门', BEND: '弯头', ELBO: '弯头', COUP: '管接', TEE: '三通',
-  TUBI: '管段', PIPE: '管道', BRAN: '分支', HANG: '支吊架', FLAN: '法兰',
-  ATTA: '附件', REDU: '异径管', GASK: '垫片', INST: '仪表', OLET: '支管台',
-  PCOM: '元件', FTUB: '柔管', CAP: '管帽',
-};
-
 /** 选中构件的可读名称（中文类型）；查不到 noun 时回退到“构件”。 */
 function cloudTargetName(refno: string): string {
   const noun = findNounByRefnoAcrossAllDbnos(refno);
-  if (!noun) return '构件';
-  return CLOUD_TARGET_NOUN_LABELS[noun.toUpperCase()] ?? noun;
+  return nounLabel(noun) || '构件';
 }
 
 /** 裸 refno 对用户没有意义，能查到 noun 就带上，便于核对选没选对（用于 tooltip / 定位提示） */
 function cloudTargetLabel(refno: string): string {
   const noun = findNounByRefnoAcrossAllDbnos(refno);
   if (!noun) return refno;
-  const zh = CLOUD_TARGET_NOUN_LABELS[noun.toUpperCase()] ?? noun;
-  return `${zh} ${refno}`;
+  return `${nounLabel(noun)} ${refno}`;
 }
 
 function locateCloudTarget(refno: string): void {
@@ -916,7 +907,7 @@ onUnmounted(() => {
         data-testid="annotation-related-clouds"
         class="w-[28rem] max-w-full rounded-sm border border-border bg-white p-2.5 shadow-sm">
         <div class="mb-2 flex items-center justify-between gap-2">
-          <span class="text-xs font-semibold">当前模型关联批注</span>
+          <span class="text-xs font-semibold">关联批注</span>
           <span class="text-xs text-muted-foreground">
             {{ relatedAnnotations.length }} 条
           </span>
@@ -984,7 +975,7 @@ onUnmounted(() => {
               type="button"
               data-testid="annotation-cloud-step-back"
               class="ml-auto rounded-sm px-1 py-1 text-xs text-primary hover:bg-muted"
-              title="清除锚点，回到第 2 步重新选"
+              title="重新选择锚点"
               @click="stepBackToAnchor">
               重选锚点
             </button>
@@ -995,7 +986,7 @@ onUnmounted(() => {
             data-testid="annotation-cloud-created"
             class="mb-2 flex items-start gap-1.5 rounded-sm border border-success/40 bg-success/10 px-2.5 py-1.5 text-[11px] text-emerald-800">
             <Check class="mt-px h-3.5 w-3.5 shrink-0" />
-            <span>云线已创建（共 {{ store.cloudAnnotations.value.length }} 条）。请在下方填写错误类型与描述，再到「待保存证据」保存。</span>
+            <span>云线已创建，共 {{ store.cloudAnnotations.value.length }} 条。</span>
           </div>
 
           <!-- 第 3 步收尾（审查项6）：错误类型 + 描述直接在向导卡里填，不必先去场景里点选云线 -->
@@ -1003,7 +994,7 @@ onUnmounted(() => {
             data-testid="annotation-cloud-detail-form"
             class="mb-2 rounded-sm border border-border bg-muted/30 p-2">
             <div class="mb-1.5 flex items-center justify-between gap-2">
-              <span class="text-[11px] font-semibold">刚创建云线的详情</span>
+              <span class="text-[11px] font-semibold">云线详情</span>
               <span class="truncate font-mono text-[11px] text-muted-foreground">{{ lastCreatedCloudId }}</span>
             </div>
             <div class="flex flex-wrap items-center gap-1" data-testid="annotation-cloud-detail-severity">
@@ -1032,10 +1023,10 @@ onUnmounted(() => {
             <textarea v-model="lastCreatedDescriptionDraft"
               data-testid="annotation-cloud-detail-description"
               rows="2"
-              placeholder="描述（选填）：这条云线标记了什么问题…"
+              placeholder="问题描述（选填）"
               class="mt-1.5 w-full resize-none rounded-sm border border-input bg-background px-2 py-1 text-xs outline-none placeholder:text-muted-foreground focus:border-primary"
               @blur="saveLastCreatedDescription" />
-            <p class="mt-1 text-[11px] text-muted-foreground">填完到下方「待保存证据」保存；也可直接继续选目标画下一条。</p>
+            <p class="mt-1 text-[11px] text-muted-foreground">可继续绘制，在“待保存证据”中统一保存。</p>
           </div>
 
           <!-- 选择层级：控制点选/框选拿到的是单个元件还是整条分支（对应问题 2/4） -->
@@ -1057,7 +1048,7 @@ onUnmounted(() => {
                 <button type="button"
                   data-testid="annotation-cloud-level-branch"
                   :aria-pressed="store.cloudTargetLevel.value === 'branch'"
-                  title="选择整条分支（BRAN）"
+                  title="选择整条管道分支"
                   class="border-l border-input px-2 py-1 text-[11px] transition-colors"
                   :class="store.cloudTargetLevel.value === 'branch'
                     ? 'bg-primary text-primary-foreground'
@@ -1100,7 +1091,7 @@ onUnmounted(() => {
             <div v-if="showCloudTargetCompareHint"
               data-testid="annotation-cloud-target-compare-hint"
               class="mt-2 flex items-center gap-2 rounded-sm border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] text-amber-800">
-              <span>正在看历史版本对比，点选、框选只认当前模型，选不中对比里的构件。先退出对比再选目标。</span>
+              <span>只能选择当前模型的构件，请先退出对比。</span>
               <button type="button"
                 data-testid="annotation-cloud-target-exit-compare"
                 class="ml-auto shrink-0 rounded border border-amber-400 px-2 py-0.5 hover:bg-amber-100"
@@ -1269,7 +1260,7 @@ onUnmounted(() => {
       <button type="button"
         data-testid="annotation-overlay-details-toggle"
         class="annotation-open inline-flex h-8 items-center justify-center gap-1 rounded-sm px-2 text-xs font-medium text-primary hover:bg-primary/10"
-        title="打开批注单（保存请在校审面板确认当前数据）"
+        title="打开批注单，在校审面板确认保存"
         aria-label="打开批注单"
         @click="openAnnotationPanel">
         <PanelRightOpen class="h-3.5 w-3.5" />

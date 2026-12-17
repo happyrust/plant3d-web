@@ -224,7 +224,7 @@ export function useNodeVersionTimeline(options: UseNodeVersionTimelineOptions = 
     const a = Number.parseInt(manualA.value, 10);
     const b = Number.parseInt(manualB.value, 10);
     if (!Number.isFinite(a) || !Number.isFinite(b) || a <= 0 || b <= 0 || a === b) {
-      return '手填的 A / B 要是两个不同的会话号';
+      return '请为 A、B 输入不同的版本号';
     }
     applyPair({ a: Math.min(a, b), b: Math.max(a, b) });
     return null;

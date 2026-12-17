@@ -52,6 +52,7 @@ import { resolveSceneWorldTransform } from '@/composables/useSpatialQuery';
 import { showModelByRefnosWithAck, type ShowModelByRefnosResult } from '@/composables/useViewerContext';
 import { getModelSource } from '@/model-source';
 import { emitToast } from '@/ribbon/toastBus';
+import { modelOperationError, roomStatusMessage } from '@/utils/modelOperationError';
 import { toRefnoKey } from '@/utils/refnoKey';
 import { beginCameraIntent } from '@/viewer/camera/cameraIntent';
 import { flyToScope } from '@/viewer/camera/focusScope';
@@ -156,11 +157,11 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
       const result = await source().rooms({ memberCounts: true });
       if (seq !== rootsSeq) return;
       if (!result.success) {
-        rootsStatus.value = { status: 'error', reason: result.error || '房间清单取数失败', total: 0 };
+        rootsStatus.value = { status: 'error', reason: modelOperationError(result.error, '无法获取房间清单'), total: 0 };
         return;
       }
       if (result.status !== 'ready' && result.status !== 'degraded') {
-        rootsStatus.value = { status: 'unavailable', reason: result.reason || roomsStatusFallback(result.status), total: 0 };
+        rootsStatus.value = { status: 'unavailable', reason: roomStatusMessage(result.status, result.reason), total: 0 };
         roots.value = [];
         invalidateRoomDetails();
         return;
@@ -201,22 +202,12 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
       roomNodesById.value = nextNodes;
       rootsStatus.value = {
         status: 'ready',
-        reason: result.status === 'degraded' ? (result.reason || '房间体制降级运行') : null,
+        reason: result.status === 'degraded' ? roomStatusMessage(result.status, result.reason) : null,
         total: sorted.length,
       };
     } catch (error) {
       if (seq !== rootsSeq) return;
-      rootsStatus.value = { status: 'error', reason: error instanceof Error ? error.message : String(error), total: 0 };
-    }
-  }
-
-  function roomsStatusFallback(status: string): string {
-    switch (status) {
-      case 'unsupported': return '当前服务端没有房间接口';
-      case 'disabled': return '服务端未开启房间归属计算（room_membership=false）';
-      case 'initializing': return '房间模型正在就绪，稍后再试';
-      case 'failed': return '房间模型构建失败';
-      default: return `房间体制状态：${status}`;
+      rootsStatus.value = { status: 'error', reason: modelOperationError(error, '无法获取房间清单'), total: 0 };
     }
   }
 
@@ -320,7 +311,7 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
         const roomId = roomNodeId(roomRefno);
         if (tree.truncated_candidates || tree.tubes_truncated) {
           const missing = tree.truncated_candidates ? '构件' : '直管';
-          setError(roomId, `仅返回部分${missing}，可以浏览分组，暂时无法操作整房`);
+          setError(roomId, `仅返回部分${missing}，暂不支持整房操作`);
         }
       },
     );
@@ -356,7 +347,7 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
             if (detailsByRoom.get(roomRefno) === details) detailsByRoom.delete(roomRefno);
             if (attempt === 0) continue;
           }
-          const message = error instanceof Error ? error.message : String(error);
+          const message = modelOperationError(error, '房间详情加载失败');
           setError(id, message);
           if (!expandedIds.value.has(id)) emitToast({ message, level: 'error' });
           return false;
@@ -413,7 +404,7 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
       if (!nodesById.value[id]?.leavesInline) throw new Error('未能获取该组完整明细，请重试');
     } catch (error) {
       if (detailsByRoom.get(node.roomRefno) === details && !(error instanceof SpatialRevisionError)) {
-        setError(id, error instanceof Error ? error.message : String(error));
+        setError(id, modelOperationError(error, '构件加载失败'));
       }
       throw error;
     } finally {
@@ -620,9 +611,9 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
     try {
       const result = await showModels(refnos);
       if (result.error) {
-        emitToast({ message: result.error, level: 'error' });
+        emitToast({ message: modelOperationError(result.error, '房间模型加载失败'), level: 'error' });
       } else if (result.fail.length > 0) {
-        emitToast({ message: `${result.ok.length} 个已加载，${result.fail.length} 个失败：${result.fail[0]?.error ?? ''}`, level: 'warning' });
+        emitToast({ message: `已加载 ${result.ok.length} 个，失败 ${result.fail.length} 个。${modelOperationError(result.fail[0]?.error, '请重试')}`, level: 'warning' });
       }
     } catch (error) {
       console.warn('[room-tree] eye 显示加载模型失败:', error);

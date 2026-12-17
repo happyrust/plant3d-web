@@ -3,7 +3,7 @@
  *
  * 进程内单例 store：`GET /api/v1/health` → 服务身份（`project / mdb / namespace / version`）、
  * `delivery_unit_types`、`initialization.{data_ready, model_ready, model_phase_open}`、`data_face`。
- * 给底部状态栏的 `GenModelV1HealthBadge` 显示「已连接 gen-model :8022 · AvevaMarineSample · 模型门 开」用，
+ * 给底部状态栏的 `GenModelV1HealthBadge` 显示「模型服务已连接 · AvevaMarineSample · 可按需生成」用，
  * P2 起也给 `genModelV1` 适配器判「服务端就绪了没」。
  *
  * 探针由 `gen-model-v1` 数据源生命周期持有；徽标只增加/释放自己的展示 owner。
@@ -425,29 +425,29 @@ function activateDataSource(): () => void {
 
 const summary = computed(() => {
   const host = shortGenModelV1Host(state.baseUrl || getGenModelV1BaseUrl());
-  const who = `gen-model ${host}`.trim();
+  const who = `模型服务 ${host}`.trim();
   switch (state.status) {
     case 'idle':
-      return `${who} · 未探测`;
+      return `${who} · 未检查`;
     case 'loading':
       return `${who} · 连接中…`;
     case 'error':
       return `${who} · 连接失败${state.project ? `（上次：${state.project}）` : ''}`;
     case 'ok': {
       const identity = [state.project, state.mdb].filter(Boolean).join(' ');
-      const gate = state.modelPhaseOpen === null ? '' : ` · 模型门 ${state.modelPhaseOpen ? '开' : '关'}`;
+      const gate = state.modelPhaseOpen === null ? '' : ` · ${state.modelPhaseOpen ? '可按需生成' : '按需生成未开放'}`;
       const ready = state.modelReady === null ? '' : state.modelReady ? '' : ' · 模型未就绪';
-      return `已连接 ${who}${identity ? ` · ${identity}` : ''}${gate}${ready}`;
+      return `${who} 已连接${identity ? ` · ${identity}` : ''}${gate}${ready}`;
     }
     default:
       return who;
   }
 });
 
-/** 三态那一小段：「库 同步 1 · 滞后 0 · 未判 28」；没数据就空串。`not_judged` 只是陈述，不是告警。 */
+/** 三态那一小段：「数据库已同步 1 · 滞后 0 · 未判定 28」；没数据就空串。`not_judged` 只是陈述，不是告警。 */
 export const verdictSummaryText = (verdict: GenModelV1VerdictSummary): string => {
-  if (verdict.total === 0) return verdict.error ? '库状态未取到' : '';
-  return `库 同步 ${verdict.inSync} · 滞后 ${verdict.lagging} · 未判 ${verdict.notJudged}`;
+  if (verdict.total === 0) return verdict.error ? '数据库状态未知' : '';
+  return `数据库已同步 ${verdict.inSync} · 滞后 ${verdict.lagging} · 未判定 ${verdict.notJudged}`;
 };
 
 const verdictText = computed(() => verdictSummaryText(state.verdict));

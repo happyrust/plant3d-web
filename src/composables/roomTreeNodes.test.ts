@@ -331,12 +331,12 @@ describe('roomTreeNodes', () => {
     const tubeIds = ['tube:24381_35580:24381_1200#24381_1200-24381_1240#0', 'tube:24381_35580:24381_1200#24381_1240-24381_1241#1'];
     expect(unit.childrenIds).toEqual(['elem:24381_35580:24381_1240', 'elem:24381_35580:24381_1241', ...tubeIds]);
     const first = nodes[tubeIds[0]!]!;
-    expect(first).toMatchObject({ kind: 'tube', parentId: unitId, type: 'TUBI', name: 'BRAN → TUBI · 142 mm', count: 0, leavesInline: true, distance: 100, roomRefno: '24381_35580' });
+    expect(first).toMatchObject({ kind: 'tube', parentId: unitId, type: 'TUBI', name: '管道分支 → 直管 · 142 mm', count: 0, leavesInline: true, distance: 100, roomRefno: '24381_35580' });
     expect(first.refno).toBeUndefined();
     expect(first.tube).toEqual({ unitRefno: '24381_1200', tube: b1.tubes[0] });
-    expect(first.title).toBe('直管 BRAN → TUBI · 142 mm · 距 0.1 m · 24381_1200 → 24381_1240 · 属 BRAN 24381_1200');
+    expect(first.title).toBe('直管 管道分支 → 直管 · 142 mm · 距 0.1 m · 24381_1200 → 24381_1240 · 所属管道分支 24381_1200');
     const second = nodes[tubeIds[1]!]!;
-    expect(second.name).toBe('TUBI → ELBO · 2.5 m · 无效');
+    expect(second.name).toBe('直管 → 弯头 · 2.5 m · 无效');
     expect(second.sharedRooms).toBe(2);
     expect(second.title).toContain('第 2 段 · 无效直管 · 跨 2 房');
     expect(roomRefnoOfNodeId(tubeIds[0]!)).toBe('24381_35580');

@@ -11,27 +11,9 @@ import { SGL_LOOK_PRESETS, type SglLookPresetId } from '@/viewer/e3dLook/sglLook
 
 const store = useRenderLookStore();
 
-const modeOptions: {
-  id: RenderLookMode;
-  label: string;
-  tagline: string;
-  description: string;
-  swatch: string;
-}[] = [
-  {
-    id: 'pbr',
-    label: 'web 标准',
-    tagline: '默认',
-    description: '物理材质与专业配色，选中高亮描边。',
-    swatch: 'linear-gradient(135deg, #38bdf8 0%, #f472b6 55%, #facc15 100%)',
-  },
-  {
-    id: 'sgl',
-    label: 'E3D 外观',
-    tagline: 'AVEVA E3D 3.1',
-    description: '仿 E3D 视图，支持边线、伪阴影、渐变背景与抗锯齿。',
-    swatch: 'linear-gradient(180deg, #9f9f9f 0%, #f2f2f2 100%)',
-  },
+const modeOptions: { id: RenderLookMode; label: string; description: string }[] = [
+  { id: 'pbr', label: '标准', description: '按专业配色，选中时高亮描边。' },
+  { id: 'sgl', label: 'E3D 外观', description: '按 E3D 预设显示，可调整边线和阴影。' },
 ];
 
 const presetOptions = computed(() => Object.values(SGL_LOOK_PRESETS));
@@ -57,12 +39,6 @@ function isEffectModified(key: RenderLookEffectToggle['key']): boolean {
   return store.getEffect(key) !== presetEffectDefault(key);
 }
 
-const presetSummary = computed(() => {
-  const p = store.currentPreset.value;
-  const on = [p.hlr && '边线', p.ao && '伪阴影', p.gradient && '背景渐变', p.antiAlias && '4× 抗锯齿'].filter(Boolean);
-  return on.length > 0 ? `出厂位：${on.join(' / ')} 开` : '出厂位：四项全关';
-});
-
 const urlHint = computed(() => {
   if (!isSgl.value) return '?dtx_look=pbr';
   const preset = store.preset.value === 'e3d31-factory' ? 'factory' : 'machine';
@@ -77,117 +53,55 @@ const urlHint = computed(() => {
 </script>
 
 <template>
-  <div class="render-mode-settings-panel space-y-4" data-testid="render-mode-settings-panel">
-    <h3 class="mb-2 border-b pb-1 text-sm font-semibold">渲染模式</h3>
-
-    <!-- 模式 -->
-    <div class="space-y-2 rounded-md border border-border p-3">
-      <div class="text-xs font-medium uppercase tracking-wide text-muted-foreground">三维查看器外观</div>
-      <p class="text-xs leading-5 text-muted-foreground">
-        切换后自动保存，版本分屏时不生效。
-      </p>
-      <div class="grid gap-3">
-        <button v-for="opt in modeOptions"
-          :key="opt.id"
-          type="button"
-          role="radio"
-          :aria-checked="store.mode.value === opt.id"
+  <section class="render-mode-settings-panel measure-pane m-dock" data-testid="render-mode-settings-panel" aria-label="渲染模式">
+    <div class="m-heading">渲染模式<span class="m-subtle">自动保存</span></div>
+    <div class="m-section">
+      <div class="m-switch" role="group" aria-label="模型外观">
+        <button v-for="opt in modeOptions" :key="opt.id" type="button"
+          :aria-pressed="store.mode.value === opt.id"
           :data-testid="`render-mode-option-${opt.id}`"
-          class="rounded-lg border p-3 text-left transition hover:border-slate-400 hover:bg-white"
-          :class="store.mode.value === opt.id
-            ? 'border-ring bg-muted ring-1 ring-ring'
-            : 'border-border bg-slate-50'"
-          @click="onModeChange(opt.id)">
-          <div class="flex items-start justify-between gap-3">
-            <div>
-              <div class="text-sm font-semibold text-foreground">{{ opt.label }}</div>
-              <div class="mt-0.5 text-[11px] text-muted-foreground">{{ opt.tagline }}</div>
-            </div>
-            <span class="inline-block h-6 w-10 shrink-0 rounded-sm border border-border"
-              :style="{ background: opt.swatch }" />
-          </div>
-          <div class="mt-2 text-xs leading-5 text-muted-foreground">{{ opt.description }}</div>
-          <div v-if="store.mode.value === opt.id"
-            class="mt-2 inline-block rounded-full border border-border bg-white px-2 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
-            当前
-          </div>
+          :title="opt.description" @click="onModeChange(opt.id)">
+          {{ opt.label }}
         </button>
       </div>
+      <p class="m-help">版本分屏时不生效。</p>
     </div>
 
-    <!-- 预设 -->
-    <fieldset class="space-y-2 rounded-md border border-border p-3"
-      :disabled="!isSgl"
-      :class="isSgl ? '' : 'opacity-60'">
-      <legend class="px-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">E3D 预设</legend>
-      <p class="text-xs leading-5 text-muted-foreground">
-        切换预设会重置下方后处理开关。
-      </p>
-      <div class="grid gap-2">
-        <label v-for="preset in presetOptions"
-          :key="preset.id"
-          class="flex items-start gap-2 rounded border px-2 py-1.5 text-sm transition"
-          :class="[
-            store.preset.value === preset.id ? 'border-ring bg-muted' : 'border-transparent hover:bg-muted/40',
-            isSgl ? 'cursor-pointer' : 'cursor-not-allowed',
-          ]">
-          <input type="radio"
-            name="render-look-preset"
-            class="mt-1"
-            :data-testid="`render-mode-preset-${preset.id}`"
-            :checked="store.preset.value === preset.id"
-            :disabled="!isSgl"
-            @change="onPresetChange(preset.id)" />
-          <span>
-            <span class="font-medium">{{ preset.label }}</span>
-            <span class="block text-xs leading-5 text-muted-foreground">{{ preset.description }}</span>
-          </span>
-        </label>
-      </div>
-    </fieldset>
-
-    <!-- 子开关 -->
-    <fieldset class="space-y-2 rounded-md border border-border p-3"
-      :disabled="!isSgl"
-      :class="isSgl ? '' : 'opacity-60'">
-      <legend class="px-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">后处理效果</legend>
-      <p class="text-xs leading-5 text-muted-foreground">
-        {{ presetSummary }}。
-      </p>
-      <div class="grid gap-2">
-        <label v-for="toggle in RENDER_LOOK_EFFECT_TOGGLES"
-          :key="toggle.key"
-          class="flex items-start gap-2 rounded border border-transparent px-2 py-1.5 text-sm hover:bg-muted/40"
-          :class="isSgl ? 'cursor-pointer' : 'cursor-not-allowed'">
-          <input type="checkbox"
-            class="mt-1"
-            :data-testid="`render-mode-effect-${toggle.key}`"
-            :checked="store.getEffect(toggle.key)"
-            :disabled="!isSgl"
-            @change="store.setEffect(toggle.key, ($event.target as HTMLInputElement).checked)" />
-          <span>
-            <span class="font-medium">{{ toggle.label }}</span>
-            <span v-if="isEffectModified(toggle.key)"
-              class="ml-1 rounded bg-amber-100 px-1 text-[10px] text-amber-800">已改</span>
-            <span class="block text-xs leading-5 text-muted-foreground">{{ toggle.description }}</span>
-          </span>
-        </label>
-      </div>
-      <div class="flex gap-2 border-t pt-2">
-        <button type="button"
-          data-testid="render-mode-reset-preset"
-          :disabled="!isSgl || !store.isModifiedFromPreset.value"
-          class="flex-1 rounded border bg-slate-50 px-3 py-1.5 text-sm hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
-          @click="store.resetToPresetDefaults()">
-          恢复预设出厂位
-        </button>
-      </div>
-    </fieldset>
-
-    <!-- 说明 -->
-    <div class="rounded-md border border-dashed border-border bg-muted/30 px-3 py-2 text-xs leading-5 text-muted-foreground">
-      URL 参数：
-      <code class="rounded bg-background px-1" data-testid="render-mode-url-hint">{{ urlHint }}</code>
+    <div class="m-heading">E3D 预设</div>
+    <div class="m-section">
+      <label v-for="preset in presetOptions" :key="preset.id" class="m-check">
+        <input type="radio" name="render-look-preset"
+          :data-testid="`render-mode-preset-${preset.id}`"
+          :checked="store.preset.value === preset.id" :disabled="!isSgl"
+          @change="onPresetChange(preset.id)" />
+        {{ preset.label }}
+        <span class="m-subtle">{{ preset.description }}</span>
+      </label>
+      <p class="m-help">{{ isSgl ? '切换预设将重置下方效果。' : '选择“E3D 外观”后可调整预设和效果。' }}</p>
     </div>
-  </div>
+
+    <div class="m-heading">显示效果</div>
+    <div class="m-section">
+      <label v-for="toggle in RENDER_LOOK_EFFECT_TOGGLES" :key="toggle.key" class="m-check" :title="toggle.description">
+        <input type="checkbox" :data-testid="`render-mode-effect-${toggle.key}`"
+          :checked="store.getEffect(toggle.key)" :disabled="!isSgl"
+          @change="store.setEffect(toggle.key, ($event.target as HTMLInputElement).checked)" />
+        {{ toggle.label }}
+        <span v-if="isEffectModified(toggle.key)" class="m-subtle">已改</span>
+      </label>
+      <button type="button" data-testid="render-mode-reset-preset"
+        :disabled="!isSgl || !store.isModifiedFromPreset.value" @click="store.resetToPresetDefaults()">
+        恢复预设
+      </button>
+    </div>
+    <details class="m-fold">
+      <summary>链接参数</summary>
+      <div class="m-section"><code data-testid="render-mode-url-hint">{{ urlHint }}</code></div>
+    </details>
+  </section>
 </template>
+
+<style scoped>
+.m-check:has(input:disabled) { color: var(--m-muted); cursor: default; }
+.m-check input:disabled { cursor: default; }
+</style>

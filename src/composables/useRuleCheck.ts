@@ -57,7 +57,7 @@ export const RULE_CHECK_DISCIPLINES = ['水工', '布置', '仪控', '通风', '
 export const RULE_CHECK_ENGINE_LABELS: Record<RuleCheckEngineFilter, string> = {
   all: '全部引擎',
   spatial: '空间净距',
-  bran: 'BRAN 拓扑',
+  bran: '管道拓扑',
   rooms: '房间语义',
   attrs: '属性/火灾分区',
 };
@@ -439,7 +439,7 @@ export function useRuleCheck() {
             : undefined;
           plans.push({
             engine: eng,
-            label: 'BRAN 全项目',
+            label: '全项目管道',
             run: (opts) => (
               allRunOpts
                 ? runBranRuleCheckAll(passIds, opts, allRunOpts)
@@ -451,9 +451,9 @@ export function useRuleCheck() {
         const bran = state.branRefno.trim();
         if (!bran) {
           if (state.activeEngine === 'bran') {
-            throw new Error('请先输入或从三维选择一条 BRAN 的 refno（如 24381_145018）再运行 BRAN 拓扑校验');
+            throw new Error('请选择管道或输入管道编号');
           }
-          warnings.push('未填 BRAN refno，已跳过 BRAN 拓扑规则（切至「BRAN 拓扑」填入 refno 可单独运行）');
+          warnings.push('未填管道编号，已跳过管道拓扑规则');
           continue;
         }
         plans.push({
@@ -482,7 +482,7 @@ export function useRuleCheck() {
     }
     if (plans.length === 0) {
       if (byEngine.bran.length > 0 && state.activeEngine === 'all' && state.branScope === 'single' && !state.branRefno.trim()) {
-        throw new Error('请先输入或从三维选择一条 BRAN 的 refno（如 24381_145018），或切换为「全项目」后再运行 BRAN 拓扑规则');
+        throw new Error('请输入管道编号，或切换至“全项目”');
       }
       throw new Error('当前筛选或勾选下没有可运行的规则，请调整引擎、专业或关键词');
     }

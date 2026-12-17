@@ -93,7 +93,7 @@ describe('useLoadedNodeStatus（页面内的已加载节点表）', () => {
     store.noteLoaded('9304/2', 1112, { modelSesno: 738, fileLatestSesno: 748 });
 
     expect(store.entry('9304_2')).toMatchObject({ refno: '9304_2', dbnum: 1112, loadedModelSesno: 738, loadedFileLatestSesno: 748 });
-    expect(store.view('9304_2')).toMatchObject({ verdict: null, checking: true, title: '本节点：正在核对新旧…' });
+    expect(store.view('9304_2')).toMatchObject({ verdict: null, checking: true, title: '本节点：正在核对版本…' });
     await settled(store, '9304_2');
 
     expect(h.listNodeVersions).toHaveBeenCalledTimes(1);
@@ -111,7 +111,7 @@ describe('useLoadedNodeStatus（页面内的已加载节点表）', () => {
     store.noteLoaded('9304_2', 1112, { modelSesno: 738, fileLatestSesno: 748 });
     await settled(store, '9304_2');
     expect(store.view('9304_2')).toMatchObject({ verdict: 'lagging', iconKind: 'stale', action: 'update' });
-    expect(store.view('9304_2')!.title).toContain('落后：会话 742（3 个单元）改到了本节点');
+    expect(store.view('9304_2')!.title).toContain('落后：会话 742（3 个单元）涉及本节点');
 
     h.listNodeVersions.mockResolvedValueOnce(timeline([{ sesno: 740, impact: 'noop' }, { sesno: 741, impact: 'noop' }]));
     store.noteLoaded('9304_3', 1112, { modelSesno: 738, fileLatestSesno: 748 });
@@ -135,7 +135,7 @@ describe('useLoadedNodeStatus（页面内的已加载节点表）', () => {
     store.noteLoaded('9304_2', 1112, { modelSesno: 738, fileLatestSesno: 748 });
     await settled(store, '9304_2');
     expect(store.view('9304_2')).toMatchObject({ verdict: 'unknown', iconKind: null, action: null });
-    expect(store.view('9304_2')!.title).toContain('新旧未知（timeout: node/versions）');
+    expect(store.view('9304_2')!.title).toContain('版本未知（请求超时）');
   });
 
   it('未初始化的库、三枚水位对齐的库：不发请求就有结论', async () => {
@@ -335,7 +335,7 @@ describe('useLoadedNodeStatus（接上后端的节点模型状态接口）', () 
     expect(fetchFacts).toHaveBeenCalledWith(expect.objectContaining({ refno: '24381_535' }));
     expect(store.view('24381_535')).toMatchObject({
       verdict: 'not_generated', iconKind: 'empty', action: 'generate',
-      title: '本节点：未生成：21 个单元都没有模型\n点眼睛或「生成」：生成并显示',
+      title: '本节点：未生成：21 个单元\n选择“生成”或“显示”即可生成并显示模型',
     });
     // 未初始化的库也答得出，节点版本表不用问
     expect(h.listNodeVersions).not.toHaveBeenCalled();
@@ -351,7 +351,7 @@ describe('useLoadedNodeStatus（接上后端的节点模型状态接口）', () 
     store.noteWithoutModel('24381_535', 7997);
     await settled(store, '24381_535');
     expect(store.view('24381_535')).toMatchObject({ verdict: 'partial', iconKind: 'partial', action: 'generate' });
-    expect(store.view('24381_535')!.title).toContain('部分生成：21 个单元里有 11 个没有模型');
+    expect(store.view('24381_535')!.title).toContain('部分生成：21 个单元，缺少 11 个模型');
 
     // 同样的库状态再来一遍：不重问
     setRows(ROW_7997);
@@ -367,7 +367,7 @@ describe('useLoadedNodeStatus（接上后端的节点模型状态接口）', () 
     await settled(store, '24381_535');
     expect(store.entry('24381_535')!.loaded).toBe(true);
     expect(store.view('24381_535')).toMatchObject({ verdict: 'latest', iconKind: 'current', action: null });
-    expect(store.view('24381_535')!.title).toContain('模型是后端这次运行期间按需生成的，对应会话 447');
+    expect(store.view('24381_535')!.title).toContain('本次运行按需生成，对应会话 447');
   });
 
   it('后端说已经没有要生成的单元：这一页里留着的那颗「生成」作废（上次停下之后它在后台做完了）；还缺的时候留着', async () => {
@@ -417,7 +417,7 @@ describe('useLoadedNodeStatus（接上后端的节点模型状态接口）', () 
     expect(fetchFacts).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(fetchFacts).toHaveBeenCalledTimes(2);
-    expect(store.view('24381_535')!.title).toContain('21 个单元里有 11 个没有模型');
+    expect(store.view('24381_535')!.title).toContain('21 个单元，缺少 11 个模型');
     await vi.advanceTimersByTimeAsync(15_000);
     expect(fetchFacts).toHaveBeenCalledTimes(3);
 
@@ -457,7 +457,7 @@ describe('useLoadedNodeStatus（接上后端的节点模型状态接口）', () 
     store.noteWithoutModel('24381_179753', 7997);
     await settled(store, '24381_179753');
     expect(store.view('24381_179753')).toMatchObject({
-      verdict: 'empty', iconKind: 'nothing', action: null, title: '本节点：没有要生成的模型（这个节点下没有生成单元）',
+      verdict: 'empty', iconKind: 'nothing', action: null, title: '本节点：无可生成的单元',
     });
   });
 
@@ -490,7 +490,7 @@ describe('useLoadedNodeStatus（接上后端的节点模型状态接口）', () 
     store.noteLoaded('24381_535', 7997, { modelSesno: 0, fileLatestSesno: 447 });
     await settled(store, '24381_535');
     expect(store.view('24381_535')).toMatchObject({ verdict: 'lagging', iconKind: 'stale', action: 'update-node' });
-    expect(store.view('24381_535')!.title).toContain('这个库的模型按需生成：点「更新」让后端把这个节点下的单元按库文件最新会话重新生成');
+    expect(store.view('24381_535')!.title).toContain('模型按需生成，“更新”仅同步当前节点');
 
     fetchFacts.mockResolvedValueOnce(facts({
       ...lagging, dbnum: 8000,
@@ -532,7 +532,7 @@ describe('useLoadedNodeStatus（接上后端的节点模型状态接口）', () 
     await settled(store, '24381_535');
     expect(store.view('24381_535')).toEqual({
       verdict: 'reloadable', iconKind: 'reloadable', action: 'reload', checking: false,
-      title: '本节点：有更新可重载：更新到一半停了：后端已经重新生成了一部分，屏幕上还是原来的\n点「重载」按后端现在的模型把屏幕上的换掉',
+      title: '本节点：有更新可重载：更新到一半停了：后端已经重新生成了一部分，屏幕上还是原来的\n选择“重载”刷新视图',
     });
 
     // 重载做成了：显示流程重新登记这个节点，这一笔随之清掉，行上回到「最新」
@@ -764,7 +764,7 @@ describe('useLoadedNodeStatus（接上后端的节点模型状态接口）', () 
     expect(store.entry('24384_26548')!.status).toMatchObject({
       verdict: 'unknown',
       errorCode: 'SOURCE_CHANGED',
-      reason: '库文件正在写入，版本核对暂不可用（请稍后重试）',
+      reason: '库文件正在写入，请稍后重试',
     });
     expect(store.view('24384_26548')!.title).toContain('库文件正在写入');
   });

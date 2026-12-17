@@ -41,8 +41,8 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
     const store = createSpatialComputeStore();
     store.setActiveScenario('branNearestClearance');
 
-    expect(store.currentScenarioMeta.value.title).toContain('BRAN');
-    expect(store.currentScenarioMeta.value.sourceLabel).toBe('BRAN Refno');
+    expect(store.currentScenarioMeta.value.title).toContain('管道与结构净距');
+    expect(store.currentScenarioMeta.value.sourceLabel).toBe('管道编号');
     expect(store.currentScenarioMeta.value.sourceHelp).not.toContain('SUPPO');
     expect(store.currentScenarioState.value.suppoRefno).toBe('24381_145018');
     expect(store.currentScenarioState.value.searchRadius).toBe('5000');
@@ -62,7 +62,7 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
     expect(store.scenarioList.map((item) => item.key)).toEqual(['branNearestClearance']);
     expect(store.scenarioList[0]?.endpoint).toBe('/api/v1/spatial/nearest-clearance');
     expect(store.activeScenario.value).toBe('branNearestClearance');
-    expect(store.currentSummary.value).toContain('/api/v1/spatial/nearest-clearance');
+    expect(store.currentSummary.value).toBe('请输入管道编号');
   });
 
   /** `group_by=noun` 的响应：一桶一类，桶内按距离升序，`noun_counts` 是截断前计数。 */
@@ -142,9 +142,11 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
       sourceSegmentRefno: '24381_14503',
       sourceSegmentOrder: 3,
       candidateKey: 'WALL:24381_1',
-      label: '管表面到包围盒估算 · segment 24381_14503#3',
+      label: '管表面到包围盒估算 · 管段 24381_14503#3',
     }));
-    expect(state.resultRows[2]?.label).toBe('可能相交 · 管表面到包围盒估算 · segment 24381_14504#4');
+    expect(state.resultRows[2]).toMatchObject({
+      intersects: true, confirmedIntersection: false, label: '管表面到包围盒估算 · 管段 24381_14504#4',
+    });
 
     // 三维标注候选 = 每类最近 1 条，index 是桶内位置
     expect(state.annotationCandidates.map((item) => [item.targetGroup, item.candidate.refno, item.index])).toEqual([
@@ -166,11 +168,17 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
     const snapshot = store.captureSnapshot();
     expect(() => store.prepareSnapshotRestore({ ...snapshot, candidateProvenance: { broken: {} } })).toThrow();
     expect(store.scenarios.branNearestClearance.resultRows.map(row => row.label)).toEqual(before);
-    const apply = store.prepareSnapshotRestore(snapshot);
+    const apply = store.prepareSnapshotRestore({
+      ...snapshot,
+      warnings: ['已恢复本机结果，模型版本未核实；请重新查询或精算后验收。', '模型缺少网格'],
+    });
     snapshot.branGroups.length = 0;
     apply();
     expect(store.scenarios.branNearestClearance.resultRows).toHaveLength(6);
     expect(store.scenarios.branNearestClearance.resultRows[0]?.label).toContain('过期');
+    const warnings = store.scenarios.branNearestClearance.warnings;
+    expect(warnings.filter(warning => warning.startsWith('已恢复本机结果，'))).toHaveLength(1);
+    expect(warnings).toContain('模型缺少网格');
     store.dispose();
   });
 
@@ -345,7 +353,7 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
 
     snapshot.branGroups[0]!.candidates[0]!.annotation.label_mm =
       snapshot.branGroups[0]!.candidates[0]!.distance_mm + 0.01;
-    expect(() => store.prepareSnapshotRestore(snapshot)).toThrow('BRAN净距结果或世界坐标无效');
+    expect(() => store.prepareSnapshotRestore(snapshot)).toThrow('管道净距结果或世界坐标无效');
     store.dispose();
   });
 
@@ -680,7 +688,7 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
     expect(state.error).toBe('');
     for (let i = 0; i < 2; i++) {
       await store.refineBranCandidate(key);
-      expect(state.error).toContain('更早');
+      expect(state.error).toContain('版本过旧');
       expect(state.resultRows[0]?.distanceMm).toBe(200);
     }
     await store.refineBranCandidate(key);
@@ -688,7 +696,7 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
     expect(state.error).toBe('');
     await store.submitScenario();
     await store.refineBranCandidate(key);
-    expect(state.error).toContain('更早');
+    expect(state.error).toContain('版本过旧');
     expect(state.resultRows[0]?.approximate).toBe(true);
     store.dispose();
   });
@@ -946,7 +954,7 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
       const store = createSpatialComputeStore();
       await store.submitScenario('branNearestClearance');
       const state = store.scenarios.branNearestClearance;
-      expect(state.error).toMatch(/accuracy_class/);
+      expect(state.error).toBe('净距精度信息有误');
       expect(state.resultRows).toEqual([]);
       store.dispose();
     });
@@ -961,7 +969,7 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
       await store.submitScenario('branNearestClearance');
       expect(state.resultRows.length).toBeGreaterThan(0);
       await store.submitScenario('branNearestClearance');
-      expect(state.error).toMatch(/更早的模型版本/);
+      expect(state.error).toContain('已忽略旧版结果');
       expect(state.resultRows).toEqual([]);
       store.dispose();
     });
@@ -1046,7 +1054,7 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
     expect(state.annotationCandidates).toHaveLength(1);
 
     await store.submitScenario('branNearestClearance');
-    expect(state.error).toBe('missing BRAN centerline data');
+    expect(state.error).toBe('缺少管道中心线');
     expect(state.resultRows).toEqual([]);
     expect(state.annotationCandidates).toEqual([]);
   });
@@ -1201,7 +1209,7 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
       expect(state.nounFacets).toHaveLength(2);
 
       await store.submitScenario('branNearestClearance');
-      expect(state.error).toBe('24381_145018 不是 BRAN，不能按中心线量距');
+      expect(state.error).toBe('24381_145018 不是管道分支，无法沿中心线测量');
       expect(state.resultRows).toEqual([]);
       expect(state.annotationCandidates).toEqual([]);
       expect(state.nounFacets).toEqual([]);
@@ -1231,14 +1239,14 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
       state.verticalNouns = 'FLOOR';
 
       await store.submitScenario('branNearestClearance');
-      expect(state.warnings.some((w) => w.includes('vertical_nouns') && w.includes('FLOOR'))).toBe(true);
+      expect(state.warnings.some((w) => w.includes('未按高差计算') && w.includes('FLOOR'))).toBe(true);
 
       await store.submitScenario('branNearestClearance');
-      expect(state.warnings.some((w) => w.includes('vertical_nouns'))).toBe(false);
+      expect(state.warnings.some((w) => w.includes('未按高差计算'))).toBe(false);
 
       state.verticalNouns = '';
       await store.submitScenario('branNearestClearance');
-      expect(state.warnings.some((w) => w.includes('vertical_nouns'))).toBe(false);
+      expect(state.warnings.some((w) => w.includes('未按高差计算'))).toBe(false);
     });
 
     it('deduplicates repeated vertical_nouns tokens when omitted from resolved_filters', async () => {
@@ -1256,8 +1264,8 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
       state.verticalNouns = 'FLOOR, floor';
 
       await store.submitScenario('branNearestClearance');
-      const warn = state.warnings.find((w) => w.includes('vertical_nouns'));
-      expect(warn).toBe('垂直距未生效：当前后端未回显 vertical_nouns（FLOOR），该类候选仍按三维最近距计算');
+      const warn = state.warnings.find((w) => w.includes('未按高差计算'));
+      expect(warn).toBe('FLOOR 未按高差计算，仍采用三维最近距');
     });
   });
 

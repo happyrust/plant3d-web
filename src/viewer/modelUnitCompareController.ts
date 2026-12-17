@@ -384,7 +384,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
           signal: controller.signal,
         });
         if (run !== browseRun || result.cancelled) return;
-        checkMissing(result, `浏览 ${root}（sesno ${frame.sesno}）`);
+        checkMissing(result, `浏览 ${root}（版本 ${frame.sesno}）`);
       } catch (error) {
         if (run !== browseRun) return;
         host.toast(error instanceof Error ? error.message : String(error));
@@ -505,7 +505,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     result: Awaited<ReturnType<ModelUnitCompareLoadInstances>> | null,
   ): number {
     if (version.version.impactKind === 'tombstone') return 0;
-    const label = `版本 ${side === 'before' ? 'A' : 'B'}（sesno ${version.sesno}）`;
+    const label = `版本 ${side === 'before' ? 'A' : 'B'}（${version.sesno}）`;
     if (result) checkMissing(result, label);
     if (!result?.loadedObjects) throw new Error(`${label}没有可显示的几何对象`);
     return result.loadedObjects;

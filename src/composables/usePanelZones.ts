@@ -14,7 +14,7 @@ export const ZONE_PANELS: Record<ZoneName, string[]> = {
   left: ['modelTree'],
   right: [
     'measurement', 'dimension', 'annotation', 'manager', 'properties',
-    'ptset', 'annotationStyle', 'materialConfig', 'review',
+    'ptset', 'annotationStyle', 'renderModeSettings', 'materialConfig', 'review',
     'initiateReview', 'reviewerTasks', 'myTasks', 'designerCommentHandling',
     'modelVersionCompare', 'hydraulic', 'spatialCompute', 'ruleCheck',
   ],

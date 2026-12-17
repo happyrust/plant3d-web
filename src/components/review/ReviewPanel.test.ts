@@ -595,12 +595,12 @@ describe('ReviewPanel', () => {
     // 流转区始终渲染：外部模式放状态提示条，内部模式放提交/驳回按钮
     const workflowZone = document.querySelector('[data-testid="review-workbench-workflow-zone"]');
     expect(workflowZone).not.toBeNull();
-    expect(workflowZone?.textContent).toContain('外部流程模式');
+    expect(workflowZone?.textContent).toContain('请在外部平台提交或驳回');
     expect(document.querySelector('[data-testid="reviewer-annotation-sheet-container"]')).not.toBeNull();
     expect(document.querySelector('[data-testid="annotation-sheet-workspace"]')).not.toBeNull();
     expect(document.body.textContent).toContain('历史流转');
     expect(document.body.textContent).toContain('审核记录');
-    expect(document.body.textContent).toContain('当前任务下还没有可浏览的批注');
+    expect(document.body.textContent).toContain('当前任务暂无批注');
     expect(document.body.textContent).not.toContain('旧审核字段');
     mounted.unmount();
   });
@@ -823,7 +823,7 @@ describe('ReviewPanel', () => {
     expect(recordsZone?.textContent).toContain('1 批次');
     expect(recordsZone?.textContent).toContain('批注 1');
     expect(document.querySelector('[data-testid="annotation-table-empty"]')).not.toBeNull();
-    expect(document.body.textContent).toContain('当前任务下还没有可浏览的批注');
+    expect(document.body.textContent).toContain('当前任务暂无批注');
 
     mounted.unmount();
   });
@@ -884,7 +884,7 @@ describe('ReviewPanel', () => {
 
     const zone = document.querySelector('[data-testid="review-workbench-workflow-zone"]');
     expect(zone).not.toBeNull();
-    expect(zone?.textContent).toContain('外部流程');
+    expect(zone?.textContent).toContain('请在外部平台提交或驳回');
     expect(zone?.textContent).toContain('刷新');
     expect(zone?.textContent).not.toContain('提交到');
     expect(zone?.textContent).not.toContain('驳回到设计');
@@ -1389,7 +1389,7 @@ describe('ReviewPanel', () => {
 
     expect(document.querySelector('[data-testid="review-attachment-supplement-zone"]')).toBeNull();
     expect(document.querySelector('[data-testid="review-attachment-delete-attachment-1"]')).toBeNull();
-    expect(document.body.textContent).toContain('当前节点只读');
+    expect(document.body.textContent).toContain('仅任务发起人可在设计阶段增删附件');
 
     mounted.unmount();
 
@@ -1433,7 +1433,7 @@ describe('ReviewPanel', () => {
     const mounted = await mountReviewPanel();
     await settlePanel();
 
-    expect(document.body.textContent).toContain('未绑定 formId');
+    expect(document.body.textContent).toContain('未绑定单据');
     // formId 降级文案已简化
     mounted.unmount();
   });
@@ -1823,7 +1823,7 @@ describe('ReviewPanel', () => {
     const mounted = await mountReviewPanel();
     await settlePanel();
 
-    expect(document.body.textContent).toContain('已识别 form_id，但尚未绑定内部任务，当前不可审核');
+    expect(document.body.textContent).toContain('单据未绑定任务，暂无法审核');
     expect(document.body.textContent).toContain('FORM-EMBED-EMPTY');
 
     mounted.unmount();
@@ -1842,7 +1842,7 @@ describe('ReviewPanel', () => {
     const mounted = await mountReviewPanel();
     await settlePanel();
 
-    expect(document.body.textContent).toContain('当前打开的嵌入链接未提供有效 form_id');
+    expect(document.body.textContent).toContain('链接缺少有效的单据编号');
 
     mounted.unmount();
   });
@@ -1860,7 +1860,7 @@ describe('ReviewPanel', () => {
     const mounted = await mountReviewPanel();
     await settlePanel();
 
-    expect(document.body.textContent).toContain('已识别 form_id，但尚未绑定内部任务，当前不可审核');
+    expect(document.body.textContent).toContain('单据未绑定任务，暂无法审核');
 
     sessionStorage.setItem('embed_landing_state', JSON.stringify({
       target: 'reviewer',
@@ -1872,7 +1872,7 @@ describe('ReviewPanel', () => {
     window.dispatchEvent(new CustomEvent('plant3d:embed-landing-state-updated'));
     await settlePanel();
 
-    expect(document.body.textContent).toContain('当前打开的嵌入链接未提供有效 form_id');
+    expect(document.body.textContent).toContain('链接缺少有效的单据编号');
 
     mounted.unmount();
   });
@@ -2424,7 +2424,7 @@ describe('ReviewPanel', () => {
     await settlePanel();
 
     expect(emitToastMock).toHaveBeenCalledWith(expect.objectContaining({
-      message: '已复制RefNo',
+      message: '已复制构件编号',
       level: 'success',
     }));
 

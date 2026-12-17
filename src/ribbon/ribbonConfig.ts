@@ -1,4 +1,5 @@
-import type { RibbonGroupConfig, RibbonItem, RibbonTabConfig } from '@/ribbon/ribbonTypes';
+import type { RibbonIconName } from '@/ribbon/ribbonIcons';
+import type { RibbonButtonItem, RibbonGroupConfig, RibbonItem, RibbonTabConfig } from '@/ribbon/ribbonTypes';
 
 import { isReviewDebugUiEnabled } from '@/components/review/debugUiGate';
 import { isMyTasksAvailableInWorkflowMode } from '@/components/review/workflowMode';
@@ -6,6 +7,35 @@ import { DISPLAY_THEME_PRESETS, useDisplayThemeStore, type DisplayTheme } from '
 import { MODEL_TREE_SOURCE_PRESETS, useModelTreeSourceStore } from '@/composables/useModelTreeSourceStore';
 import { RENDER_STYLE_PRESETS, useRenderStyleStore } from '@/composables/useRenderStyleStore';
 import { UserRole } from '@/types/auth';
+
+// 画布菜单和顶部功能区共用创建与净距命令。
+export const MEASUREMENT_GROUPS = [
+  {
+    id: 'measurement.create',
+    label: '创建',
+    items: [
+      { kind: 'button', id: 'measurement.distance', label: '距离', icon: 'ruler', commandId: 'measurement.distance' },
+      { kind: 'button', id: 'measurement.elevation_point', label: '点标高', icon: 'arrow_up_from_line', commandId: 'measurement.elevation_point' },
+      { kind: 'button', id: 'measurement.elevation_delta', label: '高差', icon: 'move_vertical', commandId: 'measurement.elevation_delta' },
+      { kind: 'button', id: 'measurement.angle', label: '角度', icon: 'drafting_compass', commandId: 'measurement.angle' },
+    ],
+  },
+  {
+    id: 'measurement.nearest',
+    label: '最近距离',
+    items: [
+      { kind: 'button', id: 'measurement.shortest', label: '最短距离', icon: 'fold_horizontal', commandId: 'measurement.shortest' },
+      { kind: 'button', id: 'measurement.point_to_mesh', label: '点到面', icon: 'scan_line', commandId: 'measurement.point_to_mesh' },
+      { kind: 'button', id: 'measurement.object_to_object', label: '构件最近点', icon: 'between_vertical_start', commandId: 'measurement.object_to_object' },
+      { kind: 'button', id: 'measurement.pipe_to_structure', label: '管道至墙柱净距', icon: 'align_vertical_space_between', commandId: 'measurement.pipe_to_structure' },
+      { kind: 'button', id: 'measurement.pipe_to_pipe', label: '管间中心距', icon: 'diameter', commandId: 'measurement.pipe_to_pipe' },
+      // 构件 → 墙外表面净距（真实网格精算，docs/plans/2026-09-17-component-to-wall-surface-clearance-plan.md §6.3）：先选中构件再点墙。
+      { kind: 'button', id: 'clearance.componentToWall', label: '构件至墙净距', icon: 'move_horizontal', commandId: 'clearance.componentToWall' },
+      { kind: 'button', id: 'panel.pipeDistance', label: '管道距离', icon: 'between_vertical_start', commandId: 'panel.pipeDistance' },
+      { kind: 'button', id: 'measurement.structure', label: '结构净距', icon: 'calculator', commandId: 'panel.spatialCompute' },
+    ],
+  },
+] satisfies (RibbonGroupConfig & { items: (RibbonButtonItem & { icon: RibbonIconName })[] })[];
 
 const showDebugUi = isReviewDebugUiEnabled();
 const showMyTasksEntry = isMyTasksAvailableInWorkflowMode();
@@ -118,7 +148,7 @@ const ALL_RIBBON_TABS: RibbonTabConfig[] = [
               { kind: 'button', id: 'view.attr.all', label: '全部属性', icon: 'list', commandId: 'view.attr.all' },
               { kind: 'button', id: 'view.attr.general', label: '通用属性', icon: 'file_text', commandId: 'view.attr.general' },
               { kind: 'button', id: 'view.attr.component', label: '元件属性', icon: 'component', commandId: 'view.attr.component' },
-              { kind: 'button', id: 'view.attr.uda', label: 'UDA属性', icon: 'tag', commandId: 'view.attr.uda' },
+              { kind: 'button', id: 'view.attr.uda', label: '自定义属性', icon: 'tag', commandId: 'view.attr.uda' },
             ],
           },
         ],
@@ -138,29 +168,13 @@ const ALL_RIBBON_TABS: RibbonTabConfig[] = [
     id: 'measurement',
     label: '测量',
     groups: [
-      {
-        id: 'measurement.create',
-        label: '创建',
-        items: [
-          { kind: 'button', id: 'measurement.distance', label: '距离', icon: 'ruler', commandId: 'measurement.distance' },
-          { kind: 'button', id: 'measurement.elevation_point', label: '点标高', icon: 'ruler', commandId: 'measurement.elevation_point' },
-          { kind: 'button', id: 'measurement.elevation_delta', label: '高差', icon: 'ruler', commandId: 'measurement.elevation_delta' },
-          { kind: 'button', id: 'measurement.angle', label: '角度', icon: 'ruler', commandId: 'measurement.angle' },
-          { kind: 'button', id: 'measurement.point_to_mesh', label: '点到面', icon: 'ruler_combined', commandId: 'measurement.point_to_mesh' },
-          { kind: 'button', id: 'measurement.object_to_object', label: '构件最近点', icon: 'ruler_combined', commandId: 'measurement.object_to_object' },
-          { kind: 'button', id: 'measurement.pipe_to_structure', label: '管-墙/柱', icon: 'ruler_combined', commandId: 'measurement.pipe_to_structure' },
-          { kind: 'button', id: 'measurement.pipe_to_pipe', label: '管-管', icon: 'ruler_combined', commandId: 'measurement.pipe_to_pipe' },
-          // 构件 → 墙外表面净距（真实网格精算，docs/plans/2026-09-17-component-to-wall-surface-clearance-plan.md §6.3）：先选中构件再点墙。
-          { kind: 'button', id: 'clearance.componentToWall', label: '构件→墙净距', icon: 'ruler_combined', commandId: 'clearance.componentToWall' },
-        ],
-      },
+      ...MEASUREMENT_GROUPS,
       {
         id: 'measurement.manage',
         label: '管理',
         items: [
-          { kind: 'button', id: 'panel.pipeDistance', label: '管道距离', icon: 'activity', commandId: 'panel.pipeDistance' },
           { kind: 'button', id: 'clearance.clear', label: '清空净距', icon: 'trash', commandId: 'clearance.clear' },
-          { kind: 'button', id: 'measurement.clear', label: '清空', icon: 'trash', commandId: 'measurement.clear' },
+          { kind: 'button', id: 'measurement.clear', label: '清空测量', icon: 'trash', commandId: 'measurement.clear' },
         ],
       },
     ],
@@ -174,8 +188,8 @@ const ALL_RIBBON_TABS: RibbonTabConfig[] = [
         label: '查询',
         items: [
           { kind: 'button', id: 'space_calc.range_query', label: '空间查询', icon: 'search', commandId: 'panel.spatialQuery' },
-          // 旧后端 `/api/space/*` 的六个支架场景与 `/api/room-tree` 房间计算 2026-09-20 随 legacy 退役（D1），Dock 只剩 BRAN 中心线净距。
-          { kind: 'button', id: 'space_calc.bran_clearance', label: '中心线净距', icon: 'calculator', commandId: 'panel.spatialCompute' },
+          // 旧后端 `/api/space/*` 的六个支架场景与 `/api/room-tree` 房间计算 2026-09-20 随 legacy 退役（D1），Dock 只剩 BRAN 结构净距。
+          { kind: 'button', id: 'space_calc.bran_clearance', label: '结构净距', icon: 'calculator', commandId: 'panel.spatialCompute' },
           { kind: 'button', id: 'space_calc.rule_check', label: '规范校验', icon: 'clipboard_list', commandId: 'panel.ruleCheck' },
         ],
       },

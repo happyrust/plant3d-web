@@ -39,6 +39,7 @@ import { ChevronDown, ChevronRight, Download, Ellipsis, Eye, Focus } from 'lucid
 
 import { countPhrase, treeNodeLeavesInline, treeNodeRefnos, UNASSIGNED_ROOM, type SpatialTreeActionNode } from '@/composables/spatialTree';
 import { getSpecValueName } from '@/types/spec';
+import { nounLabel } from '@/utils/propertyDisplay';
 
 const props = defineProps<{ target: SpatialTreeActionNode; open: boolean; busy?: boolean }>();
 const emit = defineEmits<{
@@ -58,7 +59,7 @@ const disabled = computed(() => Boolean(props.busy) || !inline.value || !props.t
 const title = computed(() => {
   if (inline.value) return undefined;
   return props.target.kind === 'unit' || props.target.kind === 'otherNoun'
-    ? '先展开取该组构件' : '构件太多未全部下发，先展开单元或构件类型取构件';
+    ? '请先展开此组' : '请先展开单元或构件类型';
 });
 const label = computed(() => {
   const target = props.target;
@@ -69,7 +70,7 @@ const label = computed(() => {
       return getSpecValueName(target.node.spec_value);
     case 'unitType':
     case 'otherNoun':
-      return target.node.noun;
+      return nounLabel(target.node.noun);
     case 'unit':
       return target.node.name || target.node.refno;
     case 'others':

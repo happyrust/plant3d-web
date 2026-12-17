@@ -75,7 +75,7 @@ export type GenModelV1UpdateNotice = {
   deletedRoots: string[];
   /** 重载名单：已在场景里且生成成功的根，加上 `deletedRoots` */
   loadedRoots: string[];
-  /** 删除清单没查全（翻满上限还有游标，或某一页查询失败）：可能还有没被撤下的根 */
+  /** 删除清单不完整（翻满上限还有游标，或某一页查询失败）：可能还有没被撤下的根 */
   deletionsIncomplete: boolean;
   receivedAt: number;
 };
@@ -346,7 +346,7 @@ export function createGenModelV1LoadedProbe(deps: {
 
 /**
  * 状态栏那一行：单库写会话范围，跨库只列库号。没有认出可重载的根时（改到的单元是经上层节点装进来的，或改的是
- * 这个库里别处）「场景内 N 根受影响」那半句不出；提示条在这一行后面另画一句「点「取最新」同步」（见状态栏的徽标组件）。
+ * 这个库里别处）「场景内 N 根受影响」那半句不出；提示条在这一行后面另画一句「点击“取最新”同步」（见状态栏的徽标组件）。
  */
 export function formatGenModelV1UpdateNoticeText(notice: GenModelV1UpdateNotice): string {
   const [only] = notice.spans;
@@ -360,33 +360,33 @@ export function formatGenModelV1UpdateNoticeText(notice: GenModelV1UpdateNotice)
     head = `库 ${notice.spans.map((span) => span.dbnum).join('、')} 已更新`;
   }
   const parts = [`改 ${notice.changedElements} 项`];
-  if (notice.loadedRoots.length > 0) parts.push(`场景内 ${notice.loadedRoots.length} 根受影响`);
-  if (notice.failedRoots.length > 0) parts.push(`${notice.failedRoots.length} 根生成失败`);
+  if (notice.loadedRoots.length > 0) parts.push(`可重载 ${notice.loadedRoots.length} 个单元`);
+  if (notice.failedRoots.length > 0) parts.push(`${notice.failedRoots.length} 个单元生成失败`);
   if (notice.deletionsIncomplete) parts.push('删除清单不完整');
   return `${head}（${parts.join('，')}）`;
 }
 
 /** 悬停说明：哪几个任务、哪些根、重载会做什么。 */
 export function formatGenModelV1UpdateNoticeTitle(notice: GenModelV1UpdateNotice): string {
-  const lines = [`gen-model 任务 ${notice.taskIds.join(', ') || '（未知）'}`];
+  const lines = [`更新任务 ${notice.taskIds.join(', ') || '（未知）'}`];
   if (notice.spans.length > 1) {
     for (const span of notice.spans) {
       lines.push(`库 ${span.dbnum}：会话 ${span.startSesno ?? '?'}→${span.endSesno}`);
     }
   }
-  lines.push(`批次里的生成根：${notice.roots.join(', ') || '（无模型工作单元）'}`);
+  lines.push(`生成单元：${notice.roots.join(', ') || '无'}`);
   if (notice.deletedRoots.length > 0) {
-    lines.push(`批次里删掉、场景里还在的：${notice.deletedRoots.join(', ')}（重载时撤下）`);
+    lines.push(`已删除：${notice.deletedRoots.join(', ')}（重载后移除）`);
   }
   if (notice.failedRoots.length > 0) {
-    lines.push(`生成失败、重载不换（场景里保留旧几何）：${notice.failedRoots.join(', ')}`);
+    lines.push(`生成失败，保留原模型：${notice.failedRoots.join(', ')}`);
   }
   if (notice.deletionsIncomplete) {
-    lines.push('删除清单没查全（超过服务端单批上限或查询失败）：可能有已删构件没被撤下，重载后请核对场景');
+    lines.push('删除清单不完整，部分已删构件可能仍显示。重载后请核对。');
   }
   lines.push(notice.loadedRoots.length > 0
-    ? `点「重载」按最新记录替换场景里的 ${notice.loadedRoots.join(', ')}；不重新生成、不动相机（经上层的 SITE / ZONE 装进来的单元不在这份名单里）`
-    : '这一批改到的单元里没有本页单独装过的（经上层的 SITE / ZONE 装进来的在这里认不出），所以没有「重载」可点');
+    ? `重载范围：${notice.loadedRoots.join(', ')}。仅刷新单独加载的单元，保留视角，无需重新生成。`
+    : '未找到可单独重载的单元。随上级节点加载的单元需整体同步。');
   return lines.join('\n');
 }
 

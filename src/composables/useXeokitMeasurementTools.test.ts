@@ -1326,7 +1326,7 @@ describe('useXeokitMeasurementTools', () => {
     expect(store.xeokitPointerLensState.value).toMatchObject({
       visible: true,
       snapped: true,
-      subtitle: 'P-Point #1',
+      subtitle: '连接点 1',
     });
     expect(compat.scene.setObjectsXRayed).toHaveBeenCalledWith(['24381_145018'], true);
 
@@ -1971,6 +1971,38 @@ describe('useXeokitMeasurementTools', () => {
       tools.dispose();
     });
 
+    it('最短距离独立拾取两项，忽略两点连续测量和空格续测，切换方式后保留已完成的记录', async () => {
+      const { store, measurementStyle, tools, click } = await setupDistanceTools({ keepMeasurementAnnotation: true });
+      store.continuousDistanceMeasureEnabled.value = true;
+      measurementStyle.updateStyle({ distanceMeasureVariant: 'shortest' });
+      await nextTick();
+      click();
+      expect(tools.statusText.value).toContain('选择第二项');
+      expect(tools.stepText.value).toBe('2/2 选择第二项');
+      expect(tools.canvasHint.value).toMatch(/^已选 .+点空白取消$/);
+      expect(tools.canvasHint.value).not.toMatch(/Snap|Mesh Pick Point|P-Point/);
+      expect(tools.pickPointMessage.value).toBeNull();
+      click();
+      expect(tools.statusText.value).toContain('选择第一项');
+      expect(tools.canvasHint.value).not.toContain('已选');
+      expect(store.measurementDraftResult.value?.shortest?.kind).toBe('point-point');
+      expect(store.measurementDraftResult.value?.distance).toBeCloseTo(0.5);
+      expect(tools.repeatLastDistanceMeasurement()).toBe(false);
+      expect(store.currentXeokitDistanceDraft.value).toBeNull();
+      click();
+      measurementStyle.updateStyle({ distanceMeasureVariant: 'point-to-point' });
+      await nextTick();
+      expect(tools.statusText.value).toContain('选择起点');
+      expect(store.xeokitDistanceMeasurements.value).toHaveLength(1);
+      expect(tools.repeatLastDistanceMeasurement()).toBe(true);
+      expect(store.currentXeokitDistanceDraft.value).not.toBeNull();
+      measurementStyle.updateStyle({ distanceMeasureVariant: 'shortest' });
+      await nextTick();
+      expect(store.currentXeokitDistanceDraft.value).toBeNull();
+      expect(tools.statusText.value).toContain('选择第一项');
+      tools.dispose();
+    });
+
     it('keepMeasurementAnnotation=false：第二击只产出临时结果，不落持久记录；空格 Repeat 以临时结果终点续测', async () => {
       const { store, dimensionSystem, tools, click } = await setupDistanceTools({
         keepMeasurementAnnotation: false,
@@ -2004,6 +2036,96 @@ describe('useXeokitMeasurementTools', () => {
       expect(store.currentXeokitDistanceDraft.value?.origin.worldPos)
         .toEqual(result!.target.worldPos);
 
+      tools.dispose();
+    });
+
+    it.each(['最短距离', '垂距'])('手动保留%s时沿用临时尺寸的测量依据和几何', async (mode) => {
+      const { store, measurementStyle, tools, click } = await setupDistanceTools({ keepMeasurementAnnotation: false });
+      measurementStyle.updateStyle(mode === '最短距离' ? { distanceMeasureVariant: 'shortest' } : { perpendicularTo: true });
+      await nextTick();
+      click();
+      click();
+      const result = store.measurementDraftResult.value!;
+      if (mode === '最短距离') expect(result.shortest?.kind).toBe('point-point');
+      else expect(result.perpendicular?.targetKind).toBe('point');
+      expect(tools.persistDraftResult()).toBe(true);
+      const saved = store.xeokitDistanceMeasurements.value[0]!;
+      expect(saved.id).toBe(result.id);
+      expect(saved.origin).toEqual(result.origin);
+      expect(saved.target).toEqual(result.target);
+      expect(saved.perpendicular).toEqual(result.perpendicular);
+      expect(saved.shortest).toEqual(result.shortest);
+      tools.dispose();
+    });
+
+    it.each([false, true])('隐藏再显示测量，分量随记录一起切换（垂距 %s）', async (perpendicularTo) => {
+      const { store, tools, dimensionSystem, measurementStyle, click } = await setupDistanceTools({
+        keepMeasurementAnnotation: true,
+        secondPoint: new THREE.Vector3(2.15, 4.2, 6.5),
+      });
+      measurementStyle.updateStyle({ perpendicularTo, distanceShowAxisBreakdown: true });
+      await nextTick();
+      click();
+      click();
+      const id = store.xeokitDistanceMeasurements.value[0]!.id;
+      const dimensions = () => dimensionSystem.replaceExternalSource.mock.calls.at(-1)?.[1];
+      const initial = dimensions();
+      expect(initial.length).toBeGreaterThan(1);
+      expect(initial[0].sourceLabel).toBe(perpendicularTo ? '垂距测量' : '距离测量');
+      tools.setMeasurementVisible(id, false);
+      await nextTick();
+      expect(dimensions()).toEqual([]);
+      tools.setMeasurementVisible(id, true);
+      await nextTick();
+      expect(dimensions()).toEqual(initial);
+      measurementStyle.updateStyle({ showDirectLinearDimension: false });
+      await nextTick();
+      expect(dimensions()).toEqual(initial.slice(1));
+      tools.setAllMeasurementsVisible(false);
+      await nextTick();
+      expect(dimensions()).toEqual([]);
+      tools.dispose();
+    });
+
+    it('单独改变距离单位不改变高差和标高的全局单位', async () => {
+      const { store, tools, dimensionSystem, measurementStyle } = await setupDistanceTools({
+        keepMeasurementAnnotation: true,
+      });
+      const origin = { entityId: 'start', worldPos: [0, 0, 0] as [number, number, number] };
+      const target = { entityId: 'end', worldPos: [0, 0, 1.2] as [number, number, number] };
+      const shared = { visible: true, approximate: false, createdAt: 1, datumElevation: 0 };
+      store.addXeokitElevationPointMeasurement({
+        ...shared, id: 'level', kind: 'elevation_point', point: target, absoluteElevation: 1.2, relativeElevation: 1.2,
+      });
+      store.addXeokitElevationDeltaMeasurement({
+        ...shared, id: 'delta', kind: 'elevation_delta', origin, target, originElevation: 0, targetElevation: 1.2, deltaElevation: 1.2,
+      });
+      measurementStyle.updateMeasurementUnits({ unitSystem: 'metric', displayUnit: 'CM' });
+      await nextTick();
+      const records = dimensionSystem.replaceExternalSource.mock.calls.at(-1)?.[1];
+      expect(records[0].layout.formattedLabel).toBe('1200 mm');
+      expect(records[1].layout.authoritativeText).toBe('1200 mm');
+      tools.dispose();
+    });
+
+    it('切换测量方式时隐藏未保留的最短距离，切回后可继续保留', async () => {
+      const { store, measurementStyle, tools, dimensionSystem, click } = await setupDistanceTools({ keepMeasurementAnnotation: false });
+      const dimensions = () => dimensionSystem.replaceExternalSource.mock.calls.at(-1)?.[1];
+      measurementStyle.updateStyle({ distanceMeasureVariant: 'shortest' });
+      await nextTick();
+      click();
+      click();
+      const result = store.measurementDraftResult.value!;
+      expect(dimensions()).toHaveLength(1);
+      measurementStyle.updateStyle({ distanceMeasureVariant: 'point-to-point' });
+      await nextTick();
+      expect(dimensions()).toEqual([]);
+      expect(tools.persistDraftResult()).toBe(false);
+      measurementStyle.updateStyle({ distanceMeasureVariant: 'shortest' });
+      await nextTick();
+      expect(dimensions()).toEqual([expect.objectContaining({ id: `xeokit-measurement:${result.id}` })]);
+      expect(tools.persistDraftResult()).toBe(true);
+      expect(store.xeokitDistanceMeasurements.value).toHaveLength(1);
       tools.dispose();
     });
 
@@ -2153,7 +2275,7 @@ describe('useXeokitMeasurementTools', () => {
         expect(tools.statusText.value).toMatch(/^垂距测量 · 第 1\/2 步 选择起点 /);
         // 告警必须在 clearMeasurementVisualAssists（→ clearHoverPtset 清 message）之后写，否则同一处理函数里就没了。
         expect(tools.pickPointMessage.value).toBe(PERPENDICULAR_ZERO_DISTANCE_MESSAGE);
-        expect(PERPENDICULAR_ZERO_DISTANCE_MESSAGE).toContain('Cannot draw dimension line. Perpendicular distance is 0');
+        expect(PERPENDICULAR_ZERO_DISTANCE_MESSAGE).toContain('垂距为 0，请重选起点');
         expect(toasts).toEqual([{ message: PERPENDICULAR_ZERO_DISTANCE_MESSAGE, level: 'warning' }]);
 
         // 提示条那一行随下一次悬停命中被清掉（这正是要另发 toast 的原因）。
@@ -2287,7 +2409,7 @@ describe('useXeokitMeasurementTools', () => {
       const { store, measurementStyle, tools, clickAt } = await setupGraphicsTools();
       measurementStyle.updateMeasurementPickLayer({ filter: 'graphics', pickType: 'exact' });
       await nextTick();
-      expect(tools.statusText.value).toMatch(/\(Cursor\) Snap : 等待捕捉（网格边 \/ 面（Graphics））$/);
+      expect(tools.statusText.value).toMatch(/\(Cursor\) Snap : 等待捕捉（网格边面）$/);
 
       // 画布 (148, 100) ↔ 世界 (2.48, 4) → 距棱 x = 2.5 仅 2 px：边候选，Cursor 取射线在边上的控制点。
       clickAt(148, 100);
@@ -2325,13 +2447,15 @@ describe('useXeokitMeasurementTools', () => {
 
       // Significant Snaps 缺省开、类型 Cursor：定位拾取会出 `(Cursor) Snap`，两线夹角一个都不带（非定位拾取，EDGPICK 无 prompt）。
       expect(measurementStyle.state.measurementPickLayer.significantSnaps).toBe(true);
-      expect(tools.statusText.value).toMatch(/^两线夹角 · 第 1\/2 步 选择第一条线 : 等待捕捉（网格边 \/ 面（Graphics））$/);
+      expect(tools.statusText.value).toMatch(/^两线夹角 · 第 1\/2 步 选择第一条线 : 等待捕捉（网格边面）$/);
       expect(tools.statusText.value).not.toContain('(Cursor)');
       expect(tools.statusText.value).not.toContain(' Snap');
 
       // 第一击拾棱 x = 2.5（线）→ 第 2 步回显第一条线；仍无 token / Snap，Web 加的 trailer 照旧。
       clickAt(148, 100);
-      expect(tools.pickPointMessage.value).toContain('已选第一条线');
+      expect(tools.canvasHint.value).toContain('已选 边');
+      expect(tools.stepText.value).toBe('2/2 选择第二条线或面');
+      expect(tools.pickPointMessage.value).toBeNull();
       expect(tools.statusText.value).toMatch(/^两线夹角 · 第 2\/2 步 选择第二条线或面（第一条：.+） : .*；点空白取消当前点选$/);
       expect(tools.statusText.value).not.toMatch(/\((Cursor|Snap|Mid-Point|Distance\[[^\]]*\]|Fraction\[[^\]]*\]|Proportion\[[^\]]*\]|Intersection\[\d+\])\)/);
       expect(tools.statusText.value).not.toContain(' Snap :');
@@ -2354,15 +2478,17 @@ describe('useXeokitMeasurementTools', () => {
 
       // 第一条：棱 x = 2.5（沿 Y）。「已选第一条线」是状态回显，不发 toast。
       clickAt(148, 100);
-      expect(tools.pickPointMessage.value).toContain('已选第一条线');
+      expect(tools.canvasHint.value).toContain('已选 边');
+      expect(tools.stepText.value).toBe('2/2 选择第二条线或面');
+      expect(tools.pickPointMessage.value).toBeNull();
       expect(toasts).toEqual([]);
 
       // 第二条：棱 x = 1.5（也沿 Y）→ 平行，`gmfArc.radius2Lines` 造不出弧。
       clickAt(52, 100);
       expect(store.xeokitAngleMeasurements.value).toHaveLength(0);
       expect(tools.statusText.value).toMatch(/^两线夹角 · 第 1\/2 步 选择第一条线 : /);
-      expect(tools.pickPointMessage.value).toContain('两条线平行');
-      expect(tools.pickPointMessage.value).toContain('An angular dimension could not be constructed from the data selected');
+      expect(tools.pickPointMessage.value).toContain('两线平行');
+      expect(tools.pickPointMessage.value).toContain('请重选第一条线');
       expect(toasts).toEqual([{ message: tools.pickPointMessage.value, level: 'error' }]);
 
       stop();
@@ -2402,7 +2528,7 @@ describe('useXeokitMeasurementTools', () => {
       expect(store.currentXeokitDistanceDraft.value).toBeNull();
       expect(tools.statusText.value).toContain('(Intersection[2]) Snap :');
       expect(tools.pickPointMessage.value).toContain('求交已选 1.');
-      expect(tools.pickPointMessage.value).toContain('Intersection[2]');
+      expect(tools.pickPointMessage.value).toContain('再选一项');
       // 「求交已选…」是状态回显，不是告警：不发 toast。
       expect(toasts).toEqual([]);
 
@@ -2413,7 +2539,7 @@ describe('useXeokitMeasurementTools', () => {
       // 平行棱（x = 1.5，沿 Y）→ E3D (2,870) `alert.warning`，第一条线保留；提示条 + warning toast 同一句。
       clickAt(52, 100);
       expect(store.currentXeokitDistanceDraft.value).toBeNull();
-      expect(tools.pickPointMessage.value).toContain('2,870');
+      expect(tools.pickPointMessage.value).toContain('两线平行，请重选第二条线');
       expect(tools.statusText.value).toContain('(Intersection[2]) Snap :');
       expect(toasts).toEqual([{ message: tools.pickPointMessage.value, level: 'warning' }]);
       expect(toasts[0]!.message).toContain('求交已选 1.');
@@ -2456,7 +2582,7 @@ describe('useXeokitMeasurementTools', () => {
       // 第三项选 +Z 面上的棱：线在两个面里 → 无唯一交点（E3D 2,874 `messageFile.warning`），整个会话清空；warning toast。
       clickAt(148, 100);
       expect(store.currentXeokitDistanceDraft.value).toBeNull();
-      expect(tools.pickPointMessage.value).toContain('2,874');
+      expect(tools.pickPointMessage.value).toContain('三项没有唯一交点，请从头选择');
       expect(tools.statusText.value).toContain('(Intersection[1]) Snap :');
       expect(toasts).toEqual([{ message: tools.pickPointMessage.value, level: 'warning' }]);
       // 会话已清空：这句话后面不再拖「求交已选…」。
@@ -2565,7 +2691,7 @@ describe('useXeokitMeasurementTools', () => {
     it('Any × Snap：光标落在直管上即拾到轴线（EDGTUBING.snap 取近端）；Cursor 取轴线上离射线最近处；Mid-Point 取中点', async () => {
       const { store, measurementStyle, tools, clickAt, hoverAt } = await setupTubingTools();
       // 设计点（DPOINT）随 P-Point 在 Any 下参与，提示条把它列在轴线之后。
-      expect(tools.statusText.value).toMatch(/\(Snap\) Snap : 等待捕捉（管身轴线（TUBING） \/ 设计点（DPOINT））$/);
+      expect(tools.statusText.value).toMatch(/\(Snap\) Snap : 等待捕捉（直管轴线 \/ 设计点）$/);
 
       // 画布 (140, 92) ↔ 管面 (2.4, 4.08)：离轴线 8 px，射线命中直管 → 轴线候选；标签裸给「轴线」，noun 由命令条补。
       hoverAt(140, 92);
@@ -3055,10 +3181,10 @@ describe('useXeokitMeasurementTools', () => {
         await hoverAndLoad(40, 160);
         clickAt(40, 160);
         expect(store.currentXeokitDistanceDraft.value).toBeNull();
-        expect(tools.pickPointMessage.value).toContain('无法转成线 / 面');
+        expect(tools.pickPointMessage.value).toContain('无法求交，请改选线或面');
         expect(tools.statusText.value).toContain('(Intersection[1]) Snap :');
         expect(toasts).toEqual([{ message: tools.pickPointMessage.value, level: 'error' }]);
-        expect(toasts[0]!.message).toContain('Unable to convert item into a line or plane');
+        expect(toasts[0]!.message).toContain('按 Esc 取消');
         stop();
 
         // Element 过滤器 × Intersect：表面点本不放行，但元素有 line() 时这一击就是元素拾取 → 同样求出 (2, 4, 6)。
@@ -3116,7 +3242,7 @@ describe('useXeokitMeasurementTools', () => {
         clickAt(185, 40);
         expect(store.currentXeokitDistanceDraft.value).toBeNull();
         expect(getObjectGeometryData).toHaveBeenCalledWith(`o:${refnoF}:0`);
-        expect(tools.pickPointMessage.value).toContain('无法转成线 / 面');
+        expect(tools.pickPointMessage.value).toContain('无法求交，请改选线或面');
         expect(tools.statusText.value).toContain('(Intersection[2]) Snap :');
       } finally {
         tools.dispose();
@@ -3930,7 +4056,7 @@ describe('useXeokitMeasurementTools', () => {
       // 草稿丢掉 = 回到第 1 步（下一击重新取顶点）。
       expect(store.currentXeokitAngleDraft.value).toBeNull();
       expect(tools.pickPointMessage.value)
-        .toContain('An angular dimension could not be constructed from the data selected');
+        .toContain('请重选顶点');
       expect(tools.pickPointMessage.value).toContain('三点共线');
       // E3D 窗体 `alert.error`：提示条之外同一句走 error toast。
       expect(toasts).toEqual([{ message: tools.pickPointMessage.value, level: 'error' }]);
@@ -3952,7 +4078,7 @@ describe('useXeokitMeasurementTools', () => {
 
       expect(store.xeokitAngleMeasurements.value).toHaveLength(0);
       expect(store.currentXeokitAngleDraft.value).toBeNull();
-      expect(tools.pickPointMessage.value).toContain('三点里有重合点');
+      expect(tools.pickPointMessage.value).toContain('测量点重合，请重选顶点');
 
       tools.dispose();
     });

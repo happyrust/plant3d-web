@@ -369,22 +369,26 @@ test('模型树「待删除」页签：显示已被接替计数与徽标，支�
   await expect(page.getByTestId('pending-deletes-panel')).toBeVisible();
   await expect(page.getByTestId('pending-deletes-status')).toContainText('已被接替 1 条');
 
+  await expect(page.getByTestId('pending-deletes-status')).toContainText('1 个站点');
   // 展开 SITE 和 ZONE
   await page.getByTestId('pending-deletes-toggle').first().click();
   await page.getByTestId('pending-deletes-toggle').nth(1).click();
 
   await expect(page.getByTestId('pending-deletes-superseded')).toHaveCount(1);
 
+  const unit = page.getByTestId('pending-deletes-row').filter({ hasText: '/A-OLD' });
+  await expect(unit).toContainText('管道分支');
+  await expect(unit).toHaveAttribute('title', /构件编号 24381\/31/);
   await installViewerStub(page);
   await page.getByTestId('pending-deletes-locate-replacement').first().click();
   await expect.poll(() => page.evaluate(() => (window as AppModuleWindow).__nameDiffFlownTo)).toEqual([100, 200, 300, 500, 600, 700]);
 
   await page.getByTestId('pending-deletes-filter-active').click();
-  expect(pageRequests.at(-1)?.searchParams.get('superseded')).toBe('false');
+  await expect.poll(() => pageRequests.at(-1)?.searchParams.get('superseded')).toBe('false');
   await expect(page.getByTestId('pending-deletes-superseded')).toHaveCount(0);
 
   await page.getByTestId('pending-deletes-filter-superseded').click();
-  expect(pageRequests.at(-1)?.searchParams.get('superseded')).toBe('true');
+  await expect.poll(() => pageRequests.at(-1)?.searchParams.get('superseded')).toBe('true');
   await expect(page.getByTestId('pending-deletes-superseded')).toHaveCount(1);
 
   expect(pageErrors).toEqual([]);

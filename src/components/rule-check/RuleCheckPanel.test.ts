@@ -399,7 +399,7 @@ describe('RuleCheckPanel', () => {
     expect(host.querySelector('[data-testid="rule-check-settings"]')).toBeNull();
     const summary = host.querySelector<HTMLButtonElement>('[data-testid="rule-check-settings-summary"]');
     expect(summary?.textContent).toContain('全部引擎 · 全专业');
-    expect(summary?.textContent).toContain('BRAN 未填');
+    expect(summary?.textContent).toContain('未填管道编号');
     expect(host.querySelector('[data-testid="rule-check-run-meta"]')?.textContent).toMatch(/用时 \d+ ms/);
 
     summary!.click();
@@ -596,7 +596,7 @@ describe('RuleCheckPanel', () => {
     const rowCount = () => host.querySelectorAll('[data-testid="rule-check-violation-row"]').length;
     expect(rowCount()).toBe(50);
     expect(host.querySelector('[data-testid="rule-check-show-more"]')?.textContent).toContain('再显示 10 条');
-    expect(host.querySelector('[data-testid="rule-check-truncated-notice"]')?.textContent).toContain('LAY-189 共 532 项，后端只返回前 60 项');
+    expect(host.querySelector('[data-testid="rule-check-truncated-notice"]')?.textContent).toContain('LAY-189 共 532 项，仅显示前 60 项');
 
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-show-more"]')!.click();
     await flushUi();
@@ -687,7 +687,7 @@ describe('RuleCheckPanel', () => {
     app.mount(host);
     await flushUi();
 
-    expect(host.querySelector('[data-testid="rule-check-catalog-error"]')?.textContent).toContain('连不上 gen-model（后端没有响应）');
+    expect(host.querySelector('[data-testid="rule-check-catalog-error"]')?.textContent).toContain('无法连接校验服务');
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-catalog-retry"]')!.click();
     await flushUi();
     expect(fetchAllRuleCatalogsMock).toHaveBeenCalledTimes(2);
@@ -696,14 +696,14 @@ describe('RuleCheckPanel', () => {
 
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-results-tab"]')!.click();
     await flushUi();
-    expect(host.querySelector('[data-testid="rule-check-empty-not-run"]')?.textContent).toContain('没勾选规则时运行当前筛选的全部 2 条');
+    expect(host.querySelector('[data-testid="rule-check-empty-not-run"]')?.textContent).toContain('未勾选时运行筛选出的 2 条规则');
 
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
     await flushUi();
 
     const failure = host.querySelector('[data-testid="rule-check-engine-failure"]');
     expect(failure?.textContent).toContain('房间语义 没有跑完');
-    expect(failure?.textContent).toContain('gen-model 服务出错（HTTP 503）');
+    expect(failure?.textContent).toContain('校验服务异常（503）');
     expect(failure?.textContent).toContain('其余 2 个引擎的结果照常显示');
     expect(host.querySelector('[data-testid="rule-check-run-error"]')).toBeNull();
 
@@ -911,7 +911,7 @@ describe('RuleCheckPanel', () => {
       scope: ['24381_777'],
     });
     const branSummary = host.querySelector('[data-testid="rule-check-bran-all-summary"]')?.textContent ?? '';
-    expect(branSummary).toContain('范围内 BRAN');
+    expect(branSummary).toContain('范围内管道');
     expect(branSummary).toContain('不适用 1 根');
     expect(branSummary).toContain('缺依赖库 1 根');
     const roomDiag = host.querySelector('[data-testid="rule-check-room-diagnostics"]')?.textContent ?? '';
@@ -1400,7 +1400,7 @@ describe('RuleCheckPanel', () => {
 
     expect(host.querySelector('[data-testid="rule-check-results-tab"]')?.textContent).toContain('4');
     expect(host.querySelector('[data-testid="rule-check-result-filter-violation"]')?.textContent).toContain('2');
-    expect(host.querySelector('[data-testid="rule-check-truncated-notice"]')?.textContent).toContain('2 条规则结果过多');
+    expect(host.querySelector('[data-testid="rule-check-truncated-notice"]')?.textContent).toContain('2 条规则共 2 项未列出');
     expect(host.querySelector('[data-testid="rule-check-result-filtered-count"]')?.textContent?.trim()).toBe('2/2');
 
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-export-json-btn"]')!.click();
@@ -1474,7 +1474,8 @@ describe('RuleCheckPanel', () => {
     expect(uncheckedSummary).toContain('1 条通过');
 
     const treeWarning = host.querySelector('[data-testid="rule-check-tree-state-warning"]')?.textContent ?? '';
-    expect(treeWarning).toContain('building');
+    expect(treeWarning).toContain('空间净距索引构建中，结果可能不完整');
+    expect(treeWarning).not.toContain('building');
     expect(host.querySelector('[data-testid="rule-check-overview"]')?.textContent).toContain('24381/46775');
 
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-catalog-tab"]')!.click();
@@ -1534,7 +1535,7 @@ describe('RuleCheckPanel', () => {
     await flushUi();
     const nonViolationBlock = host.querySelector('[data-testid="rule-check-non-violation-rules"]')?.textContent ?? '';
     expect(nonViolationBlock).toContain('通过规则（0 违规）ELEC-282');
-    expect(nonViolationBlock).toContain('未检查规则（0 命中对象，不计入通过）LAY-189');
+    expect(nonViolationBlock).toContain('未检查规则（无匹配构件）LAY-189');
   });
 
   it('keeps top select-all scoped to visible catalog rows, reflects runnable count + excluded hint, shows keyword in summary, and reports run count in overview (P1-2)', async () => {
@@ -1594,7 +1595,7 @@ describe('RuleCheckPanel', () => {
     await flushUi();
 
     expect(host.querySelector('[data-testid="rule-check-run-btn"]')?.textContent).toContain('运行已选 (1)');
-    expect(host.querySelector('[data-testid="rule-check-selection-hint"]')?.textContent).toContain('1 条不在当前引擎范围');
+    expect(host.querySelector('[data-testid="rule-check-selection-hint"]')?.textContent).toContain('1 条超出引擎范围');
 
     const kwInput = host.querySelector<HTMLInputElement>('[data-testid="rule-check-catalog-search"]')!;
     kwInput.value = '净距';
@@ -1626,13 +1627,13 @@ describe('RuleCheckPanel', () => {
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-settings-summary"]')!.click();
     await flushUi();
     const settingsButtons = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-testid="rule-check-settings"] button'));
-    settingsButtons.find((b) => b.textContent?.includes('BRAN 拓扑'))!.click();
+    settingsButtons.find((b) => b.textContent?.includes('管道拓扑'))!.click();
     await flushUi();
 
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
     await flushUi();
 
-    expect(host.querySelector('[data-testid="rule-check-run-error"]')?.textContent).toContain('BRAN');
+    expect(host.querySelector('[data-testid="rule-check-run-error"]')?.textContent).toContain('管道编号');
     expect(host.querySelector('[data-testid="rule-check-settings"]')).not.toBeNull();
     expect(host.querySelectorAll('[data-testid="rule-check-violation-row"]')).toHaveLength(2);
     const branInput = host.querySelector<HTMLInputElement>('[data-testid="rule-check-bran-input"]');

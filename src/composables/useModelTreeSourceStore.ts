@@ -21,17 +21,17 @@ export type ModelTreeDataSourcePreset = {
 export const MODEL_TREE_SOURCE_PRESETS: readonly ModelTreeDataSourcePreset[] = [
   {
     source: 'direct',
-    label: 'E3D 直读',
-    shortLabel: 'E3D',
-    fullLabel: 'E3D 项目数据（直读）',
-    description: '经 gen-model 使用 e3d-io 直接读取 E3D 项目文件，支持分组解析（GPWL/GPSET/SCOSEL）与最新文件会话',
+    label: '项目文件',
+    shortLabel: '文件',
+    fullLabel: '项目文件',
+    description: '直接读取最新的 E3D 项目文件',
   },
   {
     source: 'db',
-    label: '数据库查询',
-    shortLabel: 'DB',
-    fullLabel: '数据库查询接口（SurrealDB）',
-    description: '经 gen-model 直接查询 SurrealDB pe / pe_owner 表，适用于已入库落盘的 rocksdb 部署与对拍',
+    label: '数据库',
+    shortLabel: '数据库',
+    fullLabel: '数据库',
+    description: '查询已入库的模型数据',
   },
 ];
 

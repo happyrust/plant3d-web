@@ -50,6 +50,7 @@ import {
   type SpatialTreeTube,
 } from '@/api/genModelV1Api';
 import { genModelV1RoomLookup, roomRefnosOf } from '@/api/genModelV1RoomApi';
+import { roomStatusMessage } from '@/utils/modelOperationError';
 
 export type SpatialApi = {
   nearby: typeof genModelV1SpatialNearby;
@@ -368,7 +369,7 @@ export function spatialTreeToLegacyResult(resp: SpatialTreeResponse): SpatialTre
 }
 
 /** 树路由拿不到时（旧构建 404 / 服务端没这条）的一句话；store 据此退回平铺分组。 */
-export const SPATIAL_TREE_UNSUPPORTED_MESSAGE = '当前服务端版本不支持房间层级，请切换到构件列表。';
+export const SPATIAL_TREE_UNSUPPORTED_MESSAGE = '暂不支持按房间分组，请切换到构件列表';
 
 function emptyTreeFailure(error: string, unsupported = false): SpatialTreeResult {
   return {
@@ -389,13 +390,12 @@ function emptyTreeFailure(error: string, unsupported = false): SpatialTreeResult
 
 /** refno 模式的中心构件在投影与空间树里都没有盒：还没生成过模型，先显示它（§5-3 按 (a)）。 */
 export function spatialCenterNotFoundMessage(refno: string): string {
-  return `构件 ${fromV1Refno(refno)} 还没有生成过模型，空间索引里没有它的包围盒；请先显示该构件，再按距离查询`;
+  return `构件 ${fromV1Refno(refno)} 尚未生成模型，请先显示该构件。`;
 }
 
 /** `rooms=` 给了而服务端房间体制此刻答不出来（422 `rooms_unavailable`）：一句能看懂的话，`status` 是 `/spatial/rooms` 那一套字面值。 */
 export function spatialRoomsUnavailableMessage(status: string | undefined, reason: string | undefined): string {
-  const head = `房间过滤此刻不可用${status ? `（${status}）` : ''}`;
-  return reason ? `${head}：${reason}` : `${head}；先去掉房间条件再查`;
+  return roomStatusMessage(status, reason);
 }
 
 function roomsUnavailableDetail(error: unknown): { status?: string; reason?: string } | null {
@@ -446,7 +446,7 @@ export function createGenModelV1SpatialSource(options: GenModelV1SpatialSourceOp
     },
     async rooms(options?: SpatialRoomsRequestOptions): Promise<SpatialRoomsResult> {
       if (!api.rooms) {
-        return { success: true, status: 'unsupported', reason: '当前服务端没有 /api/v1/spatial/rooms', definition_version: null, rooms: [] };
+        return { success: true, status: 'unsupported', reason: roomStatusMessage('unsupported'), definition_version: null, rooms: [] };
       }
       try {
         return spatialRoomsToLegacyResult(await api.rooms(options?.memberCounts ? { memberCounts: true } : undefined));
@@ -456,7 +456,7 @@ export function createGenModelV1SpatialSource(options: GenModelV1SpatialSourceOp
           return {
             success: true,
             status: 'unsupported',
-            reason: '当前服务端构建没有 /api/v1/spatial/rooms（旧版），房间过滤不可用',
+            reason: roomStatusMessage('unsupported'),
             definition_version: null,
             rooms: [],
           };

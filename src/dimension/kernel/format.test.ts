@@ -129,6 +129,12 @@ describe('formatDimensionLabel', () => {
     });
   });
 
+  it.each(['approximate', 'invalid'] as const)('prevents text overrides on %s user dimensions', role => {
+    const input = linear(role, 'OVERRIDE');
+    expect(formatDimensionLabel(input, deriveDimensionValue(input), DEFAULT_DIMENSION_FORMAT))
+      .toEqual({ ok: false, reason: 'authoritative-text-for-user-dimension' });
+  });
+
   it('accepts authoritative text only for external dimensions', () => {
     expect(
       formatDimensionLabel(
