@@ -113,7 +113,7 @@
     <div class="m-section" data-testid="bran-inspect-block">
       <div class="m-actions">
         <button type="button"
-          :disabled="!computeState.annotationCandidates.length && !branInspectMode"
+          :disabled="(conditionsChanged || !computeState.annotationCandidates.length) && !branInspectMode"
           data-testid="bran-xray-toggle"
           :aria-pressed="branInspectMode === 'xray'"
           title="保留管道和标注对象，淡化其余构件"
@@ -121,7 +121,7 @@
           {{ branInspectMode === 'xray' ? '取消淡化' : '淡化其他' }}
         </button>
         <button type="button"
-          :disabled="!computeState.annotationCandidates.length && !branInspectMode"
+          :disabled="(conditionsChanged || !computeState.annotationCandidates.length) && !branInspectMode"
           data-testid="bran-only-toggle"
           :aria-pressed="branInspectMode === 'only'"
           title="仅显示源管道和标注目标"
@@ -169,8 +169,8 @@
         <template v-if="computeState.queriedRadius !== null"> · 半径 {{ computeState.queriedRadius }} mm</template>
       </span>
     </div>
-    <p v-if="computeState.queriedSourceRefno && sourceChanged" class="m-section m-warning" role="status">
-      编号或半径已变，请重新计算。
+    <p v-if="computeState.queriedSourceRefno && conditionsChanged" class="m-section m-warning" role="status">
+      {{ sourceChanged ? '编号或半径已变，请重新计算。' : '查询条件已变，请重新计算。' }}
     </p>
     <div v-if="computeState.nounFacets.length" class="m-section" data-testid="bran-noun-facet">
       <div class="m-row m-between">
@@ -214,7 +214,7 @@
         </template>
         <template v-else>
           <button type="button"
-            :disabled="!refinableDrawnCount || computeState.loading"
+            :disabled="conditionsChanged || !refinableDrawnCount || computeState.loading"
             data-testid="bran-refine-all"
             @click="refineAllDrawnCandidates()">
             精算已标注项 ({{ refinableDrawnCount }})
@@ -226,6 +226,7 @@
           <button v-if="refinableListedCount > refinableDrawnCount"
             type="button"
             data-testid="bran-refine-listed"
+            :disabled="conditionsChanged"
             title="包含未标注项"
             @click="refineAllListedCandidates()">
             精算列表 ({{ refinableListedCount }})
@@ -279,7 +280,7 @@
         <button v-if="row.candidateKey && !row.parallel"
           type="button"
           :data-testid="'bran-refine-' + row.candidateKey"
-          :disabled="!canRefineCandidate(row.candidateKey)"
+          :disabled="conditionsChanged || !canRefineCandidate(row.candidateKey)"
           :title="isBranTargetMissing(row.refno) ? '构件已移出场景' : '重新计算外表面净距'"
           @click="refineBranCandidate(row.candidateKey)">
           {{ computeState.refiningKeys.includes(row.candidateKey) ? '精算中…' : '精算' }}
@@ -287,15 +288,12 @@
         <button v-if="row.candidateKey"
           type="button"
           :data-testid="'bran-draw-toggle-' + row.candidateKey"
+          :disabled="conditionsChanged"
           :aria-pressed="Boolean(row.drawn)"
           @click="toggleBranCandidateDrawn(row.candidateKey)">
           {{ row.drawn ? '已标注' : '标注' }}
         </button>
-        <button type="button"
-          @click="
-            jumpToRow(row);
-            $emit('select-refno', row.refno);
-          ">
+        <button type="button" :disabled="conditionsChanged" @click="jumpToRow(row)">
           跳转
         </button>
       </div>
@@ -335,7 +333,7 @@ import { branClearanceDimensionId } from '@/dimension';
 import { emitCommand } from '@/ribbon/commandBus';
 import { nounLabel } from '@/utils/propertyDisplay';
 
-defineEmits<{
+const emit = defineEmits<{
   'select-refno': [refno: string];
 }>();
 
@@ -404,16 +402,32 @@ function clearFocusTransformTimer(): void {
   }
 }
 
-onUnmounted(() => {
+// 跳转、定位和加载共享同一轮场景操作。恢复或更换查询时，也要撤销仍在等待几何的操作。
+let sceneAction: AbortController | undefined;
+function cancelSceneAction() {
+  sceneAction?.abort();
+  sceneAction = undefined;
   clearFocusTransformTimer();
-});
+  branInspectSeq++;
+  rangeBusy.value = false;
+  rangeError.value = '';
+}
+
+function beginSceneAction() {
+  cancelSceneAction();
+  sceneAction = new AbortController();
+  return sceneAction.signal;
+}
+
+onUnmounted(cancelSceneAction);
+watch([spatialCompute.queryEpoch, spatialCompute.draftSignature, branRangeDistance], cancelSceneAction, { flush: 'sync' });
 
 /**
  * 「计算并定位」：算完把相机框到「源 BRAN 整根管道 + 本次画出的最近目标」。
  * 之前这个按钮只发查询、根本不动相机（面板的 flyTo 能力只在行「跳转」里用过）——
  * 算完眼前还是原来那一屏，看不到自己那根管道，也看不出尺寸线量的是谁。
  */
-function focusSourceBran(): void {
+function focusSourceBran(signal: AbortSignal): void {
   clearFocusTransformTimer();
   const viewer = viewerContext.viewerRef.value;
   if (!viewer?.scene) return;
@@ -467,6 +481,7 @@ function focusSourceBran(): void {
   // 内容全裁掉 → 算完眼前一片空白（实机量到：相机 [-740,21019,19644]、far=1000、截图纯灰；
   // 改对后相机落在管道上、正常出图）。最多等 ~6s。
   const flyNow = (): void => {
+    if (signal.aborted || viewer !== viewerContext.viewerRef.value) return;
     const aabb = annotationAabb();
     if (aabb) flyToAabb(aabb);
   };
@@ -485,12 +500,12 @@ function focusSourceBran(): void {
 }
 
 async function runComputeScenario() {
-  await submitScenario();
-  // 查询失败（error 非空）时不乱动相机
-  if (computeState.value.error) return;
-  focusSourceBran();
-  // 算完自动隔离：源管 + 最近目标实体、其余半透明（后台做，不阻塞定位）
-  void autoIsolateAfterCompute();
+  const task = submitScenario();
+  const signal = beginSceneAction();
+  await task;
+  if (signal.aborted || computeState.value.error || !computeState.value.queriedSourceRefno || conditionsChanged.value) return;
+  focusSourceBran(signal);
+  if (clearanceStore.xrayUnrelatedModels.value) void autoIsolateAfterCompute();
 }
 
 function onAutoFollowChange(event: Event) {
@@ -519,6 +534,7 @@ async function showBranRange() {
     rangeError.value = '范围半径应为 1–100000 mm';
     return;
   }
+  const action = beginSceneAction();
   rangeBusy.value = true;
   try {
     spatialQuery.setMode('distance');
@@ -535,16 +551,17 @@ async function showBranRange() {
     spatialQuery.draft.onlyLoaded = false;
     spatialQuery.draft.onlyVisible = false;
     const submitted = spatialQuery.submitQuery();
-    const signal = spatialQuery.currentQuerySignal();
+    const querySignal = spatialQuery.currentQuerySignal();
+    const signal = querySignal ? AbortSignal.any([action, querySignal]) : action;
     await submitted;
-    if (signal?.aborted && !spatialQuery.error.value) return;
+    if (action.aborted || (signal.aborted && !spatialQuery.error.value)) return;
     if (spatialQuery.error.value || !(spatialQuery.resultSet.value?.fullMatches?.refnos.length || spatialQuery.resultSet.value?.items.length)) {
       rangeError.value = spatialQuery.error.value || '范围内没有构件';
       return;
     }
     const request = spatialQuery.resultSet.value.request;
     const stale = () => Boolean(signal?.aborted) || spatialQuery.resultSet.value?.request !== request;
-    const options = { onlyUnloaded: true, flyTo: true };
+    const options = { onlyUnloaded: true, flyTo: true, signal };
     const confirmed = await confirmSpatialLoad('范围显示', () => spatialQuery.countLoadTargets(options), stale, signal);
     if (!confirmed || stale()) return;
     await runWithPreservedResults(() => spatialQuery.loadResults(options));
@@ -556,13 +573,14 @@ async function showBranRange() {
       rangeError.value = spatialQuery.error.value;
     }
   } catch (err) {
-    rangeError.value = err instanceof Error ? err.message : String(err);
+    if (!action.aborted) rangeError.value = err instanceof Error ? err.message : String(err);
   } finally {
-    rangeBusy.value = false;
+    if (!action.aborted) rangeBusy.value = false;
   }
 }
 
 function restoreBranRange() {
+  cancelSceneAction();
   try {
     spatialQuery.restoreScene();
   } catch (err) {
@@ -623,6 +641,7 @@ async function setBranInspectMode(mode: BranInspectMode | ''): Promise<void> {
 }
 
 async function toggleBranInspect(mode: BranInspectMode) {
+  cancelSceneAction();
   await setBranInspectMode(branInspectMode.value === mode ? '' : mode);
 }
 
@@ -632,7 +651,7 @@ async function toggleBranInspect(mode: BranInspectMode) {
  * 已经在 X 光模式时不重复隔离：标注集合变了由上面的 watcher 按新集合重放。
  */
 async function autoIsolateAfterCompute(): Promise<void> {
-  if (!isBranScenario.value) return;
+  if (!isBranScenario.value || conditionsChanged.value) return;
   if (branInspectMode.value === 'xray') return;
   if (branInspectKeepRefnos().length === 0) return;
   await setBranInspectMode('xray');
@@ -640,7 +659,7 @@ async function autoIsolateAfterCompute(): Promise<void> {
 
 watch(() => currentScenarioState.value.annotationCandidates, candidates => {
   const mode = branInspectMode.value;
-  if (!mode) return;
+  if (!mode || (conditionsChanged.value && candidates.length)) return;
   const keep = candidates.length > 0 ? branInspectKeepRefnos() : [];
   // 集合暂时为空（补装几何触发的自动重查会先清再回填）：只恢复场景、保留模式，
   // 候选回填后下一次触发会按当前模式自动重放；若源 BRAN 已清空（如点击「清空净距」/ 重置场景），同时退出模式。
@@ -686,9 +705,13 @@ function hoverBranRowDimension(row: SpatialComputeResultRow, on: boolean) {
 async function jumpToRow(row: SpatialComputeResultRow) {
   const viewer = viewerContext.viewerRef.value;
   if (!viewer?.scene) return;
+  const action = beginSceneAction();
+  await runWithPreservedResults(() => spatialQuery.ensureRefnosLoaded([row.refno])).catch(() => null);
+  if (action.aborted || viewer !== viewerContext.viewerRef.value || conditionsChanged.value
+    || !computeState.value.resultRows.some(item => item.candidateKey === row.candidateKey)) return;
   suppressAutoFollowOnce(row.refno);
   selectionStore.setSelectedRefno(row.refno);
-  await runWithPreservedResults(() => spatialQuery.ensureRefnosLoaded([row.refno])).catch(() => null);
+  emit('select-refno', row.refno);
   viewer.scene.ensureRefnos([row.refno]);
   viewer.scene.setObjectsVisible([row.refno], true);
   viewer.scene.setObjectsSelected([row.refno], true);
@@ -718,8 +741,10 @@ const linkSource = computed(() => normalizeBranComputeRefno(computeState.value.s
 const sourceChanged = computed(() => {
   const state = computeState.value;
   return normalizeBranComputeRefno(state.suppoRefno) !== state.queriedSourceRefno
-    || (state.queriedRadius !== null && Number(state.searchRadius || 5000) !== state.queriedRadius);
+    || (state.queriedRadius !== null && Number(String(state.searchRadius).trim() || 5000) !== state.queriedRadius);
 });
+
+const conditionsChanged = computed(() => sourceChanged.value || spatialCompute.queryChanged.value);
 
 const pipeDistanceStore = usePipeDistanceStore();
 

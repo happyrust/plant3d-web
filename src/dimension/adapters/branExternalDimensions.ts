@@ -7,6 +7,7 @@ import type { BranNearestClearanceAnnotationCandidate } from '@/composables/useS
 
 import {
   branAnnotationPointsMm,
+  isApproximateBranClearance,
   isConfirmedIntersection,
   validBranPoint,
   verticalFallbackLabel,
@@ -125,7 +126,7 @@ export function branClearanceToExternalDimensions(
       continue;
     }
     const fallback = verticalFallbackLabel(item.candidate, item.provenance);
-    const approximate = !!fallback || !item.provenance || item.provenance.accuracyClass.startsWith('approximate-');
+    const approximate = isApproximateBranClearance(item.candidate, item.provenance);
     const role = resolveBranCandidateRole(item, approximate);
     const labelMm = Number(item.candidate.annotation?.label_mm);
     const groupLabel = nounLabel(item.targetGroup);

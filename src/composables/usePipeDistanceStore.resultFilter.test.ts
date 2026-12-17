@@ -68,6 +68,8 @@ describe('usePipeDistanceStore · 结果筛选与单条切换', () => {
     store.setResultMinDistance(700);
     expect(drawn()).toEqual([wall.id]);
     store.onlyActiveAnnotation.value = false;
+    expect(drawn()).toEqual([wall.id]);
+    store.setResultMinDistance(null);
     expect(store.annotationRecords.value).toEqual(clearance.visibleRecords.value);
     expect([...store.hiddenResultIds.value]).toEqual([third]);
     store.resetResultFilters();

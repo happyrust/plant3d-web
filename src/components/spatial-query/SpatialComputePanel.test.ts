@@ -3,6 +3,7 @@ import { createApp, h, nextTick } from 'vue';
 
 import SpatialComputePanel from './SpatialComputePanel.vue';
 
+import { useClearanceStore } from '@/clearance/stores/useClearanceStore';
 import { resetSpatialComputeStore, useSpatialCompute } from '@/composables/useSpatialCompute';
 
 /** viewerContext 桩：行悬停/跳转测试往里塞 viewport 与场景间谍。 */
@@ -46,7 +47,7 @@ const spatialQueryStub = vi.hoisted(() => {
     error: { value: '' },
     setMode: vi.fn((mode: string) => { draft.mode = mode; }),
     submitQuery: vi.fn(async () => {}),
-    loadResults: vi.fn(async () => {}),
+    loadResults: vi.fn(async (_options: { signal: AbortSignal }) => {}),
     countLoadTargets: vi.fn(() => 1),
     currentQuerySignal: () => undefined,
     isolateResults: vi.fn(),
@@ -317,7 +318,7 @@ describe('SpatialComputePanel · BRAN 中心线范围显示', () => {
     expect(spatialQueryStub.draft.specValues).toEqual([]);
     expect(spatialQueryStub.draft.onlyLoaded).toBe(false);
     expect(spatialQueryStub.submitQuery).toHaveBeenCalledTimes(1);
-    expect(spatialQueryStub.loadResults).toHaveBeenCalledWith({ onlyUnloaded: true, flyTo: true });
+    expect(spatialQueryStub.loadResults).toHaveBeenCalledWith(expect.objectContaining({ onlyUnloaded: true, flyTo: true, signal: expect.anything() }));
     expect(spatialQueryStub.isolateResults).toHaveBeenCalledWith(['24381_145018']);
   });
 
@@ -545,6 +546,71 @@ describe('SpatialComputePanel · 行与三维标注联动', () => {
     expect(setHover).toHaveBeenNthCalledWith(2, null);
   });
 
+  it.each(['再跳转', '清空', '换管', '卸载'])('加载第一行时%s，迟到的补装不会再选中或移动镜头', async action => {
+    const flyTo = vi.fn();
+    const scene = { ensureRefnos: vi.fn(), setObjectsVisible: vi.fn(), setObjectsSelected: vi.fn(), getAABB: vi.fn() };
+    viewerContextStub.viewerRef.value = { scene, cameraFlight: { flyTo } };
+    mounted = mountPanel();
+    const store = useSpatialCompute();
+    await store.submitScenario();
+    await nextTick();
+    let resolve!: () => void;
+    spatialQueryStub.ensureRefnosLoaded.mockImplementationOnce(() => new Promise(done => {
+      resolve = () => done({ ok: [], fail: [] });
+    }));
+    const rows = mounted.host.querySelectorAll<HTMLElement>('[data-testid="bran-result-row"]');
+    rows[0]!.querySelectorAll('button')[2]!.click();
+    if (action === '再跳转') {
+      rows[1]!.querySelectorAll('button')[2]!.click();
+      await vi.waitFor(() => expect(flyTo).toHaveBeenCalledOnce());
+      expect(scene.setObjectsSelected).toHaveBeenCalledWith(['24381_11'], true);
+    }
+    if (action === '清空') store.resetScenario();
+    if (action === '换管') store.currentScenarioState.value.suppoRefno = '24381_9999';
+    if (action === '卸载') {
+      mounted.unmount();
+      mounted = null;
+    }
+    resolve();
+    await new Promise(done => setTimeout(done, 0));
+    expect(flyTo).toHaveBeenCalledTimes(action === '再跳转' ? 1 : 0);
+    expect(scene.setObjectsSelected).not.toHaveBeenCalledWith(['24381_1'], true);
+  });
+
+  it.each(['恢复', '换管', '重算'])('范围显示等待补装时%s，旧查询不能飞行或隔离', async action => {
+    let resolve!: () => void;
+    spatialQueryStub.loadResults.mockImplementationOnce(() => new Promise<void>(done => { resolve = done; }));
+    mounted = mountPanel();
+    const store = useSpatialCompute();
+    mounted.host.querySelector<HTMLButtonElement>('[data-testid="bran-range-show"]')!.click();
+    await vi.waitFor(() => expect(spatialQueryStub.loadResults).toHaveBeenCalled());
+    const [options] = spatialQueryStub.loadResults.mock.calls.at(-1)!;
+    expect(options.signal.aborted).toBe(false);
+    if (action === '恢复') mounted.host.querySelector<HTMLButtonElement>('[data-testid="bran-range-restore"]')!.click();
+    if (action === '换管') store.currentScenarioState.value.suppoRefno = '24381_8888';
+    if (action === '重算') await store.submitScenario();
+    expect(options.signal.aborted).toBe(true);
+    resolve();
+    await new Promise(done => setTimeout(done, 0));
+    expect(spatialQueryStub.isolateResults).not.toHaveBeenCalled();
+  });
+
+  it.each(['structureCategory', 'verticalNouns', 'excludeNouns', 'targetNouns', 'structuralAngleDeg'] as const)(
+    '修改 %s 后提示重算并禁用旧列表的精算与标注', async field => {
+      mounted = mountPanel();
+      const store = useSpatialCompute();
+      await store.submitScenario();
+      const state = store.currentScenarioState.value;
+      if (field === 'structureCategory') state.structureCategory = 'slab';
+      else state[field] = field === 'structuralAngleDeg' ? '6' : 'COLU';
+      await nextTick();
+      expect(mounted.host.textContent).toContain('查询条件已变');
+      for (const id of ['bran-refine-all', 'bran-refine-WALL:24381_1', 'bran-expand-refine', 'bran-draw-toggle-WALL:24381_1']) {
+        expect(mounted.host.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.disabled).toBe(true);
+      }
+    },
+  );
+
   it('「跳转」选中目标并飞到整条净距段（两端留 500mm）而不是构件包围盒', async () => {
     const flyTo = vi.fn();
     const scene = {
@@ -627,6 +693,7 @@ describe('SpatialComputePanel · 行与三维标注联动', () => {
     });
 
     it('算完自动隔离：源管 + 最近目标实体、其余半透明（按钮变「取消淡化」，可再点退出）', async () => {
+      useClearanceStore().setXrayUnrelatedModels(true);
       viewerContextStub.viewerRef.value = { scene: { ensureRefnos, getAABB }, cameraFlight: { flyTo } };
       mounted = mountPanel();
       const { host } = mounted;
@@ -645,6 +712,17 @@ describe('SpatialComputePanel · 行与三维标注联动', () => {
     host.querySelector<HTMLButtonElement>('[data-testid="bran-xray-toggle"]')!.click();
     await vi.waitFor(() => expect(spatialQueryStub.restoreScene).toHaveBeenCalled());
     expect(host.querySelector('[data-testid="bran-xray-toggle"]')?.textContent?.trim()).toBe('淡化其他');
+    });
+
+    it('关闭全局淡化时只定位，仍可手动切换局部淡化', async () => {
+      useClearanceStore().setXrayUnrelatedModels(false);
+      viewerContextStub.viewerRef.value = { scene: { ensureRefnos, getAABB }, cameraFlight: { flyTo } };
+      mounted = mountPanel();
+      mounted.host.querySelector<HTMLButtonElement>('[data-testid="bran-compute-run"]')!.click();
+      await vi.waitFor(() => expect(flyTo).toHaveBeenCalledTimes(1));
+      expect(spatialQueryStub.isolateRefnos).not.toHaveBeenCalled();
+      mounted.host.querySelector<HTMLButtonElement>('[data-testid="bran-xray-toggle"]')!.click();
+      await vi.waitFor(() => expect(spatialQueryStub.isolateRefnos).toHaveBeenCalledTimes(1));
     });
 
     it('查询失败时不乱动相机', async () => {

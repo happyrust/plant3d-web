@@ -11,7 +11,7 @@
  * - `maxAngle`（°，1–15）：**本地轴线估算兜底**的平行容差角，只喂 `detectDtxBranchAxisDistances`，
  *   服务端精算路径不消费它。
  */
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 import type { Vec3 } from '@/types/vec3';
 
@@ -196,8 +196,19 @@ function nextDetection() {
 }
 
 function rowSelection() {
-  return JSON.stringify([selectedBranRefnos.value, selectedTubeKeys.value]);
+  return JSON.stringify([
+    selectedBranRefnos.value, selectedTubeKeys.value, pipeRowAlignMode.value, pipeRowMaxAdjacentMm.value,
+    selectedTubeKeys.value.length ? null : pipeRowMinCommonMm.value, pipeRowFallbackNormal.value,
+  ]);
 }
+
+watch(rowSelection, () => {
+  if (!lastRowContext || lastRowContext.sequence !== detectionSequence || !lastRowDetection.value) return;
+  lastRowContext = null;
+  lastRowDetection.value = null;
+  confirmedRowKeys.value = new Set();
+  detectNotice.value = '所选管道、直段或归排参数已变化，请重新检测。';
+}, { flush: 'sync' });
 
 /** 连排依赖整组选管的相对位置。任一成员变化都会影响邻接，不能继续确认旧预览。 */
 function geometryRefnos(): readonly string[] {
@@ -289,7 +300,12 @@ const visibleResults = computed(() => listedResults.value.filter(record => {
 
 const annotationRecords = computed(() => {
   const records = clearanceStore.visibleRecords.value;
-  if (!onlyActiveAnnotation.value) return records;
+  if (!onlyActiveAnnotation.value) {
+    if (resultMinDistance.value === null) return records;
+    const scoped = new Set(modeResults.value.map(record => record.id));
+    const visible = new Set(visibleResults.value.map(record => record.id));
+    return records.filter(record => !scoped.has(record.id) || visible.has(record.id));
+  }
   const id = clearanceStore.activeId.value;
   // 定位已隐藏的一行时，不把另一条管道的标注当作当前读数。
   const active = id && hiddenResultIds.value.has(id)
@@ -1010,6 +1026,16 @@ export function usePipeDistanceStore() {
     }
     const current = clearanceStore.measurementGuard();
     const selection = rowSelection();
+    const fallbackNormal = pipeRowFallbackNormal.value;
+    const settings = {
+      alignMode,
+      supportNormal: options.supportNormal && { ...options.supportNormal },
+      fallbackSupportNormal: fallbackNormal === 'none' ? undefined : PIPE_ROW_FALLBACK_NORMALS[fallbackNormal],
+      maxAdjacentCenterDistanceMm: pipeRowMaxAdjacentMm.value,
+      // 按选段检测时，用户直接指定了要测的共同区段。
+      minCommonLengthMm: tubeSegments.size > 0 ? undefined : pipeRowMinCommonMm.value,
+    };
+    lastRowDetection.value = null;
     pendingGeometry = { sequence, refnos: [...branRefnos, ...[...tubeSegments.values()].flatMap(set => [...set])] };
     isDetecting.value = true;
     detectError.value = null;
@@ -1030,7 +1056,7 @@ export function usePipeDistanceStore() {
       }
       if (sequence !== detectionSequence) return false;
       if (!current() || selection !== rowSelection()) {
-        detectError.value = '所选管道或直段已变化，请重新检测。';
+        detectError.value = '所选管道、直段或归排参数已变化，请重新检测。';
         lastRowDetection.value = null;
         lastRunSettledCount.value = 0;
         return false;
@@ -1128,15 +1154,7 @@ export function usePipeDistanceStore() {
         }
       }
 
-      const fallbackNormal = pipeRowFallbackNormal.value;
-      const detected = detectPipeRows(inputs, {
-        alignMode,
-        supportNormal: options.supportNormal,
-        fallbackSupportNormal: fallbackNormal === 'none' ? undefined : PIPE_ROW_FALLBACK_NORMALS[fallbackNormal],
-        maxAdjacentCenterDistanceMm: pipeRowMaxAdjacentMm.value,
-        // 选了直段就不限最短共同区段：用户亲手选的直段哪怕只并排一小截也要量
-        minCommonLengthMm: tubeSegments.size > 0 ? undefined : pipeRowMinCommonMm.value,
-      });
+      const detected = detectPipeRows(inputs, settings);
       // 缺段位置未知时，不能以另一截的同管成员证明本区段邻接完整。
       const detection = partial.size === 0 ? detected : {
         ...detected,
@@ -1196,7 +1214,7 @@ export function usePipeDistanceStore() {
     const context = lastRowContext;
     if (!detection || !context || context.sequence !== detectionSequence || context.selection !== rowSelection()
       || !clearanceStore.acceptCenterlines(context.sesnoByBran)) {
-      detectError.value = '识别预览已过期（之后有新的检测、清空或上下文切换），请重新检测后再确认';
+      detectError.value = '识别预览已过期，请按当前选管和归排参数重新检测后再确认';
       return 0;
     }
     const confirmed = new Set(confirmedRowKeys.value);

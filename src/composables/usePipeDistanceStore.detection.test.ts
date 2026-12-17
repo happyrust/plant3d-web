@@ -6,6 +6,7 @@ import { needsAxisEstimateFallback, usePipeDistanceStore, type PipeDetectionOutc
 import type { SurfaceClearanceResponse } from '@/api/genModelV1Api';
 
 import { GenModelV1ApiError } from '@/api/genModelV1Api';
+import { clearanceRecordsToExternalDimensions } from '@/clearance/adapters/clearanceExternalDimensions';
 import { pipeDistanceInputs } from '@/clearance/adapters/pipeDistanceRecords';
 import { pipeRowGapEstimated } from '@/clearance/domain/pipeRowTypes';
 import { surfaceClearanceToRecord } from '@/clearance/services/clearanceService';
@@ -132,6 +133,55 @@ describe('usePipeDistanceStore · 净距检测', () => {
     store.detachPersistence();
     store.clearResults();
     store.clearBranRefnos();
+  });
+
+  it('管间 320 mm 和连排 220 mm 按当前模式筛选，另一模式的标注不受影响', async () => {
+    const store = usePipeDistanceStore();
+    store.onlyActiveAnnotation.value = false;
+    store.detectionMode.value = 'all-pairs';
+    const refnos = ['24381_1001', '24381_1002'];
+    v1ApiMocks.genModelV1SurfaceClearance.mockResolvedValue(surfaceClearanceResponse());
+    await store.runDetection({ refnos, pairMode: 'all-pairs' });
+    const ids = () => clearanceRecordsToExternalDimensions(store.annotationRecords.value, {
+      pipeRowBothMetrics: store.pipeRowBothMetrics.value,
+    }).records.map(record => record.id);
+    const pair = ids();
+    expect(pair).toHaveLength(1);
+    store.setResultMinDistance(350);
+    expect(store.visibleResults.value).toHaveLength(0);
+    expect(ids()).toEqual([]);
+    store.onlyActiveAnnotation.value = true;
+    expect(ids()).toEqual([]);
+    store.onlyActiveAnnotation.value = false;
+    store.detectionMode.value = 'pipe-row';
+    store.pipeRowAlignMode.value = 'center';
+    store.pipeRowBothMetrics.value = false;
+    store.setBranRefnos(refnos);
+    v1ApiMocks.genModelV1SpatialCenterline.mockImplementation(async (id: string) => centerlineResponse(id, id.endsWith('1') ? 0 : 320, 100));
+    await store.runPipeRowDetection();
+    store.setResultMinDistance(350);
+    expect(store.visibleResults.value).toHaveLength(0);
+    expect(ids()).toEqual(pair);
+    store.setResultMinDistance(250);
+    store.pipeRowBothMetrics.value = true;
+    expect(store.visibleResults.value.map(row => row.pipeRow?.metric)).toEqual(['center-distance']);
+    expect(ids()).toHaveLength(2);
+    store.setResultMinDistance(null);
+    expect(ids()).toHaveLength(3);
+    store.pipeRowBothMetrics.value = false;
+    store.detectionMode.value = 'all-pairs';
+  });
+
+  it('等待中心线期间改变归排条件，旧计算不能生成结果', async () => {
+    const store = usePipeDistanceStore();
+    store.setBranRefnos(['24381_1001', '24381_1002']);
+    store.pipeRowMaxAdjacentMm.value = 1000;
+    const task = store.runPipeRowDetection();
+    store.pipeRowMaxAdjacentMm.value = 100;
+    expect(await task).toBe(false);
+    expect(store.detectError.value).toContain('归排参数');
+    expect(store.pipeResults.value).toHaveLength(0);
+    store.pipeRowMaxAdjacentMm.value = 1000;
   });
 
   it('detects neighbours of the full finite branch with bounded exact queries and keeps drafts on query failure', async () => {
@@ -709,6 +759,12 @@ describe('usePipeDistanceStore · 净距检测', () => {
     expect(held).toHaveLength(1);
     expect(held[0]!.estimatedGrouping).toBe(true);
     expect(store.pipeResults.value.filter(r => r.pipeRow?.alignMode === 'bottom')).toHaveLength(0);
+    store.pipeRowMaxAdjacentMm.value = 100;
+    expect(store.lastRowDetection.value).toBeNull();
+    expect(store.detectNotice.value).toContain('重新检测');
+    expect(store.confirmPipeRowGroups([held[0]!.key])).toBe(0);
+    store.pipeRowMaxAdjacentMm.value = 1000;
+    expect(await store.runPipeRowDetection({ alignMode: 'bottom' })).toBe(true);
     store.invalidateChangedGeometry(refno => refno === '24381_1002');
     expect(store.confirmPipeRowGroups([held[0]!.key])).toBe(0);
     expect(store.detectError.value).toContain('预览已过期');
