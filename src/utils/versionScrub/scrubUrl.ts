@@ -8,6 +8,8 @@
  * 先后只按 sesno（Chain_Order）比较。
  */
 
+import { toRefnoKey } from '../refnoKey';
+
 import { normalizePins, type Pins } from './pins';
 
 export type ScrubScope = 'self' | 'subtree';
@@ -27,11 +29,6 @@ export type ScrubUrlRead =
 
 export type ScrubUrlParsed = Extract<ScrubUrlRead, { kind: 'ok' }>;
 
-/** 与 `buildModelUnitVersionCompareUrl` 同一写法：去首尾空白，`/` 换成 `_` */
-function normalizeUnitRefno(raw: string): string {
-  return raw.trim().replace(/\//g, '_');
-}
-
 /** 十进制非负整数串转数值；不是整数串或超出安全整数范围时为 null */
 function parseIntegerText(raw: string): number | null {
   const text = raw.trim();
@@ -48,7 +45,7 @@ function parseIntegerText(raw: string): number | null {
 export function writeScrubUrl(href: string, state: ScrubUrlState): string {
   const url = new URL(href);
   const params = url.searchParams;
-  params.set('unit_refno', normalizeUnitRefno(state.unitRefno));
+  params.set('unit_refno', toRefnoKey(state.unitRefno));
   params.set('scope', state.scope);
   params.set('cursor', String(state.cursor));
   if (state.a !== null) params.set('compare_a', String(state.a));
@@ -72,7 +69,7 @@ export function readScrubUrl(search: string): ScrubUrlRead {
   if (rawCursor === null) return { kind: 'none' };
 
   const rawUnit = params.get('unit_refno') ?? '';
-  const unitRefno = normalizeUnitRefno(rawUnit);
+  const unitRefno = toRefnoKey(rawUnit);
   if (unitRefno === '') {
     return { kind: 'invalid', param: 'unit_refno', raw: rawUnit, unitRefno: null };
   }

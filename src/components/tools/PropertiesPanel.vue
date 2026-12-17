@@ -161,11 +161,11 @@ const groupMemberships = ref<GroupMembership[]>([]);
 let groupMembershipSeq = 0;
 
 watch(
-  () => [sel.selectedRefno.value, sel.selectedIsDeleted.value] as const,
-  async ([refno, deleted]) => {
+  () => [sel.selectedRefno.value, sel.selectedIsDeleted.value, sel.selectedVersionPin.value] as const,
+  async ([refno, deleted, pin]) => {
     const seq = ++groupMembershipSeq;
     groupMemberships.value = [];
-    if (!refno || deleted) return;
+    if (!refno || deleted || pin) return;
     try {
       const resp = await getModelSource().tree.ancestors(refno);
       if (seq !== groupMembershipSeq || !resp.success) return;
@@ -352,7 +352,7 @@ function isGroupCollapsed(groupId: string): boolean {
       :data-sesno="sel.selectedVersionPin.value.sesno"
       data-testid="properties-version-pin-notice">
       属性来自版本 <span class="font-semibold">{{ sel.selectedVersionPin.value.label }} · sesno {{ sel.selectedVersionPin.value.sesno }}</span>
-      （版本对比快照）
+      <span v-if="sel.selectedVersionPin.value.label === '浏览'">（随时间轴更新）</span>
     </div>
 
     <div v-if="sel.propertiesData.value" class="property-filter">
@@ -378,6 +378,9 @@ function isGroupCollapsed(groupId: string): boolean {
       </div>
     </div>
 
+    <div v-else-if="sel.propertiesMissing?.value" data-testid="properties-version-missing" class="inspector-empty">
+      {{ sel.propertiesMissing.value }}
+    </div>
     <!-- 错误状态 -->
     <details v-else-if="sel.propertiesError.value" class="p-3 text-xs leading-5 text-slate-600 [overflow-wrap:anywhere]">
       <summary class="cursor-pointer text-red-800">属性加载失败，查看详情</summary>

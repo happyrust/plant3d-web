@@ -1,4 +1,4 @@
-import { ref, type Ref } from 'vue';
+import { ref, shallowRef, type Ref } from 'vue';
 
 import type { CursorTrigger } from '@/composables/useVersionScrubber';
 import type { ModelNodeDiffScope, ModelVersion, ModelVersionGeometry, ModelVersionSource } from '@/model-source';
@@ -6,7 +6,8 @@ import type { ModelUnitGeometryDiff } from '@/utils/modelUnitVersionCompare';
 import type { BrowseFrameDetail, ModelUnitCompareBrowseApi, ModelUnitCompareController } from '@/viewer/modelUnitCompareController';
 
 import { HistoryQueryError, ModelVersionRouteUnavailableError } from '@/model-source/modelVersionErrors';
-import { buildModelUnitCompareView, type LoadedModelUnitComparePair } from '@/utils/modelUnitCompareLoader';
+import { readHistoryAttributes } from '@/utils/historyAttributes';
+import { buildModelUnitCompareView, pickModelUnitCompareGeometry, type LoadedModelUnitComparePair } from '@/utils/modelUnitCompareLoader';
 import { compareModelUnitGeometry, geometrySnapshotsFromInstanceEntries } from '@/utils/modelUnitVersionCompare';
 import { abortableSleep, retryOnBusy } from '@/utils/versionScrub/busyRetry';
 import { createDwellGate, CURSOR_DWELL_MS, PREFETCH_DWELL_MS, type DwellSchedule } from '@/utils/versionScrub/dwellGate';
@@ -76,6 +77,8 @@ export type VersionFramesState = {
   mode: Ref<'idle' | 'browse' | 'compare'>;
   /** 刻度的加载 / 失败标记（3.12、4.9） */
   tickStatus: Ref<Map<number, 'loading' | 'failed'>>;
+  /** 成功显示的单版。游标移动到另一版时保留到新帧就绪。 */
+  displayedFrame: Ref<Pick<BrowseFrameDetail, 'sesno' | 'attributesAt'> | null>;
   errors: Ref<VersionFrameError[]>;
   /** 服务端没有实时历史查询，本面板会话改走逐版生成（10.1） */
   legacyFallback: Ref<boolean>;
@@ -140,6 +143,7 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
 
   const mode = ref<'idle' | 'browse' | 'compare'>('idle');
   const tickStatus = ref<Map<number, 'loading' | 'failed'>>(new Map());
+  const displayedFrame = shallowRef<Pick<BrowseFrameDetail, 'sesno' | 'attributesAt'> | null>(null);
   const errors = ref<VersionFrameError[]>([]);
   const legacyFallback = ref(false);
   const pendingConfirm = ref<(SubtreePlan & { kind: 'confirm' }) | null>(null);
@@ -194,7 +198,12 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
   }
 
   function addError(entry: VersionFrameError): void {
-    errors.value = [...errors.value, entry];
+    if (mode.value === 'browse' && entry.sesno === ctx?.cursor) {
+      const previous = displayedFrame.value;
+      const retained = previous && previous.sesno !== entry.sesno ? `，仍显示会话 ${previous.sesno}` : '';
+      deps.controller.browseBadge(`会话 ${entry.sesno} 加载失败${retained}`);
+    }
+    errors.value = [...errors.value.filter((item) => item.sesno !== entry.sesno || item.unitRefno !== entry.unitRefno), entry];
   }
 
   function protect(): ProtectSet {
@@ -460,7 +469,7 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
 
   async function showCursorFrame(unitRefnos?: string[]): Promise<void> {
     const context = ctx;
-    if (!context || mode.value !== 'browse') return;
+    if (!context || mode.value !== 'browse' || deps.controller.browseLayerReady === false) return;
     const sesno = context.cursor;
     const targets = unitRefnos ?? unitsFor(sesno);
     if (!targets) return;
@@ -474,25 +483,48 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
     const reason = first && missingReasons.get(first.key);
     const units = frames.map(({ unitRefno, geometryKey, geometry }) => ({ unitRefno, geometryKey, entries: geometry.entries }));
     const current = () => ctx === context && context.cursor === sesno && mode.value === 'browse';
-    if (reason && frames.length === 1 && context.scope === 'self') {
+    const missing = reason && frames.length === 1 && context.scope === 'self';
+    const available = new Set(targets);
+    const unavailableUnitRefnos = unitRefnos ? unitsFor(sesno)?.filter((unit) => !available.has(unit)) : undefined;
+    let failures: string[] = [];
+    const attributesAt: NonNullable<BrowseFrameDetail['attributesAt']> = (refno, signal) => {
+      if (missing) return Promise.resolve({ sesno, exists: false, noun: null, attributes: [] });
+      const frame = frames.find((item) => item.unitRefno === refno || item.geometry.entries.has(refno))
+        ?? (context.scope === 'self' ? first : undefined);
+      return readHistoryAttributes(deps.source, { dbnum: context.dbnum, refno, sesno }, signal,
+        frame && { version: versionOf(frame), geometry: frame.legacySnapshotKey ? frame.geometry : undefined });
+    };
+    if (missing) {
       deps.controller.browseMissing(sesno, reason);
     } else {
       const diffRows = diffRowsFor(units);
       try {
-        await deps.controller.browseShow(
-          { dbnum: context.dbnum, sesno, sessionTime: first?.sessionTime ?? null, units },
+        const shown = await deps.controller.browseShow(
+          { dbnum: context.dbnum, sesno, sessionTime: first?.sessionTime ?? null, units, attributesAt, unavailableUnitRefnos },
           diffRows ? { diffRows } : {},
         );
+        if (shown === false) return;
+        if (shown) failures = shown.failures;
       } catch (error) {
         if (!current() || isAbortError(error)) return;
+        // 取数失败时旧帧还在，三维换帧失败时旧对象已撤下。
+        displayedFrame.value = null;
+        installedKeys = [];
+        installedKey = null;
         setTick(sesno, 'failed');
         addError({ sesno, code: codeOf(error), message: messageOf(error) });
         return;
       }
     }
     if (!current()) return;
+    if (displayedFrame.value?.sesno !== sesno || unitRefnos) displayedFrame.value = { sesno, attributesAt };
+    if (failures.length) {
+      setTick(sesno, 'failed');
+      addError({ sesno, code: 'LAYER_LOAD_FAILED', message: failures.join('、') });
+    }
+    const failedCount = failures.length + (unavailableUnitRefnos?.length ?? 0);
     const pin = singlePin();
-    deps.controller.browseBadge(browseBadgeText(reason && frames.length === 1 && context.scope === 'self'
+    deps.controller.browseBadge(failedCount ? `浏览 · 会话 ${sesno} · ${failedCount} 个单元加载失败` : browseBadgeText(missing
       ? { kind: 'missing', sesno, reason }
       : { kind: 'shown', sesno, sessionTime: first?.sessionTime ?? null,
         pin: pin === null ? null : { side: lastPins.a === null ? 'b' : 'a', sesno: pin } }));
@@ -689,9 +721,8 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
     // 游标已经移走：角标与视口归游标所在那一版，这里只结自己这一格的刻度与错误
     if (context.cursor !== sesno) return;
     const available = unitRefnos.filter((unit) => getFrame(cache, keyOf(unit, sesno)));
+    if (failed && !available.length) return;
     await showCursorFrame(available);
-    if (ctx !== context || mode.value !== 'browse' || context.cursor !== sesno) return;
-    if (failed > 0) deps.controller.browseBadge(`浏览 · sesno ${sesno} · ${failed} 个单元加载失败`);
   }
 
   async function fetchUnitAt(unitRefno: string, sesno: number, signal: AbortSignal): Promise<void> {
@@ -840,6 +871,7 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
     const { a, b } = lastPins;
     if (!context || a === null || b === null || a >= b) return;
     const run = ++compareRun;
+    errors.value = errors.value.filter((entry) => entry.sesno !== a && entry.sesno !== b);
     const current = () => ctx === context && mode.value === 'compare' && run === compareRun;
     mode.value = 'compare';
     pendingConfirm.value = null;
@@ -923,12 +955,11 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
       // 对比模式下点构件按 side 取那一侧的几何；快照句柄原样交回 `attributesAt`
       attributesAt: async (side, refno, signal) => {
         const sesno = side === 'before' ? a : b;
-        if (deps.source.attributesAtSesno) {
-          return deps.source.attributesAtSesno({ dbnum: context.dbnum, refno, sesno }, { signal });
-        }
-        const frame = loaded.find((item) => item.geometries[side].refnos.includes(refno))?.geometries[side];
-        if (!frame) throw new Error(`对比几何里没有 ${refno}`);
-        return deps.source.attributesAt(frame, refno, { signal });
+        const geometry = pickModelUnitCompareGeometry(loaded, side, refno, 'lenient');
+        const version = loaded.find((item) => item.geometries[side] === geometry)!.pair[side];
+        return readHistoryAttributes(deps.source, { dbnum: context.dbnum, refno, sesno }, signal, {
+          version, geometry: geometry.handle ? geometry : undefined,
+        });
       },
       asUnits: context.unitRefnos.length > 1,
     });
@@ -938,12 +969,22 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
     const side = sameUnits && previous.b === b && previous.a !== a ? 'before'
       : sameUnits && previous.a === a && previous.b !== b ? 'after' : null;
     if (side) {
-      await deps.controller.replaceSide(side, view.detail[side], view.detail, current);
+      if (await deps.controller.replaceSide(side, view.detail[side], view.detail, current) === false) {
+        if (current()) {
+          displayedPair = null;
+          throw new Error('三维视口未能更新对比版本，请重试');
+        }
+        return;
+      }
     } else {
       displayedPair = null;
-      if (await deps.controller.open(view.detail, { shouldApply: current }) === false) return;
+      if (await deps.controller.open(view.detail, { shouldApply: current }) === false) {
+        if (current()) throw new Error('三维视口未能打开对比版本，请重试');
+        return;
+      }
     }
     if (!current()) return;
+    displayedFrame.value = null;
     displayedPair = { a, b, units: context.unitRefnos };
     installedKeys = context.unitRefnos.flatMap((unit) => [keyOf(unit, a), keyOf(unit, b)]);
     installedKey = null;
@@ -993,6 +1034,7 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
   async function exitBrowse(): Promise<void> {
     const comparing = mode.value === 'compare';
     mode.value = 'idle';
+    displayedFrame.value = null;
     ctx = null;
     compareRun++;
     displayedPair = null;
@@ -1042,6 +1084,7 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
 
   return {
     mode,
+    displayedFrame,
     tickStatus,
     errors,
     legacyFallback,

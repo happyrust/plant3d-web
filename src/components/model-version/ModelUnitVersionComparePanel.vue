@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue';
 
-import { GitCompare, RefreshCw } from 'lucide-vue-next';
+import { Box, History, ListFilter, LocateFixed, Search } from 'lucide-vue-next';
 
 import NodeVersionAttributesTab from './NodeVersionAttributesTab.vue';
 import NodeVersionModelTab from './NodeVersionModelTab.vue';
@@ -13,6 +13,7 @@ import type { ChangedElementRow } from './nodeVersionPanelFormat';
 import { ensureDbMetaInfoLoaded, getDbnumByRefno } from '@/composables/useDbMetaInfo';
 import { ensurePanelAndActivate } from '@/composables/useDockApi';
 import { useNodeVersionTimeline } from '@/composables/useNodeVersionTimeline';
+import { getGlobalSelectedRefno } from '@/composables/useSelectionStore';
 import { dispatchTreeDiffContext } from '@/composables/useTreeVersionDiff';
 import { useVersionFrames } from '@/composables/useVersionFrames';
 import { useVersionScrubber } from '@/composables/useVersionScrubber';
@@ -23,12 +24,12 @@ import {
   type ModelNodeDiffGroup,
   type ModelNodeDiffStatus,
   type ModelNodeDiffSummary,
-  type ModelNodeVersionTimeline,
   type ModelSource,
   type ModelVersion,
   type ModelVersionGeometry,
   type ModelVersionImpactKind,
 } from '@/model-source';
+import { readHistoryAttributes } from '@/utils/historyAttributes';
 import {
   buildModelUnitCompareView,
   loadModelUnitComparePairs,
@@ -56,14 +57,17 @@ import {
   type ModelUnitVersionCompareEventDetail,
   type ModelUnitVersionCompareRuntimeState,
 } from '@/utils/modelUnitVersionCompare';
+import { historyErrorText, modelErrorText, queryAttributeHistory, queryModelVersions, queryNodeHistory } from '@/utils/nodeHistoryQuery';
 import {
   buildNodeTimelineRows,
+  defaultNodeVersionPair,
   foldAttributeChanges,
   viewFromAttributeDiff,
   viewFromFold,
   type AttributeNetDiffView,
   type NodeTimelineRow,
 } from '@/utils/nodeVersionTimeline';
+import { toRefnoKey } from '@/utils/refnoKey';
 import { readScrubUrl, reconcileScrubState, writeScrubUrl } from '@/utils/versionScrub/scrubUrl';
 import {
   createLazyBrowseApi,
@@ -94,11 +98,11 @@ const dbnum = ref<number | null>(null);
 const versions = ref<ModelVersion[]>([]);
 /** 属性变化时间线取不到的原因（旧服务端没有这条路由等）；取到了为 null */
 const historyUnavailable = ref<string | null>(null);
-/**
- * 节点版本表（`listNodeVersions` scope=subtree，CONTEXT「节点版本表」）只在节点是容器（不在任何单元下）时去取——
- * 单元及以下的子树 ≈ 所属单元，单元表已经给了。旧服务端没有这条路由时 `nodeVersionsUnavailable` 说明原因，面板退回「手填会话号」。
- */
-const nodeVersionsUnavailable = ref<string | null>(null);
+const modelVersionsError = ref<string | null>(null);
+const retryingVersions = ref(false);
+const retryingHistory = ref(false);
+const selectedNode = computed(() => toRefnoKey(getGlobalSelectedRefno()));
+let timelineFailed = false;
 /** 本次对比持有的版本几何，关闭 / 重查时 `release()`（gen-model-v1 下是服务端快照） */
 let heldGeometries: ModelVersionGeometry[] = [];
 const loadingVersions = ref(false);
@@ -142,8 +146,12 @@ let summaryRequestId = 0;
 let selfDiffRequestId = 0;
 /** 版本对、节点或浏览会话变化时，正在装载的普通对比不能再派发 open。 */
 let compareRequestId = 0;
+type CompareView = ReturnType<typeof buildModelUnitCompareView>;
+let pendingView: CompareView | null = null;
+const waitingForViewer = ref<'open' | 'browse' | 'compare' | null>(null);
+const ordinaryViews = new WeakSet<CompareView['detail']>();
 
-const normalizedRefno = computed(() => unitRefno.value.trim().replace(/\//g, '_'));
+const normalizedRefno = computed(() => toRefnoKey(unitRefno.value));
 
 /**
  * 时间线那一半（`useNodeVersionTimeline`，P2-2 抽出）：三条时间线并成一条、对比范围、A / B、两个勾选、折叠、手填。
@@ -194,11 +202,34 @@ const timelineSlice = nodeTimeline.slice;
 const queriedRefno = computed(() => elementTimeline.value?.refno ?? normalizedRefno.value);
 const comparedUnitRefno = computed(() => elementTimeline.value?.unitRefno ?? queriedRefno.value);
 
+const singleSesno = computed(() => frames.mode.value === 'browse'
+  ? frames.displayedFrame.value?.sesno ?? null
+  : beforeSesno.value ?? afterSesno.value ?? timelineRows.value[0]?.sesno ?? null);
+const detailAttributes = computed<ModelUnitCompareAttributesAt>(() => {
+  const db = dbnum.value;
+  const a = pairReady.value ? beforeSesno.value : singleSesno.value;
+  const b = afterSesno.value;
+  const displayed = !pairReady.value && frames.mode.value === 'browse' ? frames.displayedFrame.value : null;
+  const runtime = compareRuntime.value;
+  const ready = compareCompleted.value && runtime?.status === 'ready' && runtime.detail.dbnum === db
+    && runtime.detail.before.sesno === a && runtime.detail.after.sesno === b ? runtime.detail : null;
+  return (side, refno, signal) => {
+    const sesno = side === 'before' ? a : b;
+    if (db === null || sesno === null) throw new Error('请先选择会话');
+    if (displayed?.attributesAt && displayed.sesno === sesno) return displayed.attributesAt(refno, signal);
+    if (ready?.attributesAt && (ready.refnos.includes(refno) || ready.unitRefno === refno || ready.units?.some((unit) => unit.unitRefno === refno))) {
+      return ready.attributesAt(side, refno, signal);
+    }
+    return readHistoryAttributes(getModelSource().versions, { dbnum: db, refno, sesno }, signal);
+  };
+});
+
 const selectedBefore = computed(() => versionFor(beforeSesno.value));
 const selectedAfter = computed(() => versionFor(afterSesno.value));
 /** 两个版本几何相同的承诺（`ModelVersion.geometryKey` 相等）；键缺失时不承诺 */
 const sameGeometry = computed(() => sameModelUnitGeometryKey(selectedBefore.value, selectedAfter.value));
-const shareStatus = ref<'idle' | 'copied' | 'address'>('idle');
+type ShareKind = 'compare' | 'scrub';
+const share = ref<{ kind: ShareKind; status: 'idle' | 'copied' | 'address' } | null>(null);
 
 /** `所有子节点` 下属性对比的构件清单：差异摘要里有变的行，节点自身置顶（Q12 a） */
 const changedElementRows = computed<ChangedElementRow[]>(() => {
@@ -229,8 +260,8 @@ function versionFor(sesno: number | null): ModelVersion | null {
   };
 }
 
-function dispatch(detail: ModelUnitVersionCompareEventDetail): void {
-  window.dispatchEvent(new CustomEvent(MODEL_UNIT_VERSION_COMPARE_EVENT, { detail }));
+function dispatch(detail: ModelUnitVersionCompareEventDetail): boolean {
+  return !window.dispatchEvent(new CustomEvent(MODEL_UNIT_VERSION_COMPARE_EVENT, { detail, cancelable: true }));
 }
 
 function messageOf(value: unknown): string {
@@ -252,53 +283,90 @@ function optionalSource(): Partial<ModelSource> & { versions?: Partial<ModelSour
   return getModelSource() as Partial<ModelSource> & { versions?: Partial<ModelSource['versions']> };
 }
 
-/** 属性变化时间线：新路由，旧服务端没有就照实说、只给版本表那一半 */
-async function loadAttributeHistory(resolvedDbnum: number, refno: string): Promise<ModelAttributeHistory | null> {
-  const fetcher = optionalSource().versions?.attributeHistory;
-  if (typeof fetcher !== 'function') {
-    historyUnavailable.value = '当前模型来源没有属性变化时间线';
-    return null;
+function updateNotice(): void {
+  const timeline = elementTimeline.value;
+  if (!timeline) return;
+  const messages = [];
+  if (!timeline.unitRefno) {
+    messages.push(`${timeline.refno}（${timeline.noun || '类型未知'}）不在任何最小交付单元下。`
+      + (nodeVersions.value ? `切到「所有子节点」可按单元对比几何，子树时间线 ${nodeVersions.value.versions.length} 版来自 node/versions。` : '可查看节点的属性变化。'));
   }
+  if (!timelineRows.value.length && !modelVersionsError.value && !historyUnavailable.value) messages.push('该节点暂无历史变化记录。');
+  notice.value = messages.join(' ') || null;
+}
+
+function fillEmptyPair(): void {
+  if (beforeSesno.value !== null || afterSesno.value !== null) return;
+  const { a, b } = defaultNodeVersionPair(timelineRows.value);
+  beforeSesno.value = a;
+  afterSesno.value = b;
+}
+
+/** 重试只替换失败的数据，保留已选 A / B、范围和已加载的属性。 */
+async function loadModelVersions(retry = false): Promise<void> {
+  const node = elementTimeline.value;
+  const db = dbnum.value;
+  if (!node || db === null || retryingVersions.value) return;
+  const run = requestId;
+  const initialA = beforeSesno.value;
+  const initialB = afterSesno.value;
+  const initialScope = scope.value;
+  const initialCursor = scrubber.cursor.value;
+  retryingVersions.value = retry;
   try {
-    const history = await fetcher.call(getModelSource().versions, resolvedDbnum, refno);
+    const source = getModelSource();
+    const timeline = timelineFailed ? await source.versions.listElementVersions(db, node.refno) : node;
+    if (run !== requestId) return;
+    if (timelineFailed) {
+      timelineFailed = false;
+      elementTimeline.value = timeline;
+      fillEmptyPair();
+    }
+    const result = await queryModelVersions(source, timeline);
+    if (run !== requestId) return;
+    versions.value = result.versions;
+    nodeVersions.value = result.nodeVersions;
+    modelVersionsError.value = null;
+    // 容器的节点版本表会补齐自身变化。仅首次加载且用户尚未操作时，用完整时间线选最近两版。
+    if (result.nodeVersions && !retry && initialA === beforeSesno.value && initialB === afterSesno.value
+      && initialScope === scope.value && initialCursor === scrubber.cursor.value && !browsing.value && !compareActive.value) {
+      const { a, b } = defaultNodeVersionPair(timelineRows.value);
+      beforeSesno.value = a;
+      afterSesno.value = b;
+      scrubber.cursor.value = scrubber.versions.value.at(-1)?.sesno ?? null;
+    } else fillEmptyPair();
+  } catch (cause) {
+    if (run === requestId) modelVersionsError.value = timelineFailed ? messageOf(cause) : modelErrorText(cause, hasUnit.value);
+  } finally {
+    if (run === requestId) {
+      retryingVersions.value = false;
+      updateNotice();
+    }
+  }
+}
+
+async function retryHistory(): Promise<void> {
+  const node = elementTimeline.value;
+  const db = dbnum.value;
+  if (!node || db === null || retryingHistory.value) return;
+  const run = requestId;
+  retryingHistory.value = true;
+  try {
+    const history = await queryAttributeHistory(getModelSource(), db, node.refno);
+    if (run !== requestId) return;
+    attributeHistory.value = history;
     historyUnavailable.value = null;
-    return history;
+    const hadPair = pairReady.value;
+    fillEmptyPair();
+    if (hadPair && scope.value === 'self') void loadSelfDiff();
+    if (expandedElement.value === node.refno) retryDiff(node.refno);
   } catch (cause) {
-    historyUnavailable.value = cause instanceof ModelVersionRouteUnavailableError
-      ? '服务端还没有 element/attribute-history：时间线上没有保存人 / 备注与逐属性变化，只有版本表那一半'
-      : `属性变化时间线取不到：${messageOf(cause)}`;
-    return null;
-  }
-}
-
-/** 节点版本表（容器的子树时间线）：新路由，旧服务端没有就照实说、退回手填会话号 */
-async function loadNodeVersions(resolvedDbnum: number, refno: string): Promise<ModelNodeVersionTimeline | null> {
-  const fetcher = optionalSource().versions?.listNodeVersions;
-  if (typeof fetcher !== 'function') {
-    nodeVersionsUnavailable.value = '当前模型来源没有节点版本表';
-    return null;
-  }
-  try {
-    const table = await fetcher.call(getModelSource().versions, resolvedDbnum, refno, 'subtree');
-    nodeVersionsUnavailable.value = null;
-    return table;
-  } catch (cause) {
-    nodeVersionsUnavailable.value = cause instanceof ModelVersionRouteUnavailableError
-      ? '服务端还没有 node/versions：容器的子树时间线列不出来，这里只列它自己，A / B 可手填会话号'
-      : `子树时间线取不到：${messageOf(cause)}`;
-    return null;
-  }
-}
-
-/** 叶子判定：问一下树口有没有成员；没有树口（或问失败）就不判，开关照常可用 */
-async function probeMembers(refno: string): Promise<boolean | null> {
-  const tree = optionalSource().tree;
-  if (!tree || typeof tree.children !== 'function') return null;
-  try {
-    const response = await tree.children(refno, 1);
-    return (response?.children?.length ?? 0) > 0;
-  } catch {
-    return null;
+    if (run === requestId) historyUnavailable.value = historyErrorText(cause);
+  } finally {
+    if (run === requestId) {
+      retryingHistory.value = false;
+      updateNotice();
+    }
   }
 }
 
@@ -312,6 +380,8 @@ async function loadVersions(): Promise<void> {
   void exitBrowse();
   closeCompare();
   const run = ++requestId;
+  timelineFailed = false;
+  retryingHistory.value = false;
   error.value = null;
   notice.value = null;
   rows.value = [];
@@ -321,7 +391,9 @@ async function loadVersions(): Promise<void> {
   scrubber.cursor.value = null;
   scrubUrlNotice.value = null;
   historyUnavailable.value = null;
-  nodeVersionsUnavailable.value = null;
+  modelVersionsError.value = null;
+  retryingVersions.value = false;
+  loadingVersions.value = false;
   diffSummary.value = null;
   diffSummaryError.value = null;
   diffSummaryUnavailable.value = false;
@@ -342,33 +414,20 @@ async function loadVersions(): Promise<void> {
   try {
     await ensureDbMetaInfoLoaded();
     const resolvedDbnum = getDbnumByRefno(refno);
-    // 先问这个节点的两列时间线：它自己哪几版变过，以及它属于哪个交付单元（几何只按单元生成，对比得拿它去取）
-    const timeline = await getModelSource().versions.listElementVersions(resolvedDbnum, refno);
     if (run !== requestId) return;
-    // 容器（不在任何单元下）的子树时间线只有 node/versions 能列；单元及以下的子树 ≈ 所属单元，单元表已经给了
-    const [history, members, subtree] = await Promise.all([
-      loadAttributeHistory(resolvedDbnum, refno),
-      probeMembers(refno),
-      timeline.unitRefno ? Promise.resolve(null) : loadNodeVersions(resolvedDbnum, refno),
-    ]);
+    const result = await queryNodeHistory(getModelSource(), resolvedDbnum, refno);
     if (run !== requestId) return;
-    let unitVersions: ModelVersion[] = [];
-    if (timeline.unitRefno) {
-      unitVersions = await getModelSource().versions.listVersions(resolvedDbnum, timeline.unitRefno);
-      if (run !== requestId) return;
-    } else if (subtree) {
-      notice.value = `${refno}（${timeline.noun || '类型未知'}）不在任何最小交付单元下：几何按其下的单元分组对比（模型对比 tab），`
-        + `子树时间线 ${subtree.versions.length} 版来自 node/versions。`;
-    } else {
-      notice.value = `${refno}（${timeline.noun || '类型未知'}）不在任何最小交付单元下：没有可对比的几何，`
-        + `属性变化时间线照常可看；${nodeVersionsUnavailable.value ?? '子树时间线取不到'}。`;
-    }
+    const { timeline, history, hasMembers: members } = result;
+    historyUnavailable.value = result.historyError;
+    timelineFailed = !!result.timelineError;
+    modelVersionsError.value = result.timelineError;
     dbnum.value = resolvedDbnum;
-    versions.value = unitVersions;
-    // 缺省范围（Q10 c）与缺省 A / B（范围内最近两版）由时间线那一半定
-    nodeTimeline.setNode({ timeline, history, nodeVersions: subtree, hasMembers: members });
-    if (timelineRows.value.length === 0) {
-      notice.value = [notice.value, `${refno} 在整条会话链上没有任何一版变化`].filter(Boolean).join(' ');
+    nodeTimeline.setNode({ timeline, history, nodeVersions: null, hasMembers: members });
+    if (timelineFailed) {
+      setScope('self');
+      updateNotice();
+    } else {
+      await loadModelVersions();
     }
   } catch (cause) {
     if (run === requestId) {
@@ -385,26 +444,30 @@ async function loadVersions(): Promise<void> {
   }
 }
 
+async function copyHistoryLink(kind: ShareKind, link: string): Promise<void> {
+  window.history.replaceState(window.history.state, '', link);
+  share.value = { kind, status: 'idle' };
+  const attempt = share.value;
+  try {
+    await navigator.clipboard.writeText(link);
+    attempt.status = 'copied';
+  } catch {
+    attempt.status = 'address';
+  }
+}
+
 async function copyCompareLink(): Promise<void> {
   if (!pairReady.value || beforeSesno.value === null || afterSesno.value === null) return;
-  const link = buildModelUnitVersionCompareUrl(
+  await copyHistoryLink('compare', buildModelUnitVersionCompareUrl(
     window.location.href,
     elementTimeline.value?.refno ?? normalizedRefno.value,
     beforeSesno.value,
     afterSesno.value,
-  );
-  window.history.replaceState(window.history.state, '', link);
-  try {
-    if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
-    await navigator.clipboard.writeText(link);
-    shareStatus.value = 'copied';
-  } catch {
-    shareStatus.value = 'address';
-  }
+  ));
 }
 
 watch([elementTimeline, beforeSesno, afterSesno], () => {
-  shareStatus.value = 'idle';
+  share.value = null;
 });
 
 /**
@@ -432,12 +495,14 @@ function normalizeSelectedPair(): void {
  */
 async function netDiffOf(refno: string, a: number, b: number, knownHistory: ModelAttributeHistory | null): Promise<AttributeNetDiffView> {
   const source = optionalSource().versions;
+  const db = dbnum.value!;
+  const query = requestId;
   const diffFetcher = source?.attributeDiff;
   if (!attributeDiffUnavailable.value && typeof diffFetcher === 'function') {
     try {
-      return viewFromAttributeDiff(await diffFetcher.call(getModelSource().versions, dbnum.value!, refno, a, b));
+      return viewFromAttributeDiff(await diffFetcher.call(source, db, refno, a, b));
     } catch (cause) {
-      if (!(cause instanceof ModelVersionRouteUnavailableError)) throw cause;
+      if (!(cause instanceof ModelVersionRouteUnavailableError) || query !== requestId) throw cause;
       attributeDiffUnavailable.value = true;
     }
   } else {
@@ -447,8 +512,10 @@ async function netDiffOf(refno: string, a: number, b: number, knownHistory: Mode
   if (!history) {
     const historyFetcher = source?.attributeHistory;
     if (typeof historyFetcher !== 'function') throw new Error('当前模型来源既没有属性净差也没有属性变化时间线');
-    history = await historyFetcher.call(getModelSource().versions, dbnum.value!, refno);
+    if (refno === queriedRefno.value && historyUnavailable.value) throw new Error(historyUnavailable.value);
+    history = await historyFetcher.call(source, db, refno);
   }
+  if (!history) throw new Error('没有可用于计算净差的属性历史');
   return viewFromFold(foldAttributeChanges(history.entries, a, b));
 }
 
@@ -531,6 +598,23 @@ async function toggleElementDiff(refno: string): Promise<void> {
     return;
   }
   expandedElement.value = refno;
+  await loadElementDiff(refno);
+}
+
+function retryDiff(refno: string): void {
+  if (scope.value === 'self') void loadSelfDiff();
+  else {
+    elementDiffs.value.delete(refno);
+    void loadElementDiff(refno);
+  }
+}
+
+function retrySummary(): void {
+  diffSummaryUnavailable.value = false;
+  void loadDiffSummary();
+}
+
+async function loadElementDiff(refno: string): Promise<void> {
   if (elementDiffs.value.has(refno) || dbnum.value === null || !pairReady.value) return;
   const next = new Map(elementDiffs.value);
   next.set(refno, 'loading');
@@ -642,8 +726,16 @@ async function runCompareUnits(pairs: readonly ModelUnitComparePair[]): Promise<
     if (!current()) return;
     const loaded = load.pairs;
     // 三维里点到 A / B 隔离图层的构件时，属性面板钉到那一版：与树差异模式底部那块同一个取数口（句柄闭包在几何里）
-    const attributesAt: ModelUnitCompareAttributesAt = (side, refno, signal) => getModelSource().versions.attributesAt(
-      pickModelUnitCompareGeometry(loaded, side, refno, 'lenient'), refno, { signal });
+    const source = getModelSource().versions;
+    const attributesAt: ModelUnitCompareAttributesAt = (side, refno, signal) => {
+      const geometry = pickModelUnitCompareGeometry(loaded, side, refno, 'lenient');
+      const item = loaded.find((pair) => pair.geometries[side] === geometry)!;
+      const version = item.pair[side];
+      // 相同几何键共享的是 B 快照。A 侧必须另取该会话的属性。
+      const shared = side === 'before' && item.geometries.before === item.geometries.after;
+      return readHistoryAttributes(source, { dbnum: version.dbnum, sesno: version.sesno, refno }, signal,
+        { version, geometry: shared ? undefined : geometry });
+    };
     const view = buildModelUnitCompareView(loaded, {
       dbnum: dbnum.value,
       container: { unitRefno: queriedRefno.value, unitNoun: nodeNoun.value },
@@ -654,16 +746,20 @@ async function runCompareUnits(pairs: readonly ModelUnitComparePair[]): Promise<
     if (browsing.value) void exitBrowse();
     heldGeometries = load.geometries;
     adopted = true;
-    showCompareResults(view);
-    dispatch(view.detail);
-    focusQueriedElement();
+    pendingView = view;
+    ordinaryViews.add(view.detail);
+    compareActive.value = true;
+    if (!dispatch(view.detail) && !browseApi && pendingView === view) {
+      waitingForViewer.value = 'open';
+      ensurePanelAndActivate('viewer');
+    }
   } catch (cause) {
     // 进浏览作废时装载器抛「已取消」：那是我们自己取消的，不当错误显示
     if (current()) error.value = messageOf(cause);
   } finally {
     // 作废或半路出错：本次已取到的几何不留，还给来源（装载器自己失败时已经还过）
     if (load && !adopted) void load.release();
-    if (current()) {
+    if (current() && !pendingView) {
       comparing.value = false;
       compareProgress.value = null;
     }
@@ -716,12 +812,13 @@ function refreshCompareEnvironment(): void {
   dispatch({ action: 'refresh-environment' });
 }
 
-function showCompareResults(view: ReturnType<typeof buildModelUnitCompareView>): void {
+function showCompareResults(view: CompareView): void {
   rows.value = view.detail.rows;
   compareCompleted.value = true;
   compareActive.value = true;
   comparedInViewer.value = view.units.map((unit) => unit.unitRefno);
   dispatchTreeDiffContext(view.treeContext);
+  focusQueriedElement();
 }
 
 function clearCompareResults(): void {
@@ -733,6 +830,8 @@ function clearCompareResults(): void {
 
 function closeCompare(): void {
   compareRequestId += 1;
+  pendingView = null;
+  waitingForViewer.value = null;
   comparing.value = false;
   compareProgress.value = null;
   const wasActive = compareActive.value || compareRuntime.value !== null;
@@ -779,11 +878,20 @@ const scrubTableError = computed<{ code: string; message: string } | null>(() =>
   return null;
 });
 
+const attachController = new AbortController();
+function attachViewer(api: VersionBrowseApi): void {
+  if (attachController.signal.aborted || browseApi === api) return;
+  browseApi = api;
+  const waiting = waitingForViewer.value;
+  waitingForViewer.value = null;
+  if (waiting === 'open' && pendingView) dispatch(pendingView.detail);
+  else if (waiting === 'compare') void enterCompareFromScrubber();
+  else if (waiting === 'browse') void enterBrowse();
+}
+
 onMounted(() => {
-  // 三维接口：先 attach 一次，同时长期听 `respond`——视口可能比本面板晚挂载
-  // （直达链接 `unit_refno` + `compare_autorun=1` 就是这个顺序），那时才回话。
-  void requestVersionBrowseApi().then((api) => { if (api) browseApi = api; });
-  offVersionBrowseApi = watchVersionBrowseApi((api) => { browseApi = api; });
+  offVersionBrowseApi = watchVersionBrowseApi(attachViewer);
+  void requestVersionBrowseApi(attachController.signal).then((api) => { if (api && !browseApi) attachViewer(api); });
   // 性能脚本读 `window.__versionScrubDebug`（tasks.md 17.1）
   offExposeDebug = frames.exposeDebug();
 });
@@ -813,6 +921,11 @@ async function enterBrowse(): Promise<void> {
   // （`browseLayerReady` 一直是 false，而 `__dtxViewer` / `__dtxLayer` 早已就绪）。没建起来就重进，最多 8 次。
   await nextTick();
   if (run !== browseRequestId) return;
+  if (!browseApi) {
+    waitingForViewer.value = 'browse';
+    ensurePanelAndActivate('viewer');
+    return;
+  }
   const unitRefnos = hasUnit.value
     ? [comparedUnitRefno.value]
     : geometryGroups.value.map((group) => group.unitRefno!);
@@ -865,6 +978,11 @@ watch(() => scrubber.pins.value, (pins) => { frames.pinsChanged(pins); }, { deep
 async function enterCompareFromScrubber(): Promise<void> {
   if (!pairReady.value || dbnum.value === null) return;
   if (comparing.value) closeCompare();
+  if (!browseApi) {
+    waitingForViewer.value = 'compare';
+    ensurePanelAndActivate('viewer');
+    return;
+  }
   if (frames.mode.value === 'idle') {
     const run = browseRequestId + 1;
     await enterBrowse();
@@ -890,15 +1008,12 @@ async function copyScrubLink(): Promise<void> {
     a: scrubber.pins.value.a,
     b: scrubber.pins.value.b,
   });
-  window.history.replaceState(window.history.state, '', link);
-  try {
-    if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
-    await navigator.clipboard.writeText(link);
-    shareStatus.value = 'copied';
-  } catch {
-    shareStatus.value = 'address';
-  }
+  await copyHistoryLink('scrub', link);
 }
+
+watch([scope, scrubber.cursor], () => {
+  if (share.value?.kind === 'scrub') share.value = null;
+});
 
 /**
  * 直达链接恢复（Requirement 11.2、11.3、11.7）：打开节点 → 切 scope → 放游标与钉 → 进入浏览。
@@ -913,21 +1028,28 @@ async function restoreFromScrubUrl(): Promise<void> {
     scrubUrlNotice.value = `链接中的 ${read.param} 无效（${read.raw}），未进入浏览`;
     return;
   }
+  const run = requestId;
   if (read.scope !== null && read.scope !== scope.value) setScope(read.scope);
   await nextTick();
+  if (run !== requestId) return;
   const ordered = scrubber.versions.value.map((v) => v.sesno);
   const state = reconcileScrubState(read, ordered);
   scrubber.restoreFromUrl({ cursor: state.cursor, a: state.pins.a, b: state.pins.b });
   if (state.notices.length > 0) scrubUrlNotice.value = state.notices.join('；');
   await nextTick();
-  await enterBrowse();
+  if (run === requestId) await enterBrowse();
 }
 
 function handleCompareLifecycle(event: Event): void {
   const detail = (event as CustomEvent<ModelUnitVersionCompareEventDetail>).detail;
   if (detail?.action !== 'close') return;
   // 自己刚派出去的 close 已经在 closeCompare 里处理完
-  if (!compareActive.value && compareRuntime.value === null) return;
+  if (!compareActive.value && !waitingForViewer.value && compareRuntime.value === null) return;
+  compareRequestId += 1;
+  pendingView = null;
+  waitingForViewer.value = null;
+  comparing.value = false;
+  compareProgress.value = null;
   // 视口侧关掉对比（ViewerPanel 的关闭按钮）：树的差异模式一并退出，持有的版本几何一并释放
   compareActive.value = false;
   compareRuntime.value = null;
@@ -937,8 +1059,21 @@ function handleCompareLifecycle(event: Event): void {
 }
 
 function handleCompareRuntime(event: Event): void {
-  compareRuntime.value = (event as CustomEvent<ModelUnitVersionCompareRuntimeState | null>).detail ?? null;
-  compareActive.value = compareRuntime.value !== null;
+  const runtime = (event as CustomEvent<ModelUnitVersionCompareRuntimeState | null>).detail ?? null;
+  const detail = runtime && toRaw(runtime.detail);
+  // 同一节点同一对会话也可能重开。只接受本次打开的对象，不能仅按会话号认领。
+  if (pendingView && detail !== pendingView.detail) return;
+  if (detail && ordinaryViews.has(detail) && !pendingView && toRaw(compareRuntime.value?.detail) !== detail) return;
+  if (runtime && pendingView) waitingForViewer.value = null;
+  compareRuntime.value = runtime;
+  compareActive.value = runtime !== null;
+  if (pendingView && runtime && runtime.status !== 'loading') {
+    const view = pendingView;
+    pendingView = null;
+    comparing.value = false;
+    compareProgress.value = null;
+    if (runtime.status === 'ready') showCompareResults(view);
+  }
   // 三维装载失败：两侧几何已用不上，服务端快照现在就还；树差异模式的属性取数口随之失效，一并退出。错误卡留着，「退出」照旧收尾
   if (compareRuntime.value?.status === 'error') {
     releaseHeldGeometries();
@@ -991,7 +1126,7 @@ async function autorunFromUrl(): Promise<void> {
 
 /** 模型树右键「查看历史版本」/ 属性面板「历史」：把输入框换成那个节点并直接查一次（面板已开 / 刚被这一笔打开都走这里）。 */
 function inspectRefno(refno: string): void {
-  const normalized = refno.trim().replace(/\//g, '_');
+  const normalized = toRefnoKey(refno);
   if (!normalized) return;
   unitRefno.value = normalized;
   void loadVersions();
@@ -1018,15 +1153,18 @@ onMounted(() => {
     // URL 带 `cursor` 时先按 `compare_autorun` 那套把节点打开，再放游标、进浏览（Requirement 11.2）
     const scrub = readScrubUrl(window.location.search);
     if (scrub.kind === 'invalid' && scrub.unitRefno !== null) {
+      const run = requestId + 1;
       unitRefno.value = scrub.unitRefno;
       await loadVersions();
+      if (run !== requestId) return;
       scrubUrlNotice.value = `链接中的 ${scrub.param} 无效（${scrub.raw}），未进入浏览`;
       return;
     }
     if (scrub.kind === 'ok') {
-      if (urlConfig.unitRefno === null) unitRefno.value = scrub.unitRefno;
+      const run = requestId + 1;
+      unitRefno.value = scrub.unitRefno;
       await loadVersions();
-      await restoreFromScrubUrl();
+      if (run === requestId && elementTimeline.value) await restoreFromScrubUrl();
       return;
     }
     await autorunFromUrl();
@@ -1040,9 +1178,11 @@ onBeforeUnmount(() => {
   offCursorChange();
   offExposeDebug?.();
   offExposeDebug = null;
+  void frames.exitBrowse();
+  attachController.abort();
   offVersionBrowseApi?.();
   offVersionBrowseApi = null;
-  void frames.exitBrowse();
+  browseApi = null;
   window.removeEventListener(MODEL_UNIT_VERSION_COMPARE_EVENT, handleCompareLifecycle);
   window.removeEventListener(MODEL_UNIT_VERSION_COMPARE_STATE_EVENT, handleCompareRuntime);
   window.removeEventListener(MODEL_VERSION_INSPECT_EVENT, handleInspectRequest);
@@ -1050,87 +1190,87 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="flex h-full min-h-0 flex-col bg-background" data-testid="model-unit-version-compare-panel">
-    <header class="border-b border-border px-3 py-3">
-      <div class="flex items-center gap-2">
-        <GitCompare class="h-4 w-4 text-primary" />
-        <div>
-          <h2 class="text-sm font-semibold text-foreground">节点版本</h2>
-          <p class="text-[11px] text-muted-foreground">任意节点：属性变化时间线 + 其下模型的历史对比</p>
-        </div>
+  <section class="model-history" aria-label="模型历史查询" data-testid="model-unit-version-compare-panel">
+    <header class="history-header">
+      <div class="history-line">
+        <h2 class="history-title"><History aria-hidden="true" />模型历史查询</h2>
+        <button v-if="selectedNode" type="button" class="history-action" data-testid="history-use-selection"
+          :title="'查询 ' + selectedNode" @click="inspectRefno(selectedNode)">
+          <LocateFixed aria-hidden="true" />查选中节点
+        </button>
       </div>
-
-      <form class="mt-3 flex gap-2" @submit.prevent="loadVersions">
-        <input v-model="unitRefno"
-          class="min-w-0 flex-1 rounded-md border border-input bg-background px-2.5 py-1.5 text-xs outline-none focus:border-primary"
-          data-testid="model-unit-compare-refno"
-          placeholder="节点参考号（构件 / 单元根 / 容器），例如 24384_23262"
-          autocomplete="off" />
-        <button type="submit"
-          class="inline-flex items-center gap-1 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
-          data-testid="model-unit-compare-load"
-          :disabled="loadingVersions">
-          <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loadingVersions }" />
-          查询
+      <form class="history-search" @submit.prevent="loadVersions">
+        <Search aria-hidden="true" />
+        <input v-model="unitRefno" data-testid="model-unit-compare-refno" aria-label="节点参考号"
+          placeholder="参考号，如 24384/23262" autocomplete="off" />
+        <button type="submit" class="history-primary" data-testid="model-unit-compare-load" :disabled="loadingVersions">
+          {{ loadingVersions ? '查询中…' : '查询' }}
         </button>
       </form>
-      <p v-if="dbnum !== null" class="mt-1.5 text-[11px] text-muted-foreground" data-testid="model-unit-compare-scope">
-        DB {{ dbnum }} · {{ queriedRefno }}<template v-if="nodeNoun">（{{ nodeNoun }}）</template>
-        <template v-if="queriedElementRefno">
-          · 所属单元 {{ comparedUnitRefno }}（{{ elementTimeline?.unitNoun }}）
-        </template>
-        <template v-else-if="hasUnit"> · 最小交付单元根</template>
-        <template v-else> · 容器，不属于任何最小交付单元</template>
+      <p v-if="dbnum !== null" class="history-metadata" data-testid="model-unit-compare-scope">
+        <strong>{{ queriedRefno }}<template v-if="nodeNoun"> · {{ nodeNoun }}</template></strong>
+        <span v-if="queriedElementRefno">所属单元 {{ comparedUnitRefno }} {{ elementTimeline?.unitNoun }}</span>
+        <span v-else>{{ hasUnit ? '最小交付单元根' : '容器' }}</span>
+        <span>DB {{ dbnum }}</span>
       </p>
-      <p v-if="elementTimeline?.unitColumnOnly && queriedElementRefno" class="mt-1 text-[11px] text-amber-600" data-testid="model-unit-compare-element-column-missing">
-        服务端还没有 <code>element/versions</code>：只列得出单元那一列，「本构件」那一格要新版服务端。
+      <p v-if="elementTimeline?.unitColumnOnly && queriedElementRefno" class="history-message" data-testid="model-unit-compare-element-column-missing">
+        仅有单元版本记录，无法单独判断本构件的变化。
       </p>
-
-      <div v-if="dbnum !== null" class="mt-2 flex items-center gap-2" data-testid="model-unit-compare-scope-toggle">
-        <span class="text-[11px] font-medium text-muted-foreground">对比范围</span>
-        <div class="flex flex-1 rounded-md bg-muted p-0.5 text-[11px]">
-          <button type="button"
-            class="flex-1 rounded px-2 py-1"
-            :class="scope === 'self' ? 'bg-background font-semibold shadow-sm' : 'text-muted-foreground hover:text-foreground'"
-            :aria-pressed="scope === 'self'"
-            data-testid="model-unit-compare-scope-self"
-            @click="setScope('self')">
-            仅自身
-          </button>
-          <button type="button"
-            class="flex-1 rounded px-2 py-1 disabled:cursor-not-allowed disabled:opacity-40"
-            :class="scope === 'subtree' ? 'bg-background font-semibold shadow-sm' : 'text-muted-foreground hover:text-foreground'"
-            :aria-pressed="scope === 'subtree'"
-            :disabled="hasMembers === false"
+      <div v-if="dbnum !== null" class="history-line history-scope" role="group" aria-label="对比范围" data-testid="model-unit-compare-scope-toggle">
+        <span>对比范围</span>
+        <div class="history-switch">
+          <button type="button" :aria-pressed="scope === 'self'" data-testid="model-unit-compare-scope-self" @click="setScope('self')">仅自身</button>
+          <button type="button" :aria-pressed="scope === 'subtree'" :disabled="hasMembers === false"
             :title="hasMembers === false ? '叶子节点没有成员' : undefined"
-            data-testid="model-unit-compare-scope-subtree"
-            @click="setScope('subtree')">
+            data-testid="model-unit-compare-scope-subtree" @click="setScope('subtree')">
             所有子节点
           </button>
         </div>
       </div>
-      <p v-if="hasMembers === false && dbnum !== null" class="mt-1 text-[10px] text-muted-foreground">叶子节点没有成员：「所有子节点」置灰</p>
     </header>
-
-    <div class="min-h-0 flex-1 overflow-auto p-3">
-      <div v-if="error" class="rounded-md border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive" data-testid="model-unit-compare-error">
+    <div class="history-content">
+      <div v-if="!elementTimeline && !error" class="history-empty" role="status">
+        <template v-if="loadingVersions">正在读取历史版本…</template>
+        <template v-else>
+          <p>输入参考号，或在模型树中右键选择「查看历史版本」。</p>
+          <p>选定两个版本后，可查看属性变化和三维模型差异。</p>
+        </template>
+      </div>
+      <div v-if="error" role="alert" class="history-message history-error" data-testid="model-unit-compare-error">
         {{ error }}
       </div>
-      <div v-if="notice" class="mt-2 rounded-md border border-amber-200 bg-amber-50/60 p-2 text-[11px] text-amber-800" data-testid="model-unit-compare-notice">
+      <div v-if="notice" class="history-message" role="status" data-testid="model-unit-compare-notice">
         {{ notice }}
       </div>
 
-      <template v-if="timelineRows.length > 0">
-        <VersionTimelineScrubber :scrubber="scrubber"
+      <div v-if="waitingForViewer" class="history-message history-line" role="status" data-testid="history-wait-viewer">
+        正在等待三维视口就绪…
+        <button type="button" class="underline" @click="closeCompare">取消</button>
+      </div>
+      <div v-if="modelVersionsError" role="status" class="history-message history-line" data-testid="history-model-warning">
+        <span class="min-w-0 flex-1 break-words">{{ modelVersionsError }}</span>
+        <button type="button" class="history-action" :disabled="retryingVersions"
+          data-testid="history-retry-model" @click="loadModelVersions(true)">
+          {{ retryingVersions ? '正在重试…' : '重试模型版本' }}
+        </button>
+      </div>
+      <div v-if="historyUnavailable" class="history-message history-line" role="status" data-testid="model-unit-compare-history-missing">
+        <span class="min-w-0 flex-1 break-words">{{ historyUnavailable }}</span>
+        <button type="button" class="history-action" :disabled="retryingHistory"
+          data-testid="history-retry-attributes" @click="retryHistory">
+          {{ retryingHistory ? '正在重试…' : '重试属性历史' }}
+        </button>
+      </div>
+      <template v-if="timelineRows.length > 0 || (dbnum !== null && !hasUnit && modelVersionsError)">
+        <VersionTimelineScrubber v-if="timelineRows.length" :scrubber="scrubber"
           :width="scrubWidth"
-          :counts="timelineCounts"
           :scope="scope"
           :table-error="scrubTableError"
           :tick-status="scrubTickStatus"
           :geometry-only="geometryOnly"
           :browsing="browsing"
           :legacy-fallback="frames.legacyFallback.value"
-          :share-status="shareStatus"
+          :share-status="share?.kind === 'scrub' ? share.status : 'idle'"
           @resize="scrubWidth = $event"
           @retry-table="reloadVersions"
           @retry-tick="frames.retry"
@@ -1139,27 +1279,27 @@ onBeforeUnmount(() => {
           @compare="enterCompareFromScrubber"
           @copy-link="copyScrubLink" />
 
-        <p v-if="scrubUrlNotice" class="mt-1 text-[10px] text-amber-700" data-testid="model-unit-compare-scrub-url-notice">
+        <p v-if="scrubUrlNotice" class="history-message" data-testid="model-unit-compare-scrub-url-notice">
           {{ scrubUrlNotice }}
         </p>
-        <p v-if="browseLayerNotice" class="mt-1 text-[10px] text-amber-700" data-testid="model-unit-compare-browse-layer-notice">
+        <p v-if="browseLayerNotice" class="history-message" data-testid="model-unit-compare-browse-layer-notice">
           {{ browseLayerNotice }}
         </p>
 
         <!-- 子树确认（Requirement 9.3、9.6） -->
-        <div v-if="frames.pendingConfirm.value" class="mt-2 rounded-md border border-amber-300 bg-amber-50 p-2 text-[11px] text-amber-900"
+        <div v-if="frames.pendingConfirm.value" class="history-message"
           data-testid="model-unit-compare-subtree-confirm">
           <p>要加载 {{ frames.pendingConfirm.value.units.length }} 个单元（超过成本阈值或 20 个），先确认：</p>
           <div class="mt-1.5 flex flex-wrap gap-1.5">
-            <button type="button" class="rounded border border-amber-400 px-2 py-0.5 hover:bg-amber-100"
+            <button type="button" class="history-action"
               data-testid="model-unit-compare-subtree-all" @click="answerConfirm('all')">
               全部加载
             </button>
-            <button type="button" class="rounded border border-amber-400 px-2 py-0.5 hover:bg-amber-100"
+            <button type="button" class="history-action"
               data-testid="model-unit-compare-subtree-top" @click="answerConfirm('top')">
               先装变化最大的 {{ frames.pendingConfirm.value.top.length }} 个
             </button>
-            <button type="button" class="rounded border border-amber-400 px-2 py-0.5 hover:bg-amber-100"
+            <button type="button" class="history-action"
               data-testid="model-unit-compare-subtree-cancel" @click="answerConfirm('cancel')">
               取消
             </button>
@@ -1167,10 +1307,10 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- 游标请求失败的错误码与消息（Requirement 3.12） -->
-        <ul v-if="frames.errors.value.length > 0" class="mt-2 space-y-0.5 text-[10px] text-rose-700"
+        <ul v-if="frames.errors.value.length > 0" class="history-message history-error" role="alert"
           data-testid="model-unit-compare-scrub-errors">
           <li v-for="(item, i) in frames.errors.value" :key="`${item.sesno}-${item.unitRefno ?? ''}-${i}`">
-            sesno {{ item.sesno }}<template v-if="item.unitRefno"> · {{ item.unitRefno }}</template>：{{ item.code }} · {{ item.message }}
+            版本 {{ item.sesno }}<template v-if="item.unitRefno"> · {{ item.unitRefno }}</template>：{{ item.code }} · {{ item.message }}
           </li>
         </ul>
 
@@ -1187,9 +1327,9 @@ onBeforeUnmount(() => {
           :pair-ready="pairReady"
           :self-column-unknown="selfColumnUnknown"
           :queried-is-unit-root="queriedIsUnitRoot"
-          :history-unavailable="historyUnavailable"
+          :history="attributeHistory"
           :show-manual-pair="!hasUnit && !nodeVersions"
-          :share-status="shareStatus"
+          :share-status="share?.kind === 'compare' ? share.status : 'idle'"
           :highlight-sesno="browsing ? scrubber.cursor.value : null"
           @pick="pickSide"
           @with-previous="compareWithPrevious"
@@ -1198,26 +1338,22 @@ onBeforeUnmount(() => {
           @apply-manual-pair="applyManualPair"
           @expand="timelineExpanded = true" />
 
-        <div class="mt-3 grid grid-cols-2 gap-1 rounded-md bg-muted p-1 text-xs" data-testid="model-unit-compare-tabs">
-          <button type="button" class="rounded px-2 py-1.5"
-            :class="activeTab === 'attributes' ? 'bg-background font-semibold shadow-sm' : 'text-muted-foreground hover:text-foreground'"
-            :aria-pressed="activeTab === 'attributes'"
-            data-testid="model-unit-compare-tab-attributes"
-            @click="activeTab = 'attributes'">
-            属性对比
+        <div class="history-tabs" role="group" aria-label="对比内容" data-testid="model-unit-compare-tabs">
+          <button type="button" :aria-pressed="activeTab === 'attributes'"
+            data-testid="model-unit-compare-tab-attributes" @click="activeTab = 'attributes'">
+            <ListFilter aria-hidden="true" />属性对比
           </button>
-          <button type="button" class="rounded px-2 py-1.5"
-            :class="activeTab === 'model' ? 'bg-background font-semibold shadow-sm' : 'text-muted-foreground hover:text-foreground'"
-            :aria-pressed="activeTab === 'model'"
-            data-testid="model-unit-compare-tab-model"
-            @click="activeTab = 'model'">
-            模型对比
+          <button type="button" :aria-pressed="activeTab === 'model'"
+            data-testid="model-unit-compare-tab-model" @click="activeTab = 'model'">
+            <Box aria-hidden="true" />模型对比
           </button>
         </div>
 
         <!-- 属性对比 -->
         <NodeVersionAttributesTab v-if="activeTab === 'attributes'"
-          v-model:include-unchanged="includeUnchanged"
+          :refno="queriedRefno"
+          :attributes-at="detailAttributes"
+          :single-sesno="singleSesno"
           :scope="scope"
           :pair-ready="pairReady"
           :before-sesno="beforeSesno"
@@ -1232,8 +1368,10 @@ onBeforeUnmount(() => {
           :changed-element-rows="changedElementRows"
           :expanded-element="expandedElement"
           :element-diffs="elementDiffs"
-          :compare-active="compareActive"
+          :compare-active="compareCompleted"
           @toggle-element="toggleElementDiff"
+          @retry-diff="retryDiff"
+          @retry-summary="retrySummary"
           @locate="locateElement" />
 
         <!-- 模型对比 -->
@@ -1250,6 +1388,7 @@ onBeforeUnmount(() => {
           :diff-summary="diffSummary"
           :loading-summary="loadingSummary"
           :diff-summary-unavailable="diffSummaryUnavailable"
+          :diff-summary-error="diffSummaryError"
           :geometry-groups="geometryGroups"
           :comparing="comparing"
           :loading-versions="loadingVersions"
@@ -1261,6 +1400,7 @@ onBeforeUnmount(() => {
           :rows="rows"
           :same-geometry="sameGeometry"
           @run="runCompare"
+          @retry-summary="retrySummary"
           @run-group="runCompareGroup"
           @run-groups="runCompareGroups"
           @confirm="confirmGroups"
@@ -1274,3 +1414,5 @@ onBeforeUnmount(() => {
     </div>
   </section>
 </template>
+
+<style lang="scss" src="./historyPanel.scss"></style>

@@ -224,7 +224,7 @@ async function attachProbes(page: Page): Promise<OpenedPage> {
   page.on('pageerror', (error) => pageErrors.push(error.message));
   page.on('request', (request) => {
     if (/\/api\/v1\/model\/history\//.test(request.url())) historyRequests.push({ method: request.method(), url: request.url() });
-    if (/\/api\/v1\/element\/attributes/.test(request.url())) elementAttributeRequests.push(request.postData() ?? '');
+    if (new URL(request.url()).pathname === '/api/v1/element/attributes') elementAttributeRequests.push(request.postData() ?? '');
   });
 
   const devHost = new URL(test.info().project.use.baseURL ?? 'http://127.0.0.1:3101').host;
@@ -317,7 +317,7 @@ function summaryCounts(text: string): { added: number; deleted: number; modified
 async function runPinnedCompare(page: Page, fixture: UnitFixture, aSesno: number, bSesno: number): Promise<void> {
   const a = rowOf(fixture, aSesno);
   const b = rowOf(fixture, bSesno);
-  const { pageErrors, historyRequests } = await openComparePage(page, fixture.unit, { compare_a: String(a.sesno), compare_b: String(b.sesno) });
+  const { pageErrors, historyRequests, elementAttributeRequests } = await openComparePage(page, fixture.unit, { compare_a: String(a.sesno), compare_b: String(b.sesno) });
 
   // 时间线：画出来的行与「本范围 n 版」按面板实际落的范围从服务端两张表算（`expectedTimeline`）；每一行那颗徽章显示的列也按范围
   // （「所有子节点」看单元列、「仅自身」看自身列，与面板 `rowImpact` 同一口径）
@@ -328,9 +328,10 @@ async function runPinnedCompare(page: Page, fixture: UnitFixture, aSesno: number
   await page.getByTestId('model-unit-compare-timeline-more').click({ timeout: 3_000 }).catch(() => undefined);
   await expect(page.locator('[data-testid="model-unit-compare-timeline"] > li')).toHaveCount(timeline.sesnos.size, { timeout: 120_000 });
   await expect(page.getByTestId('model-unit-compare-timeline-head')).toContainText(`本范围 ${timeline.versions} 版`);
+  const labels: Record<string, string> = { mesh: '几何', placement: '位置', delivery: '交付', tombstone: '已删除', noop: '几何未变' };
   for (const row of fixture.elementRows.filter((item) => timeline.sesnos.has(item.sesno))) {
     const shown = scope === 'self' ? row.element_impact : row.unit_impact ?? row.element_impact;
-    await expect(timelineRow(row.sesno)).toContainText(shown ?? '未变');
+    await expect(timelineRow(row.sesno)).toContainText(shown ? labels[shown]! : '未变');
   }
   test.info().annotations.push({
     type: 'timeline',
@@ -395,8 +396,8 @@ async function runPinnedCompare(page: Page, fixture: UnitFixture, aSesno: number
   await expect.poll(() => page.evaluate(() => (
     (window as unknown as { __dtxViewer?: { controls: { enabled: boolean } } }).__dtxViewer?.controls.enabled
   ))).toBe(true);
-  await expect(page.getByTestId('model-unit-compare-split-summary')).toContainText(`左 A · sesno ${a.sesno}`);
-  await expect(page.getByTestId('model-unit-compare-split-summary')).toContainText(`右 B · sesno ${b.sesno}`);
+  await expect(page.getByTestId('model-unit-compare-split-summary')).toContainText(`左 A · ${a.sesno}`);
+  await expect(page.getByTestId('model-unit-compare-split-summary')).toContainText(`右 B · ${b.sesno}`);
   await expect(page.getByTestId('viewer-model-unit-split-overlay')).toContainText(`A · ${formatModelUnitVersionTime(a.session_time ?? '')}`);
   await expect(page.getByTestId('viewer-model-unit-split-overlay')).toContainText(`B · ${formatModelUnitVersionTime(b.session_time ?? '')}`);
   await expect(page.getByTestId('viewer-model-unit-side-badge')).toHaveCount(0);
@@ -437,7 +438,7 @@ async function runPinnedCompare(page: Page, fixture: UnitFixture, aSesno: number
   await expect.poll(cameraDistance).not.toBe(distanceBeforeWheel);
 
   // 分屏每格走不走描边合成器按这块 WebGL 上下文的显卡串定（2026-09-21 收口计划 P3-c，D6「留，但软渲染自动退回」）：
-  // 软渲染（`PLAYWRIGHT_SOFTWARE_GL=1` 钉死 SwiftShader）→ 直接 render，分屏摘要下照实说一句（带显卡串）；
+  // 软渲染（`PLAYWRIGHT_SOFTWARE_GL=1` 钉死 SwiftShader）→ 直接 render，分屏摘要下显示提示，悬停可查看显卡信息；
   // 真显卡（`PLAYWRIGHT_GPU=1` 钉死 ANGLE → D3D11；本机 Chrome 新 headless 缺省也拿得到）→ 合成器、没那一句。
   // 两档各跑一遍才算把这条验完；跑的是哪档记进 annotations。
   const splitOutline = await page.evaluate(
@@ -449,7 +450,10 @@ async function runPinnedCompare(page: Page, fixture: UnitFixture, aSesno: number
   expect(splitOutline!.compositor).toBe(!software);
   const directRenderNote = page.getByTestId('model-unit-compare-split-direct-render');
   await expect(directRenderNote).toHaveCount(software ? 1 : 0);
-  if (software) await expect(directRenderNote).toContainText(splitOutline!.renderer!);
+  if (software) {
+    await expect(directRenderNote).toContainText('仅以颜色标识，不显示描边');
+    await expect(directRenderNote).toHaveAttribute('title', splitOutline!.renderer!);
+  }
   if (process.env.PLAYWRIGHT_GPU) expect(software, `PLAYWRIGHT_GPU=1 却落在软渲染：${splitOutline!.renderer}`).toBe(false);
   if (process.env.PLAYWRIGHT_SOFTWARE_GL) expect(software, `PLAYWRIGHT_SOFTWARE_GL=1 却认成真显卡：${splitOutline!.renderer}`).toBe(true);
 
@@ -470,14 +474,16 @@ async function runPinnedCompare(page: Page, fixture: UnitFixture, aSesno: number
     await expect(ghostRow).toBeVisible();
     // B 版把它删了 → 行尾「已删除」（「当前已不在」是另一回事：B 版还在、之后才被删，见下面那条）
     await expect(ghostRow).toContainText('已删除');
-    // 幽灵行进选中不得去拉当前会话的属性（拉了只会 404）
-    await expect(page.getByTestId('properties-deleted-notice')).toBeVisible();
+    // B 侧已删除，点击树行和三维定位都读取 A 侧属性。
+    const currentRequests = elementAttributeRequests.length;
+    await ghostRow.click();
+    await expect(page.getByTestId('properties-version-pin-notice')).toHaveAttribute('data-sesno', String(a.sesno));
     // 「在 3D 中定位」：被删的构件只在 A 层有，两层并起来才找得到；找不到时相机不动
     await parkCamera(page);
     await page.getByTestId('attr-diff-locate').click();
     await expect.poll(() => cameraDistanceFromParked(page), { timeout: 15_000 }).toBeGreaterThan(1);
-    // 定位后仍是「已删除」登记（本次对比里它就是被删的），不得换成普通选中去拉当前会话
-    await expect(page.getByTestId('properties-deleted-notice')).toBeVisible();
+    await expect(page.getByTestId('properties-version-pin-notice')).toHaveAttribute('data-sesno', String(a.sesno));
+    expect(elementAttributeRequests).toHaveLength(currentRequests);
   }
 
   // 关闭：每份生成过的历史快照各一条 DELETE；差异模式退出
@@ -559,17 +565,17 @@ test('B 版之后又被删的构件：幽灵行标「当前已不在」且徽章
   await expect(ghostRow).toContainText('当前已不在');
   await expect(page.getByTestId('model-tree-diff-unplaced')).toHaveCount(0);
 
-  // 右侧「属性」面板：当前会话里没有这个构件，给提示而不是去拉（拉了就是 404 红条）
+  // B 版新增的构件即使已经从当前会话删除，也应能查看 B 版属性。
   await ghostRow.click();
-  await expect(page.getByTestId('properties-deleted-notice')).toBeVisible();
+  await expect(page.getByTestId('properties-version-pin-notice')).toHaveAttribute('data-sesno', String(GHOST_B));
   expect(elementAttributeRequests, elementAttributeRequests.join('\n')).toEqual([]);
 
   // 「在 3D 中定位」：A / B 两个隔离图层并起来找（这个构件只在 B 层有），找不到时相机不动
   await parkCamera(page);
   await page.getByTestId('attr-diff-locate').click();
   await expect.poll(() => cameraDistanceFromParked(page), { timeout: 15_000 }).toBeGreaterThan(1);
-  // 定位不得把「已删除」登记换成普通选中（换了就又去拉当前会话）
-  await expect(page.getByTestId('properties-deleted-notice')).toBeVisible();
+  // 定位后仍是 B 版。
+  await expect(page.getByTestId('properties-version-pin-notice')).toHaveAttribute('data-sesno', String(GHOST_B));
   expect(elementAttributeRequests, elementAttributeRequests.join('\n')).toEqual([]);
 
   expect(pageErrors, pageErrors.join('\n')).toEqual([]);

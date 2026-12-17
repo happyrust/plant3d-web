@@ -142,33 +142,23 @@ function timeParts(text: string | null | undefined): { date: string; hm: string 
   return { date: m[1]!, hm: `${m[2]}:${m[3]}` };
 }
 
-/**
- * 次级时间标注：可见刻度中每隔 ceil(minLabelGapPx / (k × gapPx)) 个序号取一个，标 `YYYY-MM-DD`，
- * 与上一个标注同一天时改标 `HH:mm`；无时间的刻度跳过，顺延到下一个带时间的刻度。
- * 标注只是读数，不表示刻度按时间分布。
- */
+/** 标签在轴两端向内收半个日期宽，再按实际像素留白。分组和缩放不改变日期的最小间距。 */
 export function timeLabels(ticks: readonly LaidTick[], versions: ReadonlyMap<number, ScrubVersion>,
   widthPx: number, minLabelGapPx: number = DEFAULT_MIN_LABEL_GAP_PX): TimeLabel[] {
-  const visible = ticks.filter((t) => t.x >= 0 && t.x <= widthPx);
-  if (visible.length === 0) return [];
-  let gapPx = 0;
-  for (let i = 1; i < ticks.length; i += 1) {
-    const dOrd = ticks[i]!.ordinal - ticks[i - 1]!.ordinal;
-    if (dOrd > 0) { gapPx = (ticks[i]!.x - ticks[i - 1]!.x) / dOrd; break; }
-  }
-  const k = bucketSize(gapPx, DEFAULT_MIN_GAP_PX);
-  const step = gapPx > 0 ? Math.max(1, Math.ceil(minLabelGapPx / (k * gapPx))) : 1;
-
+  const halfDate = 30;
+  if (widthPx < halfDate * 2) return [];
   const out: TimeLabel[] = [];
-  let threshold = Math.ceil(visible[0]!.ordinal / step) * step;
   let prevDate: string | null = null;
-  for (const t of visible) {
-    if (t.ordinal < threshold) continue;
-    const parts = timeParts(versions.get(t.sesno)?.sessionTime);
+  let nextX = 0;
+  for (const tick of ticks) {
+    if (tick.x < 0 || tick.x > widthPx) continue;
+    const x = Math.min(Math.max(halfDate, tick.x), widthPx - halfDate);
+    if (x < nextX) continue;
+    const parts = timeParts(versions.get(tick.sesno)?.sessionTime);
     if (!parts) continue;
-    out.push({ sesno: t.sesno, x: t.x, text: parts.date === prevDate ? parts.hm : parts.date });
+    out.push({ sesno: tick.sesno, x, text: parts.date === prevDate ? parts.hm : parts.date });
     prevDate = parts.date;
-    threshold = t.ordinal + step;
+    nextX = x + minLabelGapPx;
   }
   return out;
 }

@@ -51,13 +51,13 @@ describe('ModelVersionAttrDiffPanel', () => {
 
     expect(attributesAt).toHaveBeenCalledTimes(2);
     expect(attributesAt.mock.calls.map(([which, refno]) => [which, refno])).toEqual([['before', '24384_26481'], ['after', '24384_26481']]);
-    expect(host.textContent).toContain('A · sesno 587');
-    expect(host.textContent).toContain('B · sesno 602');
+    expect(host.textContent).toContain('A · 587');
+    expect(host.textContent).toContain('B · 602');
     expect(host.querySelector('[data-testid="attr-diff-count"]')?.textContent).toContain('变更 2 / 3');
 
     const statuses = () => [...host.querySelectorAll('tr[data-attr-status]')].map((tr) => tr.getAttribute('data-attr-status'));
     expect(statuses()).toEqual(['changed', 'changed']);
-    expect(host.textContent).toContain('unset');
+    expect(host.textContent).toContain('未设置');
     expect(host.textContent).toContain('moved');
 
     const toggle = host.querySelector('[data-testid="attr-diff-show-unchanged"]') as HTMLInputElement;

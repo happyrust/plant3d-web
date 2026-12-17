@@ -21,9 +21,11 @@ const selectedIsDeleted = ref(false);
  */
 export type SelectedVersionPin = {
   sesno: number;
-  /** 视口 / 面板上的版本身份：`A` / `B` */
+  dbnum?: number;
+  unitRefno?: string;
+  /** A、B 或单版浏览 */
   label: string;
-  load: () => Promise<PdmsUiAttrResponse>;
+  load: (signal?: AbortSignal) => Promise<PdmsUiAttrResponse>;
 };
 const selectedVersionPin = shallowRef<SelectedVersionPin | null>(null);
 
@@ -109,18 +111,20 @@ export function getGlobalSelectedRefno(): string | null {
 }
 
 function usePdmsUiAttrQuery(refno: { value: string | null }) {
-  return useQuery({
-    // 钉住版本时 sesno 进 key：同一 refno 的「当前会话」与「某一版」各自缓存，切回普通选中不会拿到那一版的旧值
-    queryKey: computed(() => ['pdms', 'ui-attr', refno.value, selectedVersionPin.value ? `sesno:${selectedVersionPin.value.sesno}` : 'current']),
-    queryFn: () => {
-      const pin = selectedVersionPin.value;
-      return pin ? pin.load() : fetchUiAttr(refno.value!);
-    },
-    // 已删除登记的选中不发查询：当前会话里没有它，发了只会 404
-    enabled: computed(() => !!refno.value && !selectedIsDeleted.value),
-    staleTime: 5 * 60 * 1000, // 5 minutes
-    gcTime: 30 * 60 * 1000, // 30 minutes
-  });
+  // 查询键和读取函数必须捕获同一次选中。旧请求重试时也不能再读取全局选中。
+  return useQuery(computed(() => {
+    const target = refno.value;
+    const pin = selectedVersionPin.value;
+    return {
+      queryKey: pin
+        ? ['pdms', 'ui-attr', target, `sesno:${pin.sesno}`, pin.dbnum, pin.unitRefno]
+        : ['pdms', 'ui-attr', target, 'current'],
+      queryFn: ({ signal }: { signal: AbortSignal }) => pin ? pin.load(signal) : fetchUiAttr(target!),
+      enabled: !!target && !selectedIsDeleted.value,
+      staleTime: 5 * 60 * 1000,
+      gcTime: 30 * 60 * 1000,
+    };
+  }));
 }
 
 export function useSelectionStore() {
@@ -143,6 +147,8 @@ export function useSelectionStore() {
   const refFullNames = computed<Record<string, string> | null>(() =>
     !selectedIsDeleted.value && data.value?.success && data.value?.ref_full_names ? data.value.ref_full_names : null,
   );
+  const propertiesMissing = computed(() => selectedVersionPin.value && data.value?.success === false
+    ? data.value.error_message || '该版本不存在此构件' : null);
   const propertiesError = computed(() => {
     if (selectedIsDeleted.value) return null;
     if (isError.value) return error.value instanceof Error ? error.value.message : String(error.value);
@@ -207,6 +213,7 @@ export function useSelectionStore() {
     }),
     propertiesLoading,
     propertiesError,
+    propertiesMissing,
     propertiesData,
     propertiesDiagnostics,
     fullName,

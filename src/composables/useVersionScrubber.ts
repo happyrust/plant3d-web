@@ -138,10 +138,13 @@ export function useVersionScrubber(
 
   const layout = computed(() => {
     const widthPx = Math.max(0, deps.width.value);
+    const spacing = widthPx / (viewport.value.end - viewport.value.start);
     const laid = layoutTicks({
       ordered: versions.value,
       viewport: viewport.value,
       widthPx,
+      // 单个刻度挤到不足 4px 时，按可点击的宽度分组，给数量和放大操作留空间。
+      minGapPx: spacing < 4 ? 22 : undefined,
       anomalies: anomalies.value,
     });
     return {

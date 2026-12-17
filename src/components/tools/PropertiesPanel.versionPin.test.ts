@@ -99,7 +99,30 @@ describe('PropertiesPanel × 版本钉住选中（版本对比里点 A / B 构�
     expect(host.textContent).toContain('/AT-630');
   });
 
-  it('那一版里不存在（load 回 success:false）：按普通错误态给出说明，不当 404', async () => {
+  it('浏览时按数据库、单元和会话隔离缓存，迟到的旧属性不能覆盖当前值', async () => {
+    mounted = mountPanel();
+    const { host } = mounted;
+    const value = (name: string) => ({ success: true, refno: FTUB, attrs: { NAME: name } });
+    let resolve!: (data: ReturnType<typeof value>) => void;
+    const slow = vi.fn((_signal?: AbortSignal) => new Promise<ReturnType<typeof value>>((done) => { resolve = done; }));
+    const pin = { sesno: 626, label: '浏览', dbnum: 1, unitRefno: '1_1' };
+    setGlobalSelectedRefnoAtVersion(FTUB, { ...pin, load: slow });
+    await flushUi();
+    setGlobalSelectedRefnoAtVersion(FTUB, { ...pin, dbnum: 2, load: async () => value('/DB2') });
+    await flushUi();
+    expect(slow.mock.calls[0]?.[0]?.aborted).toBe(true);
+    expect(host.textContent).toContain('/DB2');
+    setGlobalSelectedRefnoAtVersion(FTUB, { ...pin, dbnum: 2, unitRefno: '1_3', load: async () => value('/MOVED') });
+    await flushUi();
+    resolve(value('/LATE'));
+    await flushUi();
+    expect(host.textContent).toContain('/MOVED');
+    expect(host.textContent).not.toContain('/LATE');
+    expect(host.textContent).toContain('随时间轴更新');
+    expect(uiAttr).not.toHaveBeenCalled();
+  });
+
+  it('该版本不存在时单独提示，不显示请求失败', async () => {
     mounted = mountPanel();
     const { host } = mounted;
     setGlobalSelectedRefnoAtVersion(FTUB, {
@@ -107,7 +130,8 @@ describe('PropertiesPanel × 版本钉住选中（版本对比里点 A / B 构�
     });
     await flushUi();
     expect(notice(host)?.textContent).toContain('A · sesno 573');
-    expect(host.textContent).toContain('该构件在 sesno 573 那一版不存在');
+    expect(host.querySelector('[data-testid="properties-version-missing"]')?.textContent).toContain('该构件在 sesno 573 那一版不存在');
+    expect(host.textContent).not.toContain('属性加载失败');
     expect(uiAttr).not.toHaveBeenCalled();
 
     // 清空：钉住复位

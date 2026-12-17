@@ -38,7 +38,6 @@ import { useSelectionStore } from '@/composables/useSelectionStore';
 import { useToolStore } from '@/composables/useToolStore';
 import {
   MODEL_VERSION_TREE_DIFF_EVENT,
-  normalizeTreeDiffStatus,
   useTreeVersionDiff,
   type DiffFlatRow,
   type TreeDiffAttributesAt,
@@ -375,7 +374,8 @@ function selectByRowIndex(index: number, ev: MouseEvent) {
     if (row.diffStatus || row.ghost) treeDiff.select(row.id);
     // 幽灵节点：不进入树选中与 3D 联动；全局选中登记为「已删除」，让右侧属性面板给提示而不是去拉当前会话（404）
     if (row.ghost) {
-      selectDeletedRefno(row.id);
+      internalTreeSelection = selection.selectedRefno.value !== row.id;
+      if (!selectHistory(row.id)) selectDeletedRefno(row.id);
       return;
     }
     // 差异视图行索引与源树 flatRows 索引不一致，按 id 映射回源索引
@@ -428,7 +428,18 @@ function handleSelectionChanged(selected: Set<string>) {
     selection.clearSelection();
     return;
   }
-  selection.setSelectedRefno(normalized[0] ?? null);
+  const refno = normalized[0]!;
+  if (selection.selectedRefno.value === refno) internalTreeSelection = false;
+  if (!selectHistory(refno)) selection.setSelectedRefno(refno);
+}
+
+/** 仅更改属性来源，不加载模型、不移动相机。历史视口未接管时保留原有树行为。 */
+function selectHistory(refno: string): boolean {
+  let handled = false;
+  window.dispatchEvent(new CustomEvent(MODEL_UNIT_VERSION_COMPARE_EVENT, {
+    detail: { action: 'select-history', refno, selected: () => { handled = true; } },
+  }));
+  return handled;
 }
 
 function flyTo(id: string) {
@@ -548,6 +559,7 @@ watch(
   ([refno]) => {
     selectionSyncSeq++;
     const seq = selectionSyncSeq;
+    if (refno && treeDiff.isActive.value) treeDiff.select(normalizeRefnoKeyLike(refno));
 
     // 树内点击选中时不需要展开/滚动定位，只有外部选中才需要
     if (internalTreeSelection) {
@@ -981,7 +993,7 @@ function applyTreeDiffContext(rawDetail: unknown) {
     return;
   }
 
-  const resolved = treeDiff.apply({
+  void treeDiff.apply({
     project: typeof detail.project === 'string' ? detail.project : undefined,
     dbnum: Number.isFinite(Number(detail.dbnum)) ? Number(detail.dbnum) : undefined,
     fromSesno: Number.isFinite(Number(detail.fromSesno)) ? Number(detail.fromSesno) : undefined,
@@ -992,26 +1004,8 @@ function applyTreeDiffContext(rawDetail: unknown) {
     // 属性历史对比的取数口（派发方闭包住两份版本几何）；不是函数就当没给，底部那块不显示
     attributesAt: typeof detail.attributesAt === 'function' ? (detail.attributesAt as TreeDiffAttributesAt) : undefined,
   });
-  const first = mergedRefnos[0] ?? null;
-  if (first) {
-    const firstModel = models.find((item) => item.refno === first);
-    const firstStatus = normalizeTreeDiffStatus(firstModel?.status);
-    if (firstStatus === 'deleted' && !pdmsTree.nodesById.value[first]) {
-      // 第一条变更就是被删的（tombstone 单元里常见）：当前会话里必然没有它，不用等解析
-      selectDeletedRefno(first);
-    } else if (pdmsTree.nodesById.value[first]) {
-      selection.setSelectedRefno(first);
-    } else {
-      // 还不知道它在不在当前会话：新增 / 修改的构件也可能在 B 版之后又被删了。等路径解析落定再决定走哪条
-      // 登记，免得先发一次注定 404 的 element/attributes（§5.2 那条红条就是这么来的）。
-      void resolved.then(() => {
-        // 解析这段时间里用户可能已经换了选中、或退出了差异模式
-        if (!treeDiff.isActive.value || treeDiff.selectedRefno.value !== first) return;
-        if (pdmsTree.nodesById.value[first]) selection.setSelectedRefno(first);
-        else selectDeletedRefno(first);
-      });
-    }
-  }
+  // 首条只作为树内明细的默认项。路径解析即使晚到，也不能抢走用户在视口点选的版本。
+  if (selection.selectedRefno.value) treeDiff.select(normalizeRefnoKeyLike(selection.selectedRefno.value));
 }
 
 /**
@@ -1330,7 +1324,7 @@ function viewProperties() {
   if (!contextNodeId.value) return;
   const refno = treeNodeRefno(contextNodeId.value);
   if (refno) {
-    selection.setSelectedRefno(refno);
+    if (!selectHistory(refno)) selection.setSelectedRefno(refno);
     ensurePanelAndActivate('properties');
   }
   closeContextMenu();

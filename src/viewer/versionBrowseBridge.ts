@@ -40,19 +40,23 @@ export type VersionBrowseEventDetail = VersionBrowseAttachDetail | VersionBrowse
  * 早先只发 `attach` 等回调，面板先挂载时拿到的永远是 `null`，`browseEnter` / `browseShow`
  * 全部空转——浏览模式看着进去了，视口一帧都不装。
  */
-export function requestVersionBrowseApi(): Promise<VersionBrowseApi | null> {
+export function requestVersionBrowseApi(signal?: AbortSignal): Promise<VersionBrowseApi | null> {
   return new Promise((resolve) => {
+    if (signal?.aborted) { resolve(null); return; }
     let settled = false;
+    const cancel = () => finish(null);
     const finish = (api: VersionBrowseApi | null) => {
       if (settled) return;
       settled = true;
       window.removeEventListener(MODEL_VERSION_BROWSE_EVENT, onRespond);
+      signal?.removeEventListener('abort', cancel);
       resolve(api);
     };
     function onRespond(event: Event): void {
       const detail = (event as CustomEvent<VersionBrowseEventDetail>).detail;
       if (isVersionBrowseRespond(detail)) finish(detail.api);
     }
+    signal?.addEventListener('abort', cancel, { once: true });
     window.addEventListener(MODEL_VERSION_BROWSE_EVENT, onRespond);
     const detail: VersionBrowseAttachDetail = { action: 'attach', respond: finish };
     window.dispatchEvent(new CustomEvent(MODEL_VERSION_BROWSE_EVENT, { detail }));
@@ -83,11 +87,11 @@ export function createLazyBrowseApi(resolve: () => VersionBrowseApi | null): Ver
     // 「图层没建」与「几何没装上」在日志里就长得一模一样。
     get browseLayerReady() { return resolve()?.browseLayerReady === true; },
     browseEnter: (ctx) => { resolve()?.browseEnter(ctx); },
-    browseShow: async (frame, opts) => { await resolve()?.browseShow(frame, opts); },
+    browseShow: async (frame, opts) => resolve()?.browseShow(frame, opts),
     browsePending: (sesno) => { resolve()?.browsePending(sesno); },
     browseMissing: (sesno, reason) => { resolve()?.browseMissing(sesno, reason); },
     browseBadge: (text) => { resolve()?.browseBadge(text); },
-    replaceSide: async (...args) => { await resolve()?.replaceSide(...args); },
+    replaceSide: (...args) => resolve()?.replaceSide(...args) ?? Promise.resolve(false),
     browseExit: () => { resolve()?.browseExit(); },
     open: (detail, options) => resolve()?.open(detail, options) ?? Promise.resolve(false),
   };

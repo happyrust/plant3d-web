@@ -938,12 +938,14 @@ const modelUnitCompare = createModelUnitCompareController({
     setSelectedDeletedRefno: (refno) => selectionStore.setSelectedDeletedRefno(refno),
     setSelectedRefnoAtVersion: (refno, pin) => selectionStore.setSelectedRefnoAtVersion(refno, pin),
     hasVersionPin: () => selectionStore.selectedVersionPin.value !== null,
+    versionLabel: () => selectionStore.selectedVersionPin.value?.label,
     selectedIsDeleted: () => selectionStore.selectedIsDeleted.value,
     selectedRefno: () => selectionStore.selectedRefno.value,
   },
   isDev,
 });
 const modelUnitCompareState = modelUnitCompare.state;
+const historyBrowse = modelUnitCompare.browse;
 const clearModelUnitVersionCompare = (restoreCamera = true): void => modelUnitCompare.clear(restoreCamera);
 const openModelUnitVersionCompare = modelUnitCompare.open;
 const setModelUnitCompareSide = modelUnitCompare.setSide;
@@ -2797,9 +2799,9 @@ function attachPicking() {
 
     // 版本对比：先问 A / B 隔离图层。它们不在主图层的 picking mesh 里，GPU 拾取看不见；命中且比主图层的命中更近
     // （主图层里目标单元已隐藏，剩下的只会是环境模型）就选它、属性面板钉到那一版。单视口问当前显示那一侧，分屏问指针落的那一格。
-    if (viewerForPick && modelUnitCompareState.value?.status === 'ready') {
+    if (viewerForPick && (modelUnitCompareState.value?.status === 'ready' || historyBrowse.value.active)) {
       const raycaster = splitRay ? splitRay.raycaster : canvasRay(pos, canvas, viewerForPick.camera);
-      const comparePick = pickModelUnitCompareObject(raycaster, splitRay ? splitRay.side : modelUnitCompareState.value.activeSide);
+      const comparePick = pickModelUnitCompareObject(raycaster, splitRay?.side ?? modelUnitCompareState.value?.activeSide ?? 'browse');
       if (comparePick) {
         const compareBlockedOnlyByTranslucentCivil =
           primaryIsCivilTranslucent && hit && resolvedObjectId === hit.objectId;
@@ -4394,9 +4396,9 @@ onMounted(async () => {
         }
 
         const compareState = modelUnitCompareState.value;
-        if (compareState?.status === 'ready' && !isModelUnitSplitCompareReady()) {
+        if ((compareState?.status === 'ready' || historyBrowse.value.active) && !isModelUnitSplitCompareReady()) {
           const raycaster = canvasRay(mousePos, canvas, dtxViewer.camera);
-          const comparePick = pickModelUnitCompareObject(raycaster, compareState.activeSide);
+          const comparePick = pickModelUnitCompareObject(raycaster, compareState?.activeSide ?? 'browse');
           const primaryDistance = primaryHit && !primaryOnlyTranslucentCivil ? primaryHit.distance : Infinity;
           if (comparePick && comparePick.distance <= primaryDistance) {
             return raycaster.ray.origin
@@ -6684,6 +6686,11 @@ onUnmounted(() => {
       <RoomViewHudBar v-if="modelUnitCompareState?.viewMode !== 'split'" />
 
       <!-- 版本对比的视口角标：分屏两枚 A / B、单视口一枚跟着 activeSide；下面一行是「模型几何差异」四态图例 + 「只看差异」 -->
+      <div v-if="historyBrowse.active" data-testid="viewer-history-browse"
+        class="pointer-events-none absolute left-3 top-3 z-20 max-w-[80%] rounded-md border border-slate-600 bg-slate-900/90 px-3 py-2 text-xs text-white shadow-sm">
+        {{ historyBrowse.badge || '正在装载历史模型…' }}
+        <div class="mt-0.5 text-[11px] text-slate-300">周边环境为当前模型</div>
+      </div>
       <div v-if="modelUnitCompareState?.status === 'ready'"
         class="pointer-events-none absolute inset-0"
         style="z-index: 930"

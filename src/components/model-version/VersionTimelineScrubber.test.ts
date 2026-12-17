@@ -90,6 +90,7 @@ afterEach(() => {
 });
 
 function mountScrubber(options: {
+  width?: number;
   rows?: [sesno: number, self: ModelVersionImpactKind | null, unit: ModelVersionImpactKind | null][];
   nodeRows?: [sesno: number, impact: ModelVersionImpactKind, unitsChanged: number][];
   tableError?: { code: string; message: string } | null;
@@ -97,7 +98,6 @@ function mountScrubber(options: {
   geometryOnly?: boolean;
   browsing?: boolean;
   legacyFallback?: boolean;
-  counts?: { versions: number; attributeOnly: number };
 } = {}) {
   const timeline = useNodeVersionTimeline();
   timeline.setNode({
@@ -106,7 +106,7 @@ function mountScrubber(options: {
     nodeVersions: options.nodeRows ? nodeVersions(options.nodeRows) : null,
     hasMembers: true,
   });
-  const width = ref(800);
+  const width = ref(options.width ?? 800);
   const scrubber = useVersionScrubber(timeline, { source: stubSource(), width });
   if (options.geometryOnly) timeline.geometryOnly.value = true;
 
@@ -115,7 +115,6 @@ function mountScrubber(options: {
   const app = createApp(VersionTimelineScrubber, {
     scrubber,
     width: width.value,
-    counts: options.counts ?? timeline.counts.value,
     scope: timeline.scope.value,
     tableError: options.tableError ?? null,
     tickStatus: options.tickStatus ?? new Map(),
@@ -172,7 +171,7 @@ describe('VersionTimelineScrubber：刻度与图例（Requirement 1.1、1.4）',
     expect(host.querySelector('[data-testid="version-timeline-scrubber-tick-15"]')).not.toBeNull();
 
     const legend = host.querySelector('[data-testid="version-timeline-scrubber-legend"]');
-    expect(legend?.textContent).toContain('mesh');
+    expect(legend?.textContent).toContain('几何');
     expect(legend?.textContent).toContain('仅属性（空心）');
     expect(legend?.textContent).toContain('时间异常');
   });
@@ -202,7 +201,7 @@ describe('VersionTimelineScrubber：刻度与图例（Requirement 1.1、1.4）',
     const host2 = document.createElement('div');
     document.body.appendChild(host2);
     const app = createApp(VersionTimelineScrubber, {
-      scrubber, width: width.value, counts: timeline.counts.value, scope: timeline.scope.value,
+      scrubber, width: width.value, scope: timeline.scope.value,
       tableError: null, tickStatus: new Map(), geometryOnly: false, browsing: false,
       legacyFallback: false, shareStatus: 'idle' as const,
     });
@@ -212,6 +211,21 @@ describe('VersionTimelineScrubber：刻度与图例（Requirement 1.1、1.4）',
 
     expect(host2.querySelector('[data-testid="version-timeline-scrubber-anomaly-12"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="version-timeline-scrubber-anomaly-12"]')).toBeNull();
+  });
+
+  it('密集版本不重复画点，A/B 手柄分开，点击分组后可查看组内版本', async () => {
+    const { host, scrubber } = mountScrubber({
+      width: 105, rows: Array.from({ length: 30 }, (_, i) => [i + 1, 'mesh', 'mesh']),
+    });
+    await flushUi();
+    const handleX = (side: string) => Number(host.querySelector(`[data-testid="version-timeline-scrubber-pin-${side}"] text`)?.getAttribute('x'));
+    expect(handleX('b') - handleX('a')).toBeGreaterThanOrEqual(18);
+    const cluster = host.querySelector('[data-testid="version-timeline-scrubber-cluster-1"]')!;
+    expect(host.querySelector('[data-testid="version-timeline-scrubber-tick-1"]')).toBeNull();
+    cluster.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await flushUi();
+    expect(host.querySelector('[data-testid="version-timeline-scrubber-tick-1"]')).not.toBeNull();
+    expect(scrubber.pins.value).toEqual({ a: 29, b: 30 });
   });
 
   it('窗口文案显示可见序号区间 / 总版数', async () => {
@@ -228,7 +242,7 @@ describe('VersionTimelineScrubber：游标与操作（Requirement 2.5、2.7、5.
 
     expect(scrubber.cursor.value).toBe(15);
     const label = host.querySelector('[data-testid="version-timeline-scrubber-cursor-label"]')?.textContent ?? '';
-    expect(label).toContain('sesno 15');
+    expect(label).toContain('版本 15');
     expect(label).toContain('2026');
   });
 
@@ -315,14 +329,28 @@ describe('VersionTimelineScrubber：日期输入与降级提示（Requirement 8.
     await flushUi();
     const before = scrubber.cursor.value;
 
-    const input = host.querySelector('[data-testid="version-timeline-scrubber-date"]') as HTMLInputElement;
+    const tools = host.querySelector<HTMLButtonElement>('[data-testid="history-timeline-tools"]')!;
+    const input = host.querySelector<HTMLInputElement>('[data-testid="version-timeline-scrubber-date"]')!;
+    const legend = host.querySelector<HTMLElement>('[data-testid="version-timeline-scrubber-legend"]')!;
+    expect(input.form?.style.display).toBe('none');
+    expect(legend.style.display).toBe('none');
+    tools.click();
+    await flushUi();
+    expect(tools.getAttribute('aria-expanded')).toBe('true');
+    expect(input.form?.style.display).not.toBe('none');
+    expect(legend.style.display).not.toBe('none');
     input.value = '不是时间';
     input.dispatchEvent(new Event('input'));
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     await flushUi();
 
     expect(host.querySelector('[data-testid="version-timeline-scrubber-date-error"]')?.textContent).toContain('时间格式无效');
+    expect(input.getAttribute('aria-invalid')).toBe('true');
     expect(scrubber.cursor.value).toBe(before);
+    tools.click();
+    await flushUi();
+    expect(tools.getAttribute('aria-expanded')).toBe('false');
+    expect(input.form?.style.display).toBe('none');
   });
 
   it('降级时底部显示「服务端没有实时历史查询，改用逐版生成」', async () => {

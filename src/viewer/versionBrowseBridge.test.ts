@@ -58,6 +58,15 @@ describe('versionBrowseBridge', () => {
     expect(settled).toBe(api);
   });
 
+  it('视口挂载前取消等待会释放监听，之后的广播不再交付旧请求', async () => {
+    const controller = new AbortController();
+    const request = requestVersionBrowseApi(controller.signal);
+    controller.abort();
+    respondVersionBrowseApi(fakeApi());
+    await expect(request).resolves.toBeNull();
+    await expect(requestVersionBrowseApi(controller.signal)).resolves.toBeNull();
+  });
+
   it('长期监听：视口晚于面板挂载时也能把接口接上', () => {
     const seen: VersionBrowseApi[] = [];
     const off = watchVersionBrowseApi((api) => seen.push(api));
@@ -79,7 +88,9 @@ describe('versionBrowseBridge', () => {
     const api = fakeApi();
     current = api;
     lazy.browseEnter({ dbnum: 8000, unitRefnos: ['24384/23257'] });
-    await lazy.browseShow({ dbnum: 8000, sesno: 419, sessionTime: null, units: [] });
+    const partial = { failures: ['几何损坏'] };
+    vi.mocked(api.browseShow).mockResolvedValueOnce(partial);
+    await expect(lazy.browseShow({ dbnum: 8000, sesno: 419, sessionTime: null, units: [] })).resolves.toEqual(partial);
     lazy.browseBadge('浏览 · sesno 419');
     lazy.browseExit();
     expect(api.browseEnter).toHaveBeenCalledTimes(1);

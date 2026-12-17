@@ -1,3 +1,5 @@
+import { toRefnoKey } from './refnoKey';
+
 import type { TreeDiffModel } from '@/composables/useTreeVersionDiff';
 import type { ModelVersion, ModelVersionAttributes } from '@/model-source/ports';
 import type { InstanceEntry } from '@/utils/instances/instanceManifest';
@@ -79,7 +81,7 @@ export function buildModelUnitVersionCompareUrl(
   compareB: number,
 ): string {
   const url = new URL(href);
-  url.searchParams.set('unit_refno', unitRefno.trim().replace(/\//g, '_'));
+  url.searchParams.set('unit_refno', toRefnoKey(unitRefno));
   url.searchParams.set('compare_a', String(Math.min(compareA, compareB)));
   url.searchParams.set('compare_b', String(Math.max(compareA, compareB)));
   url.searchParams.set('compare_autorun', '1');
@@ -468,6 +470,7 @@ export type ModelUnitVersionCompareRuntimeState = {
 
 export type ModelUnitVersionCompareEventDetail =
   | ModelUnitVersionCompareOpenDetail
+  | { action: 'select-history'; refno: string; selected: () => void }
   | { action: 'focus'; refno: string }
   | { action: 'close' }
   | { action: 'set-side'; side: ModelUnitCompareSide }

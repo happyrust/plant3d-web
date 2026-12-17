@@ -30,6 +30,7 @@ import { dtxLoaderRevision } from '@/composables/useDbnoInstancesDtxLoader';
 const fake = vi.hoisted(() => ({
   /** 树上有哪几行：每个用例挂面板之前填 */
   rows: [] as FlatRow[],
+  setSelectedRefno: vi.fn(),
   /** 树的勾选态：没写的算「显示」（新节点继承父节点） */
   checkStates: new Map<string, CheckState>(),
   /** 「模型装着没有」的底：普通的 Set——真的那个查的是装载器的运行时索引，同样不是响应式的 */
@@ -66,6 +67,7 @@ vi.mock('@/composables/useDbnoInstancesDtxLoader', async () => {
 });
 vi.mock('@/composables/usePdmsOwnerTree', async () => {
   const { ref } = await import('vue');
+  const selectedIds = ref(new Set<string>());
   return {
     NOUN_TYPES: ['PIPE', 'FTUB'],
     usePdmsOwnerTree: () => ({
@@ -80,7 +82,8 @@ vi.mock('@/composables/usePdmsOwnerTree', async () => {
       searchError: ref(null),
       searchItems: ref([]),
       treeLoadError: ref(null),
-      selectedIds: ref(new Set()),
+      selectedIds,
+      selectByRowIndex: (index: number) => { selectedIds.value = new Set([fake.rows[index]!.id]); },
       selectedTypes: ref(new Set()),
       customTypes: ref(new Set()),
       getCheckState: (id: string) => fake.checkStates.get(id) ?? 'checked',
@@ -122,7 +125,7 @@ vi.mock('@/composables/useSelectionStore', async () => {
   return {
     useSelectionStore: () => ({
       selectedRefno: ref(null), selectedIsDeleted: ref(false),
-      clearSelection: vi.fn(), setSelectedRefno: vi.fn(), setSelectedRefnos: vi.fn(), setSelectedDeletedRefno: vi.fn(),
+      clearSelection: vi.fn(), setSelectedRefno: fake.setSelectedRefno, setSelectedRefnos: vi.fn(), setSelectedDeletedRefno: vi.fn(),
     }),
   };
 });
@@ -251,6 +254,30 @@ afterEach(() => {
   mounted?.host.remove();
   mounted = null;
   vi.restoreAllMocks();
+});
+
+it('模型树单击优先选中历史版本，周边环境保留普通选中', async () => {
+  fake.rows = [OLD, NEW];
+  fake.setSelectedRefno.mockClear();
+  const host = await mountPanel();
+  const seen: string[] = [];
+  const handleHistory = (event: Event) => {
+    const detail = (event as CustomEvent).detail;
+    if (detail.action !== 'select-history') return;
+    seen.push(detail.refno);
+    if (detail.refno === OLD.id) detail.selected();
+  };
+  const eventName = 'plant3d:model-unit-version-compare';
+  window.addEventListener(eventName, handleHistory);
+  try {
+    const pick = (refno: string) => host.querySelector(`[data-testid="model-tree-row"][data-refno="${refno}"]`)!
+      .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+    pick(OLD.id);
+    expect(fake.setSelectedRefno).not.toHaveBeenCalled();
+    pick(NEW.id);
+    expect(seen).toEqual([OLD.id, NEW.id]);
+    expect(fake.setSelectedRefno).toHaveBeenCalledExactlyOnceWith(NEW.id);
+  } finally { window.removeEventListener(eventName, handleHistory); }
 });
 
 describe('模型树行上的眼睛跟着装载走', () => {

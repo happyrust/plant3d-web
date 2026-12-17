@@ -213,6 +213,9 @@ describe('useVersionFrames：取数时机（Requirement 3.3、3.4、3.5）', () 
     frames.cursorChanged(10, 'click');
     await settle();
     expect(shows.map((s) => s.sesno)).toEqual([12, 10]);
+    expect(frames.displayedFrame.value?.sesno).toBe(10);
+    await frames.exitBrowse();
+    expect(frames.displayedFrame.value).toBeNull();
   });
 });
 
@@ -244,6 +247,38 @@ describe('useVersionFrames：版本对比联动回归', () => {
     expect(frames.mode.value).toBe('browse');
     expect(api.browseEnter).toHaveBeenCalledTimes(2);
     expect(shows.at(-1)).toMatchObject({ sesno: 10, diffRows: undefined });
+  });
+
+  it('几何复用时浏览仍按游标会话读属性，转交原始取消信号', async () => {
+    const { frames, source, api } = setup({ respond: (call) => ok(call, 'shared') });
+    vi.mocked(source.attributesAtSesno!).mockImplementation(async ({ sesno }) => ({ sesno, exists: true, noun: 'VALV', attributes: [] }));
+    await frames.enterBrowse(contextOf());
+    frames.cursorChanged(12, 'click');
+    await settle();
+    const controller = new AbortController();
+    const shows = vi.mocked(api.browseShow).mock.calls;
+    await shows[0]![0].attributesAt!('1_2', controller.signal);
+    await shows.at(-1)![0].attributesAt!('1_2', controller.signal);
+    expect(vi.mocked(source.attributesAtSesno!).mock.calls.map(([request]) => request.sesno)).toEqual([10, 12]);
+    expect(source.attributesAtSesno).toHaveBeenLastCalledWith({ dbnum: 8000, refno: '1_2', sesno: 12 }, { signal: controller.signal });
+    expect(source.attributesAt).not.toHaveBeenCalled();
+    await frames.exitBrowse();
+  });
+
+  it('换钉被视口拒绝时不发布新结果', async () => {
+    const { source } = sourceWith((call) => ok(call));
+    const { api } = controllerStub();
+    const onCompare = vi.fn();
+    const frames = useVersionFrames({ source, controller: api, onCompare, schedule: fakeSchedule() });
+    await frames.enterBrowse(contextOf({ pins: { a: 10, b: 15 } }));
+    await frames.enterCompare();
+    vi.mocked(api.replaceSide).mockResolvedValueOnce(false);
+    frames.pinsChanged({ a: 12, b: 15 });
+    await settle();
+    await settle();
+    expect(api.replaceSide).toHaveBeenCalledOnce();
+    expect(onCompare).toHaveBeenCalledOnce();
+    await frames.exitBrowse();
   });
 
   it('三维打开失败时不发差异树，换钉要重新打开两侧', async () => {
@@ -307,6 +342,7 @@ describe('useVersionFrames：版本对比联动回归', () => {
     expect(source.diffSummary).toHaveBeenCalledWith(8000, '1_1', 10, 15, 'subtree');
     expect(shows[0]).toMatchObject({ sesno: 10, units: 1 });
     expect(vi.mocked(api.browseShow).mock.calls[0]?.[0].units[0]?.unitRefno).toBe('1_2');
+    expect(vi.mocked(api.browseShow).mock.calls[0]?.[0].unavailableUnitRefnos).toEqual(['1_3']);
     expect(badges.at(-1)).toContain('1 个单元加载失败');
     frames.cursorChanged(15, 'click');
     await settle();
@@ -348,7 +384,7 @@ describe('useVersionFrames：版本对比联动回归', () => {
 
 describe('useVersionFrames：失败与重试（Requirement 3.12、3.13、4.9）', () => {
   it('游标请求失败：标刻度失败、记错误、视口不动', async () => {
-    const { frames, shows } = setup({
+    const { frames, shows, badges } = setup({
       respond: (call) => (call.sesno === 12
         ? Promise.reject(new HistoryQueryError('HISTORY_QUERY_TIMEOUT', { status: 504, message: '查询超时' }))
         : ok(call)),
@@ -361,7 +397,52 @@ describe('useVersionFrames：失败与重试（Requirement 3.12、3.13、4.9）'
 
     expect(frames.tickStatus.value.get(12)).toBe('failed');
     expect(frames.errors.value).toEqual([{ sesno: 12, unitRefno: UNIT, code: 'HISTORY_QUERY_TIMEOUT', message: '查询超时' }]);
+    expect(badges.at(-1)).toContain('会话 12 加载失败，仍显示会话 10');
+    expect(frames.displayedFrame.value?.sesno).toBe(10);
     expect(shows).toHaveLength(0);
+  });
+
+  it('三维换帧失败后不再标注旧会话或展示旧属性，重试从缓存重新装入', async () => {
+    const { frames, api, badges, calls } = setup();
+    await frames.enterBrowse(contextOf());
+    vi.mocked(api.browseShow).mockRejectedValueOnce(new Error('装载历史图层失败'));
+    frames.cursorChanged(12, 'click');
+    await settle();
+    expect(frames.tickStatus.value.get(12)).toBe('failed');
+    expect(badges.at(-1)).toBe('会话 12 加载失败');
+    expect(frames.displayedFrame.value).toBeNull();
+    frames.retry(12);
+    await settle();
+    expect(frames.errors.value).toEqual([]);
+    expect(frames.displayedFrame.value?.sesno).toBe(12);
+    expect(calls.map((call) => call.sesno)).toEqual([10, 12]);
+  });
+
+  it('子树部分单元装载失败时显示实际会话，重试后恢复成功状态', async () => {
+    const { frames, source, api, badges, calls } = setup();
+    vi.mocked(source.diffSummary).mockResolvedValue(summaryWith([
+      { unitRefno: '1_2', added: 1, deleted: 0, modified: 0 },
+      { unitRefno: '1_3', added: 1, deleted: 0, modified: 0 },
+    ]));
+    vi.mocked(api.browseShow).mockResolvedValueOnce({ failures: ['几何损坏'] });
+    await frames.enterBrowse(contextOf({ scope: 'subtree', latest: 15 }));
+    expect(frames.displayedFrame.value?.sesno).toBe(10);
+    expect(frames.tickStatus.value.get(10)).toBe('failed');
+    expect(badges.at(-1)).toContain('1 个单元加载失败');
+    frames.retry(10);
+    await settle();
+    expect(calls).toHaveLength(2);
+    expect(frames.tickStatus.value.get(10)).toBeUndefined();
+    expect(frames.errors.value).toEqual([]);
+    expect(badges.at(-1)).not.toContain('加载失败');
+  });
+
+  it('浏览层尚未建立时不发布已显示会话', async () => {
+    const { frames, api, shows } = setup();
+    Object.defineProperty(api, 'browseLayerReady', { value: false });
+    await frames.enterBrowse(contextOf());
+    expect(shows).toEqual([]);
+    expect(frames.displayedFrame.value).toBeNull();
   });
 
   it('retry 清掉失败标记并重发', async () => {

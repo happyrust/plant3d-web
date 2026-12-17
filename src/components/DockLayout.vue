@@ -1118,7 +1118,7 @@ function ensurePanel(panelId: string) {
     return addPanelSafely(dockApi, {
       id: 'modelVersionCompare',
       component: 'ModelVersionComparePanel',
-      title: '版本对比',
+      title: '模型历史查询',
       position: viewerPanel
         ? { referencePanel: viewerPanel, direction: 'right' }
         : undefined,

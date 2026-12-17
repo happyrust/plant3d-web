@@ -115,6 +115,7 @@ function harness(options: { isDev?: boolean; loadedObjects?: (prefix: string) =>
   const toasts: string[] = [];
   const selection = {
     pin: false,
+    label: undefined as string | undefined,
     deleted: false,
     refno: null as string | null,
     clearSelection: vi.fn(),
@@ -155,6 +156,7 @@ function harness(options: { isDev?: boolean; loadedObjects?: (prefix: string) =>
       setSelectedDeletedRefno: selection.setSelectedDeletedRefno,
       setSelectedRefnoAtVersion: selection.setSelectedRefnoAtVersion,
       hasVersionPin: () => selection.pin,
+      versionLabel: () => selection.label,
       selectedIsDeleted: () => selection.deleted,
       selectedRefno: () => selection.refno,
     },
@@ -547,6 +549,180 @@ describe('modelUnitCompareController', () => {
       units: [{ unitRefno: '1_1', geometryKey, entries: new Map(refnos.map((refno) => [refno, []])) }],
     };
   }
+
+  function historyHarness() {
+    const h = current = harness();
+    h.selection.setSelectedRefnoAtVersion.mockImplementation((refno, pin) => {
+      Object.assign(h.selection, { refno, pin: true, label: pin.label });
+    });
+    h.selection.setSelectedRefno.mockImplementation((refno) => {
+      Object.assign(h.selection, { refno, pin: false, label: undefined });
+    });
+    h.selection.clearSelection.mockImplementation(() => {
+      Object.assign(h.selection, { refno: null, pin: false, label: undefined });
+    });
+    const pin = () => h.selection.setSelectedRefnoAtVersion.mock.calls.at(-1)?.[1];
+    const tree = (refno: string) => {
+      const selected = vi.fn();
+      h.controller.handleEvent(new CustomEvent('select', { detail: { action: 'select-history', refno, selected } }));
+      return selected.mock.calls.length;
+    };
+    return { ...h, pin, tree };
+  }
+
+  it('树选中、列表定位与分屏拾取保持同一版本，只对环境构件查询当前会话', async () => {
+    const h = historyHarness();
+    const attributesAt = vi.fn(async (side: string) => ({ sesno: side === 'before' ? 10 : 20, exists: true, noun: 'ELBO', attributes: [] }));
+    await h.controller.open(detailOf({ attributesAt }));
+    expect(h.tree('1/2')).toBe(1);
+    expect(h.pin()).toMatchObject({ label: 'B', sesno: 20, unitRefno: '1_1', dbnum: 8000 });
+    h.controller.setSide('before');
+    expect(h.pin()).toMatchObject({ label: 'A', sesno: 10 });
+    h.controller.setViewMode('split');
+    h.controller.selectObject({ refno: '1_2', side: 'after', objectId: 'unit-compare:b:1_2:0', distance: 1 });
+    h.controller.focus('1_2');
+    expect(h.pin()).toMatchObject({ label: 'B', sesno: 20 });
+    const signal = new AbortController().signal;
+    await h.pin().load(signal);
+    expect(attributesAt).toHaveBeenCalledWith('after', '1_2', signal);
+    h.controller.setViewMode('single');
+    expect(h.pin()).toMatchObject({ label: 'A', sesno: 10 });
+    h.controller.setSide('after');
+    h.controller.focus('1_4');
+    expect(h.controller.state.value?.activeSide).toBe('before');
+    expect(h.pin()).toMatchObject({ label: 'A', sesno: 10 });
+    expect(h.selection.setSelectedDeletedRefno).not.toHaveBeenCalled();
+    expect(h.tree('9_9')).toBe(0);
+    h.controller.focus('9_9');
+    expect(h.selection.pin).toBe(false);
+    expect(h.selection.refno).toBe('9_9');
+    h.controller.setSide('after');
+    expect(h.selection.pin).toBe(false);
+  });
+
+  it('改挂构件按实际单元归属取属性，换钉后同一构件更新为新的会话', async () => {
+    const h = historyHarness();
+    const attributesAt = vi.fn(async () => ({ sesno: 12, exists: true, noun: 'VALV', attributes: [] }));
+    const detail = detailOf({ attributesAt, unitRefno: '0_0', units: [
+      { unitRefno: '1_1', unitNoun: 'BRAN', before: side(10, ['1_2']), after: side(20, []), rows: [] },
+      { unitRefno: '2_1', unitNoun: 'BRAN', before: side(10, []), after: side(20, ['1_2']), rows: [] },
+    ] });
+    await h.controller.open(detail);
+    h.controller.focus('1_2');
+    expect(h.pin()).toMatchObject({ unitRefno: '2_1', label: 'B' });
+    h.controller.setSide('before');
+    expect(h.pin()).toMatchObject({ unitRefno: '1_1', label: 'A' });
+    const next = detailOf({ attributesAt, before: side(12, ['1_2']) });
+    await h.controller.replaceSide('before', next.before, next);
+    expect(h.pin()).toMatchObject({ unitRefno: '1_1', label: 'A', sesno: 12 });
+    await h.pin().load();
+    expect(attributesAt).toHaveBeenCalledWith('before', '1_2', undefined);
+  });
+
+  it('单版浏览按已装入的帧拾取，等待时保持上一版，同几何换会话也要更新属性，缺失与退出能清理', async () => {
+    const h = historyHarness();
+    const frame = (sesno: number) => ({ ...browseFrame(sesno, 'same'),
+      attributesAt: vi.fn(async () => ({ sesno, exists: true, noun: 'VALV', attributes: [] })),
+    });
+    const a = frame(10);
+    const b = frame(12);
+    h.controller.browseEnter({ dbnum: 8000, unitRefnos: ['1_1'], focusRefno: '1_2' });
+    await h.controller.browseShow(a);
+    expect(h.pin()).toMatchObject({ label: '浏览', sesno: 10, unitRefno: '1_1', dbnum: 8000 });
+    const layer = h.created[0]!;
+    layer.hits.set('unit-browse:1_1:1_2:0', 4);
+    const ray = new Raycaster(new Vector3(0.5, 0.5, -10), new Vector3(0, 0, 1));
+    h.controller.browsePending(12);
+    const picked = h.controller.pickObject(ray, 'browse');
+    expect(picked).toMatchObject({ side: 'browse', refno: '1_2', distance: 4 });
+    h.controller.selectObject(picked!);
+    await h.pin().load();
+    expect(a.attributesAt).toHaveBeenCalledOnce();
+    expect(h.pin().sesno).toBe(10);
+    await h.controller.browseShow(b);
+    expect(h.host.loadInstances).toHaveBeenCalledOnce();
+    expect(h.pin().sesno).toBe(12);
+    await h.pin().load();
+    expect(b.attributesAt).toHaveBeenCalledOnce();
+    h.controller.browseMissing(15, 'deleted');
+    expect(h.pin().sesno).toBe(15);
+    expect(await h.pin().load()).toMatchObject({ success: false, error_message: expect.stringContaining('15') });
+    expect(h.controller.pickObject(ray, 'browse')).toBeNull();
+    await h.controller.browseShow(a);
+    expect(h.pin().sesno).toBe(10);
+    h.controller.browseExit();
+    expect(h.selection.pin).toBe(false);
+    expect(h.tree('1_2')).toBe(0);
+  });
+
+  it('历史图层装载失败不把当前模型当作历史显示，重试可以恢复选中', async () => {
+    const h = historyHarness();
+    h.controller.browseEnter({ dbnum: 8000, unitRefnos: ['1_1'], focusRefno: '1_2' });
+    const frame = { ...browseFrame(12, 'retry'), attributesAt: vi.fn() };
+    vi.mocked(h.host.loadInstances).mockRejectedValueOnce(new Error('几何加载失败'));
+    await expect(h.controller.browseShow(frame)).rejects.toThrow('几何加载失败');
+    expect(h.primary.isObjectVisible('o:1_2:0')).toBe(false);
+    expect(h.selection.pin).toBe(false);
+    await h.controller.browseShow(frame);
+    expect(h.pin()).toMatchObject({ sesno: 12, label: '浏览' });
+    expect(h.host.loadInstances).toHaveBeenCalledTimes(2);
+    await h.controller.browseShow({ ...frame, sesno: 15, units: [] });
+    expect(h.selection.pin).toBe(false);
+    expect(h.primary.isObjectVisible('o:1_2:0')).toBe(true);
+  });
+
+  it('换帧失败撤下旧模型与属性，等待下一次加载时不把失败会话当成已显示', async () => {
+    const h = historyHarness();
+    h.controller.browseEnter({ dbnum: 8000, unitRefnos: ['1_1'], focusRefno: '1_2' });
+    await h.controller.browseShow({ ...browseFrame(10, 'old'), attributesAt: vi.fn() });
+    expect(h.pin().sesno).toBe(10);
+    vi.mocked(h.host.loadInstances).mockRejectedValueOnce(new Error('换帧失败'));
+    const frame = { ...browseFrame(12, 'next'), attributesAt: vi.fn() };
+    await expect(h.controller.browseShow(frame)).rejects.toThrow('换帧失败');
+    expect(h.selection.pin).toBe(false);
+    expect(h.controller.browse.value.sesno).toBeNull();
+    expect(h.created[0]!.getVisibleObjectIds()).toEqual([]);
+    h.controller.browsePending(12);
+    expect(h.controller.browse.value.badge).not.toContain('仍显示');
+    await h.controller.browseShow(frame);
+    expect(h.pin().sesno).toBe(12);
+  });
+
+  it('子树部分单元取数或装载失败时只显示成功的历史对象，不露出失败单元的当前模型', async () => {
+    const h = historyHarness();
+    h.controller.browseEnter({ dbnum: 8000, unitRefnos: [] });
+    const frame = browseFrame(10, 'a');
+    const other = { unitRefno: '2_1', geometryKey: 'b', entries: new Map([['2_2', []]]) };
+    const partial = { ...frame, units: [other], unavailableUnitRefnos: ['1_1'], attributesAt: vi.fn() };
+    await h.controller.browseShow(partial);
+    expect(h.primary.isObjectVisible('o:1_2:0')).toBe(false);
+    expect(h.tree('1_2')).toBe(0);
+    expect(h.tree('2_2')).toBe(1);
+    vi.mocked(h.host.loadInstances).mockRejectedValueOnce(new Error('几何损坏'));
+    const next = { ...frame, sesno: 12, units: [other, ...frame.units], attributesAt: vi.fn() };
+    await expect(h.controller.browseShow(next)).resolves.toEqual({ failures: ['几何损坏'] });
+    expect(h.pin()).toMatchObject({ sesno: 12, unitRefno: '2_1' });
+    expect(h.primary.isObjectVisible('o:1_2:0')).toBe(false);
+    expect(h.controller.browse.value.installed).toEqual([{ unitRefno: '2_1', geometryKey: 'b' }]);
+    await h.controller.browseShow(next);
+    expect(h.controller.browse.value.installed).toHaveLength(2);
+    h.controller.browseExit();
+    expect(h.primary.isObjectVisible('o:1_2:0')).toBe(true);
+  });
+
+  it('浏览中点选环境构件后，游标变化不覆盖环境选中', async () => {
+    const h = historyHarness();
+    h.controller.browseEnter({ dbnum: 8000, unitRefnos: ['1_1'] });
+    const attributesAt = vi.fn();
+    await h.controller.browseShow({ ...browseFrame(10, 'same'), attributesAt });
+    expect(h.tree('1_2')).toBe(1);
+    expect(h.tree('9_9')).toBe(0);
+    h.selection.setSelectedRefno('9_9');
+    await h.controller.browseShow({ ...browseFrame(12, 'same'), attributesAt });
+    h.controller.browseExit();
+    expect(h.selection.refno).toBe('9_9');
+    expect(h.selection.setSelectedRefnoAtVersion).toHaveBeenCalledOnce();
+  });
 
   it('browseEnter：只隐藏环境中该单元的对象、装一层隔离图层；首帧 fit 一次，之后不动相机（R3.1、3.9）', async () => {
     const h = current = harness();

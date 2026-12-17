@@ -2,11 +2,13 @@ import { computed, ref, watch, type ComputedRef, type Ref, type WatchStopHandle 
 
 import { Box3, Color, Raycaster, Vector2, Vector3 } from 'three';
 
+import { browseSelection, compareSelection } from './historySelection';
+
 import type { SelectedVersionPin } from '@/composables/useSelectionStore';
+import type { ModelVersionAttributes } from '@/model-source/ports';
 import type { DTXLayer, DTXSelectionController, PickViewport } from '@/utils/three/dtx';
 import type { DtxViewer } from '@/viewer/dtx/DtxViewer';
 
-import { modelVersionAttributesToUiAttr } from '@/model-source';
 import {
   applyModelUnitRefnoVisibility,
   applyModelUnitVersionSide,
@@ -52,7 +54,7 @@ import { readWebGLRendererInfo } from '@/utils/three/webglRendererInfo';
 export type ModelUnitComparePick = {
   objectId: string;
   refno: string;
-  side: ModelUnitCompareSide;
+  side: ModelUnitCompareSide | 'browse';
   distance: number;
 };
 
@@ -120,6 +122,7 @@ export type ModelUnitCompareHost = {
     setSelectedDeletedRefno(refno: string): void;
     setSelectedRefnoAtVersion(refno: string, pin: SelectedVersionPin): void;
     hasVersionPin(): boolean;
+    versionLabel?(): string | undefined;
     selectedIsDeleted(): boolean;
     selectedRefno(): string | null;
   };
@@ -143,6 +146,9 @@ export type BrowseFrameDetail = {
   sesno: number;
   sessionTime: string | null;
   units: { unitRefno: string; geometryKey: string | null; entries: ModelUnitVersionSide['entries'] }[];
+  /** 子树中未能取到历史几何的单元。仍需隐藏它们的当前模型。 */
+  unavailableUnitRefnos?: string[];
+  attributesAt?: (refno: string, signal?: AbortSignal) => Promise<ModelVersionAttributes>;
 };
 
 /** 浏览模式对外的读数（角标文本由面板按 `browseBadgeText` 算好传进来） */
@@ -169,7 +175,7 @@ export type ModelUnitCompareBrowseApi = {
   /** 进入浏览：只隐藏环境中这些单元，装一层空图层，相机等第一帧再对 */
   browseEnter(ctx: { dbnum: number; unitRefnos: string[]; focusRefno?: string | null }): void;
   /** 显示一帧；按单元比 `geometryKey`，相同只改角标（3.8）。`diffRows` = 单钉着色时的四态行 */
-  browseShow(frame: BrowseFrameDetail, opts?: { diffRows?: ModelUnitGeometryDiff[] }): Promise<void>;
+  browseShow(frame: BrowseFrameDetail, opts?: { diffRows?: ModelUnitGeometryDiff[] }): Promise<void | false | { failures: string[] }>;
   /** 游标请求进行中：角标「正在加载 sesno N」，图层不动（3.3） */
   browsePending(sesno: number): void;
   /** `UNIT_NOT_PRESENT`：清图层，环境同单元保持隐藏（3.11） */
@@ -177,7 +183,7 @@ export type ModelUnitCompareBrowseApi = {
   /** 直接改角标文本（子树确认 / 已取消 / 最新版本无差异这些面板侧状态） */
   browseBadge(text: string): void;
   /** 对比模式里拖钉只换一侧，另一侧不重建（5.8） */
-  replaceSide(side: ModelUnitCompareSide, detailSide: ModelUnitVersionSide, nextDetail?: ModelUnitVersionCompareOpenDetail, shouldApply?: () => boolean): Promise<void>;
+  replaceSide(side: ModelUnitCompareSide, detailSide: ModelUnitVersionSide, nextDetail?: ModelUnitVersionCompareOpenDetail, shouldApply?: () => boolean): Promise<boolean | void>;
   /** 退出浏览：卸图层、恢复环境、清角标（3.14） */
   browseExit(): void;
   /**
@@ -212,7 +218,7 @@ export type ModelUnitCompareController = ModelUnitCompareBrowseApi & {
   isSplitReady(): boolean;
   /** 分屏每帧：左 A / 右 B 两格各画一遍；没在分屏回 false，调用方照单视口画 */
   renderSplitScene(viewer: DtxViewer, selection: DTXSelectionController | null): boolean;
-  pickObject(raycaster: Raycaster, side: ModelUnitCompareSide): ModelUnitComparePick | null;
+  pickObject(raycaster: Raycaster, side: ModelUnitComparePick['side']): ModelUnitComparePick | null;
   splitRay(canvasPos: Vector2, canvas: HTMLCanvasElement, viewer: DtxViewer): SplitCompareRay | null;
   selectObject(pick: ModelUnitComparePick): void;
   /** 停掉运行态的发布 watch（组件卸载时；在组件 setup 里创建的话 Vue 自己也会停） */
@@ -265,6 +271,9 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
   const browseColors = new Map<string, Color>();
   let browseLoad: AbortController | null = null;
   let browseDbnum = 0;
+  let displayedFrame: BrowseFrameDetail | null = null;
+  let selectedUnit: string | undefined;
+  let initialBrowseSelection = false;
   let browseFocusRefno: string | null = null;
   /** 每次 browseShow 递增：装到一半被新的一帧顶掉就丢掉这一帧的结果 */
   let browseRun = 0;
@@ -320,6 +329,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     if (!viewer || !primaryLayer) return;
 
     browseDbnum = ctx.dbnum;
+    initialBrowseSelection = true;
     browseFocusRefno = ctx.focusRefno ?? null;
     browseFitted = false;
     browseRun += 1;
@@ -355,16 +365,17 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
    * 显示一帧。按单元比 `geometryKey`：相同就跳过重装（Requirement 3.8、Property 14），只改角标；
    * 不同的单元用 `replaceExistingObjects` 重装它自己那一批，别的单元不动。
    */
-  async function browseShow(frame: BrowseFrameDetail, opts: { diffRows?: ModelUnitGeometryDiff[] } = {}): Promise<void> {
+  async function browseShow(frame: BrowseFrameDetail, opts: { diffRows?: ModelUnitGeometryDiff[] } = {}): ReturnType<ModelUnitCompareBrowseApi['browseShow']> {
     const layer = browseLayer;
     const viewer = host.viewer();
     const primary = host.primaryLayer();
-    if (!browse.value.active || !layer || !viewer || !primary || frame.dbnum !== browseDbnum) return;
+    if (!browse.value.active || !layer || !viewer || !primary || frame.dbnum !== browseDbnum) return false;
     const run = ++browseRun;
     browseLoad?.abort();
     const controller = new AbortController();
     browseLoad = controller;
     const next = new Map<string, string | null>();
+    const failures: string[] = [];
     for (const unit of frame.units) {
       const root = host.normalizeRefno(unit.unitRefno);
       if (!root) continue;
@@ -383,11 +394,14 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
           objectIdPrefix: `unit-browse:${root}`,
           signal: controller.signal,
         });
-        if (run !== browseRun || result.cancelled) return;
+        if (run !== browseRun) return false;
+        if (result.cancelled || !result.loadedObjects) throw new Error(`单元 ${root} 没有装入可显示的历史几何`);
         checkMissing(result, `浏览 ${root}（sesno ${frame.sesno}）`);
       } catch (error) {
-        if (run !== browseRun) return;
-        host.toast(error instanceof Error ? error.message : String(error));
+        if (run !== browseRun) return false;
+        const message = error instanceof Error ? error.message : String(error);
+        failures.push(message);
+        host.toast(message);
         next.delete(root);
         continue;
       }
@@ -395,7 +409,11 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     }
 
     const units = [...next.keys()];
-    syncBrowseEnvironment(primary, units);
+    // 装载失败时不能让这个单元的当前几何冒充历史几何。
+    syncBrowseEnvironment(primary, [
+      ...frame.units.map((unit) => host.normalizeRefno(unit.unitRefno)),
+      ...(frame.unavailableUnitRefnos ?? []).map(host.normalizeRefno),
+    ]);
     // 一个单元为空或未参与本帧时，不能让上次加载的对象继续出现在画面中。
     const empty = new Set(frame.units.filter((unit) => !unit.entries.size).map((unit) => host.normalizeRefno(unit.unitRefno)));
     const stale = layer.getAllObjectIds().filter((id) => {
@@ -440,14 +458,20 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
       for (const objectId of layer.getAllObjectIds()) layer.setObjectVisible(objectId, true);
     }
 
+    const failed = failures.length > 0 && !next.size;
+    displayedFrame = failed ? null : { ...frame, units: frame.units.filter((unit) => next.has(host.normalizeRefno(unit.unitRefno))) };
+    if (failed && host.selection.hasVersionPin()) initialBrowseSelection = true;
+    refreshBrowseSelection();
     browsePublish({
-      sesno: frame.sesno,
-      sessionTime: frame.sessionTime,
+      sesno: displayedFrame?.sesno ?? null,
+      sessionTime: displayedFrame?.sessionTime ?? null,
       unitRefnos: units,
       installed: [...browseInstalled].map(([unitRefno, geometryKey]) => ({ unitRefno, geometryKey })),
       missingReason: null,
     });
     host.requestRender();
+    if (failed) throw new Error(failures.join('、'));
+    if (failures.length) return { failures };
     markScrubFrameShown(frame.sesno);
   }
 
@@ -472,7 +496,8 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     browseLoad?.abort();
     browseRun += 1;
     // 图层不动：上一次装好的几何留在视口里，只有角标说「正在加载」
-    browsePublish({ sesno });
+    const previous = displayedFrame ? `，仍显示会话 ${displayedFrame.sesno}` : '';
+    browsePublish({ sesno, badge: `正在加载会话 ${sesno}${previous}` });
   }
 
   function browseMissing(sesno: number, reason: 'not-yet' | 'deleted'): void {
@@ -483,6 +508,12 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     for (const objectId of layer.getAllObjectIds()) layer.setObjectVisible(objectId, false);
     browseInstalled = new Map();
     // 环境里那些单元保持隐藏：这一版它们不存在，露出环境里的「当前」几何会骗人
+    displayedFrame = {
+      dbnum: browseDbnum, sesno, sessionTime: null,
+      units: browse.value.unitRefnos.map((unitRefno) => ({ unitRefno, geometryKey: null, entries: new Map() })),
+      attributesAt: async () => ({ sesno, exists: false, noun: null, attributes: [] }),
+    };
+    refreshBrowseSelection();
     browsePublish({ sesno, sessionTime: null, installed: [], missingReason: reason });
     host.requestRender();
   }
@@ -533,14 +564,14 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     detailSide: ModelUnitVersionSide,
     nextDetail?: ModelUnitVersionCompareOpenDetail,
     shouldApply: () => boolean = () => true,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const current = state.value;
     const viewer = host.viewer();
     const primary = host.primaryLayer();
-    if (!current || current.status !== 'ready' || !viewer || !primary) return;
+    if (!current || current.status !== 'ready' || !viewer || !primary) return false;
     const index = side === 'before' ? 0 : 1;
     const oldLayer = layers[index];
-    if (!oldLayer) return;
+    if (!oldLayer) return false;
     replacement?.abort();
     const controller = new AbortController();
     replacement = controller;
@@ -557,7 +588,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
           objectIdPrefix: side === 'before' ? 'unit-compare:a' : 'unit-compare:b',
           signal: controller.signal,
         });
-      if (controller.signal.aborted || current !== state.value || result?.cancelled || !shouldApply()) return;
+      if (controller.signal.aborted || current !== state.value || result?.cancelled || !shouldApply()) return false;
       const count = checkSide(side, detailSide, result);
       const before = side === 'before' ? layer : layers[0]!;
       const after = side === 'after' ? layer : layers[1]!;
@@ -571,7 +602,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
       disposeLayer(oldLayer);
       hiddenObjectIds = hidden;
       current.detail = detail;
-      if (host.selection.hasVersionPin()) host.selection.clearSelection();
+      refreshCompareSelection();
       const hook = devHook();
       if (hook) Object.assign(hook, {
         beforeSesno: detail.before.sesno, afterSesno: detail.after.sesno,
@@ -579,8 +610,10 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
         hiddenWhenDiffOnly: { before: hidden.before.length, after: hidden.after.length },
       });
       host.requestRender();
+      return true;
     } catch (error) {
       if (!controller.signal.aborted) throw error;
+      return false;
     } finally {
       if (!adopted) disposeLayer(layer);
       if (replacement === controller) replacement = null;
@@ -604,6 +637,8 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     browseInstalled = new Map();
     browseColors.clear();
     browseFocusRefno = null;
+    displayedFrame = null;
+    selectedUnit = undefined;
     const viewer = host.viewer();
     if (viewer && browseCameraState) {
       viewer.camera.position.copy(browseCameraState.position);
@@ -757,6 +792,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     const [beforeLayer, afterLayer] = layers;
     applyModelUnitVersionSide(beforeLayer, afterLayer, side, hiddenForState());
     current.activeSide = side;
+    refreshCompareSelection();
     const hook = devHook();
     if (hook) hook.activeSide = side;
     host.requestRender();
@@ -782,6 +818,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     if (!current || current.status !== 'ready' || current.viewMode === viewMode) return;
     if (viewMode === 'split') host.beforeSplit();
     current.viewMode = viewMode;
+    if (viewMode === 'single') refreshCompareSelection();
     const hook = devHook();
     if (hook) hook.viewMode = viewMode;
     host.requestRender();
@@ -969,8 +1006,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
    * 没装 A / B 或这个 refno 不在装着的那个单元里（容器差异摘要 / 属性对比 tab 里别的单元的构件，设计稿 S3「定位」）就回落到主图层（环境模型）
    * 里的同一 refno；哪儿都没有就不动相机（e2e 拿「相机动没动」当信号）。
    *
-   * 选中：在 A / B 里找到、且它在本次对比里是被删的（`compareRefnoIsDeleted`）就按「已删除」登记（属性面板给提示、不去拉当前会话——
-   * 拉了只是 404 红条）；树差异模式已按「已删除」登记过的（含 B 版之后才被删的新增 / 修改，只有树知道）不覆盖；其余普通选中。
+   * 隔离层命中时读取历史属性。没有历史取数口的旧上下文仍保留已删除提示。
    * 单视口下几何只在一侧有（被删的只在 A、新增的只在 B）而当前显示的是另一侧，顺手切到那一侧——不然飞过去看到的是空的；分屏两侧都在，不切。
    */
   function focus(refno: string): void {
@@ -1016,20 +1052,16 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     }
     if (box.isEmpty()) return;
 
-    // 已按「已删除」登记过的（树差异模式的幽灵行，含 B 版之后才被删的新增 / 修改）不覆盖；本次对比里被删的按「已删除」登记——
-    // 两种都是当前会话里没有它，普通选中会让属性面板去拉当前会话、换回 404 红条。回落到主图层找到的一定是当前会话里有的，普通选中即可。
-    const alreadyDeletedRegistered = inCompareLayers
-      && host.selection.selectedIsDeleted()
-      && host.selection.selectedRefno() === normalized;
-    if (!alreadyDeletedRegistered) {
-      if (inCompareLayers && compareRefnoIsDeleted(normalized)) host.selection.setSelectedDeletedRefno(normalized);
-      else host.selection.setSelectedRefno(normalized);
-    }
     // 单视口里几何只在一侧有、当前显示的却是另一侧：切过去，不然飞到的是空的（分屏两侧都画着，不动）
     const current = state.value;
     if (inCompareLayers && hitSides.size === 1 && current?.status === 'ready' && current.viewMode === 'single') {
       const [onlySide] = hitSides;
       if (onlySide && onlySide !== current.activeSide) setSide(onlySide);
+    }
+    const alreadyDeleted = inCompareLayers && host.selection.selectedIsDeleted() && host.selection.selectedRefno() === normalized;
+    if (!(inCompareLayers && selectHistory(normalized)) && !alreadyDeleted) {
+      if (inCompareLayers && compareRefnoIsDeleted(normalized)) host.selection.setSelectedDeletedRefno(normalized);
+      else host.selection.setSelectedRefno(normalized);
     }
     viewer.fitClipPlanesToBox(box);
     const center = new Vector3();
@@ -1194,6 +1226,10 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
       clear();
       return;
     }
+    if (detail.action === 'select-history') {
+      if (selectHistory(host.normalizeRefno(detail.refno))) detail.selected();
+      return;
+    }
     if (detail.action === 'focus') {
       focus(detail.refno);
       return;
@@ -1218,6 +1254,8 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
       publishState();
       return;
     }
+    // 可取消事件用 preventDefault 告知面板已有视口接管，避免挂载广播重复打开同一次请求。
+    event.preventDefault();
     void open(detail);
   }
 
@@ -1227,13 +1265,13 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
    * 那一格传（`splitRay`）——帧尾两层已复位成 `activeSide` 的显隐、另一侧整层关着（`raycastObject` 对不可见对象直接回 null），
    * 所以拾非当前侧前照 `renderSplitScene` 每个 pass 的做法临时开那一侧，测完复位。
    */
-  function pickObject(raycaster: Raycaster, side: ModelUnitCompareSide): ModelUnitComparePick | null {
+  function pickObject(raycaster: Raycaster, side: ModelUnitComparePick['side']): ModelUnitComparePick | null {
     const current = state.value;
-    if (!current || current.status !== 'ready') return null;
+    if (side === 'browse' ? !displayedFrame : current?.status !== 'ready') return null;
     const [beforeLayer, afterLayer] = layers;
-    const layer = side === 'before' ? beforeLayer : afterLayer;
+    const layer = side === 'browse' ? browseLayer : side === 'before' ? beforeLayer : afterLayer;
     if (!layer) return null;
-    const swapSide = side !== current.activeSide;
+    const swapSide = side !== 'browse' && current && side !== current.activeSide;
     const hidden = hiddenForState();
     if (swapSide) applyModelUnitVersionSide(beforeLayer, afterLayer, side, hidden);
     try {
@@ -1248,7 +1286,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
       }
       if (!best) return null;
       const rawRefno = refnoFromCompareObjectId(best.objectId);
-      const pickedSide = sideFromCompareObjectId(best.objectId);
+      const pickedSide = side === 'browse' ? 'browse' : sideFromCompareObjectId(best.objectId);
       if (!rawRefno || !pickedSide) return null;
       return { objectId: best.objectId, refno: host.normalizeRefno(rawRefno) || rawRefno, side: pickedSide, distance: best.distance };
     } finally {
@@ -1293,30 +1331,55 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     }
   }
 
-  /**
-   * 点到了 A / B 隔离图层的构件：属性面板钉到**那一版**（`setSelectedRefnoAtVersion`，属性经面板带来的 `attributesAt` 取自那一侧的
-   * 版本几何句柄），不查当前会话——当前会话里它可能已经改了、甚至没了。派发方没带 `attributesAt`（旧夹具）就退回普通选中。
-   */
-  function selectObject(pick: ModelUnitComparePick): void {
+  /** 树、清单定位和隔离层拾取使用同一个历史选中入口，环境构件交回普通选中。 */
+  function selectHistory(refno: string, picked?: ModelUnitComparePick['side'], previousUnit?: string): boolean {
+    if (!refno) return false;
     const current = state.value;
-    if (!current) return;
-    const detail = current.detail;
-    const attributesAt = detail.attributesAt;
-    if (!attributesAt) {
+    const selection = host.selection;
+    const keepSide = current?.viewMode === 'split' && selection.selectedRefno() === refno
+      ? selection.versionLabel?.() : undefined;
+    const side = picked === 'before' || picked === 'after' ? picked
+      : keepSide === 'A' ? 'before' : keepSide === 'B' ? 'after' : undefined;
+    const pin = displayedFrame ? browseSelection(displayedFrame, refno, previousUnit)
+      : current ? compareSelection(current, refno, side) : null;
+    if (!pin) return false;
+    selectedUnit = pin.unitRefno;
+    selection.setSelectedRefnoAtVersion(refno, pin);
+    return true;
+  }
+
+  function refreshCompareSelection(): void {
+    const selected = host.selection.selectedRefno();
+    if (selected && host.selection.hasVersionPin() && !selectHistory(selected)) host.selection.clearSelection();
+  }
+
+  function refreshBrowseSelection(): void {
+    const selected = host.selection.selectedRefno();
+    const pinned = host.selection.hasVersionPin();
+    if (pinned && selected) {
+      if (!displayedFrame?.units.length) {
+        // 子树回到最新时撤下所有历史单元，不能继续显示之前的版本钉。
+        host.selection.clearSelection();
+      } else if (!selectHistory(selected, 'browse', selectedUnit)) host.selection.clearSelection();
+    } else if (initialBrowseSelection && displayedFrame?.units.length) {
+      const focus = browseFocusRefno ? host.normalizeRefno(browseFocusRefno) : null;
+      if (focus || selected) selectHistory(focus || selected!, 'browse', focus ? displayedFrame?.units[0]?.unitRefno : undefined);
+    }
+    if (displayedFrame?.units.length) initialBrowseSelection = false;
+  }
+
+  function selectObject(pick: ModelUnitComparePick): void {
+    if (pick.side === 'browse' ? !displayedFrame : state.value?.status !== 'ready') return;
+    if (!selectHistory(pick.refno, pick.side)) {
       host.selection.setSelectedRefno(pick.refno);
       return;
     }
-    const sesno = pick.side === 'before' ? detail.before.sesno : detail.after.sesno;
-    const label = pick.side === 'before' ? 'A' : 'B';
-    host.selection.setSelectedRefnoAtVersion(pick.refno, {
-      sesno,
-      label,
-      load: async () => modelVersionAttributesToUiAttr(pick.refno, await attributesAt(pick.side, pick.refno)),
-    });
     const hook = devHook();
-    if (hook) {
+    const current = state.value;
+    if (hook && current && pick.side !== 'browse') {
       hook.lastPick = {
-        objectId: pick.objectId, refno: pick.refno, side: pick.side, sesno, label, viewMode: current.viewMode,
+        objectId: pick.objectId, refno: pick.refno, side: pick.side, sesno: current.detail[pick.side].sesno,
+        label: pick.side === 'before' ? 'A' : 'B', viewMode: current.viewMode,
       };
     }
   }

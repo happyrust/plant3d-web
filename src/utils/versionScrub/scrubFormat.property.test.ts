@@ -108,7 +108,8 @@ describe('Property 5: 提示与游标标签格式化', () => {
         expect(value('时间')).toBe(expectedHoverTime(c.time));
         expect(value('保存人')).toBe(expectedField(c.version.author));
         expect(value('备注')).toBe(expectedField(c.version.note));
-        expect(value('影响')).toBe(c.version.impactKind ?? MISSING_TEXT);
+        const impacts = { mesh: '几何', placement: '位置', delivery: '交付', tombstone: '已删除', noop: '几何未变' };
+        expect(value('影响')).toBe(c.version.impactKind ? impacts[c.version.impactKind] : MISSING_TEXT);
 
         const unitLines = tip.lines.filter((l) => l.label === '' && l.value.startsWith('单元 '));
         if (c.scope === 'subtree') expect(unitLines.map((l) => l.value)).toEqual([expectedUnits(c.version)]);

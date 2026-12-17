@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
 
 import {
-  fullViewport, impactPalette, layoutTicks, minSpanOf, orderVersions, timeAnomalies, viewportForCluster, zoomViewport,
+  fullViewport, impactPalette, layoutTicks, minSpanOf, orderVersions, timeAnomalies, timeLabels, viewportForCluster, zoomViewport,
   type ScrubVersion, type TickCluster,
 } from './tickLayout';
 
@@ -33,6 +33,24 @@ const widthArb = fc.double({ min: 1, max: 3000, noNaN: true });
 
 /** 浮点容差：簇中心由两次 ordinalToX 相减得出，允许末位误差。 */
 const EPS = 1e-9;
+
+describe('时间轴日期排版', () => {
+  it.each([3, 64, 300])('窄面板 %i 版的标签不重叠，缺时间时顺延到有效日期', (n) => {
+    const ordered: ScrubVersion[] = Array.from({ length: n }, (_, sesno) => ({
+      sesno, impactKind: 'mesh', sessionTime: sesno === 0 ? null : new Date(Date.UTC(2026, 0, sesno)).toISOString(),
+    }));
+    const widthPx = n === 3 ? 280 : 232;
+    const { ticks } = layoutTicks({ ordered, viewport: fullViewport(n), widthPx, anomalies: new Map() });
+    const labels = timeLabels(ticks, new Map(ordered.map((v) => [v.sesno, v])), widthPx);
+    expect(labels[0]?.text).toBe('2026-01-01');
+    expect(labels.length).toBeGreaterThan(1);
+    for (const [i, label] of labels.entries()) {
+      expect(label.x).toBeGreaterThanOrEqual(30);
+      expect(label.x).toBeLessThanOrEqual(widthPx - 30);
+      if (i) expect(label.x - labels[i - 1]!.x).toBeGreaterThanOrEqual(80);
+    }
+  });
+});
 
 describe('Property 1: 簇划分是刻度序列的有序切分', () => {
   // Feature: model-version-timeline-scrub, Property 1: 簇划分是刻度序列的有序切分

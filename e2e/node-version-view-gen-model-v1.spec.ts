@@ -40,7 +40,7 @@ type ElementVersionRow = { sesno: number; element_impact: string | null; unit_im
 type ElementVersionsResponse = { noun: string; unit_root: string | null; versions: ElementVersionRow[]; truncated: boolean };
 type NodeVersionRow = { sesno: number; session_time: string | null; impact: string; self_impact: string | null; units_changed: number };
 type NodeVersionsResponse = { noun: string; unit_root: string | null; versions: NodeVersionRow[]; truncated: boolean };
-type HistoryEntry = { sesno: number; user: string; comment: string; impact: string | null; changed_count: number; changes: { name: string; stamp?: boolean }[] };
+type HistoryEntry = { sesno: number; user: string; comment: string; impact: string | null; changed_count: number; changes: { name: string; before?: string | null; after?: string | null; stamp?: boolean }[] };
 type HistoryResponse = { entries: HistoryEntry[] };
 type DiffSummaryResponse = {
   units: { changed: number; unchanged: number; total: number };
@@ -66,6 +66,7 @@ let containerSelf: NodeVersionsResponse | null = null;
 let containerHistory: HistoryResponse | null = null;
 /** 服务端有没有 `element/attribute-diff`（gen-model-refactor attribute_diff.rs 那一笔）：有 → 净差两端直接读终态（`source=server`）；没有 → 折时间线 */
 let attributeDiffStatus = 404;
+let leafDiff: AttributeDiffResponse | null = null;
 
 type AttributeDiffResponse = {
   kind: string;
@@ -104,9 +105,11 @@ async function probe(): Promise<string | null> {
   const selfRows = leafVersions.versions.filter((row) => row.element_impact !== null);
   if (selfRows.length < 2) return `${LEAF} 自身只变过 ${selfRows.length} 版，不够折净差`;
   if ((containerSubtree.versions.length) < 3) return `${CONTAINER} 子树只有 ${containerSubtree.versions.length} 版`;
-  attributeDiffStatus = (await getJson<AttributeDiffResponse>(
+  const leafResult = await getJson<AttributeDiffResponse>(
     `element/attribute-diff?dbnum=${DBNUM}&refno=${slash(LEAF)}&a=${selfRows.at(-2)!.sesno}&b=${selfRows.at(-1)!.sesno}`,
-  )).status;
+  );
+  attributeDiffStatus = leafResult.status;
+  leafDiff = leafResult.body;
   return null;
 }
 
@@ -188,6 +191,19 @@ async function waitForCompareSummary(page: Page): Promise<string> {
   return (await page.getByTestId('model-unit-compare-summary').textContent()) ?? '';
 }
 
+/** 旧服务端只有逐次记录，改后还原的属性不应出现在净差表。 */
+function expectedNetChanges(entries: HistoryEntry[], a: number, b: number) {
+  const rows = new Map<string, HistoryEntry['changes'][number]>();
+  for (const entry of entries.filter((item) => a < item.sesno && item.sesno <= b).sort((x, y) => x.sesno - y.sesno)) {
+    for (const change of entry.changes) {
+      const key = change.name.trim().toUpperCase();
+      const first = rows.get(key);
+      rows.set(key, first ? { ...first, after: change.after } : change);
+    }
+  }
+  return [...rows.values()].filter((row) => (row.before ?? null) !== (row.after ?? null));
+}
+
 test('叶子构件：时间线带 user / comment / 属性 n，叶子缺省「仅自身」（「所有子节点」置灰），属性对比 tab 折出 (A, B] 的净差，所属单元的 A / B 自动对比', async ({ page }) => {
   const versions = leafVersions!;
   const history = leafHistory!;
@@ -219,7 +235,11 @@ test('叶子构件：时间线带 user / comment / 属性 n，叶子缺省「仅
   const latestEntry = history.entries.at(-1)!;
   await expect(timelineRow(page, latestEntry.sesno)).toContainText(latestEntry.user);
   if (latestEntry.comment) await expect(timelineRow(page, latestEntry.sesno)).toContainText(latestEntry.comment.slice(0, 20));
-  await expect(timelineRow(page, latestEntry.sesno)).toContainText(`属性 ${latestEntry.changed_count}`);
+  await expect(timelineRow(page, latestEntry.sesno)).toContainText(`属性 ${latestEntry.changes.length}`);
+  const sessionButton = page.getByTestId(`history-session-${latestEntry.sesno}`);
+  await sessionButton.click();
+  await expect(page.getByTestId('history-session-record')).toBeVisible();
+  await sessionButton.click();
   await expect(page.getByTestId('model-unit-compare-history-missing')).toHaveCount(0);
   // 缺省 A / B = 范围内最近两版；自动跑的对比装的是所属单元
   await expect(page.getByTestId('model-unit-compare-a')).toHaveAttribute('data-sesno', String(a));
@@ -235,26 +255,31 @@ test('叶子构件：时间线带 user / comment / 属性 n，叶子缺省「仅
   await expect(page.getByTestId('model-unit-compare-a')).toHaveAttribute('data-sesno', String(a));
   await expect(page.getByTestId('model-unit-compare-b')).toHaveAttribute('data-sesno', String(b));
 
-  // 属性对比 tab：(A, B] 折成净差，行名来自服务端那一版的 changes
+  // 净差以两端回执为准，只有旧服务端才按区间汇总。
   await page.getByTestId('model-unit-compare-tab-attributes').click();
   const table = page.getByTestId('model-unit-compare-attr-table');
   await expect(table).toBeVisible();
-  const between = history.entries.filter((entry) => entry.sesno > a && entry.sesno <= b);
-  const changesBetween = between.flatMap((entry) => entry.changes);
-  const names = [...new Set(changesBetween.filter((change) => !change.stamp).map((change) => change.name))];
-  // 戳（`CACHID` 一类，服务端 `stamp: true`；attribute_diff 那一笔起 `SPAMAP` 也算戳）缺省不列，勾「含戳」才列
-  const stampNames = [...new Set(changesBetween.filter((change) => change.stamp).map((change) => change.name))].filter((name) => !names.includes(name));
-  for (const name of names) await expect(table).toContainText(name);
-  for (const name of stampNames) await expect(table).not.toContainText(name);
+  const changes = leafDiff?.changes ?? expectedNetChanges(history.entries, a, b);
+  const names = changes.filter((change) => !change.stamp).map((change) => change.name);
+  const stampNames = changes.filter((change) => change.stamp).map((change) => change.name);
+  await expect(table.locator('span[title]')).toHaveCount(names.length);
+  for (const name of names) await expect(table.getByTitle(name, { exact: true })).toBeVisible();
+  for (const name of stampNames) await expect(table.getByTitle(name, { exact: true })).toHaveCount(0);
   if (stampNames.length) {
-    await page.getByLabel('含戳').check();
-    for (const name of stampNames) await expect(table).toContainText(name);
-    await page.getByLabel('含戳').uncheck();
+    await page.getByTestId('history-include-stamps').check();
+    for (const name of stampNames) await expect(table.getByTitle(name, { exact: true })).toBeVisible();
+    await page.getByTestId('history-include-stamps').uncheck();
   }
   // 净差的来路照实写在表底：服务端带 element/attribute-diff 就两端直接读终态（`server`），否则折时间线（`folded`）——P2-c
   const source = attributeDiffStatus === 200 ? 'server' : 'folded';
   await expect(table).toHaveAttribute('data-source', source);
-  await expect(page.getByTestId('model-unit-compare-attr-source')).toContainText(source === 'server' ? '取数：服务端 element/attribute-diff' : '服务端还没有 element/attribute-diff');
+  await expect(page.getByTestId('model-unit-compare-attr-source')).toContainText(source === 'server' ? '最终值' : '逐次记录汇总');
+  const tab = page.getByTestId('model-unit-compare-attributes');
+  await tab.getByTestId('history-toggle-details').click();
+  const full = tab.getByTestId('attr-diff-table');
+  await expect(full).toContainText(String(a));
+  await expect(full).toContainText(String(b));
+  await expect(tab.getByTestId('attr-diff-unavailable')).toHaveCount(0);
   test.info().annotations.push({ type: 'attribute-diff source', description: `${source}（element/attribute-diff HTTP ${attributeDiffStatus}）` });
   const attrText = (await page.getByTestId('model-unit-compare-attributes').textContent()) ?? '';
   await evidence(page, 'leaf-self-attr-compare', { leaf: LEAF, a, b, names, stampNames, source, attrText });
@@ -397,12 +422,11 @@ test('容器节点：子树时间线来自 node/versions（不再手填会话号
     const attributeFetchesBefore = apiRequests.filter((r) => r.method === 'POST' && /element\/attributes(\?|$)/.test(r.url)).length;
     await locateButton(deletedInFirst.refno).click();
     await expect.poll(() => cameraDistanceFromParked(page), { timeout: 15_000 }).toBeGreaterThan(1);
-    // 2026-10-10 起：B 版已删的行定位后按「已删除」登记——属性面板给提示、不去拉当前会话（拉了只是 404 红条）；
-    // 它只在 A 层有而单视口缺省显 B，focus 顺手切到 A（dev 钩子的 activeSide 跟着变）
-    await expect(page.getByTestId('properties-deleted-notice')).toBeVisible();
+    // 该构件只在 A 存在，属性来源和三维显示应同步切到 A。
+    await expect(page.getByTestId('properties-version-pin-notice')).toHaveAttribute('data-sesno', String(aRow.sesno));
     expect(apiRequests.filter((r) => r.method === 'POST' && /element\/attributes(\?|$)/.test(r.url)).length).toBe(attributeFetchesBefore);
     await page.waitForFunction(() => (window as unknown as { __modelUnitVersionCompare?: { activeSide?: string } }).__modelUnitVersionCompare?.activeSide === 'before');
-    test.info().annotations.push({ type: 'locate deleted', description: `被删构件 ${deletedInFirst.refno} 定位 → 相机离停靠点 ${Math.round(await cameraDistanceFromParked(page))} · 已删除登记、未拉当前会话属性 · activeSide → before` });
+    test.info().annotations.push({ type: 'locate deleted', description: `被删构件 ${deletedInFirst.refno} 定位 → 相机离停靠点 ${Math.round(await cameraDistanceFromParked(page))} · 读取 A 版属性、未拉当前会话属性 · activeSide → before` });
     await evidence(page, 'container-subtree-locate-deleted', { refno: deletedInFirst.refno, unit: first.unit_root, activeSide: 'before' });
     await page.getByTestId('model-unit-compare-tab-model').click();
   }
@@ -415,10 +439,9 @@ test('容器节点：子树时间线来自 node/versions（不再手填会话号
     await parkCamera(page);
     await locateButton(rootRowInFirst.refno).click();
     await expect.poll(() => cameraDistanceFromParked(page), { timeout: 15_000 }).toBeGreaterThan(1);
-    // 整单元被删（单元根那一行 deleted、B 侧 tombstone）：单元根不在几何差异行里，focus 按它那个单元的 B 侧 tombstone 认作已删除——
-    // 属性面板给提示而不是去拉当前会话（2026-10-09 真机看到的那条 404 红条），成员都只在 A 层 → 切到 A
+    // 整单元被删时，定位单元根也读取 A 侧。
     if (rootRowInFirst.status === 'deleted') {
-      await expect(page.getByTestId('properties-deleted-notice')).toBeVisible();
+      await expect(page.getByTestId('properties-version-pin-notice')).toHaveAttribute('data-sesno', String(aRow.sesno));
       await page.waitForFunction(() => (window as unknown as { __modelUnitVersionCompare?: { activeSide?: string } }).__modelUnitVersionCompare?.activeSide === 'before');
     }
     test.info().annotations.push({ type: 'locate unit root', description: `单元根 ${rootRowInFirst.refno}（${rootRowInFirst.status}）定位 → 相机离停靠点 ${Math.round(await cameraDistanceFromParked(page))}` });
@@ -556,7 +579,7 @@ test('容器 URL 直达 compare_a / compare_b → 全部变了的单元一起进
 
   // P3-b：分屏后换成只看一组（面板 close → open），分屏跟过去，不掉回单视口
   await page.getByTestId('model-unit-compare-split-mode').click();
-  await expect(page.getByTestId('model-unit-compare-split-summary')).toContainText(`左 A · sesno ${Math.min(MULTI_A, MULTI_B)}`);
+  await expect(page.getByTestId('model-unit-compare-split-summary')).toContainText(`左 A · ${Math.min(MULTI_A, MULTI_B)}`);
   await expect.poll(async () => (await compareState(page))?.viewMode).toBe('split');
   const bothSides = geometryGroups.find((group) => {
     const root = group.rows.find((row) => row.refno === group.unit_root);
@@ -568,7 +591,7 @@ test('容器 URL 直达 compare_a / compare_b → 全部变了的单元一起进
   await expect(page.getByTestId('model-unit-compare-summary')).toContainText(onlyUnit);
   expect((await compareState(page))!.units).toEqual([onlyUnit]);
   await expect(page.getByTestId('model-unit-compare-split-mode')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByTestId('model-unit-compare-split-summary')).toContainText(`右 B · sesno ${Math.max(MULTI_A, MULTI_B)}`);
+  await expect(page.getByTestId('model-unit-compare-split-summary')).toContainText(`右 B · ${Math.max(MULTI_A, MULTI_B)}`);
   await expect(page.getByTestId('viewer-model-unit-split-overlay')).toContainText(`A · ${beforeTime}`);
   expect((await compareState(page))!.viewMode).toBe('split');
   await expect(page.getByTestId(`model-unit-compare-run-group-${onlyUnit}`)).toHaveText(/^\s*三维中\s*$/);
@@ -628,23 +651,23 @@ test('服务端带 element/attribute-diff：「所有子节点」里有变的构
   await page.getByTestId(`model-unit-compare-pick-a-${ATTRDIFF_A}`).click();
   await expect(page.getByTestId('model-unit-compare-a')).toHaveAttribute('data-sesno', String(ATTRDIFF_A));
   await expect(page.getByTestId('model-unit-compare-b')).toHaveAttribute('data-sesno', String(ATTRDIFF_B));
-  await expect(page.getByTestId('model-unit-compare-attributes')).toContainText(`A ${ATTRDIFF_A} → B ${ATTRDIFF_B} · 有变的构件 ${rows.length} 个`, { timeout: 120_000 });
+  await expect(page.getByTestId('model-unit-compare-attributes')).toContainText(`A ${ATTRDIFF_A} → B ${ATTRDIFF_B} · 变更构件 ${rows.length} 个`, { timeout: 120_000 });
 
   for (const [refno, diff] of samples) {
     await page.getByTestId(`model-unit-compare-element-${underscore(refno)}`).click();
     const detail = page.getByTestId(`model-unit-compare-element-diff-${underscore(refno)}`);
     await expect(detail).toBeVisible();
-    await expect(detail).not.toContainText('正在算', { timeout: 60_000 });
+    await expect(detail.getByTestId('model-unit-compare-attr-table')).toHaveAttribute('data-source', 'server', { timeout: 60_000 });
     // 服务端的真差：成员按「新增 n / 移除 n / 重排」、owner 按「A → B」各说一句；不再有「折出来的」那行
     if (diff.members) {
       await expect(detail).toContainText('成员 ');
       for (const piece of expectedMemberPieces(diff.members)) await expect(detail).toContainText(piece);
     }
-    if (diff.owner) await expect(detail).toContainText(`owner ${diff.owner[0]} → ${diff.owner[1]}`);
+    if (diff.owner) await expect(detail).toContainText(`所属对象 ${underscore(diff.owner[0])} → ${underscore(diff.owner[1])}`);
     await expect(detail).not.toContainText('服务端还没有 element/attribute-diff');
     await expect(detail).not.toContainText('成员表动过（增删或重排）');
     const visibleChanges = diff.changes.filter((change) => !change.stamp);
-    if (visibleChanges.length) await expect(detail).toContainText(visibleChanges[0]!.name);
+    if (visibleChanges.length) await expect(detail.getByTitle(visibleChanges[0]!.name, { exact: true })).toBeVisible();
     await evidence(page, `attrdiff-${underscore(refno)}`, { refno, a: ATTRDIFF_A, b: ATTRDIFF_B, diff, text: await detail.textContent() });
     await page.getByTestId(`model-unit-compare-element-${underscore(refno)}`).click();
     await expect(detail).toHaveCount(0);

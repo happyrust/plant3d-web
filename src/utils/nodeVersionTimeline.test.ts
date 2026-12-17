@@ -6,7 +6,9 @@ import {
   defaultNodeScope,
   defaultNodeVersionPair,
   filterNodeTimelineRows,
+  emptyNetDiffText,
   foldAttributeChanges,
+  viewFromFold,
   NODE_TIMELINE_INITIAL_ROWS,
   pairWithLatest,
   pairWithPrevious,
@@ -320,6 +322,24 @@ describe('foldAttributeChanges', () => {
     expect(born.createdAt).toBe(5);
     expect(born.deletedAt).toBeNull();
     expect(foldAttributeChanges(history.entries, 626, 700).sessions).toBe(0);
+  });
+
+  it('属性不可用或只有成员记录时，不把空表解释成改后还原', () => {
+    const partial = viewFromFold(foldAttributeChanges([entry(10, [], { attributesUnavailable: '缺少模板' })], 1, 10));
+    expect(emptyNetDiffText(partial, 0)).toContain('缺少模板');
+    const moved = viewFromFold(foldAttributeChanges([entry(10, [], { owner: ['1_2', '1_3'] })], 1, 10));
+    expect(emptyNetDiffText(moved, 0)).toContain('请查看版本记录');
+  });
+
+  it('空净差区分属性相同、所属对象变更、单侧未设置及属性不完整', () => {
+    const view = { ...viewFromFold(foldAttributeChanges([], 1, 10)), source: 'server' as const };
+    expect(emptyNetDiffText({ ...view, kind: 'unchanged' }, 0)).toBe('两版属性值相同');
+    expect(emptyNetDiffText({ ...view, kind: 'modified', owner: ['1_2', '1_3'] }, 0)).toContain('所属对象有变化');
+    expect(emptyNetDiffText({ ...view, kind: 'created' }, 0)).toContain('版本 B');
+    expect(emptyNetDiffText({ ...view, kind: 'deleted' }, 0)).toContain('版本 A');
+    const stamped = viewFromFold(foldAttributeChanges(history.entries, 212, 626));
+    expect(emptyNetDiffText(stamped, 0)).toContain('显示系统标记');
+    expect(emptyNetDiffText({ ...stamped, attributesUnavailable: '缺少模板' }, 0)).toContain('缺少模板');
   });
 
   it('成员 / owner 动过只提示，不进属性行', () => {

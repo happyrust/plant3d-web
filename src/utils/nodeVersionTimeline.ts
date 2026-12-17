@@ -279,6 +279,7 @@ export type FoldedAttributeDiff = {
   /** (A, B] 里成员表 / owner 有没有动过（净差看不出来，只提示） */
   membersTouched: boolean;
   ownerTouched: boolean;
+  attributesUnavailable: string | null;
   /** 折了几个会话 */
   sessions: number;
 };
@@ -304,12 +305,13 @@ export function foldAttributeChanges(entries: ModelAttributeHistoryEntry[], a: n
     if (entry.members) membersTouched = true;
     if (entry.owner) ownerTouched = true;
     for (const change of entry.changes) {
-      const existing = folded.get(change.name);
+      const key = change.name.trim().toUpperCase();
+      const existing = folded.get(key);
       if (existing) {
         existing.after = change.after;
         existing.hops += 1;
       } else {
-        folded.set(change.name, { ...change, hops: 1 });
+        folded.set(key, { ...change, hops: 1 });
       }
     }
   }
@@ -320,6 +322,7 @@ export function foldAttributeChanges(entries: ModelAttributeHistoryEntry[], a: n
     membersTouched,
     ownerTouched,
     sessions: inRange.length,
+    attributesUnavailable: inRange.find((entry) => entry.attributesUnavailable)?.attributesUnavailable ?? null,
   };
 }
 
@@ -389,25 +392,31 @@ export function viewFromFold(fold: FoldedAttributeDiff): AttributeNetDiffView {
     createdAt: fold.createdAt,
     deletedAt: fold.deletedAt,
     sessions: fold.sessions,
-    attributesUnavailable: null,
+    attributesUnavailable: fold.attributesUnavailable,
     warnings: [],
   };
 }
 
 /**
- * 净差表里一行属性都没有时该说什么：`visible` 是按「含戳」筛完剩下的行数——筛掉的全是戳就提示勾「含戳」，
- * 其余按来路与 `kind` 照实说（两端一字没差 / 只有成员 owner 动了 / 记录重写但字没变 / 折出来为零）。
+ * 说明净差表为空的原因。数据不完整时，不根据已返回的局部记录断言没有变化。
  */
 export function emptyNetDiffText(view: AttributeNetDiffView, visible: number): string | null {
   if (visible > 0) return null;
-  if (view.changes.length > 0) return '只有戳（CACHID 一类）变了，勾「含戳」查看';
-  if (view.source === 'folded') return view.sessions === 0 ? '这段区间里它自己一次都没改过' : '净差为零（改过又改回来了）';
-  if (view.attributesUnavailable) return `属性行渲染不出来：${view.attributesUnavailable}`;
-  if (view.kind === 'unchanged') return '两端一字没差（原样换页不是它的一版）';
-  if (view.members || view.owner) return '属性一字没差，只有成员表 / owner 动了';
-  if (view.kind === 'created') return 'B 侧没有已设的属性';
-  if (view.kind === 'deleted') return 'A 侧没有已设的属性';
-  return '记录重写但渲染出来的字没变';
+  if (view.attributesUnavailable) return `属性数据不完整 · ${view.attributesUnavailable}`;
+  if (view.changes.length > 0) return '仅系统标记有变化，勾选「显示系统标记」查看';
+  if (view.source === 'folded') {
+    if (view.sessions === 0) return '所选时段内，此节点没有变化记录';
+    if (view.membersTouched || view.ownerTouched || view.createdAt !== null || view.deletedAt !== null) return '没有可列出的属性差异，其他变化请查看版本记录';
+    return '两版属性值相同，可展开版本记录查看中间变化';
+  }
+  if (view.kind === 'created') return '版本 B 中没有已设置的属性';
+  if (view.kind === 'deleted') return '版本 A 中没有已设置的属性';
+  if (view.members || view.owner) {
+    const changed = view.members && view.owner ? '成员和所属对象' : view.members ? '成员' : '所属对象';
+    return `两版属性值相同，${changed}有变化`;
+  }
+  if (view.kind === 'unchanged') return '两版属性值相同';
+  return '记录已更新，显示的属性值相同';
 }
 
 /**

@@ -3,7 +3,9 @@ import { createApp, nextTick } from 'vue';
 
 import ModelUnitVersionComparePanel from './ModelUnitVersionComparePanel.vue';
 
+import { setGlobalSelectedRefno } from '@/composables/useSelectionStore';
 import { ModelVersionRouteUnavailableError, type ModelElementVersionTimeline, type ModelNodeVersionTimeline, type ModelVersion, type ModelVersionGeometry } from '@/model-source';
+import { requestModelVersionInspect } from '@/utils/modelUnitVersionCompare';
 
 // 面板只经模型来源端口的 `versions` 取数；这里给一份可编程的 ModelVersionSource，不建真适配器
 const versionSourceMocks = vi.hoisted(() => ({
@@ -88,7 +90,22 @@ async function flushUntil(predicate: () => boolean, rounds = 80): Promise<void> 
 }
 
 describe('ModelUnitVersionComparePanel', () => {
+  // 与真实视口相同，成功打开后异步将原始 detail 回传。时序测试手动控制就绪时刻。
+  let autoReady = true;
+  function publish(detail: unknown, status = 'ready') {
+    window.dispatchEvent(new CustomEvent('plant3d:model-unit-version-compare-state', {
+      detail: { detail, status, activeSide: 'after', viewMode: 'single', error: status === 'error' ? '三维加载失败' : undefined },
+    }));
+  }
+  function acknowledge(event: Event) {
+    const detail = (event as CustomEvent).detail;
+    if (autoReady && detail.action === 'open') queueMicrotask(() => publish(detail));
+  }
   beforeEach(() => {
+    autoReady = true;
+    window.addEventListener('plant3d:model-unit-version-compare', acknowledge);
+    versionSourceMocks.attributeHistory.mockReset();
+    versionSourceMocks.diffSummary.mockReset();
     versionSourceMocks.listVersions.mockResolvedValue(versions);
     versionSourceMocks.listElementVersions.mockResolvedValue(unitTimeline);
     versionSourceMocks.loadVersion.mockImplementation(async (item: ModelVersion) => geometryBySesno[item.sesno]!());
@@ -97,8 +114,59 @@ describe('ModelUnitVersionComparePanel', () => {
   });
 
   afterEach(() => {
+    window.removeEventListener('plant3d:model-unit-version-compare', acknowledge);
     document.body.innerHTML = '';
     vi.clearAllMocks();
+  });
+
+  it('收起记录后仍可更换 A 版本，再展开时记录与选择器一致', async () => {
+    versionSourceMocks.listElementVersions.mockResolvedValue({
+      ...unitTimeline,
+      versions: [{ sesno: 700, sessionTime: null, elementImpact: 'mesh', unitImpact: 'mesh' }, ...unitTimeline.versions],
+    });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const app = createApp(ModelUnitVersionComparePanel);
+    app.mount(host);
+    const byId = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+    requestModelVersionInspect('24381_145018');
+    await flushUi();
+    const toggle = byId('history-toggle-records');
+    const list = byId('model-unit-compare-timeline');
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(byId('model-unit-compare-pick-a-791').getAttribute('aria-pressed')).toBe('true');
+    toggle.click();
+    await flushUi();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(list.style.display).toBe('none');
+    const a = byId('model-unit-compare-a-time-select') as HTMLSelectElement;
+    a.value = '700';
+    a.dispatchEvent(new Event('change'));
+    await flushUi();
+    expect(list.style.display).toBe('none');
+    toggle.click();
+    await flushUi();
+    expect(list.style.display).not.toBe('none');
+    expect(byId('model-unit-compare-pick-a-791').getAttribute('aria-pressed')).toBe('false');
+    expect(byId('model-unit-compare-pick-a-700').getAttribute('aria-pressed')).toBe('true');
+    expect(byId('model-unit-compare-pick-b-897').getAttribute('aria-pressed')).toBe('true');
+    app.unmount();
+  });
+
+  it('没有历史版本时说明原因，隐藏时间选择和对比操作', async () => {
+    versionSourceMocks.listElementVersions.mockResolvedValue({ ...unitTimeline, versions: [] });
+    versionSourceMocks.listVersions.mockResolvedValue([]);
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const app = createApp(ModelUnitVersionComparePanel);
+    app.mount(host);
+    expect(host.textContent).toContain('输入参考号');
+    requestModelVersionInspect('24381_145018');
+    await flushUi();
+    expect(host.textContent).toContain('该节点暂无历史变化记录');
+    expect(host.querySelector('[data-testid="model-unit-compare-a-time-select"]')).toBeNull();
+    expect(host.querySelector('[data-testid="model-unit-compare-tabs"]')).toBeNull();
+    app.unmount();
   });
 
   it('从参考号选择最近两个 sesno 并派发整单元对比', async () => {
@@ -188,6 +256,18 @@ describe('ModelUnitVersionComparePanel', () => {
     expect(copied.searchParams.get('compare_b')).toBe('897');
     expect(copied.searchParams.get('compare_autorun')).toBe('1');
     expect(copy.getAttribute('aria-label')).toBe('对比链接已复制');
+    host.querySelector<HTMLButtonElement>('[data-testid="history-timeline-tools"]')!.click();
+    await flushUi();
+    const scrubCopy = host.querySelector<HTMLButtonElement>('[data-testid="version-timeline-scrubber-copy-link"]')!;
+    expect(scrubCopy.getAttribute('aria-label')).toBe('复制时间轴链接');
+    scrubCopy.click();
+    await flushUi();
+    expect(scrubCopy.getAttribute('aria-label')).toBe('时间轴链接已复制');
+    expect(copy.getAttribute('aria-label')).toBe('复制对比链接');
+    expect(new URL(String(writeText.mock.calls[1]?.[0])).searchParams.get('cursor')).toBe('897');
+    host.querySelector('[data-testid="version-timeline-scrubber-track"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }));
+    await flushUi();
+    expect(scrubCopy.getAttribute('aria-label')).toBe('复制时间轴链接');
 
     writeText.mockRejectedValueOnce(new Error('not allowed'));
     copy.click();
@@ -222,7 +302,7 @@ describe('ModelUnitVersionComparePanel', () => {
     expect(versionSourceMocks.listVersions).toHaveBeenCalledWith(7997, '24381_145018');
     expect(host.querySelector('[data-testid="model-unit-compare-scope"]')?.textContent).toContain('所属单元 24381_145018');
     const timelineText = host.querySelector('[data-testid="model-unit-compare-timeline"]')?.textContent ?? '';
-    expect(timelineText).toContain('本构件 mesh');
+    expect(timelineText).toContain('本构件 几何');
     expect(timelineText).toContain('本构件 未变');
 
     (host.querySelector('[data-testid="model-unit-compare-tab-model"]') as HTMLButtonElement).click();
@@ -686,6 +766,15 @@ describe('ModelUnitVersionComparePanel', () => {
     expect(row?.textContent).toContain('happyrust');
     expect(row?.textContent).toContain('抬管 500');
     expect(row?.textContent).toContain('属性 2');
+    const record = row!.querySelector<HTMLButtonElement>('[data-testid="history-session-897"]')!;
+    record.click();
+    await flushUi();
+    expect(record.getAttribute('aria-expanded')).toBe('true');
+    expect(row?.querySelector('[data-testid="history-session-record"]')?.textContent).toContain('U 3400');
+    record.click();
+    await flushUi();
+    expect(record.getAttribute('aria-expanded')).toBe('false');
+    expect(row?.querySelector('[data-testid="history-session-record"]')).toBeNull();
     expect(host.querySelector('[data-testid="model-unit-compare-history-missing"]')).toBeNull();
 
     // 「仅自身」下属性对比 tab 把 791→897 折成净差：POS 变了；CACHID 是戳，缺省不列
@@ -899,7 +988,8 @@ describe('ModelUnitVersionComparePanel', () => {
     oldInput.dispatchEvent(new Event('input'));
     (old.querySelector('[data-testid="model-unit-compare-load"]') as HTMLButtonElement).click();
     await flushUi();
-    expect(old.querySelector('[data-testid="model-unit-compare-notice"]')?.textContent).toContain('服务端还没有 node/versions');
+    expect(old.querySelector('[data-testid="history-model-warning"]')?.textContent).toContain('服务端还没有 node/versions');
+    expect(old.querySelector('[data-testid="history-retry-model"]')).not.toBeNull();
     expect(old.querySelector('[data-testid="model-unit-compare-manual-pair"]')).not.toBeNull();
     expect([...old.querySelectorAll('[data-testid="model-unit-compare-timeline"] li')].map((li) => li.getAttribute('data-sesno'))).toEqual(['444']);
     oldApp.unmount();
@@ -1416,8 +1506,8 @@ describe('ModelUnitVersionComparePanel', () => {
     await flushUi();
     expect(host.querySelector('[data-testid="model-unit-compare-split-summary"]')).not.toBeNull();
     expect(note()?.textContent).toContain('软渲染');
-    expect(note()?.textContent).toContain('SwiftShader');
-    expect(note()?.textContent).toContain('不走描边合成器');
+    expect(note()?.getAttribute('title')).toContain('SwiftShader');
+    expect(note()?.textContent).toContain('仅以颜色标识，不显示描边');
 
     state({ splitOutline: { compositor: true, renderer: 'ANGLE (AMD, AMD Radeon RX 590 Series Direct3D11 vs_5_0 ps_5_0, D3D11)' } });
     await flushUi();
@@ -1565,7 +1655,7 @@ describe('ModelUnitVersionComparePanel', () => {
     await flushUi();
 
     const cursorLabel = host.querySelector('[data-testid="version-timeline-scrubber-cursor-label"]')?.textContent ?? '';
-    expect(cursorLabel).toContain('sesno 800');
+    expect(cursorLabel).toContain('版本 800');
 
     app.unmount();
   });
@@ -1595,7 +1685,7 @@ describe('ModelUnitVersionComparePanel', () => {
     expect(stub.calls[0]).toBe('enter');
     expect(stub.calls.some((call) => call === 'show:791')).toBe(true);
     // 游标落在 URL 指定的那一版
-    expect(host.querySelector('[data-testid="version-timeline-scrubber-cursor-label"]')?.textContent).toContain('sesno 791');
+    expect(host.querySelector('[data-testid="version-timeline-scrubber-cursor-label"]')?.textContent).toContain('版本 791');
 
     app.unmount();
     stub.detach();
@@ -1625,7 +1715,7 @@ describe('ModelUnitVersionComparePanel', () => {
 
     expect(host.querySelector('[data-testid="model-unit-compare-scrub-url-notice"]')?.textContent)
       .toContain('链接中的版本 850 不在本范围，已定位到 791');
-    expect(host.querySelector('[data-testid="version-timeline-scrubber-cursor-label"]')?.textContent).toContain('sesno 791');
+    expect(host.querySelector('[data-testid="version-timeline-scrubber-cursor-label"]')?.textContent).toContain('版本 791');
 
     app.unmount();
     stub.detach();
@@ -1715,6 +1805,43 @@ describe('ModelUnitVersionComparePanel', () => {
       await flushUi();
       return { host, app };
     }
+
+    it('模型对比页可直接重试失败的摘要，重试后保留原来的版本和范围', async () => {
+      versionSourceMocks.diffSummary.mockRejectedValue(new Error('连接中断'));
+      const { host, app } = await mountOnUnit(false);
+      try {
+        host.querySelector<HTMLButtonElement>('[data-testid="model-unit-compare-tab-model"]')!.click();
+        await flushUi();
+        expect(host.querySelector('[data-testid="model-unit-compare-summary-missing"]')?.textContent).toContain('连接中断');
+        const args = versionSourceMocks.diffSummary.mock.lastCall;
+        versionSourceMocks.diffSummary.mockResolvedValue({
+          units: { changed: 0, unchanged: 1, complete: true },
+          elements: { added: 0, deleted: 0, modified: 0, noop: 0 },
+          groups: [], warnings: [],
+        });
+        host.querySelector<HTMLButtonElement>('[data-testid="history-model-retry-summary"]')!.click();
+        await flushUi();
+        expect(versionSourceMocks.diffSummary.mock.lastCall).toEqual(args);
+        expect(host.querySelector('[data-testid="model-unit-compare-summary-missing"]')).toBeNull();
+        expect(host.querySelector('[data-testid="model-unit-compare-diff-summary"]')?.textContent).toContain('未变单元 1');
+      } finally {
+        app.unmount();
+      }
+    });
+
+    it('只有一版时模型页提示补选，禁用对比按钮', async () => {
+      versionSourceMocks.listVersions.mockResolvedValue(versions.slice(0, 1));
+      versionSourceMocks.listElementVersions.mockResolvedValue({ ...unitTimeline, versions: unitTimeline.versions.slice(0, 1) });
+      const { host, app } = await mountOnUnit(false);
+      try {
+        host.querySelector<HTMLButtonElement>('[data-testid="model-unit-compare-tab-model"]')!.click();
+        await flushUi();
+        expect(host.querySelector('[data-testid="model-unit-compare-model"]')?.textContent).toContain('请选择两个版本');
+        expect(host.querySelector<HTMLButtonElement>('[data-testid="model-unit-compare-run"]')?.disabled).toBe(true);
+      } finally {
+        app.unmount();
+      }
+    });
 
     /** 帧一直不回：重试循环停在第一轮的 `frames.enterBrowse` 里，直到退出 / 卸载把请求中止 */
     function hangHistoryGeometry(): void {
@@ -1866,6 +1993,299 @@ describe('ModelUnitVersionComparePanel', () => {
       host.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click();
       await flushUi();
     }
+
+    it.each([true, false])('视口晚挂载时只恢复仍有效的请求，取消=%s', async (cancel) => {
+      autoReady = false;
+      const { host, app } = await mountOnUnit(false);
+      const { opens, stop } = listenOpens();
+      try {
+        await click(host, 'model-unit-compare-tab-model');
+        await click(host, 'model-unit-compare-run');
+        await flushUntil(() => opens.length === 1);
+        const wait = host.querySelector('[data-testid="history-wait-viewer"]');
+        expect(wait).not.toBeNull();
+        if (cancel) wait!.querySelector('button')!.click();
+        autoReady = true;
+        const api = { browseLayerReady: false, browseExit: vi.fn() };
+        window.dispatchEvent(new CustomEvent('plant3d:model-version-browse', { detail: { action: 'respond', api } }));
+        await settle();
+        expect(opens).toHaveLength(cancel ? 1 : 2);
+        expect(host.querySelector('[data-testid="history-wait-viewer"]')).toBeNull();
+        expect(!!host.querySelector('[data-testid="model-unit-compare-summary"]')).toBe(!cancel);
+        if (!cancel) expect(opens[1]).toBe(opens[0]);
+      } finally { stop(); app.unmount(); }
+    });
+
+    it('几何键相同的两版在快照回退时分开读属性，只释放临时生成的 A 快照', async () => {
+      versionSourceMocks.listVersions.mockResolvedValue(versions.map((item) => ({ ...item, geometryKey: 'same' })));
+      const items = new Map<number, ModelVersionGeometry>();
+      versionSourceMocks.loadVersion.mockImplementation(async (version: ModelVersion) => {
+        const item = { ...geometryBySesno[897]!(), handle: version.sesno };
+        items.set(version.sesno, item);
+        return item;
+      });
+      versionSourceMocks.attributesAt.mockImplementation(async (snapshot: ModelVersionGeometry) => ({
+        sesno: snapshot.handle, exists: true, noun: 'VALV',
+        attributes: [{ name: 'DIAM', display: snapshot.handle === 791 ? '100' : '125', isUnset: false }],
+      }));
+      const { host, app } = await mountOnUnit();
+      try {
+        await click(host, 'model-unit-compare-tab-model');
+        await click(host, 'model-unit-compare-run');
+        expect(items.size).toBe(1);
+        expect(host.querySelector('[data-testid="model-unit-compare-noop"]')).not.toBeNull();
+        await click(host, 'model-unit-compare-tab-attributes');
+        await click(host, 'history-toggle-details');
+        await settle();
+        expect(host.querySelector('[data-testid="attr-diff-table"]')?.textContent).toMatch(/100.*125/s);
+        expect(items.get(791)?.release).toHaveBeenCalledOnce();
+        expect(items.get(897)?.release).not.toHaveBeenCalled();
+      } finally { app.unmount(); }
+      expect(items.get(897)?.release).toHaveBeenCalledOnce();
+    });
+
+    it('普通对比等当前三维就绪再一次性发树、清单和定位，过期和失败的打开不发布', async () => {
+      autoReady = false;
+      versionSourceMocks.listElementVersions.mockResolvedValue(elementTimeline);
+      const { host, app } = await mountOnUnit(false);
+      const { opens, stop } = listenOpens();
+      const events: string[] = [];
+      const tree = (event: Event) => { if ((event as CustomEvent).detail.models.length) events.push('tree'); };
+      const focus = (event: Event) => {
+        const detail = (event as CustomEvent).detail;
+        if (detail.action === 'focus') events.push(detail.refno);
+      };
+      window.addEventListener('plant3d:model-version-tree-diff', tree);
+      window.addEventListener('plant3d:model-unit-version-compare', focus);
+      try {
+        await click(host, 'model-unit-compare-tab-model');
+        await click(host, 'model-unit-compare-run');
+        expect(opens).toHaveLength(1);
+        publish(opens[0], 'loading');
+        expect(events).toEqual([]);
+        expect(host.querySelector('[data-testid="model-unit-compare-summary"]')).toBeNull();
+        window.dispatchEvent(new CustomEvent('plant3d:model-unit-version-compare', { detail: { action: 'close' } }));
+        await settle();
+        await click(host, 'model-unit-compare-run');
+        expect(opens).toHaveLength(2);
+        publish(opens[0]);
+        publish(opens[1], 'error');
+        await settle();
+        expect(host.querySelector('[data-testid="model-unit-compare-summary"]')).toBeNull();
+        expect(events).toEqual([]);
+        await click(host, 'model-unit-compare-run');
+        expect(opens).toHaveLength(3);
+        publish(opens[1]);
+        publish(opens[2]);
+        publish(opens[2]);
+        await settle();
+        expect(events).toEqual(['tree', '1_2']);
+        expect(host.querySelector('[data-testid="model-unit-compare-summary"]')).not.toBeNull();
+      } finally {
+        window.removeEventListener('plant3d:model-version-tree-diff', tree);
+        window.removeEventListener('plant3d:model-unit-version-compare', focus);
+        stop();
+        app.unmount();
+      }
+    });
+
+    it('快速对比在成功打开后定位所查构件，即使几何未变化也能看到该行', async () => {
+      const stub = attachBrowseStub();
+      versionSourceMocks.listElementVersions.mockResolvedValue({ ...elementTimeline, refno: '1_1' });
+      versionSourceMocks.queryHistoryGeometry.mockImplementation(async ({ sesno }) => ({
+        kind: 'ok', sesno, sessionTime: null, geometryKey: 'g' + sesno, geometry: geometryBySesno[sesno]!(),
+      }));
+      const focuses: string[] = [];
+      const onEvent = (event: Event) => {
+        const detail = (event as CustomEvent).detail;
+        if (detail.action === 'focus') focuses.push(detail.refno);
+      };
+      window.addEventListener('plant3d:model-unit-version-compare', onEvent);
+      const { host, app } = await mountOnUnit(false);
+      try {
+        await click(host, 'version-timeline-scrubber-compare');
+        await flushUntil(() => stub.calls.includes('open'));
+        await settle();
+        expect(focuses).toEqual(['1_1']);
+        expect(host.querySelector('[data-queried-element="true"]')?.textContent).toContain('1_1');
+      } finally {
+        window.removeEventListener('plant3d:model-unit-version-compare', onEvent);
+        app.unmount();
+        stub.detach();
+      }
+    });
+
+    const history = {
+      ...unitTimeline, entries: [700, 791, 897].map((sesno) => ({
+        sesno, sessionTime: null, user: 'user', comment: '保存-' + sesno, kind: 'modified', impact: 'noop', changedCount: 1,
+        changes: [{ name: 'DIAM', valueType: 'number', before: sesno === 791 ? '100' : '125', after: sesno === 791 ? '125' : '100', stamp: false }],
+        members: null, owner: null, attributesUnavailable: null,
+      })),
+    };
+    const pairOf = (host: HTMLElement) => ['a', 'b'].map((side) => host.querySelector('[data-testid="model-unit-compare-' + side + '"]')?.getAttribute('data-sesno'));
+
+    it('单元表挂起时属性先显示，失败可重试，保留手选 A/B 和改后还原的逐次记录', async () => {
+      threeVersions();
+      let fail!: (error: Error) => void;
+      versionSourceMocks.listVersions.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+      versionSourceMocks.attributeHistory.mockResolvedValue(history);
+      const { host, app } = await mountOnUnit();
+      try {
+        expect(host.textContent).toContain('保存-791');
+        await click(host, 'model-unit-compare-pick-a-700');
+        await click(host, 'history-session-791');
+        expect(host.querySelector('[data-testid="history-session-record"]')?.textContent).toContain('125');
+        expect(host.querySelector('.history-net strong')?.textContent).toContain('0 项变化');
+        expect(host.querySelector('[data-testid="model-unit-compare-attr-table"]')?.textContent).toContain('两版属性值相同');
+        fail(new Error('unit table offline'));
+        await settle();
+        expect(host.textContent).toContain('unit table offline');
+        await click(host, 'history-retry-model');
+        expect(host.textContent).not.toContain('unit table offline');
+        expect(pairOf(host)).toEqual(['700', '897']);
+        expect(versionSourceMocks.attributeHistory).toHaveBeenCalledOnce();
+        expect(versionSourceMocks.listElementVersions).toHaveBeenCalledOnce();
+        expect(versionSourceMocks.listVersions).toHaveBeenCalledTimes(2);
+      } finally { app.unmount(); }
+    });
+
+    it('逐次记录和净差一致区分未设置和空字符串', async () => {
+      const entry = history.entries.at(-1)!;
+      versionSourceMocks.attributeHistory.mockResolvedValue({
+        ...history, entries: [{ ...entry, changes: [{ name: 'DESC', valueType: 'string', before: null, after: '', stamp: false }] }],
+      });
+      const { host, app } = await mountOnUnit();
+      try {
+        await click(host, 'history-session-897');
+        for (const id of ['history-session-record', 'model-unit-compare-attr-table']) {
+          const content = host.querySelector('[data-testid="' + id + '"]')?.textContent;
+          expect(content).toContain('未设置或无此属性');
+          expect(content).toContain('空字符串');
+        }
+      } finally { app.unmount(); }
+    });
+
+    it('节点版本失败仍能对比历史，重试后保留属性选中的 A/B', async () => {
+      versionSourceMocks.attributeHistory.mockResolvedValue(history);
+      versionSourceMocks.listElementVersions.mockRejectedValueOnce(new Error('timeline offline'));
+      const { host, app } = await mountOnUnit(false);
+      try {
+        expect(host.textContent).toContain('timeline offline');
+        expect(host.querySelector('[data-testid="model-unit-compare-attr-table"] [title="DIAM"]')?.parentElement?.textContent).toMatch(/125.*100/s);
+        await click(host, 'model-unit-compare-pick-a-700');
+        await click(host, 'history-retry-model');
+        expect(versionSourceMocks.listElementVersions).toHaveBeenCalledTimes(2);
+        expect(versionSourceMocks.attributeHistory).toHaveBeenCalledOnce();
+        expect(pairOf(host)).toEqual(['700', '897']);
+        expect(host.textContent).not.toContain('timeline offline');
+      } finally { app.unmount(); }
+    });
+
+    it('只重试属性，选中节点与树入口归一化到同一参考号，旧响应不能覆盖新节点', async () => {
+      threeVersions();
+      versionSourceMocks.attributeHistory.mockRejectedValueOnce(new Error('history offline')).mockResolvedValue(history);
+      const { host, app } = await mountOnUnit();
+      try {
+        await click(host, 'model-unit-compare-pick-a-700');
+        expect(host.textContent).toContain('history offline');
+        await click(host, 'history-retry-attributes');
+        expect(pairOf(host)).toEqual(['700', '897']);
+        expect(host.textContent).toContain('保存-791');
+        expect(versionSourceMocks.listVersions).toHaveBeenCalledOnce();
+        let finish!: (value: unknown) => void;
+        versionSourceMocks.attributeHistory.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+          .mockResolvedValue({ ...history, refno: '1_2', entries: [] });
+        setGlobalSelectedRefno('=1/3');
+        await settle();
+        await click(host, 'history-use-selection');
+        expect(versionSourceMocks.listElementVersions).toHaveBeenLastCalledWith(7997, '1_3');
+        versionSourceMocks.listElementVersions.mockResolvedValue(elementTimeline);
+        requestModelVersionInspect(' =1/2 ');
+        await settle();
+        finish(history);
+        await settle();
+        expect(versionSourceMocks.listElementVersions).toHaveBeenLastCalledWith(7997, '1_2');
+        expect(host.querySelector('[data-testid="model-unit-compare-scope"]')?.textContent).toContain('1_2');
+        expect(host.textContent).not.toContain('保存-791');
+      } finally { setGlobalSelectedRefno(null); app.unmount(); }
+    });
+
+    it('清掉两钉后，单版属性表按已装入的游标会话更新', async () => {
+      const source = versionSourceMocks as typeof versionSourceMocks & { attributesAtSesno?: ReturnType<typeof vi.fn> };
+      source.attributesAtSesno = vi.fn(async ({ sesno }: { sesno: number }) => ({
+        sesno, exists: true, attributes: [{ name: 'NAME', display: '/AT-' + sesno, isUnset: false }],
+      }));
+      versionSourceMocks.queryHistoryGeometry.mockImplementation(async ({ sesno }) => ({
+        kind: 'ok', sesno, sessionTime: null, geometryKey: 'g' + sesno, geometry: geometryBySesno[sesno]!(),
+      }));
+      const stub = attachBrowseStub();
+      const { host, app } = await mountOnUnit();
+      try {
+        await click(host, 'version-timeline-scrubber-browse');
+        await click(host, 'version-timeline-scrubber-clear-pins');
+        await settle();
+        const table = () => host.querySelector('[data-testid="attr-diff-table"]')?.textContent;
+        expect(table()).toContain('/AT-897');
+        host.querySelector('[data-testid="version-timeline-scrubber-track"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }));
+        await settle();
+        expect(table()).toContain('/AT-791');
+        expect(table()).not.toContain('/AT-897');
+      } finally { delete source.attributesAtSesno; app.unmount(); stub.detach(); }
+    });
+
+    it('属性明细不需要先打开三维，重试只读失败的一侧，未变筛选与含戳独立', async () => {
+      versionSourceMocks.attributeHistory.mockResolvedValue(history);
+      const source = versionSourceMocks as typeof versionSourceMocks & { attributesAtSesno?: ReturnType<typeof vi.fn> };
+      let failure = true;
+      const reader = vi.fn(async ({ sesno }: { sesno: number }) => {
+        if (sesno === 897 && failure) throw new Error('B 暂时离线');
+        return { sesno, exists: true, attributes: [
+          { name: 'DIAM', display: sesno === 791 ? '125' : '100', isUnset: false },
+          { name: 'MATERIAL', display: '钢', isUnset: false },
+          { name: 'DESC', display: '', isUnset: sesno === 791 },
+        ] };
+      });
+      source.attributesAtSesno = reader;
+      const { host, app } = await mountOnUnit();
+      try {
+        expect(reader).not.toHaveBeenCalled();
+        await click(host, 'history-toggle-details');
+        const details = host.querySelector('[data-testid="history-attribute-details"]')!;
+        expect(details.textContent).toContain('125');
+        expect(details.textContent).toContain('B 暂时离线');
+        expect(details.querySelector('[data-attr-status="only-before"]')).toBeNull();
+        failure = false;
+        await click(host, 'attr-retry-after');
+        expect(reader.mock.calls.map(([req]) => req.sesno)).toEqual([791, 897, 897]);
+        expect(details.textContent).toContain('未设置');
+        expect(details.textContent).toContain('空字符串');
+        expect(details.textContent).not.toContain('MATERIAL');
+        await click(host, 'attr-diff-show-unchanged');
+        expect(details.textContent).toContain('MATERIAL');
+        expect(versionSourceMocks.loadVersion).not.toHaveBeenCalled();
+      } finally { delete source.attributesAtSesno; app.unmount(); }
+    });
+
+    it('子节点净差与明细按本行参考号读取，保留成员与所属对象变化', async () => {
+      const source = versionSourceMocks as typeof versionSourceMocks & { attributeDiff?: ReturnType<typeof vi.fn>; attributesAtSesno?: ReturnType<typeof vi.fn> };
+      source.attributeDiff = vi.fn().mockResolvedValue({ kind: 'modified', impact: 'mesh', changes: [], warnings: [],
+        members: { added: ['1_8'], removed: [], reordered: true }, owner: ['1_1', '1_9'] });
+      const reader = vi.fn(async ({ sesno }: { sesno: number; refno: string }) => ({ sesno, exists: sesno === 791, attributes: [] }));
+      source.attributesAtSesno = reader;
+      versionSourceMocks.diffSummary.mockResolvedValue({ groups: [{ unitRefno: '1_1', unitNoun: 'BRAN',
+        rows: [{ refno: '1_2', noun: 'VALV', status: 'modified', impact: 'mesh' }] }] });
+      const { host, app } = await mountOnUnit(false);
+      try {
+        await click(host, 'model-unit-compare-element-1_2');
+        await click(host, 'history-toggle-details');
+        const details = host.querySelector('[data-testid="model-unit-compare-element-diff-1_2"]')!;
+        expect(details.textContent).toContain('1_8');
+        expect(details.textContent).toContain('重排');
+        expect(details.textContent).toContain('1_1 → 1_9');
+        expect(details.textContent).toContain('版本 B 不存在');
+        expect(reader.mock.calls.map(([r]) => [r.refno, r.sesno])).toEqual([['1_2', 791], ['1_2', 897]]);
+      } finally { delete source.attributeDiff; delete source.attributesAtSesno; app.unmount(); }
+    });
 
     it('改选 A 后丢弃仍在装载的旧请求，并清空上一轮统计', async () => {
       threeVersions();
