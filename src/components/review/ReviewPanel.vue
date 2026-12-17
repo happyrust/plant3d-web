@@ -246,7 +246,7 @@ const taskContext = computed<NormalizedTaskContext | null>(() => {
 });
 
 const currentTaskNodeLabel = computed(() => taskContext.value?.currentNodeLabel || '-');
-const currentTaskFormId = computed(() => taskContext.value?.formId || '未绑定 formId');
+const currentTaskFormId = computed(() => taskContext.value?.formId || '未绑定单据');
 const currentTaskHasFormalFormId = computed(() => !!taskContext.value?.formId);
 const isPassiveWorkflow = computed(() => resolvePassiveWorkflowMode({
   embedParams: persistedEmbedParams.value,
@@ -286,21 +286,21 @@ const currentTaskStatusLabel = computed(() => {
 });
 const reviewerEmbedEmptyStateTitle = computed(() => {
   if (embedLandingState.value?.restoreStatus === 'no_form') {
-    return '当前打开的嵌入链接未提供有效 form_id';
+    return '链接缺少有效的单据编号';
   }
   if (embedLandingState.value?.restoreStatus === 'missing') {
-    return '已识别 form_id，但尚未绑定内部任务，当前不可审核';
+    return '单据未绑定任务，暂无法审核';
   }
   return '自动进入校审/待处理工作区';
 });
 const reviewerEmbedEmptyStateDesc = computed(() => {
   if (embedLandingState.value?.restoreStatus === 'no_form') {
-    return '请从外部流程平台重新打开带 form_id 的嵌入链接，或确认当前单据是否已正确生成。';
+    return '请确认单据已生成，再从流程平台重新打开。';
   }
   if (embedLandingState.value?.restoreStatus === 'missing') {
-    return '当前单据已经被识别，但内部 review_tasks 中尚未找到对应任务，请先完成绑定或等待内部任务创建。';
+    return '请绑定已有任务，或等待任务创建。';
   }
-  return '审批相关角色打开同一 form-id 时，首屏将落在待处理/校审工作区，无需手动切换面板。';
+  return '打开单据后自动进入待处理或校审页面。';
 });
 
 function formatDateTime(timestamp: number): string {
@@ -644,8 +644,8 @@ async function importFromFile(event: Event) {
       failFileValidation({
         source: file.name,
         format: 'json',
-        reason: '缺少 tasks 数组',
-        expected: 'tasks 数组',
+        reason: '缺少任务列表',
+        expected: '任务列表',
         actual: describeValue(tasks),
       });
     }
@@ -780,7 +780,7 @@ function getTrustedEmbedRefreshContext() {
 async function refreshEmbedSnapshot(task: ReviewTask): Promise<void> {
   const trustedContext = getTrustedEmbedRefreshContext();
   if (!trustedContext) {
-    throw new Error('当前外部流程快照缺少可信 token 或 formId，请从外部平台重新打开。');
+    throw new Error('身份凭证或单据编号无效，请从流程平台重新打开。');
   }
 
   const snapshot = await restoreEmbedFormSnapshotContext({
@@ -924,7 +924,7 @@ async function refreshWorkflowContext() {
   workflowError.value = null;
   try {
     if (isPassiveWorkflow.value && !getTrustedEmbedRefreshContext()) {
-      throw new Error('当前外部流程快照缺少可信 token 或 formId，请从外部平台重新打开。');
+      throw new Error('身份凭证或单据编号无效，请从流程平台重新打开。');
     }
     await refreshCurrentTask(taskId);
     await loadWorkflow(taskId);
@@ -945,7 +945,7 @@ async function refreshWorkflowContext() {
 }
 
 async function handleClearConfirmedRecords() {
-  if (!window.confirm('确定清空你在当前节点的已确认数据？其他节点历史会保留。此操作不可撤销。')) return;
+  if (!window.confirm('清空你在当前节点已确认的数据？保留其他节点的历史。清空后无法恢复。')) return;
   const cleared = await reviewStore.clearConfirmedRecords();
   if (cleared) {
     emitToast({
@@ -1167,7 +1167,7 @@ const reviewerDirectLaunchActions = computed(() => [
     label: '文字批注',
     shortLabel: '文字',
     mode: 'annotation' as const,
-    description: '在当前审核任务上下文中直接进入文字批注。',
+    description: '在模型上添加文字批注。',
     onClick: startAnnotation,
   },
   {
@@ -1175,7 +1175,7 @@ const reviewerDirectLaunchActions = computed(() => [
     label: '云线批注',
     shortLabel: '云线',
     mode: 'annotation_cloud' as const,
-    description: '保持当前任务上下文，直接启动云线批注。',
+    description: '绘制云线标出问题。',
     onClick: startCloudAnnotation,
   },
   {
@@ -1183,7 +1183,7 @@ const reviewerDirectLaunchActions = computed(() => [
     label: '矩形批注',
     shortLabel: '矩形',
     mode: 'annotation_rect' as const,
-    description: '保持当前任务上下文，直接启动矩形批注。',
+    description: '用矩形标出问题。',
     onClick: startRectAnnotation,
   },
 ]);
@@ -1192,25 +1192,25 @@ const reviewerMeasurementActions = computed(() => [
   {
     id: 'measurement-distance',
     label: '距离测量',
-    description: '从审核工作台直接开始距离测量。',
+    description: '选两点测距离。',
     onClick: startDistanceMeasurement,
   },
   {
     id: 'measurement-elevation-point',
     label: '点标高',
-    description: '从审核工作台直接开始点标高测量。',
+    description: '选点查看标高。',
     onClick: startElevationPointMeasurement,
   },
   {
     id: 'measurement-elevation-delta',
     label: '高差',
-    description: '从审核工作台直接开始高差测量。',
+    description: '选择起点和终点测高差。',
     onClick: startElevationDeltaMeasurement,
   },
   {
     id: 'measurement-angle',
     label: '角度测量',
-    description: '从审核工作台直接开始角度测量。',
+    description: '用三点或两条线测角度。',
     onClick: startAngleMeasurement,
   },
 ]);
@@ -1665,7 +1665,7 @@ function handleTableSelectAnnotation(item: AnnotationWorkspaceItem | null) {
 }
 
 function handleTableCopyFeedback(payload: { kind: 'refno' | 'row'; result: 'copied' | 'fallback' | 'failed' }) {
-  const label = payload.kind === 'refno' ? 'RefNo' : '批注行';
+  const label = payload.kind === 'refno' ? '构件编号' : '批注行';
   if (payload.result === 'failed') {
     emitToast({ message: `复制${label}失败，请重试`, level: 'warning' });
     return;
@@ -1819,8 +1819,7 @@ function handleAnnotationQueueCompleted() {
       <div class="mt-1.5 flex flex-wrap items-center gap-1.5" data-testid="review-workbench-workflow-zone" data-guide="workflow-actions">
         <template v-if="isPassiveWorkflow">
           <div class="min-w-0 flex-1 text-xs text-muted-foreground">
-            <div>外部流程模式 · {{ currentTaskStatusLabel }}</div>
-            <div>在外部平台提交或驳回。</div>
+            {{ currentTaskStatusLabel }} · 请在外部平台提交或驳回
           </div>
           <button type="button"
             class="h-8 rounded-md border border-input px-3 text-sm hover:bg-muted disabled:opacity-50"
@@ -2060,7 +2059,7 @@ function handleAnnotationQueueCompleted() {
       <div v-if="isExternalSjFormFocused"
         class="w-full border-l-2 border-brand bg-muted px-3 py-1.5 text-xs leading-5 text-brand"
         data-testid="external-sj-existing-annotations-only">
-        外部流程 SJ 入口仅支持查看和处理当前单据已有批注，不能新增批注或测量证据。
+        设计人员仅可查看和处理已有批注，无法新增批注或测量证据。
       </div>
       <div v-if="restoreError" role="alert" class="w-full text-xs text-danger">
         {{ restoreError }}
@@ -2113,7 +2112,7 @@ function handleAnnotationQueueCompleted() {
         :resolve-action-task-id="resolveAnnotationActionTaskId"
         :saving-severity-keys="savingSeverityKeys"
         :saving-title-keys="savingTitleKeys"
-        empty-title="当前任务下还没有可浏览的批注"
+        empty-title="当前任务暂无批注"
         empty-description="批注创建后会自动出现在这里。"
         @select-annotation="handleTableSelectAnnotation"
         @locate-annotation="(item) => void locateWorkspaceAnnotation(item)"
@@ -2308,7 +2307,7 @@ function handleAnnotationQueueCompleted() {
               @upload-cancel="handleSupplementUploadCancel" />
           </div>
           <p v-else class="mt-3 text-xs text-slate-400">
-            当前节点只读：仅任务发起人在设计（sj）节点可补传或删除附件。
+            仅任务发起人可在设计阶段增删附件。
           </p>
         </section>
       </div>

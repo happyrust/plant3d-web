@@ -129,11 +129,11 @@ describe('ReviewDataSync', () => {
     await settle();
 
     expect(document.body.textContent).toContain('导入覆盖');
-    expect(document.body.textContent).toContain('未勾选时保留现有数据并跳过重复项');
-    expect(document.body.textContent).toContain('导入成功后会刷新当前工作台任务');
-    expect(document.body.textContent).toContain('当前同步上下文：');
+    expect(document.body.textContent).toContain('否则跳过重复项');
+    expect(document.body.textContent).toContain('导入后自动刷新任务和确认记录');
+    expect(document.body.textContent).toContain('当前任务');
     expect(document.body.textContent).toContain('同步任务');
-    expect(document.body.textContent).toContain('Form ID FORM-001');
+    expect(document.body.textContent).toContain('单据编号 FORM-001');
 
     mounted.unmount();
   });

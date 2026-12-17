@@ -330,7 +330,7 @@ describe('usePipeDistanceStore · 净距检测', () => {
     await store.autoDetectBrans(['24381_1001', '24381_1002', '24381_1003']);
 
     expect(store.pipeResults.value).toHaveLength(1);
-    expect(store.detectError.value).toBe('24381_1001 ↔ 24381_1003：not_found: no_model_mesh');
+    expect(store.detectError.value).toBe('24381_1001 ↔ 24381_1003：缺少模型网格');
 
     // 下一轮同一对报错：那条记录不消失，标 failed 留住旧快照
     v1ApiMocks.genModelV1SurfaceClearance.mockImplementation(async ({ targetRefno }: { targetRefno: string }) => {
@@ -398,7 +398,7 @@ describe('usePipeDistanceStore · 净距检测', () => {
     expect(store.lastRowDetection.value).toBeNull();
     expect(store.lastRunSettledCount.value).toBe(0);
     expect(store.detectError.value).toContain('24381_1002');
-    expect(store.detectError.value).toContain('本次不生成连排结果');
+    expect(store.detectError.value).toContain('无法判断相邻关系');
 
     // 用户把 1002 移出选择后重检：剩下两根相邻，是这次选择下的结论
     store.setBranRefnos(['24381_1001', '24381_1003']);
@@ -510,7 +510,7 @@ describe('usePipeDistanceStore · 净距检测', () => {
     // 选到中心线里没有的直段：如实提示，不参与
     store.addTubeKey('24381_1001#24381_8-24381_9#0');
     expect(await store.runPipeRowDetection({ alignMode: 'center' })).toBe(true);
-    expect(store.detectNotice.value).toContain('24381_1001：1 段所选直段不在可归排的直段上');
+    expect(store.detectNotice.value).toContain('24381_1001：1 个直段缺少中心线或过短，已跳过');
 
     // 选择口径：整根选回就丢它的直段；某根的直段去光，它跟着移出选择
     store.addBranRefno('24381_1001');
@@ -668,7 +668,7 @@ describe('usePipeDistanceStore · 净距检测', () => {
       expect(pipeRowGapEstimated(gap.pipeRow)).toBe(true);
     }
     expect(store.detectError.value).toBeNull();
-    expect(store.detectNotice.value).toContain('旧服务端');
+    expect(store.detectNotice.value).toContain('缺少逐段外径');
 
     // 管底对齐：底点建立在估算外径上 → 排待确认，不直接出结果
     expect(await store.runPipeRowDetection({ alignMode: 'bottom' })).toBe(true);
@@ -759,7 +759,7 @@ describe('usePipeDistanceStore · 净距检测', () => {
     await store.autoDetectBrans(['24381_1001', '24381_1002', '24381_1003', '24381_1004'], { pairMode: 'all-pairs' });
     expect(store.detectError.value).toMatch(/^6 对计算失败：.*；其余见明细$/);
     expect(store.detectDiagnostics.value).toHaveLength(6);
-    expect(store.detectDiagnostics.value).toContain('计算失败：24381_1001 ↔ 24381_1002：HTTP 503');
+    expect(store.detectDiagnostics.value).toContain('计算失败：24381_1001 ↔ 24381_1002：模型服务异常（503）');
     expect(store.lastRunOutcome.value).toEqual({ total: 6, settled: 0, beyond: 0, connected: 0, failed: 6 });
   });
 
@@ -819,7 +819,7 @@ describe('usePipeDistanceStore · 净距检测', () => {
     for (let i = 0; i < 2; i++) {
       await store.autoDetectBrans([a, b]);
       expect(store.pipeResults.value).toEqual([original]);
-      expect(store.detectNotice.value).toContain('更早');
+      expect(store.detectNotice.value).toContain('版本过旧');
       expect(store.lastRunOutcome.value).toMatchObject({ beyond: 0, settled: 0, failed: 0 });
     }
     await store.autoDetectBrans([a, b]);
@@ -1025,7 +1025,7 @@ describe('usePipeDistanceStore · 净距检测', () => {
     }));
     await store.autoDetectBrans(['24381_1001', '24381_1002'], { pairMode: 'all-pairs' });
     expect(store.pipeResults.value).toHaveLength(1);
-    expect(store.detectDiagnostics.value).toEqual(['2 根管道取不到中心线，没判断它们与别的管道是否相连：24381_1001、24381_1002']);
+    expect(store.detectDiagnostics.value).toEqual(['2 根管道缺少中心线，无法判断连接关系：24381_1001、24381_1002']);
 
     v1ApiMocks.genModelV1SpatialCenterline.mockImplementation(async (refno: string) => (refno === '24381_1001'
       ? polylineResponse(refno, [['TUBI', [0, 0, 0], [5000, 0, 0]]])
@@ -1074,7 +1074,7 @@ describe('usePipeDistanceStore · 净距检测', () => {
     expect(store.nearbySupported.value).toBe(true);
     v1ApiMocks.genModelV1SpatialNearbyBranches.mockRejectedValueOnce(notFound('HTTP 404 Not Found'));
     expect(await store.detectNearbyBrans('24381_1001')).toBe(false);
-    expect(store.detectError.value).toBe('当前服务端版本不支持周边检测（需要更新 gen-model 后端），原有结果已保留');
+    expect(store.detectError.value).toBe('当前版本不支持周边检测，已保留原结果');
     expect(store.nearbySupported.value).toBe(false);
   });
 

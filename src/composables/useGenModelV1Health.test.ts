@@ -52,7 +52,7 @@ describe('summarizeVerdicts（/dbnums model_verdict 三态）', () => {
     ], 123);
     expect(summary).toMatchObject({ inSync: 1, lagging: 1, notJudged: 3, total: 5, laggingDbnums: [7998], lastCheckedAt: 123, error: null });
     expect(summary.byDbnum[8001]).toBe('weird');
-    expect(verdictSummaryText(summary)).toBe('库 同步 1 · 滞后 1 · 未判 3');
+    expect(verdictSummaryText(summary)).toBe('数据库已同步 1 · 滞后 1 · 未判定 3');
   });
 
   it('rows 收全部行（含不参与三态统计的），库状态圆点按它读三枚水位', () => {
@@ -71,7 +71,7 @@ describe('summarizeVerdicts（/dbnums model_verdict 三态）', () => {
     expect(summary.total).toBe(2);
     expect(summary.inSync).toBe(1);
     expect(verdictSummaryText(summarizeVerdicts([]))).toBe('');
-    expect(verdictSummaryText({ ...summarizeVerdicts([]), error: 'timeout' })).toBe('库状态未取到');
+    expect(verdictSummaryText({ ...summarizeVerdicts([]), error: 'timeout' })).toBe('数据库状态未知');
   });
 });
 
@@ -98,7 +98,9 @@ describe('start()：/health 每分钟、/dbnums 三态每五分钟；首屏那�
     expect(dbnumsMock).toHaveBeenCalledTimes(1);
     expect(dbnumsMock).toHaveBeenLastCalledWith({ timeoutMs: 60_000, force: false });
     expect(health.state.status).toBe('ok');
-    expect(health.verdictText.value).toBe('库 同步 1 · 滞后 1 · 未判 0');
+    expect(health.summary.value).toContain('模型服务');
+    expect(health.summary.value).toContain('可按需生成');
+    expect(health.verdictText.value).toBe('数据库已同步 1 · 滞后 1 · 未判定 0');
 
     await vi.advanceTimersByTimeAsync(60_000);
     expect(healthMock).toHaveBeenCalledTimes(2);

@@ -55,6 +55,9 @@ export type SpatialQuerySpecGroup = {
 };
 
 export type SpatialNearbyParams = {
+  /** 仅用于房间层级请求。 */
+  include_intersecting_rooms?: boolean;
+  signal?: AbortSignal;
   refno?: string;
   x?: number;
   y?: number;
@@ -199,6 +202,8 @@ export type SpatialTreeSpecNode = {
 };
 
 export type SpatialTreeRoomNode = {
+  /** 仅服务端通过闭合房间网格确认相交时为 true。 */
+  intersects_range?: boolean;
   refno: string;
   room_num: string;
   name: string | null;
@@ -209,6 +214,8 @@ export type SpatialTreeRoomNode = {
 
 /** 叶子超上限后只取一组：单元 refno 或「其他构件」里的一个 noun。 */
 export type SpatialTreeLeafSelector = { unit: string } | { otherNoun: string };
+/** 完整单元分批读取，供全树按场景状态过滤。 */
+export type SpatialTreeRead = SpatialTreeLeafSelector | { leafPage: number };
 
 /**
  * `SpatialSource.tree()` 的结果：服务端一次聚合的 房间 → 专业 → 最小交付单元类型 → 单元 → 构件（ADR 0068）。
@@ -216,6 +223,9 @@ export type SpatialTreeLeafSelector = { unit: string } | { otherNoun: string };
  * 按 `SpatialTreeLeafSelector` 再取一组（那一次响应 `inlined` 说明是哪一组）。
  */
 export type SpatialTreeResult = {
+  room_intersections?: 'complete' | 'partial' | 'unavailable';
+  match_revision?: string;
+  tree_revision?: string;
   success: boolean;
   error?: string;
   /** `success:false` 里「源 / 服务端构建没有这条路由」那一档：store 据此退回平铺分组，别的失败是真错误 */
@@ -232,6 +242,7 @@ export type SpatialTreeResult = {
   leaf_cap: number;
   /** 叶子放置数；服务端认 `tubes=1` 时直段放置也算在里面（与 `leaf_cap` 共用） */
   leaf_count: number;
+  leaf_pages?: number;
   inlined?: string | null;
   delivery_unit_types: string[];
   rooms: SpatialTreeRoomNode[];
@@ -245,6 +256,7 @@ export type SpatialTreeResult = {
 };
 
 export type SpatialQueryResult = {
+  match_revision?: string;
   success: boolean;
   results?: SpatialQueryResultItem[];
   /** nearby 响应的服务端权威中心；legacy /query 可能没有该字段 */
@@ -512,6 +524,7 @@ export type BranNearestClearanceResponse = {
 };
 
 export type SpatialNearbyRefnosResult = {
+  match_revision?: string;
   success: boolean;
   /** 完整命中集合（未分页） */
   refnos: string[];

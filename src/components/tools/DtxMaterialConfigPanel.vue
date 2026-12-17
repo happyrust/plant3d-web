@@ -4,6 +4,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { applyMaterialConfigToLoadedDtx, getDtxNounCounts } from '@/composables/useDbnoInstancesDtxLoader';
 import { useDisplayThemeStore } from '@/composables/useDisplayThemeStore';
 import { useViewerContext } from '@/composables/useViewerContext';
+import { nounLabel } from '@/utils/propertyDisplay';
 import {
   buildExportConfig,
   loadModelDisplayConfig,
@@ -52,11 +53,20 @@ const nounCounts = computed(() => {
   return new Map(getDtxNounCounts(dbno).map((item) => [item.noun, item.count]));
 });
 
+function materialName(noun: string): string {
+  return materialConfigs.value[noun]?.name?.trim() || nounLabel(noun);
+}
+
+function materialTitle(noun: string): string {
+  const name = materialName(noun);
+  return name === noun ? noun : `${name}（${noun}）`;
+}
+
 const nounList = computed(() => {
   const items = Object.keys(materialConfigs.value || {}).sort();
   const filter = filterText.value.trim().toUpperCase();
   if (!filter) return items;
-  return items.filter((noun) => noun.includes(filter));
+  return items.filter((noun) => noun.includes(filter) || materialName(noun).toUpperCase().includes(filter));
 });
 
 function setStatus(message: string) {
@@ -208,7 +218,7 @@ async function applyToScene() {
   const dtxLayer = viewer?.__dtxLayer;
   if (!dbno || !dtxLayer) {
     saveLocalMaterialConfig({ nounConfigs: materialConfigs.value, instanceConfigs: instanceConfigs.value, themes: themeConfigs.value });
-    setStatus('saved (no active scene)');
+    setStatus('已保存，当前没有可应用的模型');
     return;
   }
   const config = buildWorkingConfig();
@@ -216,13 +226,13 @@ async function applyToScene() {
   const { currentTheme } = useDisplayThemeStore();
   const result = applyMaterialConfigToLoadedDtx(dtxLayer, dbno, config, currentTheme.value);
   viewer?.scene?.reapplyTransparencyState?.({ objectIds: result.updatedObjectIds });
-  setStatus(`applied (${result.updatedObjects})`);
+  setStatus(`已更新 ${result.updatedObjects} 个构件`);
 }
 
 function saveLocal() {
   doCommitAll();
   saveLocalMaterialConfig({ nounConfigs: materialConfigs.value, instanceConfigs: instanceConfigs.value, themes: themeConfigs.value });
-  setStatus('saved');
+  setStatus('已保存到本机');
 }
 
 async function exportConfig() {
@@ -238,8 +248,16 @@ async function exportConfig() {
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
-  setStatus('exported');
+  setStatus('已导出配色文件');
 }
+
+const editingMaterial = computed(() => activeTab.value === 'materials' ? currentMaterial.value : currentThemeMaterial.value);
+const materialFields = [
+  { key: 'metalness', label: '金属度' },
+  { key: 'roughness', label: '粗糙度' },
+  { key: 'opacity', label: '不透明度' },
+] as const;
+const visibleFields = computed(() => materialFields.filter(field => activeTab.value === 'themes' || field.key !== 'opacity'));
 
 onMounted(async () => {
   const config = await loadModelDisplayConfig();
@@ -281,203 +299,123 @@ watch(selectedOwnerKey, () => {
 </script>
 
 <template>
-  <div class="flex h-full flex-col">
-    <!-- Tab bar -->
-    <div class="flex shrink-0 border-b border-border">
-      <button type="button"
-        class="px-3 py-1.5 text-xs transition-colors"
-        :class="activeTab === 'materials' ? 'border-b-2 border-primary font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'"
-        @click="activeTab = 'materials'">
-        构件材质
-      </button>
-      <button type="button"
-        class="px-3 py-1.5 text-xs transition-colors"
-        :class="activeTab === 'themes' ? 'border-b-2 border-primary font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'"
-        @click="activeTab = 'themes'">
-        主题覆盖
-      </button>
+  <section class="measure-pane m-dock" data-testid="material-panel" aria-label="颜色配置">
+    <div class="m-switch m-section" role="group" aria-label="配色方式">
+      <button type="button" :aria-pressed="activeTab === 'materials'" @click="activeTab = 'materials'">构件材质</button>
+      <button type="button" :aria-pressed="activeTab === 'themes'" @click="activeTab = 'themes'">主题配色</button>
     </div>
-
-    <div class="flex min-h-0 flex-1">
-      <!-- ========== Materials tab ========== -->
-      <template v-if="activeTab === 'materials'">
-        <div class="w-56 border-r border-border p-2">
-          <div class="text-xs font-medium text-foreground">Material Types</div>
-          <input v-model="filterText"
-            class="mt-2 w-full rounded border border-input bg-transparent px-2 py-1 text-xs"
-            placeholder="Filter..." />
-          <div class="mt-2 max-h-[calc(100%-120px)] overflow-auto">
-            <button v-for="noun in nounList"
-              :key="noun"
-              type="button"
-              class="mb-1 flex w-full items-center justify-between rounded px-2 py-1 text-left text-xs transition-colors"
-              :class="selectedNoun === noun ? 'bg-primary/10 text-primary' : 'hover:bg-muted'"
-              @click="selectedNoun = noun">
-              <span class="truncate">{{ noun }}</span>
-              <span v-if="nounCounts.has(noun)" class="text-[10px] text-muted-foreground">
-                {{ nounCounts.get(noun) }}
-              </span>
-            </button>
-          </div>
-          <div class="mt-2 flex items-center gap-1">
-            <input v-model="newNoun"
-              class="w-full rounded border border-input bg-transparent px-2 py-1 text-xs"
-              placeholder="NEW NOUN" />
-            <button type="button" class="rounded border border-border px-2 py-1 text-xs" @click="addNoun">
-              +
-            </button>
-          </div>
-        </div>
-
-        <div class="flex-1 p-3">
-          <div class="flex items-center justify-between">
-            <div class="text-sm font-medium text-foreground">Material Config</div>
-            <div class="flex items-center gap-2">
-              <button type="button" class="rounded border border-border px-2 py-1 text-xs" @click="saveLocal">Save</button>
-              <button type="button" class="rounded border border-border px-2 py-1 text-xs" @click="applyToScene">Apply</button>
-              <button type="button" class="rounded border border-border px-2 py-1 text-xs" @click="exportConfig">Export</button>
-            </div>
-          </div>
-
-          <div v-if="statusMessage" class="mt-2 text-xs text-muted-foreground">{{ statusMessage }}</div>
-
-          <div v-if="!selectedNoun" class="mt-6 text-xs text-muted-foreground">Select a material type.</div>
-          <div v-else class="mt-4 space-y-4">
-            <div>
-              <div class="text-xs font-medium text-foreground">Type</div>
-              <div class="mt-1 text-xs text-muted-foreground">{{ selectedNoun }}</div>
-            </div>
-
-            <div>
-              <div class="text-xs font-medium text-foreground">Base Color</div>
-              <div class="mt-2 flex items-center gap-2">
-                <input v-model="currentMaterial.color" type="color" class="h-8 w-12 cursor-pointer rounded border border-border bg-transparent p-0" />
-                <input v-model="currentMaterial.color" class="w-32 rounded border border-input bg-transparent px-2 py-1 text-xs" />
-              </div>
-            </div>
-
-            <div>
-              <div class="text-xs font-medium text-foreground">Metalness</div>
-              <div class="mt-2 flex items-center gap-2">
-                <input v-model.number="currentMaterial.metalness" type="range" min="0" max="1" step="0.01" class="w-48" />
-                <input v-model.number="currentMaterial.metalness" type="number" min="0" max="1" step="0.01" class="w-20 rounded border border-input bg-transparent px-2 py-1 text-xs" />
-              </div>
-            </div>
-
-            <div>
-              <div class="text-xs font-medium text-foreground">Roughness</div>
-              <div class="mt-2 flex items-center gap-2">
-                <input v-model.number="currentMaterial.roughness" type="range" min="0" max="1" step="0.01" class="w-48" />
-                <input v-model.number="currentMaterial.roughness" type="number" min="0" max="1" step="0.01" class="w-20 rounded border border-input bg-transparent px-2 py-1 text-xs" />
-              </div>
-            </div>
-          </div>
-        </div>
-      </template>
-
-      <!-- ========== Themes tab ========== -->
-      <template v-if="activeTab === 'themes'">
-        <div class="w-56 border-r border-border p-2">
-          <div class="text-xs font-medium text-foreground">主题</div>
-          <div class="mt-2 space-y-1">
-            <button v-for="tk in themeKeys"
-              :key="tk"
-              type="button"
-              class="w-full rounded px-2 py-1 text-left text-xs transition-colors"
-              :class="selectedThemeKey === tk ? 'bg-primary/10 text-primary font-medium' : 'hover:bg-muted'"
-              @click="selectedThemeKey = tk">
-              {{ themeConfigs[tk]?.name || tk }}
-            </button>
-          </div>
-
-          <div v-if="selectedThemeKey" class="mt-4">
-            <div class="text-xs font-medium text-foreground">Owner 覆盖列表</div>
-            <div class="mt-2 max-h-48 overflow-auto space-y-0.5">
-              <button v-for="ok in ownerKeys"
-                :key="ok"
-                type="button"
-                class="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs transition-colors"
-                :class="selectedOwnerKey === ok ? 'bg-primary/10 text-primary font-medium' : 'hover:bg-muted'"
-                @click="selectedOwnerKey = ok">
-                <span class="inline-block h-3 w-3 shrink-0 rounded-sm border border-border"
-                  :style="{ background: normalizeColorString(themeConfigs[selectedThemeKey]?.ownerOverrides?.[ok]?.color) }" />
-                <span>{{ ok }}</span>
+    <div class="material-layout">
+      <div class="material-selection">
+        <template v-if="activeTab === 'materials'">
+          <div class="m-heading">构件类型</div>
+          <div class="m-section">
+            <input v-model="filterText" type="search" aria-label="筛选构件类型" placeholder="输入名称或代码" />
+            <div class="type-list m-scroll" role="group" aria-label="构件类型">
+              <button v-for="noun in nounList" :key="noun" type="button"
+                :title="materialTitle(noun)" :aria-pressed="selectedNoun === noun" @click="selectedNoun = noun">
+                <span>{{ materialName(noun) }}</span>
+                <span v-if="nounCounts.has(noun)" class="m-subtle">{{ nounCounts.get(noun) }}</span>
               </button>
+              <span v-if="!nounList.length" class="m-help">未找到匹配类型</span>
             </div>
-            <div class="mt-2 flex items-center gap-1">
-              <input v-model="newOwnerKey"
-                class="w-full rounded border border-input bg-transparent px-2 py-1 text-xs"
-                placeholder="NEW OWNER (如 BRAN)" />
-              <button type="button" class="rounded border border-border px-2 py-1 text-xs" @click="addOwnerOverride">+</button>
+            <form class="m-input" @submit.prevent="addNoun">
+              <input v-model="newNoun" aria-label="新构件类型" placeholder="输入类型代码" />
+              <button type="submit" :disabled="!newNoun.trim()">添加</button>
+            </form>
+          </div>
+        </template>
+        <template v-else>
+          <div class="m-heading">主题</div>
+          <div class="m-section">
+            <select v-if="themeKeys.length" v-model="selectedThemeKey" aria-label="选择主题">
+              <option v-for="key in themeKeys" :key="key" :value="key">{{ themeConfigs[key]?.name || key }}</option>
+            </select>
+            <span v-else class="m-help">暂无主题</span>
+          </div>
+          <template v-if="selectedThemeKey">
+            <div class="m-heading">上级构件类型</div>
+            <div class="m-section">
+              <div v-if="ownerKeys.length" class="type-list m-scroll" role="group" aria-label="上级构件类型">
+                <button v-for="owner in ownerKeys" :key="owner" type="button"
+                  :title="materialTitle(owner)" :aria-pressed="selectedOwnerKey === owner" @click="selectedOwnerKey = owner">
+                  <span class="color-sample" aria-hidden="true"
+                    :style="{ backgroundColor: normalizeColorString(themeConfigs[selectedThemeKey]?.ownerOverrides?.[owner]?.color) }" />
+                  {{ materialName(owner) }}
+                </button>
+              </div>
+              <form class="m-input" @submit.prevent="addOwnerOverride">
+                <input v-model="newOwnerKey" aria-label="上级构件类型代码" placeholder="输入类型代码，如 BRAN" />
+                <button type="submit" :disabled="!newOwnerKey.trim()">添加</button>
+              </form>
             </div>
+          </template>
+        </template>
+      </div>
+      <div class="material-editor">
+        <div class="m-heading">
+          <span>材质参数</span>
+          <span class="m-subtle">{{ materialTitle(activeTab === 'materials' ? selectedNoun : selectedOwnerKey) }}</span>
+        </div>
+        <div v-if="activeTab === 'materials' ? selectedNoun : selectedOwnerKey" class="m-section">
+          <div class="m-field">
+            <span>颜色</span>
+            <div class="m-input">
+              <input v-model="editingMaterial.color" type="color" aria-label="选择颜色" />
+              <input v-model="editingMaterial.color" type="text" aria-label="颜色值" spellcheck="false" />
+            </div>
+          </div>
+          <div v-for="field in visibleFields" :key="field.key" class="m-field">
+            <span>{{ field.label }}</span>
+            <div class="m-input">
+              <input v-model.number="editingMaterial[field.key]" type="range" min="0" max="1" step="0.01"
+                :aria-label="field.label + '滑块'" />
+              <input v-model.number="editingMaterial[field.key]" type="number" min="0" max="1" step="0.01"
+                :aria-label="field.label" />
+            </div>
+          </div>
+          <div v-if="activeTab === 'themes'" class="m-row m-between">
+            <span class="m-help">用于 {{ selectedOwnerKey }} 下的构件</span>
+            <button type="button" class="m-link" @click="removeOwnerOverride">移除配色</button>
           </div>
         </div>
-
-        <div class="flex-1 p-3">
-          <div class="flex items-center justify-between">
-            <div class="text-sm font-medium text-foreground">Theme Override Config</div>
-            <div class="flex items-center gap-2">
-              <button type="button" class="rounded border border-border px-2 py-1 text-xs" @click="saveLocal">Save</button>
-              <button type="button" class="rounded border border-border px-2 py-1 text-xs" @click="applyToScene">Apply</button>
-              <button type="button" class="rounded border border-border px-2 py-1 text-xs" @click="exportConfig">Export</button>
-            </div>
+        <p v-else class="m-section m-help">
+          {{ activeTab === 'materials' ? '请选择构件类型。' : '请选择或添加上级构件类型。' }}
+        </p>
+        <div class="m-section">
+          <div class="m-actions">
+            <button type="button" title="保存到本机" @click="saveLocal">保存</button>
+            <button type="button" class="m-primary" title="保存并应用到当前模型" @click="applyToScene">应用</button>
+            <button type="button" title="导出配色文件" @click="exportConfig">导出</button>
           </div>
-
-          <div v-if="statusMessage" class="mt-2 text-xs text-muted-foreground">{{ statusMessage }}</div>
-
-          <div v-if="!selectedThemeKey" class="mt-6 text-xs text-muted-foreground">无主题配置。</div>
-          <div v-else-if="!selectedOwnerKey" class="mt-6 text-xs text-muted-foreground">
-            选择或添加一个 Owner 类型以编辑覆盖配色。
-          </div>
-          <div v-else class="mt-4 space-y-4">
-            <div class="flex items-center justify-between">
-              <div>
-                <div class="text-xs font-medium text-foreground">{{ selectedThemeKey }} / {{ selectedOwnerKey }}</div>
-                <div class="mt-0.5 text-[10px] text-muted-foreground">
-                  当 owner_noun = {{ selectedOwnerKey }} 时，覆盖为以下配色
-                </div>
-              </div>
-              <button type="button"
-                class="rounded border border-destructive/50 px-2 py-1 text-[10px] text-destructive hover:bg-destructive/10"
-                @click="removeOwnerOverride">
-                删除
-              </button>
-            </div>
-
-            <div>
-              <div class="text-xs font-medium text-foreground">Color</div>
-              <div class="mt-2 flex items-center gap-2">
-                <input v-model="currentThemeMaterial.color" type="color" class="h-8 w-12 cursor-pointer rounded border border-border bg-transparent p-0" />
-                <input v-model="currentThemeMaterial.color" class="w-32 rounded border border-input bg-transparent px-2 py-1 text-xs" />
-              </div>
-            </div>
-
-            <div>
-              <div class="text-xs font-medium text-foreground">Metalness</div>
-              <div class="mt-2 flex items-center gap-2">
-                <input v-model.number="currentThemeMaterial.metalness" type="range" min="0" max="1" step="0.01" class="w-48" />
-                <input v-model.number="currentThemeMaterial.metalness" type="number" min="0" max="1" step="0.01" class="w-20 rounded border border-input bg-transparent px-2 py-1 text-xs" />
-              </div>
-            </div>
-
-            <div>
-              <div class="text-xs font-medium text-foreground">Roughness</div>
-              <div class="mt-2 flex items-center gap-2">
-                <input v-model.number="currentThemeMaterial.roughness" type="range" min="0" max="1" step="0.01" class="w-48" />
-                <input v-model.number="currentThemeMaterial.roughness" type="number" min="0" max="1" step="0.01" class="w-20 rounded border border-input bg-transparent px-2 py-1 text-xs" />
-              </div>
-            </div>
-
-            <div>
-              <div class="text-xs font-medium text-foreground">Opacity</div>
-              <div class="mt-2 flex items-center gap-2">
-                <input v-model.number="currentThemeMaterial.opacity" type="range" min="0" max="1" step="0.01" class="w-48" />
-                <input v-model.number="currentThemeMaterial.opacity" type="number" min="0" max="1" step="0.01" class="w-20 rounded border border-input bg-transparent px-2 py-1 text-xs" />
-              </div>
-            </div>
-          </div>
+          <span v-if="statusMessage" role="status" class="m-help">{{ statusMessage }}</span>
         </div>
-      </template>
+      </div>
     </div>
-  </div>
+  </section>
 </template>
+
+<style scoped>
+.material-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.material-selection, .material-editor { min-width: 0; }
+.type-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(74px, 100%), 1fr));
+  gap: 3px;
+  max-height: clamp(88px, 26vh, 290px);
+}
+.type-list button { display: flex; flex-wrap: wrap; padding-inline: 3px; }
+.type-list button span { min-width: 0; }
+.type-list .m-help { grid-column: 1 / -1; }
+.color-sample { width: 12px; height: 12px; border: 1px solid var(--m-line); }
+.material-editor input[type="color"] { flex: 0 0 36px; height: 28px; padding: 1px; cursor: pointer; }
+.material-editor input[type="number"] { flex: 0 0 66px; }
+.material-editor input[type="range"] { width: 0; min-width: 0; }
+@container measure (min-width: 470px) {
+  .material-layout { grid-template-columns: minmax(188px, 40%) minmax(0, 1fr); }
+  .material-selection { border-right: 1px solid var(--m-line); }
+  .type-list { max-height: max(120px, 65vh); }
+}
+</style>

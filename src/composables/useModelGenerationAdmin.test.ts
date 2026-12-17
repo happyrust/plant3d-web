@@ -221,7 +221,7 @@ describe('库状态徽标：与模型树圆点同一个判定函数（方案 202
     const { dbnumStatusTitle } = await import('./useModelGenerationAdmin');
     expect(dbnumStatusTitle({ ...base, file_latest_sesno: 748, applied_sesno: 738, model_sesno: 738 })).toBe([
       '库有 10 个新会话未更新',
-      '有新会话，尚未核对是否影响模型（只登录不修改也会多一个会话）',
+      '尚未核对是否影响模型',
       '模型 738 · 数据 738 · 库文件最新 748',
     ].join('\n'));
     expect(dbnumStatusTitle({ ...base, model_verdict: 'lagging', file_latest_sesno: 9, applied_sesno: 9, model_sesno: 7 }))

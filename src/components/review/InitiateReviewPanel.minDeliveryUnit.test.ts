@@ -184,14 +184,14 @@ describe('InitiateReviewPanel 最小交付单元约束', () => {
     });
 
     await mountPanel();
-    expect(getComponentListText()).toContain('还没有选择构件');
+    expect(getComponentListText()).toContain('未选择构件');
     expect(getComponentListText()).not.toContain('管道构件');
     findAddButton().click();
     await flushUi();
 
     expect(mocks.pdmsGetUiAttr).toHaveBeenCalledWith('24381_145018');
     expect(getComponentListText()).toContain('24381_145018');
-    expect(getComponentListText()).toContain('已选中 1 个 BRAN');
+    expect(getComponentListText()).toContain('已选 1 个管道分支');
     expect(getComponentListText()).not.toContain('管道构件');
   });
 

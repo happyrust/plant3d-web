@@ -67,6 +67,14 @@ describe('deliveryUnitScene（管件带直段）', () => {
     expect(sceneCompanionsOf(['24381_9001', '24381_8888'])).toEqual([]);
   });
 
+  it('EQUI 根已有子构件记录时，场景联动仍只认 BRAN', () => {
+    recordMocks.peek.mockImplementation((refno) => refno === '7_500'
+      ? [entry({ refno, noun: 'EQUI', owner_refno: refno, owner_noun: 'EQUI' })]
+      : undefined);
+    recordMocks.leavesOfRoot.mockReturnValue(['7_500', '7_501']);
+    expect(sceneCompanionsOf(['7_500'])).toEqual([]);
+  });
+
   it('源没建起来（测试没桩 / 早于 activate）：一律回退成不扩，不抛', () => {
     recordMocks.present = false;
     expect(branOwnerOfLoaded('24381_105031')).toBeNull();

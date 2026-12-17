@@ -253,7 +253,7 @@ function settleReloadHint(key: string, status: NodeModelStatus): void {
   if (model === null || through === null || through <= model) return;
   keepReloadHint(entry, {
     modelSesno: through,
-    reason: `之前标着落后的改动库里已经生成了${status.changes ? `（${nodeModelChangesText(status.changes)}）` : ''}`,
+    reason: `变更已生成模型${status.changes ? `（${nodeModelChangesText(status.changes)}）` : ''}`,
   });
 }
 
@@ -704,14 +704,14 @@ export function loadedNodeView(refno: string): LoadedNodeView | null {
     };
   }
   const status = entry.status;
-  if (!status) return { verdict: null, iconKind: null, title: '本节点：正在核对新旧…', action: null, checking: entry.checking };
+  if (!status) return { verdict: null, iconKind: null, title: '本节点：正在核对版本…', action: null, checking: entry.checking };
   // 后端说「最新」，可本页装的不是它现在的那一版（节点一级的更新让后端重新生成了、屏幕上没换成）：给「重载」。
   // 后端说别的（还落后、部分生成……）时照它说的画——再点「更新」/「生成」做完也会把屏幕上的换掉。
   if (entry.staleReason && status.verdict === 'latest') {
     return {
       verdict: 'reloadable',
       iconKind: 'reloadable',
-      title: `本节点：有更新可重载：${entry.staleReason}\n点「重载」按后端现在的模型把屏幕上的换掉`,
+      title: `本节点：有更新可重载：${entry.staleReason}\n选择“重载”刷新视图`,
       action: 'reload',
       checking: entry.checking,
     };
@@ -722,7 +722,7 @@ export function loadedNodeView(refno: string): LoadedNodeView | null {
     return {
       verdict: 'reloadable',
       iconKind: 'reloadable',
-      title: '本节点：有更新可重载：之前因名下没有几何被撤下，现在后端已有模型\n点「重载」或「取最新」装回场景',
+      title: '本节点：有更新可重载：模型已可用\n点“重载”或“取最新”恢复显示',
       action: 'reload',
       actionHolds: true,
       checking: entry.checking,
@@ -738,8 +738,8 @@ export function loadedNodeView(refno: string): LoadedNodeView | null {
       iconKind: 'reloadable',
       title: [
         `本节点：有更新可重载：${known.hint.reason}`,
-        `本页装的是会话 ${entry.loadedModelSesno} 的模型，库里已到 ${known.model}。点「重载」换上`,
-        entry.checking ? '逐个会话的核对还在做，答复回来以它为准' : '',
+        `当前会话 ${entry.loadedModelSesno}，库内会话 ${known.model}。选择“重载”刷新视图`,
+        entry.checking ? '正在核对会话…' : '',
       ].filter(Boolean).join('\n'),
       action: 'reload',
       actionHolds: true,
@@ -756,7 +756,7 @@ export function loadedNodeView(refno: string): LoadedNodeView | null {
   return {
     verdict: status.verdict,
     iconKind: nodeModelStatusIconKind(status),
-    title: [`本节点：${text.headline}`, text.detail, pending ? '（这是上一次的结论，正在重新核对）' : ''].filter(Boolean).join('\n'),
+    title: [`本节点：${text.headline}`, text.detail, pending ? '（上次结果，正在复核）' : ''].filter(Boolean).join('\n'),
     action: pending ? null : action,
     ...(pending ? { actionPending: true } : {}),
     ...(holds ? { actionHolds: true } : {}),

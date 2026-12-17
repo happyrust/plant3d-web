@@ -75,10 +75,10 @@ describe('useGenModelV1DbnumStatus：库状态只读 /dbnums 那一行，不做�
     setRow(7998, { model_verdict: 'lagging', initialized: true, file_latest_sesno: 645, applied_sesno: 645, model_sesno: 640 });
     expect(store.view(8000)).toEqual({
       kind: 'current',
-      title: 'DB 8000 · 模型已是最新\n模型 1143 · 数据 1143 · 库文件最新 1143',
+      title: '数据库 8000 · 模型已是最新\n模型 1143 · 数据 1143 · 库文件最新 1143',
     });
     expect(store.view(7998).kind).toBe('stale');
-    expect(store.view(7998).title).toContain('DB 7998 · 模型落后于已入库数据');
+    expect(store.view(7998).title).toContain('数据库 7998 · 模型落后于已入库数据');
   });
 
   it('模型与已入库数据一致、库文件还有新会话：不再是 current，写明差几个会话和三枚水位（本机 1112 / 7999 / 7333 的实际数）', () => {
@@ -93,14 +93,14 @@ describe('useGenModelV1DbnumStatus：库状态只读 /dbnums 那一行，不做�
     expect(store.view(1112)).toEqual({
       kind: 'file_ahead',
       title: [
-        'DB 1112 · 库有 10 个新会话未更新',
-        '有新会话，尚未核对是否影响模型（只登录不修改也会多一个会话）',
+        '数据库 1112 · 库有 10 个新会话未更新',
+        '尚未核对是否影响模型',
         '模型 738（2026-09-23 15:19 保存） · 数据 738 · 库文件最新 748',
       ].join('\n'),
     });
     expect(store.view(7999)).toMatchObject({ kind: 'file_ahead' });
-    expect(store.view(7999).title).toContain('DB 7999 · 库有 23 个新会话未更新');
-    expect(store.view(7333).title).toContain('DB 7333 · 库有 8 个新会话未更新');
+    expect(store.view(7999).title).toContain('数据库 7999 · 库有 23 个新会话未更新');
+    expect(store.view(7333).title).toContain('数据库 7333 · 库有 8 个新会话未更新');
   });
 
   it('库正在被写是 updating（轻量行靠 model_source_reason 认）', () => {
@@ -110,7 +110,7 @@ describe('useGenModelV1DbnumStatus：库状态只读 /dbnums 那一行，不做�
       model_source: 'memory', model_source_reason: 'initialization_publishing',
     });
     expect(store.view(8000).kind).toBe('updating');
-    expect(store.view(8000).title).toContain('DB 8000 · 库正在更新');
+    expect(store.view(8000).title).toContain('数据库 8000 · 库正在更新');
   });
 
   it('源码钉：圆点的判定只走 judgeDbnumFreshness（与「模型生成」面板同一个函数），自己不再读 model_verdict', () => {
@@ -128,7 +128,11 @@ describe('useGenModelV1DbnumStatus：库状态只读 /dbnums 那一行，不做�
 
     healthState.verdict.error = 'timeout: /dbnums';
     expect(store.view(6890).kind).toBe('unknown');
-    expect(store.view(6890).title).toContain('timeout: /dbnums');
+    expect(store.view(6890).title).toBe('数据库 6890 · 请求超时');
+    healthState.verdict.error = 'Unexpected error';
+    expect(store.view(6890).title).toBe('数据库 6890 · 暂时无法获取状态');
+    healthState.verdict.error = null;
+    expect(store.view(6890).title).toBe('数据库 6890 · 尚未获取状态');
   });
 
   it('挂载、在看、过了很久：一次 model/roots 都不发', async () => {
@@ -149,32 +153,32 @@ describe('useGenModelV1DbnumStatus：库状态只读 /dbnums 那一行，不做�
     expect(code).not.toMatch(/genModelV1DbnumModelRoots|model\/roots/);
   });
 
-  it('noteGenerated / reconcile 只在提示里补一句本页面的证据，不改未初始化这个结论；已记「刚生成」的不被 records 降级', () => {
+  it('noteGenerated / reconcile 只在提示里补一句本页的证据，不改未初始化这个结论；已记「刚生成」的不被 records 降级', () => {
     const store = useGenModelV1DbnumStatus();
     setRow(7997, { model_verdict: 'not_judged', initialized: false });
 
     store.reconcile(7997);
     expect(store.view(7997)).toMatchObject({ kind: 'empty' });
-    expect(store.view(7997).title).toContain('本页面已查到模型记录');
+    expect(store.view(7997).title).toContain('本页已查到模型记录');
 
     store.noteGenerated(7997);
-    expect(store.view(7997).title).toContain('本页面已按需生成过模型');
+    expect(store.view(7997).title).toContain('本页已生成模型');
     store.reconcile(7997);
-    expect(store.view(7997).title).toContain('本页面已按需生成过模型');
+    expect(store.view(7997).title).toContain('本页已生成模型');
   });
 
-  it('人点圆点（refresh）与 invalidate 都是重拉 /dbnums；invalidate 另外丢掉本页面的证据', () => {
+  it('人点圆点（refresh）与 invalidate 都是重拉 /dbnums；invalidate 另外丢掉本页的证据', () => {
     const store = useGenModelV1DbnumStatus();
     setRow(7997, { model_verdict: 'not_judged', initialized: false });
     store.noteGenerated(7997);
 
     store.refresh(7997);
     expect(refreshVerdictMock).toHaveBeenCalledTimes(1);
-    expect(store.view(7997).title).toContain('本页面已按需生成过模型');
+    expect(store.view(7997).title).toContain('本页已生成模型');
 
     store.invalidate(7997);
     expect(refreshVerdictMock).toHaveBeenCalledTimes(2);
-    expect(store.view(7997).title).not.toContain('本页面');
+    expect(store.view(7997).title).not.toContain('本页');
     expect(rootsMock).not.toHaveBeenCalled();
   });
 
@@ -277,7 +281,7 @@ describe('useGenModelV1DbnumStatus：库状态只读 /dbnums 那一行，不做�
     expect(refreshVerdictMock).not.toHaveBeenCalled();
   });
 
-  it('服务换代后本页面的证据作废（未初始化库按需生成的结果随后端重启就没了）', async () => {
+  it('服务换代后本页的证据作废（未初始化库按需生成的结果随后端重启就没了）', async () => {
     const { observeGenModelV1Health } = await import('@/model-source/genModelV1/serviceLifecycle');
     const { getGenModelV1BaseUrl } = await import('@/utils/apiBase');
     const baseUrl = getGenModelV1BaseUrl();
@@ -287,10 +291,10 @@ describe('useGenModelV1DbnumStatus：库状态只读 /dbnums 那一行，不做�
     const store = useGenModelV1DbnumStatus();
     setRow(7997, { model_verdict: 'not_judged', initialized: false });
     store.noteGenerated(7997);
-    expect(store.view(7997).title).toContain('本页面已按需生成过模型');
+    expect(store.view(7997).title).toContain('本页已生成模型');
 
     // 服务重启 → started_at 变 → 换代
     observeGenModelV1Health({ status: 'ok', started_at: 'instance-b' }, baseUrl);
-    expect(store.view(7997).title).not.toContain('本页面');
+    expect(store.view(7997).title).not.toContain('本页');
   });
 });

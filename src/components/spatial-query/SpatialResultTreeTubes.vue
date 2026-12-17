@@ -1,21 +1,21 @@
 <template>
-  <div v-if="tubes.length > 0" class="ml-2 border-l border-gray-100 pl-1" data-testid="spatial-tree-tubes" :data-unit-refno="unit.refno">
+  <div v-if="tubes.length > 0" class="ml-2 border-l border-border pl-1" data-testid="spatial-tree-tubes" :data-unit-refno="unit.refno">
     <div v-for="tube in tubes"
       :key="tubeKey(unit.refno, tube)"
-      class="flex items-center gap-1 rounded-md px-1 py-0.5 hover:bg-gray-50"
+      class="flex items-center gap-1 rounded-md px-1 py-0.5 hover:bg-muted"
       data-testid="spatial-tree-tube-row"
       :data-tube-key="tubeKey(unit.refno, tube)"
       :data-invalid="tube.invalid ? 'true' : undefined"
       :data-tube-hidden="segmentState(tube) === 'hidden' ? 'true' : undefined"
       :data-tube-loaded="segmentState(tube) === 'unloaded' ? 'false' : 'true'">
       <button type="button"
-        class="flex min-w-0 flex-1 items-center gap-1 text-left text-[11px]"
-        :class="segmentState(tube) === 'hidden' ? 'text-gray-400' : ''"
+        class="flex min-h-8 min-w-0 flex-1 flex-wrap items-center gap-1 text-left text-[11px]"
+        :class="segmentState(tube) === 'hidden' ? 'text-muted-foreground' : ''"
         :title="tubeTitle(tube)"
         @click="emit('focusTube', unit, tube)">
-        <span class="shrink-0 text-gray-400">直管</span>
-        <span class="truncate" :class="segmentState(tube) === 'hidden' ? 'text-gray-400' : 'text-gray-800'">{{ tubeLabel(tube) }}</span>
-        <span class="shrink-0 tabular-nums text-gray-400">{{ formatTubeLength(tube.length) }}</span>
+        <span class="shrink-0 text-muted-foreground">直管</span>
+        <span class="max-w-full truncate" :class="segmentState(tube) === 'hidden' ? 'text-muted-foreground' : 'text-foreground'">{{ tubeLabel(tube) }}</span>
+        <span class="shrink-0 tabular-nums text-muted-foreground">{{ formatTubeLength(tube.length) }}</span>
         <span v-if="tube.invalid"
           class="shrink-0 rounded bg-danger-subtle px-1 text-[10px] text-danger"
           data-testid="spatial-tree-tube-invalid">
@@ -28,17 +28,17 @@
         </span>
       </button>
       <button type="button"
-        class="shrink-0 rounded p-0.5 hover:bg-white hover:text-gray-800"
-        :class="segmentState(tube) === 'unloaded' ? 'text-gray-300' : 'text-gray-500'"
-        :title="eyeTitle(tube)"
+        class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded hover:bg-background hover:text-foreground"
+        :class="segmentState(tube) === 'unloaded' ? 'text-muted-foreground' : 'text-foreground'"
+        :title="eyeTitle(tube)" :aria-label="eyeTitle(tube)"
         data-testid="spatial-tree-tube-visibility"
         @click.stop="emit('toggleTubeVisible', unit, tube)">
         <EyeOff v-if="segmentState(tube) === 'hidden'" class="h-3.5 w-3.5" />
         <Eye v-else class="h-3.5 w-3.5" />
       </button>
       <button type="button"
-        class="shrink-0 rounded p-0.5 text-gray-500 hover:bg-white hover:text-gray-800"
-        title="飞行定位（选中所属 BRAN）"
+        class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-foreground hover:bg-background hover:text-foreground"
+        title="定位并选中所属管道"
         data-testid="spatial-tree-tube-locate"
         @click.stop="emit('focusTube', unit, tube)">
         <ArrowUpRight class="h-3.5 w-3.5" />
@@ -52,7 +52,7 @@ import { ArrowUpRight, Eye, EyeOff } from 'lucide-vue-next';
 
 import type { SpatialTreeTubeNode, SpatialTreeUnitNode } from '@/api/genModelSpatialApi';
 
-import { formatTubeLength, tubeKey, tubeLabel } from '@/composables/spatialTree';
+import { formatTreeDistance as formatDistance, formatTubeLength, tubeKey, tubeLabel } from '@/composables/spatialTree';
 import { dtxLoaderRevision, isDtxTubeSegmentHidden, isDtxTubeSegmentLoadedAcrossAllDbnos } from '@/composables/useDbnoInstancesDtxLoader';
 
 /**
@@ -77,8 +77,6 @@ const emit = defineEmits<{
   toggleTubeVisible: [unit: SpatialTreeUnitNode, tube: SpatialTreeTubeNode];
 }>();
 
-const METERS_TO_MM = 1000;
-
 type SegmentState = 'visible' | 'hidden' | 'unloaded';
 
 /** 这一段的显隐态：单独藏起来了 / 可见 / 对象还没装进场景。读 `dtxLoaderRevision` 让装载完成后这一行跟着刷。 */
@@ -92,14 +90,9 @@ function segmentState(tube: SpatialTreeTubeNode): SegmentState {
 function eyeTitle(tube: SpatialTreeTubeNode): string {
   switch (segmentState(tube)) {
     case 'hidden': return '显示这段直管';
-    case 'visible': return '隐藏这段直管（只这一段；所属 BRAN 的显隐动作会整条覆盖）';
-    default: return '这段直管还没装进场景：先对所属 BRAN 单元「加载」';
+    case 'visible': return '仅隐藏此段，切换整根管道显隐时重置';
+    default: return '请先加载所属管道';
   }
-}
-
-function formatDistance(distance: number): string {
-  const meters = distance / METERS_TO_MM;
-  return `${meters >= 10 ? meters.toFixed(0) : meters.toFixed(2)} m`;
 }
 
 /** 直段行的 title：直管 A → B · 长度 · 距离 · from refno → to refno（· 第 n 段）（· 无效）（· 跨 N 房） */

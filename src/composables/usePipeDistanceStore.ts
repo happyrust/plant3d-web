@@ -55,6 +55,7 @@ import {
   type Vec3Mm,
 } from '@/composables/branParallelSpacing';
 import { parseTubeKey, tubeKey } from '@/composables/spatialTree';
+import { modelOperationError } from '@/utils/modelOperationError';
 
 /**
  * 旧结果模型的输入形状——检测兜底（`detectDtxBranchAxisDistances` 的输出经抽屉补上 designPoints）、
@@ -672,7 +673,7 @@ export function usePipeDistanceStore() {
     // 周边粗筛与精算属于同一次检测。源管发生变化时整轮失效，单个目标变化由管对请求分别处理。
     const sequence = nearby?.sequence ?? nextDetection();
     if (nearby) pendingGeometry = { sequence, refnos: [nearby.source] };
-    if (!calculationsAllowed) { detectError.value = '历史版本对比中不能使用当前模型检测管间净距，请退出对比后重算。'; return false; }
+    if (!calculationsAllowed) { detectError.value = '请退出版本对比后检测管间净距。'; return false; }
     if (!options.preserveSelection) {
       lastNearbyContext.value = null;
     }
@@ -785,7 +786,7 @@ export function usePipeDistanceStore() {
       const notes: string[] = [];
       if (cancelled) notes.push(`已取消：${done} / ${pairs.length} 对已有结论，算出的结果已保留`);
       if (discarded.size) notes.push(`${discarded.size} 对已过期、移除或重新测量，已忽略旧结果`);
-      if (older.size) notes.push(`${older.size} 对响应来自更早的模型版本，已保留原结果，请重测`);
+      if (older.size) notes.push(`${older.size} 对结果版本过旧，已保留原值，请重测`);
       if (beyond === pairs.length) notes.push(`所选 ${pairs.length} 对管道${limitText}都没有靠近，未出结果`);
       else if (beyond > 0) notes.push(`另有 ${beyond} 对${limitText}没有靠近，未出结果`);
       if (connected.length > 0) notes.push(`${connected.length} 对相连（首尾或支管相接），不计净距`);
@@ -795,7 +796,7 @@ export function usePipeDistanceStore() {
         notice: notes.length > 0 ? notes.join('；') : null,
         diagnostics: [
           ...connected.map(({ pair: [sourceRefno, targetRefno], kind }) => `相连：${sourceRefno} ↔ ${targetRefno}（${kind === 'ends' ? '首尾相接' : '支管相接'}）`),
-          ...(unlined.length > 0 ? [`${unlined.length} 根管道取不到中心线，没判断它们与别的管道是否相连：${unlined.join('、')}`] : []),
+          ...(unlined.length > 0 ? [`${unlined.length} 根管道缺少中心线，无法判断连接关系：${unlined.join('、')}`] : []),
           ...(folded ? failures.map(line => `计算失败：${line}`) : []),
         ],
       };
@@ -885,7 +886,7 @@ export function usePipeDistanceStore() {
             settled[index] = surfaceClearanceToRecord(resp, inputs, new Date());
           } catch (error) {
             if (sequence !== detectionSequence) return;
-            const message = isGenModelV1ApiError(error) ? error.message : error instanceof Error ? error.message : String(error);
+            const message = modelOperationError(error, '无法获取量距数据');
             errors.set(index, `${sourceRefno} ↔ ${targetRefno}：${message}`);
             // 计算出错：已有记录标 failed 留住旧快照（与 store.compute 的语义一致）。
             invalidated.set(index, 'failed');
@@ -900,8 +901,8 @@ export function usePipeDistanceStore() {
       return commit(false);
     } catch (e) {
       if (sequence !== detectionSequence) return false;
-      const msg = e instanceof Error ? e.message : String(e);
-      detectError.value = `检测失败: ${msg}`;
+      const msg = modelOperationError(e, '请检查管道数据');
+      detectError.value = `检测失败：${msg}`;
       console.error('[PipeDistance] runDetection failed:', e);
       return false;
     } finally {
@@ -943,7 +944,7 @@ export function usePipeDistanceStore() {
     sourceAnnotation?: Readonly<{ id: string; type: string }> | null;
   } = {}): Promise<boolean> {
     const sequence = nextDetection();
-    if (!calculationsAllowed) { detectError.value = '历史版本对比中不能使用当前模型检测管道连排，请退出对比后重算。'; return false; }
+    if (!calculationsAllowed) { detectError.value = '请退出版本对比后检测连排间距。'; return false; }
     const alignMode = options.alignMode ?? pipeRowAlignMode.value;
     const branRefnos = [...selectedBranRefnos.value];
     const tubeSegments = tubeSegmentsByBran(selectedTubeKeys.value, branRefnos);
@@ -977,7 +978,7 @@ export function usePipeDistanceStore() {
             }
             lines.set(refno, resp);
           } catch (error) {
-            failed.set(refno, isGenModelV1ApiError(error) ? error.message : error instanceof Error ? error.message : String(error));
+            failed.set(refno, modelOperationError(error, '无法获取量距数据'));
           }
         }
       };
@@ -1021,7 +1022,7 @@ export function usePipeDistanceStore() {
           }
           const placed = new Set(runs.flatMap(run => run.segments.map(segment => segment.refno)));
           const missing = [...keep].filter(segmentRefno => !placed.has(segmentRefno)).length;
-          if (missing > 0) warnings.push(`${refno}：${missing} 段所选直段不在可归排的直段上（中心线里没有这一段，或它太短），不参与`);
+          if (missing > 0) warnings.push(`${refno}：${missing} 个直段缺少中心线或过短，已跳过`);
         }
         if (runs.length === 0) {
           failed.set(refno, keep ? '所选直段全部失效，请重新选择直段' : '没有可用于归排的直段');
@@ -1052,7 +1053,7 @@ export function usePipeDistanceStore() {
         }
         lastRowDetection.value = null;
         lastRunSettledCount.value = 0;
-        warnings.push(`${failed.size} 根管道中心线获取失败，本次不生成连排结果（缺了它们，隔着它们的两根管会被误当成相邻）；可稍后重试，或确认不需要它们后从选择中移除再检测`);
+        warnings.push(`${failed.size} 根管道缺少中心线，无法判断相邻关系。请重试，或移除这些管道后重测`);
         detectError.value = warnings.join('；');
         return false;
       }
@@ -1082,7 +1083,7 @@ export function usePipeDistanceStore() {
       });
       lastRowDetection.value = detection;
       if (legacyOdBrans.length > 0) {
-        warnings.push(`中心线接口未提供逐段外径来源（旧服务端），${legacyOdBrans.length} 根管道按成员外径估算：推导间隔带 ≈，管底对齐的排需确认后生成`);
+        warnings.push(`${legacyOdBrans.length} 根管道缺少逐段外径，按成员外径估算（≈）。管底对齐时需确认后生成`);
       }
       if (detection.supportNormalDegenerate) warnings.push('有主管向近铅直的管组没法按世界向上找管底，请指定竖管支承法向后重新检测');
       diagnostics.push(...detection.diagnostics);
@@ -1104,7 +1105,7 @@ export function usePipeDistanceStore() {
       return true;
     } catch (e) {
       if (sequence !== detectionSequence) return false;
-      detectError.value = `连排检测失败: ${e instanceof Error ? e.message : String(e)}`;
+      detectError.value = `连排检测失败：${modelOperationError(e, '请检查管道数据')}`;
       console.error('[PipeDistance] runPipeRowDetection failed:', e);
       return false;
     } finally {
@@ -1159,7 +1160,7 @@ export function usePipeDistanceStore() {
     const sequence = nextDetection();
     const source = normalizeBranRefno(sourceRefno);
     const originalSelection = selectedBranRefnos.value.join('|');
-    if (!calculationsAllowed) { detectError.value = '历史版本对比中不能使用当前模型检测管间净距，请退出对比后重算。'; return false; }
+    if (!calculationsAllowed) { detectError.value = '请退出版本对比后检测管间净距。'; return false; }
     if (!source) { detectError.value = '请先选择一根 BRAN 管道'; return false; }
     const geometry = [source];
     pendingGeometry = { sequence, refnos: geometry };
@@ -1231,14 +1232,14 @@ export function usePipeDistanceStore() {
       // 路由不存在的 404 没有错误信封（消息就是「HTTP 404 …」）；查无此管的 404 带信封消息，照常报错
       if (isGenModelV1ApiError(error) && error.status === 404 && error.message.startsWith('HTTP 404')) {
         nearbySupported.value = false;
-        detectError.value = '当前服务端版本不支持周边检测（需要更新 gen-model 后端），原有结果已保留';
+        detectError.value = '当前版本不支持周边检测，已保留原结果';
         return false;
       }
       if (isGenModelV1ApiError(error) && error.status === 404 && error.message.includes('没有包围盒')) {
         detectError.value = `服务端尚未加载管道 ${source} 的模型包围盒，正在自动加载该管道模型，请稍后重试周边检测`;
         return false;
       }
-      detectError.value = `周边检测失败，原有结果已保留：${error instanceof Error ? error.message : String(error)}`;
+      detectError.value = `周边检测失败，原有结果已保留：${modelOperationError(error, '请稍后重试')}`;
       return false;
     } finally {
       if (sequence === detectionSequence) {

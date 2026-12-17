@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   __resetMeasurementSnapNounCacheForTest,
   formatMeasurementSnapLabel,
+  measurementDisplayLabel,
   getCachedNounForRefno,
   requestNounForRefno,
 } from './measurementSnapLabel';
@@ -40,6 +41,29 @@ describe('formatMeasurementSnapLabel', () => {
 
   it('全部缺失返回空串', () => {
     expect(formatMeasurementSnapLabel({})).toBe('');
+  });
+});
+
+describe('测量界面标签', () => {
+  it.each([
+    ['VALVE P-Point #3 · Snap', '阀门 连接点 3 · 就近捕捉'],
+    ['PTSET #2 圆面垂足', '连接点 2 圆面垂足'],
+    ['Item 原点 24381_121', '构件原点 24381_121'],
+    ['Graphics 边 · SCTN 24381/177330（线）', '网格边 · 型钢 24381/177330（线）'],
+    ['PLINE TOP 起点 · Fraction[3]', '型材线 TOP 起点 · 3 等分'],
+    ['PLINE AX1 · Distance[-1.5]', '型材线 AX1 · 定距 -1.5 mm'],
+    ['Mesh Pick Point（点）', '模型表面点（点）'],
+    ['100-A/Snap-Fraction[3]', '100-A/Snap-Fraction[3]'],
+    ['BRAN Item 原点 8000_121', '管道分支 构件原点 8000_121'],
+    ['WALL Mesh Pick Point', '墙体 模型表面点'],
+    ['PIPE 100-P-101-A', 'PIPE 100-P-101-A'],
+    ['SCTN 设备梁', 'SCTN 设备梁'],
+    ['泵组 Snap 辅助面', '泵组 Snap 辅助面'],
+    ['PLINE 手工放样 1', 'PLINE 手工放样 1'],
+    ['PLINE 设备边界 Snap', 'PLINE 设备边界 Snap'],
+    ['24381/177330', '24381/177330'],
+  ])('显示 %s 时保留工程信息', (raw, expected) => {
+    expect(measurementDisplayLabel(raw)).toBe(expected);
   });
 });
 

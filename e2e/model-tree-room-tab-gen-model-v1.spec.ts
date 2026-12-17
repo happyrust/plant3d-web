@@ -60,7 +60,7 @@ const rowsIn = (page: Page) => page.locator('[data-testid="room-tree-body"] [dat
 const rowById = (page: Page, id: string) => page.locator(`[data-testid="room-tree-body"] [data-testid="model-tree-row"][data-refno="${id}"]`);
 const rowText = async (row: Locator): Promise<string> => ((await row.textContent()) ?? '').replace(/\s+/g, ' ').trim();
 const roomLabel = (room: { room_num: string; name: string | null }, count: number | null) =>
-  [room.room_num, room.name, count === null ? null : `${count} 个构件`].filter(Boolean).join(' · ');
+  [room.room_num, count === null ? null : `${count} 个构件`].filter(Boolean).join(' · ');
 /** `ModelTreeRow` 按 E3D 规矩把名字前导 `/` 去掉再显示。 */
 const displayName = (name: string | null, refno: string) => (name || refno).replace(/^\//, '');
 
@@ -98,6 +98,7 @@ async function expandFixtureRoom(page: Page, room: RoomOption): Promise<RoomTree
   const pending = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith(`/api/v1/spatial/rooms/${room.refno}/tree`), { timeout: 60_000 });
   await expandRow(page, room.refno);
   const response = await pending;
+  expect(new URL(response.url()).searchParams.get('leaf_page')).toBe('1');
   expect(response.status(), 'rooms/{refno}/tree 应 200').toBe(200);
   return await response.json() as RoomTreeResponse;
 }
@@ -114,13 +115,13 @@ function pickLoadableUnit(tree: RoomTreeResponse): { spec: TreeSpec; unitType: T
   return null;
 }
 
-test('切到「房间」页签：状态句「在册 N 间房」N = /spatial/rooms 条数、搜索框 placeholder 同数；搜房间号只剩匹配的行；搜不着给「没有匹配的房间」；切回 PDMS 房间面板隐藏、再切回来还在；无 pageerror', async ({ page }) => {
+test('切到「房间」页签：状态句「在册 N 间房」N = /spatial/rooms 条数、搜索框提示可搜范围；搜房间号只剩匹配的行；搜不着给「没有匹配的房间」；切回 PDMS 房间面板隐藏、再切回来还在；无 pageerror', async ({ page }) => {
   const rooms = await fetchRooms();
   const { pageErrors } = await openRoomTab(page);
   const total = rooms.rooms.length;
 
   await expect(page.getByTestId('room-tree-status')).toContainText(`在册 ${total} 间房`);
-  await expect(page.getByTestId('room-tree-search')).toHaveAttribute('placeholder', `搜索房间号 / 名称（在册 ${total} 间）`);
+  await expect(page.getByTestId('room-tree-search')).toHaveAttribute('placeholder', '搜索厂房、楼层或房间');
   expect(await rowsIn(page).count(), '虚拟列表至少渲染一屏').toBeGreaterThan(0);
 
   const target = rooms.rooms.find((room) => room.refno === PREFERRED_ROOM) ?? rooms.rooms[0]!;
@@ -131,7 +132,12 @@ test('切到「房间」页签：状态句「在册 N 间房」N = /spatial/room
     || room.refno.includes(query)).length;
   await searchRoom(page, query);
   await expect(page.getByTestId('room-tree-status')).toContainText(`匹配 ${expected} / ${total} 间房`);
-  await expect(rowsIn(page)).toHaveCount(expected);
+  const roomRows = page.locator('[data-testid="room-tree-body"] [data-node-type="ROOM"]');
+  await expect(roomRows).toHaveCount(expected);
+  const body = page.getByTestId('room-tree-body');
+  await expect(body.locator('[data-refno^="bldg:"]').first()).toBeVisible();
+  await expect(body.locator('[data-refno^="floor:"]').first()).toBeVisible();
+  if (target.name) await expect.poll(() => rowById(page, target.refno).getAttribute('title')).toContain(target.name);
   await expect(rowById(page, target.refno)).toContainText(roomLabel(target, null));
 
   await searchRoom(page, 'ZZZ-不存在的房间号');
@@ -148,6 +154,69 @@ test('切到「房间」页签：状态句「在册 N 间房」N = /spatial/room
   expect(pageErrors).toEqual([]);
 });
 
+test('房间初次取数失败后显示实际原因，可以重试且不会自动加载场景', async ({ page }) => {
+  const { pageErrors } = await openRoomTab(page);
+  const room = (await fetchRooms()).rooms.find(room => room.refno === PREFERRED_ROOM)!;
+  test.skip(!room, '样例没有 R432');
+  const reads: string[] = [];
+  const models: string[] = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname.endsWith('/model/records') || url.pathname.endsWith('/model/ensure')) models.push(url.pathname);
+  });
+  await page.route('**/spatial/rooms/' + room.refno + '/tree?*', async route => {
+    reads.push(new URL(route.request().url()).searchParams.get('leaf_page') ?? '');
+    if (reads.length === 1) {
+      await route.fulfill({ status: 503, json: { code: 'spatial_not_ready', message: '房间索引正在重建' } });
+    } else await route.continue();
+  });
+  await searchRoom(page, room.room_num);
+  await expandRow(page, room.refno);
+  await expect(page.getByTestId('room-tree-node-errors')).toContainText('房间索引正在重建');
+  await expect(rowById(page, room.refno)).toContainText('明细未取全');
+  await test.info().attach('room-details-error', { body: await page.getByTestId('room-tree-panel').screenshot(), contentType: 'image/png' });
+  await page.getByTestId('room-tree-retry').press('Enter');
+  await expect(rowById(page, room.refno)).toContainText('个构件', { timeout: 60_000 });
+  await expect(page.getByTestId('room-tree-node-errors')).toHaveCount(0);
+  await test.info().attach('room-details-retry', { body: await page.getByTestId('room-tree-panel').screenshot(), contentType: 'image/png' });
+  expect(reads).toEqual(['1', '1']);
+  expect(models).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test('整房候选截断后仍可浏览分组，折叠时显隐受保护，重试取回完整版', async ({ page }) => {
+  const { pageErrors } = await openRoomTab(page);
+  const room = (await fetchRooms()).rooms.find(room => room.refno === PREFERRED_ROOM);
+  test.skip(!room, '样例没有 R432');
+  let reads = 0;
+  let loads = 0;
+  page.on('request', request => {
+    if (/\/model\/(records|ensure)$/.test(new URL(request.url()).pathname)) loads++;
+  });
+  await page.route('**/spatial/rooms/' + room!.refno + '/tree?*', async route => {
+    if (++reads > 2) return route.continue();
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), truncated_candidates: true } });
+  });
+  const result = await expandFixtureRoom(page, room!);
+  const row = rowById(page, room!.refno);
+  const errors = page.getByTestId('room-tree-node-errors');
+  await expect(errors).toContainText('仅返回部分构件');
+  await expect(rowById(page, `spec:${room!.refno}:${result.rooms[0]!.specs[0]!.spec_value}`)).toBeVisible();
+  await test.info().attach('room-partial', { body: await page.getByTestId('room-tree-panel').screenshot(), contentType: 'image/png' });
+  await row.locator('button[aria-expanded]').click();
+  await row.getByTestId('model-tree-eye').click();
+  await expect.poll(() => reads).toBe(2);
+  await expect(errors).toContainText('无法操作整房');
+  await page.getByTestId('room-tree-retry').click();
+  await expect(errors).toHaveCount(0);
+  await expect(row.getByTestId('model-tree-eye')).not.toHaveAttribute('data-loading', 'true');
+  await expect(row).not.toContainText('明细未取全');
+  expect(reads).toBe(3);
+  expect(loads).toBe(0);
+  expect(pageErrors).toEqual([]);
+});
+
 test('展开一间房：一发 rooms/{refno}/tree；房间 / 专业 / 单元类型 / 其他构件 / 前几个单元 / 构件 各行的文字与计数逐层等于响应；零面板房标「空房」叶子、不发取树请求', async ({ page }) => {
   const rooms = await fetchRooms();
   const fixture = await pickFixtureRoom(rooms.rooms);
@@ -157,6 +226,7 @@ test('展开一间房：一发 rooms/{refno}/tree；房间 / 专业 / 单元类�
 
   const tree = await expandFixtureRoom(page, room);
   const node = tree.rooms[0]!;
+  if (node.name) await expect.poll(() => rowById(page, room.refno).getAttribute('title')).toContain(node.name);
   expect(node.refno).toBe(room.refno);
   await expect(rowById(page, room.refno)).toContainText(roomLabel(node, node.count), { timeout: 30_000 });
 
@@ -237,8 +307,8 @@ test('页签记忆 + 选中联动：切到「房间」后刷新页面仍停在�
   const onboardingClose = page.getByRole('button', { name: '关闭向导', exact: true });
   if (await onboardingClose.isVisible().catch(() => false)) await onboardingClose.click({ force: true }).catch(() => undefined);
   await expect(page.getByTestId('model-tree-tab-room')).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByTestId('model-tree-tab-room')).toHaveClass(/shadow-sm/);
-  await expect(page.getByTestId('model-tree-tab-pdms')).not.toHaveClass(/shadow-sm/);
+  await expect(page.getByTestId('model-tree-tab-room')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('model-tree-tab-pdms')).toHaveAttribute('aria-pressed', 'false');
   await expect(page.getByTestId('room-tree-panel')).toBeVisible();
   await expect(page.getByTestId('room-tree-status')).toContainText(/在册 \d+ 间房/, { timeout: 60_000 });
 
@@ -300,7 +370,7 @@ test('右键单元「加载模型（N 个构件）」：records 后单元的构�
   await rowById(page, unit.refno).click({ button: 'right' });
   const menu = page.locator('[data-room-tree-context-menu="true"]');
   await expect(menu).toBeVisible();
-  await expect(menu.locator('button')).toHaveText(['聚焦飞行', '隔离（XRAY 其它）', '取消隔离', '显示', '隐藏', `加载模型（${unit.count} 个构件）`, '查看关联房间', '查看属性']);
+  await expect(menu.locator('button')).toHaveText(['聚焦', '隔离（淡化其他构件）', '取消隔离', '显示', '隐藏', `加载模型（${unit.count} 个构件）`, '查看关联房间', '查看属性']);
 
   const loadRequests: string[] = [];
   page.on('request', (request) => {
@@ -413,11 +483,11 @@ test('直段行（方案 B）：页签的 rooms/{refno}/tree 恒带 tubes=1；�
     import((window as AppModuleWindow).__appModuleUrl?.('/src/composables/useSelectionStore.ts') ?? '/src/composables/useSelectionStore.ts')
       .then((mod) => mod.getGlobalSelectedRefno() as string | null)), { timeout: 10_000 }).toBe(unit.refno);
 
-  // 右键：聚焦飞行 / 显示 / 隐藏（逐段）/ 查看属性——没有隔离与加载（那是单元级的事）
+  // 右键：聚焦 / 显示 / 隐藏（逐段）/ 查看属性——没有隔离与加载（那是单元级的事）
   await firstRow.click({ button: 'right' });
   const menu = page.locator('[data-room-tree-context-menu="true"]');
   await expect(menu).toBeVisible();
-  await expect(menu.locator('button')).toHaveText(['聚焦飞行', '显示', '隐藏', '查看关联房间', '查看属性']);
+  await expect(menu.locator('button')).toHaveText(['聚焦', '显示', '隐藏', '查看关联房间', '查看属性']);
   await expect(page.getByTestId('room-tree-load-models')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await page.mouse.click(5, 5);
@@ -442,7 +512,7 @@ test('直段行（方案 B）：页签的 rooms/{refno}/tree 恒带 tubes=1；�
   expect(await tubeState()).toEqual({ loaded: false, hidden: false, sceneVisible: null });
   await firstRow.hover();
   await firstRow.locator('button').last().click();
-  await expect(page.getByText('这段直管还没装进场景').first()).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText('请先加载所属管道，再切换直段显隐').first()).toBeVisible({ timeout: 10_000 });
   expect((await tubeState()).hidden).toBe(false);
 
   // 给所属 BRAN 单元「加载模型」→ 直管对象进场景（服务端 T2 起 records 带 tube，加载链据此登记直段键）

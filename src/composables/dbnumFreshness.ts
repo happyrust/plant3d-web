@@ -135,17 +135,17 @@ export function describeDbnumFreshness(freshness: DbnumFreshness): DbnumFreshnes
     case 'file_ahead':
       return {
         headline: `库有 ${freshness.sessionsNotApplied} 个新会话未更新`,
-        detail: '有新会话，尚未核对是否影响模型（只登录不修改也会多一个会话）',
+        detail: '尚未核对是否影响模型',
         watermarks,
       };
     case 'model_behind':
       return { headline: '模型落后于已入库数据', detail: pendingSessions, watermarks };
     case 'updating':
-      return { headline: '库正在更新', detail: '数据批次在写库，写完再看', watermarks };
+      return { headline: '库正在更新', detail: '', watermarks };
     case 'uninitialized':
       return { headline: '库未初始化，模型按需生成', detail: '', watermarks };
     case 'awaiting':
-      return { headline: '库未初始化，等人工初始化', detail: '', watermarks };
+      return { headline: '等待手动初始化', detail: '', watermarks };
     // 阻断 / 不参与的库不会被更新，但库文件照样在长：有几个新会话没入库照写出来（数据有就写，没有就不写），
     // 免得面板写「不参与」、别处却按水位说「有 N 个新会话」，两边对不上（2026-11-11）
     case 'blocked':
@@ -156,8 +156,8 @@ export function describeDbnumFreshness(freshness: DbnumFreshness): DbnumFreshnes
       return {
         headline: '模型状态未判定',
         detail: freshness.model !== null && freshness.applied !== null && freshness.model > freshness.applied
-          ? '模型水位超过了数据水位'
-          : '后端没有给出模型判决',
+          ? '模型版本高于数据版本'
+          : '暂无模型版本信息',
         watermarks,
       };
   }

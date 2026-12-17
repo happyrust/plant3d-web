@@ -395,19 +395,19 @@ export function viewFromFold(fold: FoldedAttributeDiff): AttributeNetDiffView {
 }
 
 /**
- * 净差表里一行属性都没有时该说什么：`visible` 是按「含戳」筛完剩下的行数——筛掉的全是戳就提示勾「含戳」，
+ * 净差表里一行属性都没有时该说什么：`visible` 是按「显示系统标记」筛完剩下的行数——筛掉的全是戳就提示勾「显示系统标记」，
  * 其余按来路与 `kind` 照实说（两端一字没差 / 只有成员 owner 动了 / 记录重写但字没变 / 折出来为零）。
  */
 export function emptyNetDiffText(view: AttributeNetDiffView, visible: number): string | null {
   if (visible > 0) return null;
-  if (view.changes.length > 0) return '只有戳（CACHID 一类）变了，勾「含戳」查看';
-  if (view.source === 'folded') return view.sessions === 0 ? '这段区间里它自己一次都没改过' : '净差为零（改过又改回来了）';
-  if (view.attributesUnavailable) return `属性行渲染不出来：${view.attributesUnavailable}`;
-  if (view.kind === 'unchanged') return '两端一字没差（原样换页不是它的一版）';
-  if (view.members || view.owner) return '属性一字没差，只有成员表 / owner 动了';
-  if (view.kind === 'created') return 'B 侧没有已设的属性';
-  if (view.kind === 'deleted') return 'A 侧没有已设的属性';
-  return '记录重写但渲染出来的字没变';
+  if (view.changes.length > 0) return '仅系统标记有变化';
+  if (view.source === 'folded') return view.sessions === 0 ? '所选版本间无变更' : '属性值已恢复，两个版本相同';
+  if (view.attributesUnavailable) return '属性暂时无法显示';
+  if (view.kind === 'unchanged') return '两版属性相同';
+  if (view.members || view.owner) return '属性相同，仅成员或所属对象有变更';
+  if (view.kind === 'created') return 'B 版未设置属性';
+  if (view.kind === 'deleted') return 'A 版未设置属性';
+  return '记录已更新，属性值相同';
 }
 
 /**

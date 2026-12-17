@@ -3011,6 +3011,8 @@ export type GenModelV1SpatialNearbyRequest = {
   includeSelf?: boolean;
   /** 默认 false：按 `TOTAL_NEG_NOUN_NAMES` 过滤负实体 */
   includeNegative?: boolean;
+  /** 同一构件的多个索引盒只保留最近一个，筛选计数和分页均按构件。 */
+  dedupRefno?: boolean;
   /** 限定库 */
   dbnums?: number[];
   /**
@@ -3096,6 +3098,7 @@ export type SpatialCenterlineSource = {
 };
 
 export type SpatialNearbyResponse = {
+  match_revision?: string;
   results: SpatialNearbyItem[];
   center: SpatialCenter;
   /** 只有 `source_mode=bran_centerline` 才有 */
@@ -3131,6 +3134,7 @@ export type SpatialNearbyResponse = {
 };
 
 export type SpatialNearbyRefnosResponse = {
+  match_revision?: string;
   /** `a_b`，完整命中集合（未分页），上限 `result_cap` */
   refnos: string[];
   by_dbnum: Record<string, string[]>;
@@ -3168,6 +3172,7 @@ function spatialNearbyQuery(req: GenModelV1SpatialNearbyRequest): Record<string,
     sort: req.sort,
     include_self: req.includeSelf,
     include_negative: req.includeNegative,
+    dedup_refno: req.dedupRefno,
     dbnums: req.dbnums && req.dbnums.length > 0 ? req.dbnums.join(',') : undefined,
     rooms: req.rooms && req.rooms.length > 0 ? req.rooms.map(toV1Refno).join(',') : undefined,
     spec_values: req.specValues && req.specValues.length > 0 ? req.specValues.join(',') : undefined,
@@ -3307,6 +3312,7 @@ export type SpatialTreeSpec = {
 };
 
 export type SpatialTreeRoom = {
+  intersects_range?: boolean;
   refno: string;
   room_num: string;
   name: string | null;
@@ -3319,6 +3325,9 @@ export type SpatialTreeRoom = {
 };
 
 export type SpatialTreeResponse = {
+  room_intersections?: 'complete' | 'partial' | 'unavailable';
+  match_revision?: string;
+  tree_revision?: string;
   center: SpatialCenter;
   radius: number;
   shape: SpatialShape | (string & {});
@@ -3336,6 +3345,8 @@ export type SpatialTreeResponse = {
   leaf_cap: number;
   /** 叶子放置数（跨房构件每间房各算一次） */
   leaf_count: number;
+  /** 请求 leaf_page 且总行数超过上限时返回批数。 */
+  leaf_pages?: number;
   /** 只内联了一组时是哪一组：`unit:a_b` / `other_noun:PANE` */
   inlined?: string;
   delivery_unit_types: string[];
@@ -3351,8 +3362,9 @@ export type SpatialTreeResponse = {
 /** 叶子超上限后只取一组：单元 refno 或「其他构件」里的一个 noun，二选一。 */
 export type SpatialTreeLeafSelector = { unit: string } | { otherNoun: string };
 
-function spatialTreeLeafQuery(only: SpatialTreeLeafSelector | undefined): Record<string, QueryValue> {
+function spatialTreeLeafQuery(only: SpatialTreeLeafSelector | { leafPage: number } | undefined): Record<string, QueryValue> {
   if (!only) return {};
+  if ('leafPage' in only) return { leaf_page: only.leafPage };
   return 'unit' in only ? { unit: toV1Refno(only.unit) } : { other_noun: only.otherNoun };
 }
 
@@ -3364,17 +3376,20 @@ const SPATIAL_TREE_TUBES_QUERY: Record<string, QueryValue> = { tubes: 1 };
 
 /**
  * `GET /api/v1/spatial/nearby/tree`（spec §4.13.5，ADR 0068）：同 `nearby` 的一次查询折成
- * 房间 → 专业 → 最小交付单元类型 → 单元 → 构件 的层级树。`rooms` 必给（服务端 400）；`sort / page / perPage` 不发。
+ * 房间 → 专业 → 最小交付单元类型 → 单元 → 构件 的层级树。`rooms` 仅在指定房间时发送；`sort / page / perPage` 不发。
  */
 export function genModelV1SpatialNearbyTree(
-  req: GenModelV1SpatialNearbyRequest,
-  only?: SpatialTreeLeafSelector,
+  req: GenModelV1SpatialNearbyRequest & { includeIntersectingRooms?: boolean },
+  only?: SpatialTreeLeafSelector | { leafPage: number },
   options?: GenModelV1RequestOptions,
 ): Promise<SpatialTreeResponse> {
   const { page: _page, perPage: _perPage, sort: _sort, ...rest } = req;
   return genModelV1Fetch<SpatialTreeResponse>('/api/v1/spatial/nearby/tree', {
     ...options,
-    query: { ...spatialNearbyQuery(rest), ...SPATIAL_TREE_TUBES_QUERY, ...spatialTreeLeafQuery(only) },
+    query: {
+      ...spatialNearbyQuery(rest), ...SPATIAL_TREE_TUBES_QUERY, ...spatialTreeLeafQuery(only),
+      include_intersecting_rooms: req.includeIntersectingRooms ? 1 : undefined,
+    },
   });
 }
 
@@ -3391,7 +3406,7 @@ export type GenModelV1SpatialRoomTreeRequest = Pick<
 export function genModelV1SpatialRoomTree(
   roomRefno: string,
   req: GenModelV1SpatialRoomTreeRequest = {},
-  only?: SpatialTreeLeafSelector,
+  only?: SpatialTreeLeafSelector | { leafPage: number },
   options?: GenModelV1RequestOptions,
 ): Promise<SpatialTreeResponse> {
   // `toV1Refno` 只认两段式；多段 refno 会原样透传（含 `/`），所以这里用 toRefnoKey
@@ -3750,6 +3765,8 @@ export type SurfaceClearanceEndpoint = {
   refno: string;
   noun: string;
   leaf_count: number;
+  /** 请求 leaf_page 且总行数超过上限时返回批数。 */
+  leaf_pages?: number;
   triangle_count: number;
 };
 

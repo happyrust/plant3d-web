@@ -31,6 +31,7 @@ import {
   useModelGenerationAdmin,
 } from '@/composables/useModelGenerationAdmin';
 import { emitToast } from '@/ribbon/toastBus';
+import { modelOperationError } from '@/utils/modelOperationError';
 
 const TASK_TERMINAL = new Set(['succeeded', 'partial', 'yielded', 'failed']);
 /** 没有任务号可跟时（库本来就在队列里 / 后端自己在写）重拉库状态的间隔，和最多等多久 */
@@ -59,19 +60,19 @@ function finish(dbnum: number, phase: 'done' | 'failed', message: string): void 
   if (phase === 'failed') {
     setUpdateToLatestState(dbnum, { phase, message });
     refreshRows();
-    emitToast({ message: `[警告] 库 ${dbnum} 更新到最新没有完成：${message}`, level: 'warning' });
+    emitToast({ message: `[警告] 库 ${dbnum} 更新未完成：${message}`, level: 'warning' });
     return;
   }
   // 做完先重拉库状态：已加载节点表据此重查「这个节点是不是真被改到」。重拉回来之前按钮仍是「更新中」——
   // 这一小段里行上还是「落后 + 更新」，放开了会被再点一次
-  setUpdateToLatestState(dbnum, { phase: 'running', message: '后端已更新完，正在核对哪些节点被改到…' });
+  setUpdateToLatestState(dbnum, { phase: 'running', message: '更新完成，正在核对变更…' });
   void useGenModelV1Health().refreshVerdict().then(() => nextTick()).then(() => {
     setUpdateToLatestState(dbnum, { phase: 'done', message });
     emitToast({ message: `[成功] 库 ${dbnum} ${message}`, level: 'success' });
   });
 }
 
-const DONE_TEXT = '更新完成；真被改到的节点会标出「重载」，点了才换到场景里';
+const DONE_TEXT = '更新完成。请在变更节点上点“重载”刷新视图';
 
 /** 有任务号：跟着「模型生成」面板的任务表走（任务流实时 + 2 秒轮询兜底，都在那边）。 */
 function followTasks(dbnum: number, taskIds: string[]): void {
@@ -90,9 +91,9 @@ function followTasks(dbnum: number, taskIds: string[]): void {
       if (known.every((task) => TASK_TERMINAL.has(task.state))) {
         const failed = known.find((task) => task.state === 'failed');
         if (failed) {
-          finish(dbnum, 'failed', `批次失败${failed.lastUnitFailure ? `：${failed.lastUnitFailure}` : ''}（明细在「模型生成」面板）`);
+          finish(dbnum, 'failed', `批次失败${failed.lastUnitFailure ? `：${modelOperationError(failed.lastUnitFailure, '模型生成失败')}` : ''}（明细在「模型生成」面板）`);
         } else if (known.some((task) => task.state === 'yielded')) {
-          finish(dbnum, 'failed', '批次被后端让出，没有跑完；稍后再点「更新」');
+          finish(dbnum, 'failed', '批次已中断，请稍后重试');
         } else if (known.some((task) => task.state === 'partial')) {
           finish(dbnum, 'done', `${DONE_TEXT}。有单元生成失败，明细在「模型生成」面板`);
         } else {
@@ -132,7 +133,7 @@ function followRows(dbnum: number, mode: 'untilSettled' | 'untilModelAdvances'):
   });
   const poll = setInterval(refreshRows, ROW_FOLLOW_INTERVAL_MS);
   const giveUp = setTimeout(() => {
-    finish(dbnum, 'failed', '十分钟没等到后端做完；到「模型生成」面板看这个库的状态');
+    finish(dbnum, 'failed', '等待超过 10 分钟，请在“模型生成”中查看进度');
   }, ROW_FOLLOW_TIMEOUT_MS);
   followers.set(dbnum, () => {
     stopWatch();
@@ -153,17 +154,17 @@ export async function requestUpdateToLatest(dbnum: number): Promise<UpdateToLate
   const row = rowOf(dbnum);
   if (row && judgeDbnumFreshness(row).kind === 'updating') {
     // 后端已经在写这个库：不再发请求，只跟着看
-    const state = setUpdateToLatestState(dbnum, { phase: 'running', message: '后端正在更新这个库，做完会提示', taskIds: [] });
+    const state = setUpdateToLatestState(dbnum, { phase: 'running', message: '库正在更新，完成后将通知你', taskIds: [] });
     followRows(dbnum, 'untilSettled');
     return state;
   }
 
-  setUpdateToLatestState(dbnum, { phase: 'requesting', message: '正在请求后端…', taskIds: [] });
+  setUpdateToLatestState(dbnum, { phase: 'requesting', message: '正在请求更新…', taskIds: [] });
   let outcome: ReturnType<typeof interpretUpdateReceipt>;
   try {
     outcome = interpretUpdateReceipt(dbnum, await useModelGenerationAdmin().executeUpdate([dbnum]));
   } catch (error) {
-    const message = `更新请求失败：${error instanceof Error ? error.message : String(error)}`;
+    const message = `更新请求失败：${modelOperationError(error, '请稍后重试')}`;
     emitToast({ message: `[警告] 库 ${dbnum} ${message}`, level: 'warning' });
     return setUpdateToLatestState(dbnum, { phase: 'failed', message });
   }

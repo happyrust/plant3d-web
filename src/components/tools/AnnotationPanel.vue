@@ -114,7 +114,7 @@ function findAnnotationRecord(
 async function captureAnnotationShot(type: AnnotationType, annotationId: string) {
   const task = reviewStore.currentTask.value;
   if (!task?.id) {
-    emitToast({ message: '请先进入校审任务后再截图', level: 'warning' });
+    emitToast({ message: '进入校审任务后可截图', level: 'warning' });
     return;
   }
   if (isCapturing.value) return;
@@ -122,7 +122,7 @@ async function captureAnnotationShot(type: AnnotationType, annotationId: string)
   if (
     existingScreenshot
     && typeof window !== 'undefined'
-    && !window.confirm('该批注已有截图，是否重新拍摄并替换？')
+    && !window.confirm('替换已有截图？')
   ) {
     return;
   }
@@ -922,7 +922,7 @@ function formatCommentTime(timestamp: number): string {
       </div>
 
       <div class="mt-2 text-xs text-muted-foreground">
-        文字/云线/矩形：点击模型表面创建 reviewer 可见批注。
+        在模型上添加批注，校审人可见。
       </div>
 
       <div class="mt-3 grid gap-2 sm:grid-cols-2">
@@ -1209,7 +1209,7 @@ function formatCommentTime(timestamp: number): string {
       <div class="text-sm font-semibold">编辑</div>
 
       <div v-if="!activeAny" class="mt-2 text-sm text-muted-foreground">
-        选择一个批注后可编辑标题与描述。
+        选择批注后可编辑。
       </div>
 
       <div v-else class="mt-2 flex flex-col gap-2">
@@ -1228,7 +1228,7 @@ function formatCommentTime(timestamp: number): string {
               </button>
             </div>
             <div class="mt-1 text-xs text-muted-foreground">
-              最小化后，视图中的文字面板会收成锚点处的水滴图钉。
+              最小化后只显示图钉。
             </div>
           </div>
         </template>
@@ -1245,7 +1245,7 @@ function formatCommentTime(timestamp: number): string {
 
         <label class="mt-1 text-xs text-muted-foreground">
           错误类型
-          <span v-if="!canEditActiveSeverity" class="ml-1 text-[10px] text-muted-foreground">（仅批注作者或校对/审核可修改）</span>
+          <span v-if="!canEditActiveSeverity" class="ml-1 text-[10px] text-muted-foreground">（仅作者、校对或审核人可改）</span>
         </label>
         <div class="flex items-center gap-2">
           <select data-testid="annotation-panel-severity-select"
@@ -1265,7 +1265,7 @@ function formatCommentTime(timestamp: number): string {
           </span>
         </div>
 
-        <div class="text-xs text-muted-foreground">修改会自动同步到场景与本地存储。</div>
+        <div class="text-xs text-muted-foreground">自动保存并同步到场景。</div>
       </div>
     </div>
 
@@ -1305,7 +1305,7 @@ function formatCommentTime(timestamp: number): string {
       </div>
 
       <div v-if="!activeAny" class="mt-2 text-sm text-muted-foreground">
-        选择一个批注后可查看和添加意见。
+        选择批注后可查看或添加意见。
       </div>
 
       <!-- 时间线视图 -->
@@ -1402,7 +1402,7 @@ function formatCommentTime(timestamp: number): string {
         </template>
 
         <div v-else class="text-sm text-muted-foreground">
-          暂无意见，点击下方添加。
+          暂无意见
         </div>
 
         <!-- 添加意见 -->
@@ -1428,11 +1428,11 @@ function formatCommentTime(timestamp: number): string {
 
           <textarea v-model="newCommentContent"
             class="min-h-16 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-            placeholder="输入您的意见..."
+            placeholder="输入意见"
             @keyup.enter.ctrl="addComment" />
 
           <div class="mt-2 flex items-center justify-between">
-            <span class="text-xs text-muted-foreground">Ctrl+Enter 快捷提交</span>
+            <span class="text-xs text-muted-foreground">Ctrl+Enter 提交</span>
             <button type="button"
               class="h-8 rounded-md bg-primary px-3 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
               :disabled="!newCommentContent.trim() || !userStore.currentUser.value"

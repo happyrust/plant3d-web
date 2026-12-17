@@ -89,8 +89,7 @@ const payloadsByRefno: Readonly<Record<string, Record<string, unknown>>> = {
 
 /**
  * 与模型数据源隔离的页面 URL（同 dimension-mbd-v2-fixture.spec.ts）：`dtx_demo=primitives`
- * 跳过 db_meta_info 预拉，`model_source=legacy` 钉住数据源，demo 模式下 designToWorld
- * 仍是 scale(1000)。
+ * 跳过 db_meta_info 预拉，`model_source=legacy` 钉住数据源。
  */
 function pageUrl(refno: string, options: Readonly<{ partial?: boolean }> = {}): string {
   const params = new URLSearchParams({

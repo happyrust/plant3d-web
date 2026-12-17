@@ -143,6 +143,9 @@ async function openRuleCheckWorkbench(page: Page): Promise<string[]> {
   await page.getByRole('button', { name: /规范校验/ }).first().click();
 
   await expect(page.getByTestId('rule-check-total-count')).toBeVisible({ timeout: 15_000 });
+  if (!await page.getByTestId('rule-check-settings').isVisible()) {
+    await page.getByTestId('rule-check-settings-summary').click();
+  }
   return pageErrors;
 }
 
@@ -359,7 +362,7 @@ test('全量运行四套引擎校验，验证徽标渲染、火灾分区着色�
 
   // 填写带斜杠的 BRAN refno 与交互有序选集，验证自动规整为下划线格式
   await page.getByTestId('rule-check-bran-input').fill('24381/145018');
-  await page.getByLabel('选集参考号（可选）').fill('24381/10, 24381/20');
+  await page.getByLabel('选集构件编号（可选）').fill('24381/10, 24381/20');
 
   await page.getByTestId('rule-check-run-btn').click();
 
@@ -493,11 +496,13 @@ test('单引擎目录 503 时容错降级加载其余三引擎，单独运行 BR
   const pageErrors = await openRuleCheckWorkbench(page);
 
   await expect(page.getByTestId('rule-check-total-count')).toHaveText('4 条');
-  await expect(page.getByText(/BRAN 拓扑规则目录加载失败/)).toBeVisible();
+  const notice = page.getByTestId('rule-check-catalog-warnings');
+  await expect(notice).toHaveText('管道拓扑规则加载失败');
+  await expect(notice).not.toContainText(/BRAN|offline|HTTP/);
 
   await page.getByTestId('rule-check-engine-select').selectOption('bran');
   await page.getByTestId('rule-check-run-btn').click();
-  await expect(page.getByText(/请先输入或从三维选择一条 BRAN 的 refno/)).toBeVisible();
+  await expect(page.getByTestId('rule-check-run-error')).toContainText('管道编号');
 
   expect(pageErrors).toEqual([]);
 });

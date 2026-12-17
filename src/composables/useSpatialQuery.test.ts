@@ -33,7 +33,7 @@ const spatialSourceMocks = vi.hoisted(() => ({
   /** 某构件所在房间；缺省没有归属 */
   roomsOf: vi.fn(async (_refno: string): Promise<string[]> => []),
   /** 房间层级树（ADR 0068）；缺省「不支持」，store 退回平铺 */
-  tree: vi.fn(async (_params: SpatialNearbyParams, _only?: SpatialTreeLeafSelector): Promise<SpatialTreeResult> => ({
+  tree: vi.fn(async (_params: SpatialNearbyParams, _only?: SpatialTreeRead): Promise<SpatialTreeResult> => ({
     success: false,
     unsupported: true,
     error: 'tree not mocked',
@@ -138,7 +138,7 @@ import type {
   SpatialNearbyResult,
   SpatialQueryResult,
   SpatialRoomsResult,
-  SpatialTreeLeafSelector,
+  SpatialTreeRead,
   SpatialTreeResult,
   SpatialTreeTubeNode,
   SpatialTreeUnitNode,
@@ -855,7 +855,7 @@ describe('createSpatialQueryStore', () => {
     expect(spatialSourceMocks.nearbyRefnos).toHaveBeenCalledTimes(1);
   });
 
-  it('distance「沿 BRAN 中心线」：refno 路径多带 source_mode，不扫本地，服务端回来的源 BRAN 自身被剔掉', async () => {
+  it('distance「沿管道中心线」：refno 路径多带 source_mode，不扫本地，服务端回来的源 BRAN 自身被剔掉', async () => {
     const viewer = createViewerStub();
     const queryNearbyByPosition = vi.fn();
     const queryNearbyByRefno = vi.fn<QueryNearbyByRefnoFn>(async (): Promise<SpatialQueryResult> => ({
@@ -904,7 +904,7 @@ describe('createSpatialQueryStore', () => {
     expect(store.resultSet.value?.center).toBeNull();
   });
 
-  it('distance「沿 BRAN 中心线」：当前数据源没有这一档能力时提交报错、不发请求', async () => {
+  it('distance「沿管道中心线」：当前数据源没有这一档能力时提交报错、不发请求', async () => {
     spatialSourceMocks.state.branCenterline = false;
     const queryNearbyByRefno = vi.fn();
     const store = createSpatialQueryStore({
@@ -921,7 +921,7 @@ describe('createSpatialQueryStore', () => {
     await store.submitQuery();
 
     expect(store.status.value).toBe('error');
-    expect(store.error.value).toContain('沿 BRAN 中心线');
+    expect(store.error.value).toContain('沿管道中心线');
     expect(queryNearbyByRefno).not.toHaveBeenCalled();
   });
 
@@ -2180,7 +2180,7 @@ describe('createSpatialQueryStore · 审核 P1–P8', () => {
     failNext = true;
     await store.requeryResults({ page: 2 });
     expect(store.status.value).toBe('error');
-    expect(store.error.value).toBe('spatial tree is loading（约 5 秒后可重试）');
+    expect(store.error.value).toBe('空间数据尚未就绪（约 5 秒后可重试）');
     // 第 1 页还在
     expect(store.resultSet.value?.page).toBe(1);
     expect(store.resultSet.value?.items.map((item) => item.refno)).toEqual(['server_p1']);
@@ -2219,14 +2219,13 @@ describe('createSpatialQueryStore · 审核 P1–P8', () => {
     await store.submitQuery();
     expect(store.status.value).toBe('ready');
     // 中心要服务端解，仍走服务端；loaded_a 隐藏 → 剔掉（改前 existing 缺省成「可见」放行，眼睛图标还画成可见）；
-    // server_only 没加载、查看器里没有对象，沿用缺省可见（这一档由「仅看已加载」管）
+    // 查看器中没有对象的 server_only 也不属于当前可见构件。
     expect(queryNearbyByRefno).toHaveBeenCalledTimes(1);
     expect(store.resultSet.value?.items.map((item) => [item.refno, item.visible])).toEqual([
       ['loaded_b', true],
-      ['server_only', true],
     ]);
     expect(store.resultSet.value?.localOnly).toBe(false);
-    expect(store.resultSet.value?.warnings).toEqual(expect.arrayContaining([expect.stringContaining('只在本页内后筛')]));
+    expect(store.resultSet.value?.warnings).toEqual(expect.arrayContaining([expect.stringContaining('筛选仅限本页')]));
   });
 
   it('P5：本地命中、服务端整个命中集合都没有的已加载构件（TUBI）以 viewer-local 追加在第 1 页末尾，计入「共 N 项」但不进页数', async () => {
@@ -2317,6 +2316,7 @@ describe('createSpatialQueryStore · 审核 P1–P8', () => {
     expect(pagedStore.resultSet.value?.total).toBe(2);
 
     // 全集里有它（服务端其实收了）→ 不追加，等它在自己那页出现
+    paged.mockResolvedValueOnce(pageResponse(1, 1, 3, [{ refno: 'loaded_a', noun: 'PIPE', spec_value: 1, distance: 5 }]));
     nearbyRefnos.mockResolvedValueOnce({
       success: true,
       refnos: ['loaded_a', 'local_only_tubi', 'server_only'],
@@ -2481,7 +2481,7 @@ describe('createSpatialQueryStore · 审核 P1–P8', () => {
     spatialSourceMocks.state.nameSortExact = false;
     await store.submitQuery();
     expect(store.resultSet.value?.warnings).toEqual([
-      expect.stringContaining('「按名称」在当前源不按名称排整个命中集合'),
+      expect.stringContaining('仅本页补全名称，跨页按类型和编号排序'),
     ]);
     expect(store.resultSet.value?.items.map((item) => item.refno)).toEqual(['server_only', 'loaded_a']);
 
@@ -2508,7 +2508,7 @@ describe('createSpatialQueryStore · 审核 P1–P8', () => {
       success: true,
       refnos: ['server_p1', 'server_p2'],
       by_dbnum: {},
-      by_spec_value: { '2': ['server_p1', 'server_p2'] },
+      by_spec_value: { '2': ['server_p1', 'server_p2', 'server_p3'] },
       total_count: 3,
       truncated: true,
       cap: 2,
@@ -2529,20 +2529,33 @@ describe('createSpatialQueryStore · 审核 P1–P8', () => {
     await store.submitQuery();
     expect(store.status.value).toBe('ready');
     expect(store.resultSet.value?.fullMatches).toEqual(expect.objectContaining({ truncated: true, cap: 2, total: 3 }));
-    const truncatedWarning = store.resultSet.value?.warnings.find((warning) => warning.includes('完整命中集合已截断'));
-    expect(truncatedWarning).toContain('只取到 2 / 3 项，服务端上限 2');
-    expect(truncatedWarning).toContain('只加载未加载');
-    expect(truncatedWarning).toContain('只作用于取到的这部分');
+    const truncatedWarning = store.resultSet.value?.warnings.find((warning) => warning.includes('仅获取'));
+    expect(truncatedWarning).toContain('仅获取 2 / 3 项，服务端上限 2');
+    expect(truncatedWarning).toContain('批量操作和分组操作');
+    expect(truncatedWarning).toContain('仅限已获取项');
     // 批量作用域就是取到的那 2 条（改前静默地少动第 3 条）
     expect(store.countLoadTargets({ onlyUnloaded: true })).toBe(2);
+
+    // 末页包含截断范围外编号。仅针对当前页的动作仍可用，跨页动作不把它补回全集。
+    await store.requeryResults({ page: 3 });
+    const last = store.resultSet.value!;
+    expect(last.fullMatches?.refnos).toEqual(['server_p1', 'server_p2']);
+    expect(last.items.map(item => item.refno)).toEqual(['server_p3']);
+    expect(store.countLoadTargets({ specValue: 2 })).toBe(2);
+    expect(store.countLoadTargets({ pages: 'current' })).toBe(1);
+    store.setAllResultsVisible(false);
+    expect(last.items[0]!.visible).toBe(true);
+    last.items[0]!.visible = false;
+    store.isolateResults();
+    expect(last.items[0]!.visible).toBe(false);
 
     // 全集取不到（接口失败）→ 批量退回当前页，说出来；「已截断」那条不再出现
     nearbyRefnos.mockRejectedValueOnce(new Error('boom'));
     await store.requeryResults({ page: 2 });
     expect(store.status.value).toBe('ready');
     expect(store.resultSet.value?.fullMatches).toBeNull();
-    expect(store.resultSet.value?.warnings).toEqual(expect.arrayContaining([expect.stringContaining('完整命中集合取不到')]));
-    expect(store.resultSet.value?.warnings.some((warning) => warning.includes('已截断'))).toBe(false);
+    expect(store.resultSet.value?.warnings).toEqual(expect.arrayContaining([expect.stringContaining('批量操作和复制仅限本页')]));
+    expect(store.resultSet.value?.warnings.some((warning) => warning.includes('仅获取'))).toBe(false);
     expect(store.countLoadTargets({ onlyUnloaded: true })).toBe(1);
 
     // 没翻页：本页就是全集，不取全集、两种提示都没有
@@ -2561,7 +2574,7 @@ describe('createSpatialQueryStore · 审核 P1–P8', () => {
     singleStore.draft.radius = 50;
     await singleStore.submitQuery();
     expect(nearbyRefnos).not.toHaveBeenCalled();
-    expect(singleStore.resultSet.value?.warnings.some((warning) => warning.includes('完整命中集合'))).toBe(false);
+    expect(singleStore.resultSet.value?.warnings.some((warning) => warning.includes('批量操作和分组操作'))).toBe(false);
   });
 });
 
@@ -2640,13 +2653,22 @@ describe('房间 / 专业过滤（ADR 0067，plan 2026-09-20）', () => {
 
     spatialSourceMocks.rooms.mockRejectedValueOnce(new Error('HTTP 500'));
     await store.loadRoomOptions({ force: true });
-    expect(store.roomsStatus.value).toEqual({ status: 'error', reason: 'HTTP 500' });
+    expect(store.roomsStatus.value).toEqual({ status: 'error', reason: '模型服务异常（500）' });
 
     spatialSourceMocks.state.rooms = false;
     const { store: legacy } = makeStore();
     await legacy.loadRoomOptions();
     expect(legacy.roomsStatus.value.status).toBe('unsupported');
     expect(spatialSourceMocks.rooms).toHaveBeenCalledTimes(4);
+  });
+
+  it('刷新房间清单时断网，保留已有选项并提示连接失败', async () => {
+    const { store } = makeStore();
+    await store.loadRoomOptions();
+    const previous = [...store.roomOptions.value];
+    spatialSourceMocks.rooms.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await expect(store.loadRoomOptions({ force: true })).resolves.toEqual({ status: 'error', reason: '无法连接模型服务' });
+    expect(store.roomOptions.value).toEqual(previous);
   });
 
   it('已选房间：按 refno 去重加 / 删 / 清；手输房间号精确匹配、同号多间全加并报 duplicated、没有的进 missing', async () => {
@@ -2692,7 +2714,7 @@ describe('房间 / 专业过滤（ADR 0067，plan 2026-09-20）', () => {
     spatialSourceMocks.roomsOf.mockResolvedValueOnce([]);
     const empty = await withSelection.applySelectedRefnoRooms();
     expect(empty.added).toEqual([]);
-    expect(empty.error).toContain('不在任何在册房间');
+    expect(empty.error).toContain('暂无所属房间');
 
     spatialSourceMocks.roomsOf.mockRejectedValueOnce(new Error('lookup 500'));
     expect((await withSelection.applySelectedRefnoRooms()).error).toBe('lookup 500');
@@ -2780,7 +2802,7 @@ describe('房间 / 专业过滤（ADR 0067，plan 2026-09-20）', () => {
     expect(queryNearbyByPosition).toHaveBeenCalledTimes(1);
     expect(store.resultSet.value?.localOnly).toBe(false);
     expect(store.resultSet.value?.items.map((item) => item.refno)).toEqual([]);
-    expect(store.resultSet.value?.warnings.some((warning) => warning.includes('以服务端房间归属为准'))).toBe(true);
+    expect(store.resultSet.value?.warnings.some((warning) => warning.includes('仅含已在服务端登记的构件'))).toBe(true);
 
     store.clearRooms();
     queryNearbyByPosition.mockClear();
@@ -2956,12 +2978,320 @@ describe('房间层级树（ADR 0068，plan 2026-09-20 spatial-room-hierarchy-tr
     return { viewer, store };
   }
 
+  function batchTree(page: number, version: string): SpatialTreeResult {
+    const tree = treeResult({ leaves_inline: false, leaf_pages: 2, inlined: 'leaf_page:' + page, match_revision: 'm', tree_revision: version });
+    for (const room of tree.rooms) for (const spec of room.specs) {
+      if (page !== 2) for (const group of spec.others.by_noun) delete group.elements;
+      if (page !== 1) for (const group of spec.unit_types) for (const unit of group.units) delete unit.elements;
+    }
+    return tree;
+  }
+
+  it('相交查询沿用提交时的半径和开关，按页过滤后保留仅相交房间', async () => {
+    const fetchTree = vi.fn(async (_p: SpatialNearbyParams, selector?: SpatialTreeRead) => {
+      const t = batchTree(selector && 'leafPage' in selector ? selector.leafPage : 0, 'v1');
+      t.room_intersections = 'complete';
+      t.rooms[1]!.intersects_range = true;
+      return t;
+    });
+    const { store } = makeStore({ fetchTree, queryNearbyByPosition: async () => ({ ...facetResult(), match_revision: 'm' }) });
+    expect(store.draft.includeIntersectingRooms).toBe(false);
+    store.draft.onlyLoaded = true;
+    store.draft.includeIntersectingRooms = true;
+    const submit = store.submitQuery();
+    store.draft.includeIntersectingRooms = false;
+    store.draft.radius = 8000;
+    await submit;
+    expect(fetchTree).toHaveBeenCalledTimes(2);
+    for (const [p] of fetchTree.mock.calls) {
+      expect(p).toMatchObject({ include_intersecting_rooms: true, radius: 3000, rooms: 'room_1,room_2' });
+    }
+    expect(store.resultSet.value?.tree?.rooms.map(r => r.count)).toEqual([1, 0]);
+    expect(store.resultSet.value?.fullMatches?.refnos).toEqual(['loaded_a']);
+    expect(store.resultSet.value?.request.includeIntersectingRooms).toBe(true);
+  });
+
+  it('旧服务未返回相交状态时提示能力缺失，仍保留原命中和默认查询', async () => {
+    const fetchTree = vi.fn(async (_p: SpatialNearbyParams) => treeResult());
+    const { store } = makeStore({ fetchTree, queryNearbyByPosition: async () => facetResult() });
+    await store.submitQuery();
+    expect(fetchTree.mock.calls[0]![0]).not.toHaveProperty('include_intersecting_rooms');
+    expect(store.resultSet.value?.warnings.join('')).not.toContain('相交房间');
+    store.draft.includeIntersectingRooms = true;
+    await store.submitQuery();
+    expect(store.resultSet.value?.warnings.join('')).toContain('未返回相交房间');
+    expect(store.resultSet.value?.total).toBe(4);
+    expect(store.status.value).toBe('ready');
+  });
+
+  it('分批读取总数不变但归属变更时，只按已提交条件重查一次', async () => {
+    const versions = ['old', 'new', 'new', 'new'];
+    const fetchTree = vi.fn(async (_p: SpatialNearbyParams, selector?: SpatialTreeRead) =>
+      batchTree(selector && 'leafPage' in selector ? selector.leafPage : 0, versions.shift()!));
+    const { store } = makeStore({ fetchTree, queryNearbyByPosition: async () => ({ ...facetResult(), match_revision: 'm' }) });
+    store.draft.onlyLoaded = true;
+    const submitted = store.submitQuery();
+    const signal = store.currentQuerySignal();
+    await submitted;
+    expect(store.resultSet.value?.tree?.tree_revision).toBe('new');
+    expect(signal?.aborted).toBe(false);
+    expect(store.currentQuerySignal()).toBe(signal);
+    expect(store.resultSet.value?.items.map(item => item.refno)).toEqual(['loaded_a']);
+    expect(fetchTree).toHaveBeenCalledTimes(4);
+    versions.push('v1', 'v2', 'v3', 'v4');
+    await store.submitQuery();
+    expect(signal?.aborted).toBe(true);
+    expect(store.status.value).toBe('error');
+    expect(store.resultSet.value).toBeNull();
+    expect(store.error.value).toContain('模型已变化');
+    expect(fetchTree).toHaveBeenCalledTimes(8);
+  });
+
+  it.each(['缺失', '重复'])('初次查询返回的直管明细%s时不能当作完整结果', async (kind) => {
+    const tree = treeResult({ total_tube_count: 2 });
+    const unit = tree.rooms[0]!.specs[1]!.unit_types[0]!.units[0]!;
+    unit.tube_count = 2;
+    const tube = { ordinal: 0, from: 'loaded_a', to: 'shared_b', from_noun: 'BEND', to_noun: 'ELBO',
+      length: 123, distance: 7, invalid: false, aabb: { min: [0, 0, 0] as [number, number, number], max: [1, 1, 1] as [number, number, number] } };
+    if (kind === '重复') unit.tubes = [tube, { ...tube }];
+    const { store } = makeStore({ fetchTree: async () => tree, queryNearbyByPosition: async () => facetResult() });
+    await store.submitQuery();
+    expect(store.resultSet.value).toBeNull();
+    expect(store.error.value).toContain('明细');
+  });
+
+  it('按库分组中多出的编号不能进入批量操作', async () => {
+    const tree = batchTree(0, 'a');
+    const { store, viewer } = makeStore({
+      fetchTree: async () => tree, queryNearbyByPosition: async () => ({ ...facetResult(), match_revision: 'm' }),
+      queryNearbyRefnos: async () => ({ success: true, match_revision: 'm', refnos: ['pane_1', 'loaded_a', 'server_only', 'shared_b'],
+        by_dbnum: { 7997: ['loaded_a', 'unrelated'] }, by_spec_value: {}, total_count: 4, truncated: false, cap: 100000 }),
+    });
+    await store.submitQuery();
+    expect(store.resultSet.value).toBeNull();
+    expect(store.error.value).toContain('模型已变化');
+    store.setAllResultsVisible(false);
+    expect(viewer.scene.setObjectsVisible).not.toHaveBeenCalled();
+  });
+
+  it('同数换件后重新查询并重新展开，隐藏和复制只含同版编号', async () => {
+    let changed = false;
+    const fetchTree = vi.fn(async (_p: SpatialNearbyParams, selector?: SpatialTreeRead) => {
+      if (selector && changed && fetchTree.mock.calls.length === 4) {
+        expect(store.resultSet.value).toBeNull();
+        expect(store.countLoadTargets()).toBe(0);
+      }
+      const tree = batchTree(selector ? 1 : 0, changed ? 'b' : 'a');
+      tree.match_revision = changed ? 'b' : 'a';
+      delete tree.leaf_pages;
+      tree.inlined = selector ? 'unit:bran_1' : null;
+      if (selector && changed) tree.rooms[0]!.specs[1]!.unit_types[0]!.units[0]!.elements![1]!.refno = 'new_ref';
+      return tree;
+    });
+    const { store, viewer } = makeStore({
+      fetchTree, queryNearbyByPosition: async () => ({ ...facetResult(), match_revision: changed ? 'b' : 'a' }),
+      queryNearbyRefnos: async () => ({ success: true, match_revision: changed ? 'b' : 'a',
+        refnos: ['pane_1', 'loaded_a', changed ? 'new_ref' : 'server_only', 'shared_b'],
+        by_dbnum: {}, by_spec_value: {}, total_count: 4, truncated: false, cap: 100000 }),
+    });
+    await store.submitQuery();
+    changed = true;
+    store.draft.radius = 7000;
+    await store.expandTreeLeaves({ unit: 'bran_1' }, { roomRefno: 'room_1', specValue: 1 });
+    expect(fetchTree).toHaveBeenCalledTimes(4);
+    expect(store.resultSet.value?.resumeExpansion).toEqual({ selector: { unit: 'bran_1' }, roomRefno: 'room_1', specValue: 1 });
+    expect(store.resultSet.value?.request.radius).toBe(3000);
+    expect(store.draft.radius).toBe(7000);
+    expect(store.resultSet.value?.items.map(item => item.refno)).toContain('new_ref');
+    expect(store.resultSet.value?.fullMatches?.refnos).not.toContain('server_only');
+    store.setAllResultsVisible(false);
+    const ids = viewer.scene.setObjectsVisible.mock.calls[0][0];
+    expect(ids).toContain('new_ref');
+    expect(ids).not.toContain('server_only');
+  });
+
+  it('无版本旧服务分批取数后核对原始编号，不把同数量的过期组显示为当前结果', async () => {
+    const fetchTree = vi.fn(async (_params: SpatialNearbyParams, selector?: SpatialTreeRead) => {
+      const tree = batchTree(selector && 'leafPage' in selector ? selector.leafPage : 0, 'old');
+      delete tree.tree_revision;
+      delete tree.match_revision;
+      if (tree.inlined === 'leaf_page:1') tree.rooms[0]!.specs[1]!.unit_types[0]!.units[0]!.elements![1]!.refno = 'replaced';
+      return tree;
+    });
+    const { store } = makeStore({ fetchTree, queryNearbyByPosition: async () => facetResult(),
+      queryNearbyRefnos: async () => ({ success: true, refnos: ['pane_1', 'loaded_a', 'server_only', 'shared_b'],
+        total_count: 4, truncated: false, cap: 5000, by_dbnum: {}, by_spec_value: {} }),
+    });
+    store.draft.onlyLoaded = true;
+    await store.submitQuery();
+    expect(store.error.value).toContain('模型已变化');
+    expect(store.resultSet.value).toBeNull();
+    expect(fetchTree).toHaveBeenCalledTimes(4);
+  });
+
+  it('缺少版本号的明细专业与全集不符时，中止整批操作', async () => {
+    const fetchTree = vi.fn(async (_params: SpatialNearbyParams, selector?: SpatialTreeRead) => {
+      const tree = batchTree(selector ? 1 : 0, 'old');
+      delete tree.tree_revision;
+      delete tree.match_revision;
+      delete tree.leaf_pages;
+      tree.inlined = selector ? 'unit:bran_1' : null;
+      return tree;
+    });
+    const { store, viewer } = makeStore({ fetchTree, queryNearbyByPosition: async () => facetResult(),
+      queryNearbyRefnos: async () => ({ success: true, refnos: ['pane_1', 'loaded_a', 'server_only', 'shared_b'],
+        total_count: 4, truncated: false, cap: 5000, by_dbnum: {},
+        by_spec_value: { 0: ['pane_1'], 1: ['loaded_a', 'shared_b'], 3: ['server_only'] } }),
+    });
+    await store.submitQuery();
+    await store.expandTreeLeaves({ unit: 'bran_1' });
+    expect(store.error.value).toContain('模型已变化');
+    expect(store.resultSet.value).toBeNull();
+    store.setAllResultsVisible(false);
+    expect(viewer.scene.setObjectsVisible).not.toHaveBeenCalled();
+  });
+
+  it('中心线查询的源 BRAN 即使缓存中只有子构件也会保留整支，普通额外引用不扩展', async () => {
+    recordCacheMocks.leaves.set('7_20', ['7_21']);
+    recordCacheMocks.leaves.set('7_30', ['7_31']);
+    const { store, viewer } = makeStore({ fetchTree: async () => treeResult(), queryNearbyByRefno: async () => facetResult() });
+    store.setMode('distance');
+    store.draft.distanceCenterSource = 'bran_centerline';
+    store.draft.refno = '7/20';
+    await store.submitQuery();
+    store.isolateResults(['7_20', '7_30']);
+    const keep = viewer.scene.setObjectsXRayed.mock.calls.at(-1)![0];
+    expect(keep).toContain('7_21');
+    expect(keep).not.toContain('7_31');
+  });
+
+  it('大树与编号全集版本冲突时不能提交旧编号', async () => {
+    const tree = batchTree(0, 'a');
+    const { store } = makeStore({
+      fetchTree: async () => tree, queryNearbyByPosition: async () => ({ ...facetResult(), match_revision: 'm' }),
+      queryNearbyRefnos: async () => ({ success: true, match_revision: 'other', refnos: ['pane_1', 'loaded_a', 'new_ref', 'shared_b'],
+        by_dbnum: {}, by_spec_value: {}, total_count: 4, truncated: false, cap: 100000 }),
+    });
+    await store.submitQuery();
+    expect(store.status.value).toBe('error');
+    expect(store.resultSet.value).toBeNull();
+    expect(store.error.value).toContain('模型已变化');
+  });
+
+  it('只剩可见直管时保留所属节点和距离，不添加构件编号', async () => {
+    const tree = treeResult({ total_tube_count: 1 });
+    const unit = tree.rooms[0]!.specs[1]!.unit_types[0]!.units[0]!;
+    unit.tube_count = 1;
+    unit.tubes = [{ ordinal: 0, from: 'loaded_a', to: 'shared_b', from_noun: 'BEND', to_noun: 'ELBO',
+      length: 123, distance: 7, invalid: false, aabb: { min: [0, 0, 0], max: [1, 1, 1] } }];
+    const { store, viewer } = makeStore({ fetchTree: async () => tree, queryNearbyByPosition: async () => facetResult() });
+    store.draft.onlyVisible = true;
+    viewer.scene.objects.loaded_a.visible = false;
+    viewer.scene.isTubeSegmentVisible = () => true;
+    await store.submitQuery();
+    const filtered = store.resultSet.value!;
+    expect(filtered.fullMatches?.refnos).toEqual([]);
+    expect(filtered.tree).toMatchObject({ total_count: 0, total_tube_count: 1, leaf_count: 1 });
+    expect(filtered.tree?.rooms[0]?.specs[0]?.unit_types[0]?.units[0]).toMatchObject({ count: 0, min_distance: 7, tube_count: 1 });
+    viewer.scene.isTubeSegmentVisible = () => false;
+    await store.submitQuery();
+    expect(store.resultSet.value?.tree?.rooms).toEqual([]);
+  });
+
+  it.each(['reject', 'failure'])('重查后旧加载的 %s 回执不修改新状态', async (mode) => {
+    let done!: () => void;
+    const pending = new Promise<void>(resolve => { done = resolve; });
+    const { store } = makeStore({ fetchTree: async () => treeResult(), queryNearbyByPosition: async () => facetResult(),
+      batchLoadRefnos: async () => {
+        await pending;
+        if (mode === 'reject') throw new Error('旧加载失败');
+        return { ok: [], fail: [{ refno: 'server_only', error: '旧加载缺件' }] };
+      } });
+    await store.submitQuery();
+    const task = store.loadResults({ onlyUnloaded: true });
+    store.clearResults();
+    store.draft.radius = 7100;
+    await store.submitQuery();
+    done();
+    await task;
+    expect(store.resultSet.value?.request.radius).toBe(7100);
+    expect(store.error.value).toBeNull();
+    expect(store.status.value).toBe('ready');
+  });
+
+  it('提交新查询或清空时同时取消树和列表请求', async () => {
+    const { store } = makeStore();
+    spatialSourceMocks.tree.mockResolvedValueOnce(treeResult()).mockResolvedValueOnce(treeResult());
+    spatialSourceMocks.nearby.mockResolvedValueOnce(facetResult()).mockResolvedValueOnce(facetResult());
+    await store.submitQuery();
+    const firstSignal = spatialSourceMocks.tree.mock.calls[0]![0].signal;
+    expect(firstSignal?.aborted).toBe(false);
+    expect(spatialSourceMocks.nearby.mock.calls[0]![0].signal).toBe(firstSignal);
+    await store.submitQuery();
+    expect(firstSignal?.aborted).toBe(true);
+    const nextSignal = spatialSourceMocks.tree.mock.calls[1]![0].signal;
+    expect(nextSignal?.aborted).toBe(false);
+    store.clearResults();
+    expect(nextSignal?.aborted).toBe(true);
+  });
+
+  it('翻页遇到编号等量替换后重新取页与全集，第二次仍不一致就撤回结果', async () => {
+    let version = 'a';
+    let inconsistent = false;
+    const list = vi.fn(async (_x: number, _y: number, _z: number, _r: number, opts?: { page?: number }) => ({
+      success: true, results: [{ refno: version, noun: 'TUBI', spec_value: 1, distance: 1 }],
+      page: opts?.page ?? 1, per_page: 1, has_more: opts?.page !== 2, total_count: 2,
+      match_revision: version,
+    }));
+    const { store } = makeStore({
+      queryNearbyByPosition: list,
+      queryNearbyRefnos: async () => ({
+        success: true, refnos: [version, 'other'], total_count: 2, cap: 10, truncated: false,
+        by_dbnum: {}, by_spec_value: {}, match_revision: inconsistent ? 'wrong' : version,
+      }),
+    });
+    store.draft.resultView = 'list';
+    await store.submitQuery();
+    version = 'b';
+    await store.requeryResults({ page: 2 });
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(store.resultSet.value?.fullMatches?.refnos).toEqual(['b', 'other']);
+    expect(store.resultSet.value?.page).toBe(2);
+    inconsistent = true;
+    await store.requeryResults({ page: 1 });
+    expect(list).toHaveBeenCalledTimes(5);
+    expect(store.error.value).toContain('模型已变化');
+    expect(store.resultSet.value).toBeNull();
+  });
+
+  it('待定位物项回执晚于清空时，不会选中、飞行或加载代理', async () => {
+    const { store, viewer } = makeStore({
+      fetchTree: async () => treeResult(), queryNearbyByPosition: async () => facetResult(),
+      createRequestId: () => 'obsolete-activation',
+    });
+    await store.submitQuery();
+    const sent = vi.fn();
+    window.addEventListener('showModelByRefnos', sent, { once: true });
+    const task = store.activateResult(store.resultSet.value!.items.find(item => item.refno === 'server_only')!);
+    await vi.waitFor(() => expect(sent).toHaveBeenCalled());
+    store.clearResults();
+    window.dispatchEvent(new CustomEvent('showModelByRefnosDone', { detail: {
+      requestId: 'obsolete-activation', ok: [], fail: [], error: '旧加载失败',
+    } }));
+    await task;
+    expect(viewer.scene.setObjectsSelected).not.toHaveBeenCalled();
+    expect(viewer.cameraFlight.flyTo).not.toHaveBeenCalled();
+    expect(dtxLoaderMocks.loadDtxAabbProxyRefnos).not.toHaveBeenCalled();
+    expect(store.status.value).toBe('idle');
+    expect(store.error.value).toBeNull();
+  });
+
   it('范围查询树接口不支持时明确报错，不静默退回按库平铺', async () => {
     const { store } = makeStore({ queryNearbyByPosition: vi.fn(async () => facetResult()) });
     store.clearRooms();
     await store.submitQuery();
     expect(store.status.value).toBe('error');
-    expect(store.error.value).toBe('tree not mocked');
+    expect(store.error.value).toBe('空间查询失败，请稍后重试');
     expect(store.resultSet.value).toBeNull();
   });
 
@@ -2979,6 +3309,64 @@ describe('房间层级树（ADR 0068，plan 2026-09-20 spatial-room-hierarchy-tr
     expect(result.tree?.rooms[0]?.specs[0]?.unit_types[0]?.units[0]?.count).toBe(1);
   });
 
+  it('仅看当前可见过滤隐藏和未加载的直管，仅看已加载保留隐藏段', async () => {
+    const fetchTree = async () => {
+      const tree = treeResult({ total_tube_count: 3 });
+      const unit = tree.rooms[0]!.specs[1]!.unit_types[0]!.units[0]!;
+      unit.tube_count = 3;
+      unit.tubes = [0, 1, 2].map(ordinal => ({
+        ordinal, from: 'a', to: 'b', from_noun: 'REDU', to_noun: 'BEND', length: 123,
+        distance: 1, invalid: false, aabb: { min: [0, 0, 0], max: [1, 1, 1] },
+      }));
+      return tree;
+    };
+    const { store, viewer } = makeStore({ fetchTree, queryNearbyByPosition: vi.fn(async () => facetResult()) });
+    viewer.scene.isTubeSegmentVisible = (key: string) => key.endsWith('#2') ? null : key.endsWith('#0');
+    store.draft.onlyVisible = true;
+    await store.submitQuery();
+    expect(store.resultSet.value?.tree?.total_tube_count).toBe(1);
+    expect(store.resultSet.value?.tree?.rooms[0]?.specs[0]?.unit_types[0]?.units[0]?.tubes?.[0]?.ordinal).toBe(0);
+    store.draft.onlyVisible = false;
+    store.draft.onlyLoaded = true;
+    await store.submitQuery();
+    expect(store.resultSet.value?.tree?.total_tube_count).toBe(2);
+    expect(store.resultSet.value?.tree?.rooms[0]?.specs[0]?.unit_types[0]?.units[0]?.tube_count).toBe(2);
+  });
+
+  it('列表的末页为空仍可拿到按可见性筛过的整组引用，批量操作不会带回隐藏项', async () => {
+    const { store, viewer } = makeStore({
+      queryNearbyByPosition: async () => ({ ...facetResult(), has_more: false, page: 5 }),
+      queryNearbyRefnos: async () => ({
+        success: true, total_count: 5, refnos: ['loaded_a', 'loaded_b', 'pane_1', 'other_1', 'other_2'],
+        by_dbnum: { '24381': ['loaded_a', 'loaded_b'] }, by_spec_value: { '1': ['loaded_b', 'other_1'] },
+        truncated: false, cap: 100000,
+      }),
+    });
+    viewer.scene.objects.loaded_a.visible = false;
+    store.draft.resultView = 'list';
+    store.draft.onlyVisible = true;
+    await store.submitQuery(5);
+    expect(store.resultSet.value?.items).toEqual([]);
+    expect(store.resultSet.value?.totalPages).toBe(5);
+    expect(store.resultSet.value?.fullMatches).toMatchObject({
+      refnos: ['loaded_b'], total: 1, byDbnum: { '24381': ['loaded_b'] }, bySpecValue: { '1': ['loaded_b'] },
+    });
+  });
+
+  it('在途请求返回的中心只写入查询结果，保留新编辑的坐标', async () => {
+    let release!: (tree: SpatialTreeResult) => void;
+    const pending = new Promise<SpatialTreeResult>((resolve) => { release = resolve; });
+    const fetchTree = vi.fn(() => pending);
+    const { store } = makeStore({ fetchTree, queryNearbyByPosition: vi.fn(async () => facetResult()) });
+    const query = store.submitQuery();
+    await vi.waitFor(() => expect(fetchTree).toHaveBeenCalledTimes(1));
+    store.draft.center.x = 2222;
+    release(treeResult());
+    await query;
+    expect(store.resultSet.value?.request.center.x).toBe(5);
+    expect(store.draft.center).toEqual({ x: 2222, y: 500, z: 500 });
+  });
+
   it('未选房间的范围查询默认请求房间层级树，不隐式加入房间过滤', async () => {
     const fetchTree = vi.fn(async (): Promise<SpatialTreeResult> => treeResult());
     const { store } = makeStore({ fetchTree, queryNearbyByPosition: vi.fn(async () => facetResult()) });
@@ -2991,8 +3379,190 @@ describe('房间层级树（ADR 0068，plan 2026-09-20 spatial-room-hierarchy-tr
     expect(store.resultSet.value?.hasMore).toBe(false);
   });
 
+  it.each(['refno', 'bran_centerline', 'coordinates'] as const)('查周边 %s 未选房间也按全集构树，不带 rooms', async (source) => {
+    const fetchTree = vi.fn(async (_params: SpatialNearbyParams) => treeResult());
+    const nearby = vi.fn(async () => facetResult());
+    const { store } = makeStore({ fetchTree, queryNearbyByPosition: nearby, queryNearbyByRefno: nearby });
+    store.setMode('distance');
+    store.clearRooms();
+    store.draft.distanceCenterSource = source;
+    store.draft.refno = '24381_145018';
+    store.draft.radius = 1250;
+    await store.submitQuery();
+    const params = fetchTree.mock.calls[0]?.[0];
+    expect(params).toMatchObject(source === 'coordinates'
+      ? { x: 500, y: 500, z: 500, radius: 1250 }
+      : { refno: '24381_145018', radius: 1250, include_self: false });
+    expect(params?.source_mode).toBe(source === 'bran_centerline' ? source : undefined);
+    expect(params).not.toHaveProperty('rooms');
+    expect(store.resultSet.value?.tree?.rooms).toHaveLength(2);
+    expect(store.resultSet.value?.total).toBe(4);
+    expect(store.resultSet.value?.fullMatches?.refnos).toHaveLength(4);
+    expect(store.resultSet.value?.items.map((item) => item.distance)).toEqual([0, 15, 20, 30]);
+  });
+
+  it('按坐标查看周边，仅看可见仍保留层级，并且空页大小不阻止查树', async () => {
+    const fetchTree = vi.fn(async () => treeResult());
+    const { store } = makeStore({ fetchTree, queryNearbyByPosition: vi.fn(async () => facetResult()) });
+    store.setMode('distance');
+    store.draft.distanceCenterSource = 'coordinates';
+    store.clearRooms();
+    store.draft.onlyVisible = true;
+    store.draft.limit = 0;
+    expect(store.canSubmit.value).toBe(true);
+    await store.submitQuery();
+    expect(fetchTree).toHaveBeenCalledTimes(1);
+    expect(store.resultSet.value?.tree?.total_count).toBe(1);
+    expect(store.resultSet.value?.items.map((item) => item.refno)).toEqual(['loaded_a']);
+  });
+
+  it.each(['range', 'distance'] as const)('显式选择构件列表仍保留 %s 过滤与分页，翻页使用原查询的视图和中心', async (mode) => {
+    const fetchTree = vi.fn(async () => treeResult());
+    const queryNearbyByPosition = vi.fn(async () => facetResult());
+    const { store } = makeStore({ fetchTree, queryNearbyByPosition });
+    store.setMode(mode);
+    store.draft.distanceCenterSource = 'coordinates';
+    store.draft.resultView = 'list';
+    await store.submitQuery();
+    store.draft.resultView = 'tree';
+    store.draft.center.x = 100;
+    await store.requeryResults({ page: 2 });
+    expect(queryNearbyByPosition).toHaveBeenLastCalledWith(500, 500, 500, 3000, expect.objectContaining({ page: 2, per_page: 100, rooms: 'room_1,room_2' }));
+    expect(fetchTree).not.toHaveBeenCalled();
+    expect(store.resultSet.value?.tree).toBeUndefined();
+  });
+
+  it('仅看已加载按完整组分批取回跨房明细，任一批缺失不会显示错误的空结果', async () => {
+    const partial = (page: number) => {
+      const result = treeResult({ leaves_inline: false, leaf_pages: 2 });
+      for (const room of result.rooms) for (const spec of room.specs) {
+        if (page !== 1) for (const group of spec.others.by_noun) delete group.elements;
+        if (page !== 2) for (const type of spec.unit_types) for (const unit of type.units) delete unit.elements;
+      }
+      return result;
+    };
+    const fetchTree = vi.fn(async (_params: SpatialNearbyParams, selector?: SpatialTreeRead) =>
+      partial(selector && 'leafPage' in selector ? selector.leafPage : 0));
+    const { store } = makeStore({ fetchTree, queryNearbyByPosition: async () => facetResult() });
+    store.draft.onlyLoaded = true;
+    await store.submitQuery();
+    expect(fetchTree.mock.calls.map(call => call[1])).toEqual([{ leafPage: 1 }, { leafPage: 2 }]);
+    expect(store.resultSet.value?.fullMatches?.refnos).toEqual(['loaded_a']);
+    expect(store.resultSet.value?.tree?.rooms[0]?.count).toBe(1);
+    expect(store.resultSet.value?.tree?.inlined).toBeNull();
+    fetchTree.mockResolvedValueOnce(partial(1)).mockResolvedValueOnce(partial(0));
+    await store.submitQuery();
+    expect(store.resultSet.value).toBeNull();
+    expect(store.error.value).toContain('未能获取全部房间明细');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      fetchTree.mockResolvedValueOnce(partial(1)).mockResolvedValueOnce({ ...partial(2), total_count: 500 });
+    }
+    await store.submitQuery();
+    expect(store.error.value).toContain('模型已变化');
+  });
+
+  it('旧服务忽略 leaf_page 时仍可逐组去重读取，场景为空则无需补明细', async () => {
+    const initial = treeResult({ leaves_inline: false });
+    for (const room of initial.rooms) for (const spec of room.specs) {
+      for (const group of spec.others.by_noun) delete group.elements;
+      for (const type of spec.unit_types) for (const unit of type.units) delete unit.elements;
+    }
+    const fetchTree = vi.fn(async (_params: SpatialNearbyParams, selector?: SpatialTreeRead) =>
+      selector && !('leafPage' in selector) ? treeResult() : initial);
+    const { store, viewer } = makeStore({ fetchTree, queryNearbyByPosition: async () => facetResult() });
+    store.draft.onlyVisible = true;
+    await store.submitQuery();
+    expect(fetchTree.mock.calls.map(call => call[1])).toEqual([{ leafPage: 1 }, { otherNoun: 'PANE' }, { unit: 'bran_1' }]);
+    expect(store.resultSet.value?.total).toBe(1);
+    viewer.scene.getLoadedRefnos = () => [];
+    viewer.scene.objects = {};
+    fetchTree.mockClear();
+    await store.submitQuery();
+    expect(fetchTree).toHaveBeenCalledOnce();
+    expect(store.resultSet.value?.total).toBe(0);
+  });
+
+  it('切换视图或排序失败保留已提交结果并还原选中状态', async () => {
+    const queryNearbyByPosition = vi.fn(async () => facetResult());
+    const { store } = makeStore({ queryNearbyByPosition, fetchTree: async () => treeResult() });
+    await store.submitQuery();
+    const current = store.resultSet.value!;
+    store.draft.resultView = 'list';
+    store.draft.sortBy = 'nameAsc';
+    queryNearbyByPosition.mockRejectedValueOnce(new Error('网络中断'));
+    await store.requeryResults({ resultView: 'list', sortBy: 'nameAsc' });
+    expect(store.error.value).toBe('网络中断');
+    expect(store.draft.resultView).toBe('tree');
+    expect(store.draft.sortBy).toBe(current.request.sortBy);
+    expect(store.resultSet.value).toBe(current);
+  });
+
+  it('清空的手输坐标不会作为零发给服务端', async () => {
+    const fetchTree = vi.fn(async () => treeResult());
+    const { store } = makeStore({ fetchTree });
+    store.draft.center.y = Number.NaN;
+    expect(store.canSubmit.value).toBe(false);
+    await store.submitQuery();
+    expect(store.error.value).toContain('X、Y、Z');
+    expect(fetchTree).not.toHaveBeenCalled();
+  });
+
+  it('物项源在列表模式不把服务端已排除的子树再以本地命中加入', async () => {
+    const { store } = makeStore({ queryNearbyByRefno: async () => ({
+      success: true, results: [], total_count: 0, center: { x: 5, y: 5, z: 5, source: 'refno_aabb_center' },
+    }) });
+    store.clearRooms();
+    store.setMode('distance');
+    store.draft.resultView = 'list';
+    store.draft.refno = '24381_145018';
+    await store.submitQuery();
+    expect(store.resultSet.value?.items).toEqual([]);
+    expect(store.resultSet.value?.total).toBe(0);
+  });
+
+  it('清空结果后在途查询不会把旧的房间树填回来', async () => {
+    let release!: (tree: SpatialTreeResult) => void;
+    const pending = new Promise<SpatialTreeResult>((resolve) => { release = resolve; });
+    const fetchTree = vi.fn(() => pending);
+    const { store } = makeStore({ fetchTree, queryNearbyByPosition: vi.fn(async () => facetResult()) });
+    const query = store.submitQuery();
+    await vi.waitFor(() => expect(fetchTree).toHaveBeenCalledTimes(1));
+    store.clearResults();
+    release(treeResult());
+    await query;
+    expect(store.resultSet.value).toBeNull();
+    expect(store.status.value).toBe('idle');
+    expect(store.draft.center.x).toBe(500);
+  });
+
+  it('同一单元跨房间并发展开只取一次，失败后可重试，旧结果错误不会污染新查询', async () => {
+    const tree = treeResult({ leaves_inline: false });
+    for (const room of tree.rooms) for (const spec of room.specs) {
+      for (const group of spec.unit_types) for (const unit of group.units) delete unit.elements;
+    }
+    const fetchTree = vi.fn(async (_params: SpatialNearbyParams, only?: SpatialTreeRead) => only ? treeResult() : tree);
+    const { store } = makeStore({ fetchTree, queryNearbyByPosition: vi.fn(async () => facetResult()) });
+    await store.submitQuery();
+    fetchTree.mockRejectedValueOnce(new Error('网络中断'));
+    await Promise.all([store.expandTreeLeaves({ unit: 'bran_1' }), store.expandTreeLeaves({ unit: 'bran_1' })]);
+    expect(fetchTree).toHaveBeenCalledTimes(2);
+    expect(store.treeLeafErrors.value.get('unit:bran_1')).toBe('网络中断');
+    await store.expandTreeLeaves({ unit: 'bran_1' });
+    expect(store.treeLeafErrors.value.size).toBe(0);
+    expect(store.resultSet.value?.tree?.rooms[1]?.specs[0]?.unit_types[0]?.units[0]?.elements).toHaveLength(1);
+    await store.submitQuery();
+    let reject!: (reason: Error) => void;
+    fetchTree.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+    const late = store.expandTreeLeaves({ unit: 'bran_1' });
+    await store.submitQuery();
+    reject(new Error('旧错误'));
+    await late;
+    expect(store.treeLeafErrors.value.size).toBe(0);
+    expect(store.error.value).toBeNull();
+  });
+
   it('选了房间且源有树：打树路由（带 rooms）+ 同参 nearby 只取 1 条拿 facet；结果集带 tree，items = 叶子按 refno 去重、按请求排序（范围缺省先专业后距离），total = 去重数、不分页、全集 = 整树', async () => {
-    const fetchTree = vi.fn(async (_params: SpatialNearbyParams, _only?: SpatialTreeLeafSelector): Promise<SpatialTreeResult> => treeResult());
+    const fetchTree = vi.fn(async (_params: SpatialNearbyParams, _only?: SpatialTreeRead): Promise<SpatialTreeResult> => treeResult());
     const queryNearbyByPosition = vi.fn(async () => facetResult());
     const queryNearbyRefnos = vi.fn();
     const { store } = makeStore({ fetchTree, queryNearbyByPosition, queryNearbyRefnos });
@@ -3042,14 +3612,15 @@ describe('房间层级树（ADR 0068，plan 2026-09-20 spatial-room-hierarchy-tr
     // 树不支持 → 平铺：nearby 只打一次、每页数是草稿的（不是 facet 那一发的 1）
     const perPages = queryNearbyByPosition.mock.calls.map((call) => (call as unknown[])[4] as { per_page?: number }).map((options) => options.per_page);
     expect(perPages).toEqual([1, 100]);
+    expect(store.draft.resultView).toBe('list');
     expect(store.resultSet.value?.tree).toBeUndefined();
     expect(store.resultSet.value?.items.map((item) => item.refno)).toEqual(['loaded_a']);
 
-    const fetchTree = vi.fn(async (): Promise<SpatialTreeResult> => ({ ...treeResult(), success: false, error: '房间过滤此刻不可用（disabled）', rooms: [] }));
+    const fetchTree = vi.fn(async (): Promise<SpatialTreeResult> => ({ ...treeResult(), success: false, error: '未启用房间归属计算', rooms: [] }));
     const { store: failing } = makeStore({ fetchTree, queryNearbyByPosition });
     await failing.submitQuery();
     expect(failing.status.value).toBe('error');
-    expect(failing.error.value).toBe('房间过滤此刻不可用（disabled）');
+    expect(failing.error.value).toBe('未启用房间归属计算');
     expect(failing.resultSet.value).toBeNull();
 
     spatialSourceMocks.state.tree = false;
@@ -3073,7 +3644,7 @@ describe('房间层级树（ADR 0068，plan 2026-09-20 spatial-room-hierarchy-tr
       }
       return tree;
     };
-    const fetchTree = vi.fn(async (_params: SpatialNearbyParams, only?: SpatialTreeLeafSelector): Promise<SpatialTreeResult> => {
+    const fetchTree = vi.fn(async (_params: SpatialNearbyParams, only?: SpatialTreeRead): Promise<SpatialTreeResult> => {
       if (only && 'unit' in only) {
         const partial = stripped();
         partial.inlined = `unit:${only.unit}`;
@@ -3215,6 +3786,7 @@ describe('房间层级树（ADR 0068，plan 2026-09-20 spatial-room-hierarchy-tr
     viewer.scene.setObjectsXRayed.mockClear();
     store.isolateResults();
     expect(viewer.scene.setObjectsXRayed).toHaveBeenCalledWith(['pane_1', 'loaded_a', 'server_only', 'shared_b', 'bran_1', 'bend_9'], false);
+    recordCacheMocks.branFitting('bran_source', 'bran_source');
     recordCacheMocks.leaves.set('bran_source', ['bran_source', 'source_elbo']);
     viewer.scene.setObjectsXRayed.mockClear();
     store.isolateResults(['bran_source']);

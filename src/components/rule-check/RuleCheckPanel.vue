@@ -80,6 +80,7 @@ import {
   formatRuleCheckClock,
   formatRuleCheckDuration,
   groupViolationsByRule,
+  ruleCatalogWarning,
   ruleViolationKey,
   type RuleCheckResultAccuracyFilter,
   type RuleCheckResultSeverityFilter,
@@ -192,6 +193,18 @@ const runLabel = computed(() =>
     ? `运行已选 (${effectiveRunPlan.value.runnableCount})`
     : '执行校验',
 );
+
+const selectionHint = computed(() => {
+  const count = state.selectedRuleIds.length;
+  if (!count) return '未勾选时运行筛选出的全部规则';
+  const { excludedSelectedCount, skippedBranCount, runnableCount } = effectiveRunPlan.value;
+  if (!excludedSelectedCount && !skippedBranCount) return `仅运行已选的 ${count} 条规则`;
+  return [
+    `已选 ${count} 条，将运行 ${runnableCount} 条`,
+    excludedSelectedCount ? `${excludedSelectedCount} 条超出引擎范围` : '',
+    skippedBranCount ? `${skippedBranCount} 条缺少管道编号` : '',
+  ].filter(Boolean).join(' · ');
+});
 
 const showPreciseToggle = computed(
   () => state.activeEngine === 'all' || state.activeEngine === 'spatial',
@@ -340,9 +353,9 @@ const settingsSummary = computed(() => {
   const siteZoneCount = showSiteZoneScopeInput.value ? parseScopeRefnoList(state.siteZoneScopeText).length : 0;
   if (showBranInput.value) {
     const bran = state.branRefno.trim();
-    parts.push(state.branScope === 'all' ? 'BRAN 全项目' : bran ? `BRAN ${bran}` : 'BRAN 未填');
+    parts.push(state.branScope === 'all' ? '全项目管道' : bran ? `管道 ${bran}` : '未填管道编号');
   }
-  if (siteZoneCount > 0) parts.push(`范围 ${siteZoneCount} 个 SITE/ZONE`);
+  if (siteZoneCount > 0) parts.push(`范围 ${siteZoneCount} 个厂区或分区`);
   const scopeCount = showScopeInput.value ? parseScopeRefnoList(state.attrScopeText).length : 0;
   if (scopeCount > 0) parts.push(`选集 ${scopeCount}`);
   const kw = state.searchKeyword.trim();
@@ -358,11 +371,13 @@ const spatialScopeApplied = computed(
   () => state.batches.find((b) => b.engine === 'spatial')?.scopeApplied ?? [],
 );
 
-const nonReadyTreeBatches = computed(() =>
-  state.batches.filter((b) => {
-    const s = b.treeState?.toLowerCase();
-    return Boolean(s && s !== 'ready' && s !== 'readyempty');
-  }),
+const treeWarning = computed(() =>
+  state.batches.flatMap(({ engine, treeState }) => {
+    const status = treeState?.trim().toLowerCase();
+    if (!status || status === 'ready' || status === 'readyempty') return [];
+    const label = status === 'building' ? '构建中' : status === 'failed' ? '构建失败' : '未就绪';
+    return [`${RULE_CHECK_ENGINE_LABELS[engine]}索引${label}`];
+  }).join('、'),
 );
 
 const roomZeroNotice = computed(() => {
@@ -440,13 +455,13 @@ const truncatedByRule = computed(() => new Map(truncatedResults.value.map((r) =>
 const truncatedNotice = computed(() => {
   const list = truncatedResults.value;
   if (list.length === 0) return null;
-  const tail = '可按 SITE / ZONE 收窄范围、或收窄专业与选集后重跑查看全部。';
+  const tail = '请缩小范围、专业或选集后重试。';
   if (list.length === 1) {
     const r = list[0]!;
-    return `${r.id} 共 ${r.violationTotal} 项，后端只返回前 ${r.violations.length} 项；${tail}`;
+    return `${r.id} 共 ${r.violationTotal} 项，仅显示前 ${r.violations.length} 项。${tail}`;
   }
   const missing = list.reduce((acc, r) => acc + Math.max(0, r.violationTotal - r.violations.length), 0);
-  return `${list.length} 条规则结果过多，共有 ${missing} 项没有列出；${tail}`;
+  return `${list.length} 条规则共 ${missing} 项未列出。${tail}`;
 });
 
 const trayFilterCount = computed(
@@ -642,7 +657,7 @@ function engineRunBarClass(run: RuleCheckEngineRun): string {
 }
 
 function engineRunText(run: RuleCheckEngineRun): string {
-  if (run.status === 'running') return run.label === 'BRAN 全项目' ? '全项目逐根检查…' : '运行中…';
+  if (run.status === 'running') return run.label === '全项目管道' ? '全项目逐根检查…' : '运行中…';
   if (run.status === 'done') return `${run.rulesRun} 条 · 检出 ${run.violationTotal}`;
   if (run.status === 'failed') return run.error ?? '失败';
   return '已取消';
@@ -816,7 +831,8 @@ async function handleRunChecks() {
   });
   if (!started) {
     settingsOpen.value = true;
-    if (state.branScope === 'single' && !state.branRefno.trim() && (state.runError?.includes('BRAN') ?? false)) {
+    const needsPipe = state.activeEngine === 'bran' || effectiveRunPlan.value.skippedBranCount > 0;
+    if (needsPipe && state.branScope === 'single' && !state.branRefno.trim()) {
       await nextTick();
       branInputRef.value?.focus();
     }
@@ -992,7 +1008,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
         <button type="button"
           class="inspection-action"
           :disabled="state.catalogLoading"
-          title="重新加载四套引擎规则目录" aria-label="刷新规则目录"
+          title="刷新规则目录" aria-label="刷新规则目录"
           @click="loadCatalogs()">
           <RefreshCw class="h-3 w-3" :class="{ 'animate-spin': state.catalogLoading }" />
         </button>
@@ -1103,7 +1119,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
       </div>
 
       <div v-if="showBranInput" class="rule-bran">
-        <span class="text-muted-foreground">BRAN</span>
+        <span class="text-muted-foreground">管道</span>
         <div class="bran-scope flex shrink-0 overflow-hidden border bg-white" data-testid="rule-check-bran-scope">
           <button v-for="opt in BRAN_SCOPE_OPTIONS"
             :key="opt.key"
@@ -1124,12 +1140,12 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
           type="text"
           data-testid="rule-check-bran-input"
           :disabled="state.branScope === 'all'"
-          aria-label="BRAN 参考号"
-          :placeholder="state.branScope === 'all' ? '逐根检查，耗时较长' : 'BRAN 参考号，如 8000_6'"
+          aria-label="管道编号"
+          :placeholder="state.branScope === 'all' ? '逐根检查，耗时较长' : '管道编号，如 8000_6'"
           class="h-7 min-w-0 flex-1 border border-input bg-white px-1.5 text-xs focus:border-primary focus:outline-none disabled:opacity-50" />
         <button type="button"
           class="h-7 shrink-0 border border-input bg-white px-1.5 text-xs hover:bg-muted disabled:opacity-50"
-          title="填入当前三维选中构件的 refno"
+          title="读取所选构件编号"
           :disabled="state.branScope === 'all'"
           @click="handleFillBranFromSelection()">
           取选中
@@ -1141,12 +1157,12 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
         <input v-model="state.siteZoneScopeText"
           type="text"
           data-testid="rule-check-site-zone-scope-input"
-          aria-label="SITE 或 ZONE 范围（可选）" placeholder="SITE / ZONE 参考号" title="可选，空间净距与 BRAN 全项目共用"
+          aria-label="厂区或分区（可选）" placeholder="厂区或分区编号" title="用于空间净距和全项目管道校验"
           class="h-7 min-w-0 flex-1 border border-input bg-white px-1.5 text-xs focus:border-primary focus:outline-none" />
         <button type="button"
           data-testid="rule-check-site-zone-scope-add-btn"
           class="h-7 shrink-0 border border-input bg-white px-1.5 text-xs hover:bg-muted"
-          title="追加当前三维选中的 SITE / ZONE"
+          title="添加所选厂区或分区"
           @click="handleAppendSiteZoneScopeFromSelection()">
           +选中
         </button>
@@ -1156,7 +1172,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
         <label class="w-10 shrink-0 text-[11px] text-muted-foreground">选集</label>
         <input v-model="state.attrScopeText"
           type="text"
-          aria-label="选集参考号（可选）" placeholder="多个参考号用逗号分隔" title="可选，适用于通道、火灾及点选支架"
+          aria-label="选集构件编号（可选）" placeholder="多个构件编号用逗号分隔" title="可选，适用于通道、火灾及点选支架"
           class="h-7 min-w-0 flex-1 border border-input bg-white px-1.5 text-xs focus:border-primary focus:outline-none" />
         <button type="button"
           class="h-7 shrink-0 border border-input bg-white px-1.5 text-xs hover:bg-muted"
@@ -1202,7 +1218,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
     <div v-if="runErrorBanner"
       data-testid="rule-check-run-error"
       class="flex items-start gap-1.5 border-b border-destructive/30 bg-destructive/10 px-3 py-1.5 text-[11px] text-destructive"
-      :title="state.runError ?? ''">
+      :title="runErrorBanner">
       <CircleX class="mt-px h-3.5 w-3.5 shrink-0" />
       <span class="min-w-0">{{ runErrorBanner }}</span>
     </div>
@@ -1236,13 +1252,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
         <div class="flex flex-wrap items-center gap-1 text-xs">
           <span data-testid="rule-check-selection-hint"
             :class="state.selectedRuleIds.length > 0 ? 'text-primary' : 'text-muted-foreground'">
-            {{
-              state.selectedRuleIds.length > 0
-                ? effectiveRunPlan.excludedSelectedCount > 0 || effectiveRunPlan.skippedBranCount > 0
-                  ? `已选 ${state.selectedRuleIds.length} 条（${effectiveRunPlan.excludedSelectedCount > 0 ? `${effectiveRunPlan.excludedSelectedCount} 条不在当前引擎范围` : ''}${effectiveRunPlan.excludedSelectedCount > 0 && effectiveRunPlan.skippedBranCount > 0 ? '、' : ''}${effectiveRunPlan.skippedBranCount > 0 ? `${effectiveRunPlan.skippedBranCount} 条 BRAN 未填 refno 将跳过` : ''}，将运行 ${effectiveRunPlan.runnableCount} 条）`
-                  : `已选 ${state.selectedRuleIds.length} 条，只运行已选`
-                : '未勾选：运行当前筛选的全部规则'
-            }}
+            {{ selectionHint }}
           </span>
           <span class="flex-1" />
           <button type="button"
@@ -1261,7 +1271,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
         class="space-y-0.5 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1 text-[11px] text-amber-800 dark:text-amber-300">
         <div v-for="(w, i) in state.catalogWarnings" :key="i" class="flex items-start gap-1">
           <TriangleAlert class="mt-0.5 h-3 w-3 shrink-0" />
-          <span class="min-w-0">{{ w }}</span>
+          <span class="min-w-0">{{ ruleCatalogWarning(w) }}</span>
         </div>
       </div>
 
@@ -1283,7 +1293,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
             <PlugZap class="h-5 w-5 text-destructive" />
           </span>
           <div class="text-[13px] font-semibold text-foreground">规则目录加载失败</div>
-          <div class="text-[11px] text-muted-foreground">{{ describeRuleCheckError(catalogUnavailable) }}。确认 gen-model 已启动后再试。</div>
+          <div class="text-[11px] text-muted-foreground">{{ describeRuleCheckError(catalogUnavailable) }}，请稍后重试</div>
           <div class="flex items-center gap-1.5 pt-1">
             <button type="button"
               data-testid="rule-check-catalog-retry"
@@ -1449,12 +1459,12 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
         </div>
 
         <!-- 索引树未就绪醒目提示 -->
-        <div v-if="nonReadyTreeBatches.length > 0"
+        <div v-if="treeWarning"
           data-testid="rule-check-tree-state-warning"
           class="flex items-start gap-1.5 border-b border-amber-300 bg-amber-100/80 px-3 py-1.5 text-[11px] text-amber-950">
           <TriangleAlert class="mt-px h-3.5 w-3.5 shrink-0 text-amber-700" aria-hidden="true" />
           <span class="min-w-0">
-            索引树未就绪，结果可能不完整（{{ nonReadyTreeBatches.map((b) => `${RULE_CHECK_ENGINE_LABELS[b.engine]}: ${b.treeState}`).join('；') }}）
+            {{ treeWarning }}，结果可能不完整
           </span>
         </div>
 
@@ -1467,14 +1477,14 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
             @click="warningsOpen = !warningsOpen">
             <TriangleAlert class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span class="shrink-0 font-semibold">{{ state.runWarnings.length }} 条提示</span>
-            <span v-if="!warningsOpen" class="min-w-0 flex-1 truncate text-[11px] text-amber-900/80">{{ state.runWarnings[0] }}</span>
+            <span v-if="!warningsOpen" class="min-w-0 flex-1 truncate text-[11px] text-amber-900/80">{{ describeRuleCheckError(state.runWarnings[0] ?? '') }}</span>
             <span v-else class="flex-1" />
             <component :is="warningsOpen ? ChevronUp : ChevronDown" class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           </button>
           <ul v-if="warningsOpen" data-testid="rule-check-warnings-list" class="space-y-0.5 px-3 pb-2 text-[12px]">
             <li v-for="(w, i) in state.runWarnings" :key="i" class="flex gap-1">
               <span aria-hidden="true">·</span>
-              <span class="min-w-0">{{ w }}</span>
+              <span class="min-w-0">{{ describeRuleCheckError(w) }}</span>
             </li>
           </ul>
         </div>
@@ -1485,7 +1495,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
           class="space-y-1.5 px-2.5 py-2">
           <div class="flex flex-wrap items-center gap-1.5">
             <span class="shrink-0 text-[13px] font-semibold">本次结果</span>
-            <span v-if="state.running" class="truncate text-[11px] text-muted-foreground">陆续并入中…</span>
+            <span v-if="state.running" class="truncate text-[11px] text-muted-foreground">正在汇总…</span>
             <span v-else
               data-testid="rule-check-run-meta"
               class="rule-run-meta text-xs tabular-nums text-muted-foreground"
@@ -1497,7 +1507,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
               <button type="button"
                 data-testid="rule-check-export-csv-btn"
                 class="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-border bg-background px-2 text-[11px] hover:bg-muted"
-                title="导出中文 Excel 兼容 UTF-8 BOM CSV 报告"
+                title="导出表格（CSV）"
                 @click="handleExportCsv()">
                 <Download class="h-3 w-3" aria-hidden="true" />
                 CSV
@@ -1505,7 +1515,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
               <button type="button"
                 data-testid="rule-check-export-json-btn"
                 class="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-border bg-background px-2 text-[11px] hover:bg-muted"
-                title="导出完整结构化 JSON 校验报告"
+                title="导出完整报告（JSON）"
                 @click="handleExportJson()">
                 <FileJson class="h-3 w-3" aria-hidden="true" />
                 JSON
@@ -1568,7 +1578,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
             <template v-if="preciseSummary.status === 'failed'">
               <TriangleAlert class="h-3.5 w-3.5 shrink-0 text-amber-700" aria-hidden="true" />
               <span class="font-semibold text-amber-900">精确复核未生效</span>
-              <span class="text-[11px] text-amber-800">本次结果均为包围盒估算（候选对超上限或复核异常，详见运行提示）</span>
+              <span class="text-[11px] text-amber-800">均为包围盒估算，超限或复核失败的原因见运行提示。</span>
             </template>
             <template v-else>
               <Ruler class="h-3.5 w-3.5" :class="preciseSummary.status === 'partial' ? 'text-amber-700' : 'text-emerald-700'" aria-hidden="true" />
@@ -1603,7 +1613,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
           <div v-if="branAllSummary" data-testid="rule-check-bran-all-summary" class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12px]">
             <GitBranch class="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
             <span class="font-medium text-foreground/80">
-              {{ branAllSummary.scopeApplied && branAllSummary.scopeApplied.length > 0 ? '范围内 BRAN' : '全项目 BRAN' }}
+              {{ branAllSummary.scopeApplied && branAllSummary.scopeApplied.length > 0 ? '范围内管道' : '全项目管道' }}
             </span>
             <span class="font-mono tabular-nums">已检 {{ branAllSummary.bransChecked }} / {{ branAllSummary.bransTotal }} 根</span>
             <span v-if="branAllSummary.bransSkipped > 0" class="text-[11px] text-muted-foreground">
@@ -1733,7 +1743,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
               <span class="w-8 shrink-0 text-[11px] text-muted-foreground">其他</span>
               <label v-if="hasCopyNamed" class="inline-flex items-center gap-1 text-[12px] text-foreground/80">
                 <input v-model="copyOnly" type="checkbox" data-testid="rule-check-copy-only" class="rounded" />
-                只看 Copy-of 副本
+                只看副本
               </label>
               <label v-if="hasExactDuplicatePair" class="inline-flex items-center gap-1 text-[12px] text-foreground/80">
                 <input v-model="foldExactDuplicates" type="checkbox" data-testid="rule-check-fold-exact" class="rounded" />
@@ -1842,12 +1852,12 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
           <div class="text-[12px] text-muted-foreground">
             {{
               catalogUnavailable
-                ? '规则目录没加载成功，先到「规则目录」重试'
+                ? '请先重新加载规则目录'
                 : state.selectedRuleIds.length > 0
                   ? effectiveRunPlan.runnableCount !== state.selectedRuleIds.length
                     ? `将运行 ${effectiveRunPlan.runnableCount} 条（已勾选 ${state.selectedRuleIds.length} 条）`
                     : `只运行已勾选的 ${state.selectedRuleIds.length} 条规则`
-                  : `没勾选规则时运行当前筛选的全部 ${effectiveRunPlan.runnableCount} 条`
+                  : `未勾选时运行筛选出的 ${effectiveRunPlan.runnableCount} 条规则`
             }}
           </div>
           <div class="text-[11px] text-muted-foreground">{{ settingsSummary }}</div>
@@ -1881,11 +1891,11 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
               }}
             </div>
             <div class="text-[12px] text-muted-foreground">
-              0 条违规不代表未检查规则已通过<template v-if="failedRuns.length > 0 || cancelledRuns.length > 0">（部分引擎未完成，结果不完整）</template> · 用时 {{ formatRuleCheckDuration(state.runElapsedMs) }}
+              未检查的规则不计入通过<template v-if="failedRuns.length > 0 || cancelledRuns.length > 0">（部分引擎未完成，结果不完整）</template> · 用时 {{ formatRuleCheckDuration(state.runElapsedMs) }}
             </div>
             <div class="flex items-center gap-3 text-[12px] font-medium text-primary">
               <button type="button" class="hover:underline" @click="activeTab = 'catalog'">
-                在规则目录查看每条状态
+                查看规则状态
               </button>
               <button type="button" data-testid="rule-check-view-non-violation-rules" class="hover:underline" @click="onlyViolationsFilter = false">
                 查看通过/未检查明细
@@ -1900,7 +1910,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
             </span>
             <div class="text-[13px] font-semibold text-foreground">本次校验未全部完成</div>
             <div class="text-[12px] text-muted-foreground">
-              已完结的 {{ displayedSummaryStats.rulesRun }} 条规则暂未发现违规（部分引擎失败或已取消，结果不完整）
+              已完成 {{ displayedSummaryStats.rulesRun }} 条，未发现违规。部分校验失败或取消，结果不完整。
             </div>
             <button type="button" class="text-[12px] font-medium text-primary hover:underline" @click="onlyViolationsFilter = false">
               查看已完结规则
@@ -2035,7 +2045,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
               </div>
             </div>
             <div v-if="state.results.some((x) => x.violationTotal === 0 && x.checkedCount === 0)">
-              <div class="mb-1 text-[12px] font-medium text-muted-foreground">未检查规则（0 命中对象，不计入通过）</div>
+              <div class="mb-1 text-[12px] font-medium text-muted-foreground">未检查规则（无匹配构件）</div>
               <div class="flex flex-wrap gap-1">
                 <span v-for="r in state.results.filter((x) => x.violationTotal === 0 && x.checkedCount === 0)"
                   :key="`${r.engine}:${r.id}`"

@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  assertCompatibleTree,
   branUnitRefnosCoveredBy,
   branUnitRefnosOfTree,
   countPhrase,
   filterTreeLeaves,
   forEachTreeLeaf,
+  formatTreeDistance,
   formatTubeLength,
   fullMatchesFromTree,
   mergeTreeLeaves,
+  summarizeSpatialTree,
   treeNodeLeavesInline,
   treeNodeRefnos,
   treeNodeTubes,
@@ -84,6 +87,42 @@ function tree(overrides: Partial<SpatialTreeResult> = {}): SpatialTreeResult {
 }
 
 describe('spatialTree（ADR 0068 纯函数）', () => {
+  it('毫米级距离与相交构件的零距离分开显示', () => {
+    expect([0, 0.01, 1.2, 5, 210, 2310].map(formatTreeDistance)).toEqual(['0 m', '<0.1 mm', '1.2 mm', '5 mm', '0.21 m', '2.31 m']);
+  });
+
+  it('相交房间可以没有构件，保留房间计数，不进入构件、专业、单元和直管集合', () => {
+    const t = tree({ room_intersections: 'complete' });
+    t.rooms[0]!.intersects_range = true;
+    t.rooms.push({ refno: 'r3', room_num: 'R3', name: null, count: 0, specs: [], intersects_range: true });
+    t.rooms.push({ refno: 'r4', room_num: 'R4', name: null, count: 0, specs: [] });
+    expect(summarizeSpatialTree(t)).toMatchObject({ roomCount: 3, intersectionOnlyCount: 1, specCount: 1, unitCount: 2 });
+    expect(fullMatchesFromTree(t)).toEqual(fullMatchesFromTree(tree()));
+    const filtered = filterTreeLeaves(t, () => false);
+    expect(filtered.rooms.map(r => r.refno)).toEqual(['r1', 'r3']);
+    expect(filtered).toMatchObject({ total_count: 0, leaf_count: 0, room_intersections: 'complete' });
+    expect(summarizeSpatialTree(filtered)).toMatchObject({ roomCount: 2, intersectionOnlyCount: 2, specCount: 0, unitCount: 0 });
+    expect(fullMatchesFromTree(filtered).refnos).toEqual([]);
+  });
+
+  it('补读不能在房间相交标记或覆盖状态变化后拼到原树', () => {
+    const t = tree({ room_intersections: 'complete' });
+    t.rooms[1]!.intersects_range = true;
+    const only = { leafPage: 1 };
+    expect(() => assertCompatibleTree(t, tree({ room_intersections: 'complete' }), only)).toThrow('模型已变化');
+    expect(() => assertCompatibleTree(t, { ...t, room_intersections: 'partial' }, only)).toThrow('模型已变化');
+  });
+
+  it('摘要去重跨房间单元，分开标记无归属构件，剔除没命中的房间与未分类专业', () => {
+    const t = tree();
+    t.rooms.push({ refno: 'r3', name: null, room_num: 'R3', count: 0, specs: [] });
+    t.rooms.push({ refno: 'unassigned', name: null, room_num: '未归属房间', count: 2, specs: [] });
+    expect(summarizeSpatialTree(t)).toEqual({ roomCount: 2, specCount: 1, unitCount: 2, unassignedCount: 2 });
+    expect(summarizeSpatialTree(filterTreeLeaves(tree(), (id) => id === 'x1'))).toEqual({
+      roomCount: 2, specCount: 1, unitCount: 1, unassignedCount: 0,
+    });
+  });
+
   it('按加载状态过滤叶子仍保留房间、专业、单元层级，跨房构件去重且空节点消失', () => {
     const original = tree();
     const filtered = filterTreeLeaves(original, (refno) => refno === 'x1');
@@ -256,15 +295,63 @@ describe('spatialTree（ADR 0068 纯函数）', () => {
     return base;
   }
 
+  it('跨房只保留三段直管，全部构件隐藏时保留原路径直到最后一段消失', () => {
+    const original = treeWithTubes();
+    const result = filterTreeLeaves(original, () => false, () => true);
+    expect(result.rooms.map(room => [room.refno, room.count, room.tube_count])).toEqual([['r1', 0, 3], ['r2', 0, 1]]);
+    expect(result).toMatchObject({ total_count: 0, total_tube_count: 3, leaf_count: 4 });
+    expect(summarizeSpatialTree(result)).toMatchObject({ roomCount: 2, specCount: 1, unitCount: 1 });
+    expect(fullMatchesFromTree(result).refnos).toEqual([]);
+    expect(filterTreeLeaves(result, () => false, () => false).rooms).toHaveLength(0);
+  });
+
+  it.each(['构件', '直管'])('同组重复的%s不能用计数冒充完整明细', (kind) => {
+    const current = treeWithTubes();
+    const partial = treeWithTubes();
+    const unit = partial.rooms[0]!.specs[1]!.unit_types[0]!.units[0]!;
+    if (kind === '构件') unit.elements![1] = unit.elements![0]!;
+    else unit.tubes![1] = unit.tubes![0]!;
+    expect(() => assertCompatibleTree(current, partial, { unit: 'b1' })).toThrow();
+    expect(() => assertCompatibleTree(partial, partial, { leafPage: 1 })).toThrow();
+  });
+
+  it('补读时旧版房间分组计数变化或单元换专业，不能复用旧编号', () => {
+    const current = treeWithTubes();
+    const changed = treeWithTubes();
+    changed.rooms[0]!.count++;
+    expect(() => assertCompatibleTree(current, changed, { unit: 'b1' })).toThrow();
+    changed.rooms[0]!.count--;
+    changed.rooms[0]!.specs[1]!.spec_value = 8;
+    expect(() => assertCompatibleTree(current, changed, { unit: 'b1' })).toThrow();
+  });
+
+  it('场景筛选同步各层直管计数，跨房的同一段只计一次，原树保持不变', () => {
+    const original = treeWithTubes();
+    const filtered = filterTreeLeaves(original, (id) => id === 'x1', (key) => key === 'b1#t1-x1#0');
+    expect(filtered.total_count).toBe(1);
+    expect(filtered.total_tube_count).toBe(1);
+    expect(filtered.leaf_count).toBe(4);
+    for (const room of filtered.rooms) {
+      const spec = room.specs[0]!;
+      const group = spec.unit_types[0]!;
+      const unit = group.units[0]!;
+      expect([room, spec, group, unit].map(node => node.tube_count)).toEqual([1, 1, 1, 1]);
+      expect(unit.tubes).toHaveLength(1);
+      expect(unit.tubes![0]!.ordinal).toBe(0);
+    }
+    expect(original.rooms[0]!.tube_count).toBe(3);
+    expect(original.total_tube_count).toBe(3);
+  });
+
   it('tubeKey / tubeLabel / formatTubeLength / countPhrase：身份键与服务端四元组同形，长度 < 1 m 整 mm、≥ 1 m 两位小数去尾零，计数句只在有 tube_count 时带直段', () => {
     expect(tubeKey('b1', tube('t1', 'x1', 2))).toBe('b1#t1-x1#2');
     expect(parseTubeKey('24381_1#24381_1-24381_2#3')).toEqual({ unitRefno: '24381_1', from: '24381_1', to: '24381_2', ordinal: 3 });
     expect(parseTubeKey(tubeKey('b1', tube('t1', 'x1', 2)))).toEqual({ unitRefno: 'b1', from: 't1', to: 'x1', ordinal: 2 });
     expect(parseTubeKey('24381_1'), '整根 BRAN 不是直段键').toBeNull();
     expect(parseTubeKey('b1#t1-x1#-1')).toBeNull();
-    expect(tubeLabel(tube('b1', 't1'))).toBe('BRAN → REDU');
-    expect(tubeLabel(tube('t1', 'b1'))).toBe('ELBO → BRAN');
-    expect(tubeLabel({ from_noun: '', to_noun: 'REDU' })).toBe('? → REDU');
+    expect(tubeLabel(tube('b1', 't1'))).toBe('管道分支 → 变径管');
+    expect(tubeLabel(tube('t1', 'b1'))).toBe('弯头 → 管道分支');
+    expect(tubeLabel({ from_noun: '', to_noun: 'REDU' })).toBe('未知 → 变径管');
     expect(formatTubeLength(141.5)).toBe('142 mm');
     expect(formatTubeLength(999.6)).toBe('1000 mm');
     expect(formatTubeLength(2500)).toBe('2.5 m');

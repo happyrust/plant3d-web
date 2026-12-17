@@ -18,6 +18,36 @@ async function mountRow(row: FlatRow, extra: Record<string, unknown> = {}) {
 const SITE_V1: FlatRow = { id: '9304_2', name: '/1RS-CIVI', type: 'SITE', depth: 1, hasChildren: true, dbnum: 1112 };
 const SITE_LEGACY: FlatRow = { id: '9304_2', name: '/1RS-CIVI', type: 'SITE', depth: 1, hasChildren: true };
 
+describe('模型树名称', () => {
+  it('类型前缀、展开按钮使用中文，悬停保留原类型码与工程名', async () => {
+    const { host, unmount } = await mountRow({ ...SITE_V1, type: 'PIPE', name: '/100-P-101-A' });
+    try {
+      expect(host.textContent).toContain('管道 100-P-101-A');
+      expect(host.querySelector('[aria-expanded]')?.getAttribute('aria-label')).toBe('展开 管道 100-P-101-A');
+      expect(host.querySelector('.truncate')?.getAttribute('title')).toBe('PIPE 100-P-101-A');
+      expect(host.querySelector('[data-node-type]')?.getAttribute('data-node-type')).toBe('PIPE');
+    } finally {
+      unmount();
+    }
+  });
+
+  it.each([
+    ['SITE', 'SITE 12', 'SITE 12'],
+    ['ZONE', 'ZONE 4 of SITE 12', 'ZONE 4 of SITE 12'],
+    ['WORL', '/工程甲', '工程甲'],
+    ['ZZCUSTOM', '/A12', 'ZZCUSTOM A12'],
+    ['EQUI', '9304_2', '9304/2'],
+    ['EQUI', '/P-111', '设备 P-111'],
+  ])('保留 %s 的名称或编号 %s', async (type, name, shown) => {
+    const { host, unmount } = await mountRow({ ...SITE_V1, type, name });
+    try {
+      expect(host.querySelector('.truncate')?.textContent).toBe(shown);
+    } finally {
+      unmount();
+    }
+  });
+});
+
 describe('ModelTreeRow dbnum 隐藏', () => {
   it('v1 行即使带 dbnum 也不渲染库号', async () => {
     const { host, unmount } = await mountRow(SITE_V1);
@@ -124,12 +154,12 @@ describe('ModelTreeRow 分组行（GPWL / GPSET）', () => {
     }
   });
 
-  it('老 gen-model 没认解析视图时 GPSET 行提示「后端未支持分组解析」（是提示不是错误）；认了的不提示', async () => {
+  it('老 gen-model 没认解析视图时 GPSET 行提示「暂不支持展开成员」（是提示不是错误）；认了的不提示', async () => {
     const stored = await mountRow({ id: '2013286748_11', name: '/HVAC', type: 'GPSET', depth: 2, hasChildren: true, groupViewUnsupported: true });
     try {
       const badge = stored.host.querySelector<HTMLElement>('[data-testid="model-tree-group-view-unsupported-badge"]');
-      expect(badge?.textContent).toContain('后端未支持分组解析');
-      expect(badge?.title).toContain('GPITEM');
+      expect(badge?.textContent).toContain('暂不支持展开成员');
+      expect(badge?.title).toContain('仅显示分组引用项');
     } finally {
       stored.unmount();
     }

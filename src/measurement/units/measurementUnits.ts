@@ -61,13 +61,13 @@ const METRES_PER_UNIT: Record<MeasurementMetricUnit, number> = {
   METRE: 1,
 };
 
-const UNIT_SHORT_LABELS: Record<MeasurementMetricUnit, string> = {
+export const UNIT_SHORT_LABELS: Readonly<Record<MeasurementMetricUnit, LengthUnit>> = {
   MM: 'mm',
   CM: 'cm',
   METRE: 'm',
 };
 
-const GLOBAL_UNIT_TO_FORMAT_UNITS: Record<LengthUnit, MeasurementMetricUnit> = {
+export const GLOBAL_UNIT_TO_FORMAT_UNITS: Readonly<Record<LengthUnit, MeasurementMetricUnit>> = {
   mm: 'MM',
   cm: 'CM',
   m: 'METRE',

@@ -76,13 +76,13 @@ function frameLabel(frame: ResolvedReferenceFrame): string {
   const refno = frame.refno ? formatPdmsRef(frame.refno) : '';
   switch (frame.provenance.resolution) {
     case 'world':
-      return 'World';
+      return '世界坐标系';
     case 'current-element':
-      return `CE ${refno}`;
+      return `当前构件 ${refno}`;
     case 'owner':
-      return `Owner ${refno}`;
+      return `上级构件 ${refno}`;
     case 'explicit-refno':
-      return `DBREF ${refno}`;
+      return `构件 ${refno}`;
   }
 }
 

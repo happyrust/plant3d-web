@@ -196,16 +196,16 @@ describe('InitiateReviewPanel form binding', () => {
       element?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     };
 
-    click('button[title="将选中的构件添加到列表"]');
+    click('[data-guide="add-component-btn"]');
     await nextTick();
     await nextTick();
 
-    const textInput = host.querySelector('input[placeholder="输入编校审数据包名称..."]') as HTMLInputElement | null;
+    const textInput = host.querySelector('input[aria-label="数据包名称"]') as HTMLInputElement | null;
     expect(textInput).not.toBeNull();
     textInput!.value = '综合校审数据包';
     textInput!.dispatchEvent(new Event('input', { bubbles: true }));
 
-    const descriptionInput = host.querySelector('textarea[placeholder="添加补充说明或设计注意事项..."]') as HTMLTextAreaElement | null;
+    const descriptionInput = host.querySelector('textarea[aria-label="编校审说明"]') as HTMLTextAreaElement | null;
     expect(descriptionInput).not.toBeNull();
     descriptionInput!.value = '需要在本周完成校审';
     descriptionInput!.dispatchEvent(new Event('input', { bubbles: true }));
@@ -292,9 +292,9 @@ describe('InitiateReviewPanel form binding', () => {
     await flushAsyncWork();
 
     expect(host.textContent).toContain('Hull/REF-001');
-    expect(host.textContent).toContain('RefNo: REF-001');
+    expect(host.textContent).toContain('构件编号 REF-001');
 
-    const packageInput = host.querySelector('input[placeholder="输入编校审数据包名称..."]') as HTMLInputElement | null;
+    const packageInput = host.querySelector('input[aria-label="数据包名称"]') as HTMLInputElement | null;
     expect(packageInput).not.toBeNull();
     packageInput!.value = '外部流程编校审包';
     packageInput!.dispatchEvent(new Event('input', { bubbles: true }));
@@ -374,11 +374,11 @@ describe('InitiateReviewPanel form binding', () => {
       element?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     };
 
-    click('button[title="将选中的构件添加到列表"]');
+    click('[data-guide="add-component-btn"]');
     await nextTick();
     await nextTick();
 
-    const packageInput = host.querySelector('input[placeholder="输入编校审数据包名称..."]') as HTMLInputElement;
+    const packageInput = host.querySelector('input[aria-label="数据包名称"]') as HTMLInputElement;
     packageInput.value = '成功关闭校审包';
     packageInput.dispatchEvent(new Event('input', { bubbles: true }));
 
@@ -422,11 +422,11 @@ describe('InitiateReviewPanel form binding', () => {
       element?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     };
 
-    click('button[title="将选中的构件添加到列表"]');
+    click('[data-guide="add-component-btn"]');
     await nextTick();
     await nextTick();
 
-    const packageInput = host.querySelector('input[placeholder="输入编校审数据包名称..."]') as HTMLInputElement;
+    const packageInput = host.querySelector('input[aria-label="数据包名称"]') as HTMLInputElement;
     packageInput.value = '保持渲染的校审包';
     packageInput.dispatchEvent(new Event('input', { bubbles: true }));
 
@@ -472,12 +472,12 @@ describe('InitiateReviewPanel form binding', () => {
     app.mount(host);
     await nextTick();
 
-    const addButton = host.querySelector('button[title="将选中的构件添加到列表"]') as HTMLButtonElement | null;
+    const addButton = host.querySelector('[data-guide="add-component-btn"]') as HTMLButtonElement | null;
     expect(addButton).not.toBeNull();
     addButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     await flushAsyncWork();
 
-    const packageInput = host.querySelector('input[placeholder="输入编校审数据包名称..."]') as HTMLInputElement | null;
+    const packageInput = host.querySelector('input[aria-label="数据包名称"]') as HTMLInputElement | null;
     expect(packageInput).not.toBeNull();
     packageInput!.value = '外部流程编校审包';
     packageInput!.dispatchEvent(new Event('input', { bubbles: true }));
@@ -521,15 +521,15 @@ describe('InitiateReviewPanel form binding', () => {
       element?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     };
 
-    click('button[title="将选中的构件添加到列表"]');
+    click('[data-guide="add-component-btn"]');
     await nextTick();
     await nextTick();
 
-    const packageInput = host.querySelector('input[placeholder="输入编校审数据包名称..."]') as HTMLInputElement;
+    const packageInput = host.querySelector('input[aria-label="数据包名称"]') as HTMLInputElement;
     packageInput.value = '失败保留内容';
     packageInput.dispatchEvent(new Event('input', { bubbles: true }));
 
-    const descriptionInput = host.querySelector('textarea[placeholder="添加补充说明或设计注意事项..."]') as HTMLTextAreaElement;
+    const descriptionInput = host.querySelector('textarea[aria-label="编校审说明"]') as HTMLTextAreaElement;
     descriptionInput.value = '失败后应保留';
     descriptionInput.dispatchEvent(new Event('input', { bubbles: true }));
 
@@ -550,9 +550,10 @@ describe('InitiateReviewPanel form binding', () => {
     expect(createTaskMock).toHaveBeenCalledTimes(1);
     expect(host.querySelector('[data-testid="designer-landing-workspace"]')).not.toBeNull();
     expect(host.textContent).toContain('编校审单创建失败');
-    expect(host.textContent).toContain('network broken');
-    expect((host.querySelector('input[placeholder="输入编校审数据包名称..."]') as HTMLInputElement).value).toBe('失败保留内容');
-    expect((host.querySelector('textarea[placeholder="添加补充说明或设计注意事项..."]') as HTMLTextAreaElement).value).toBe('失败后应保留');
+    expect(host.textContent).toContain('无法连接模型服务');
+    expect(host.textContent).not.toContain('network broken');
+    expect((host.querySelector('input[aria-label="数据包名称"]') as HTMLInputElement).value).toBe('失败保留内容');
+    expect((host.querySelector('textarea[aria-label="编校审说明"]') as HTMLTextAreaElement).value).toBe('失败后应保留');
 
     app.unmount();
     host.remove();
@@ -660,9 +661,9 @@ describe('InitiateReviewPanel form binding', () => {
     app.mount(host);
     await nextTick();
 
-    expect((host.querySelector('input[placeholder="输入编校审数据包名称..."]') as HTMLInputElement | null)?.value)
+    expect((host.querySelector('input[aria-label="数据包名称"]') as HTMLInputElement | null)?.value)
       .toBe('已保存编校审单');
-    expect((host.querySelector('textarea[placeholder="添加补充说明或设计注意事项..."]') as HTMLTextAreaElement | null)?.value)
+    expect((host.querySelector('textarea[aria-label="编校审说明"]') as HTMLTextAreaElement | null)?.value)
       .toBe('复开后应回填');
     expect((host.querySelector('[data-testid="initiate-checker-select"]') as HTMLSelectElement | null)?.value)
       .toBe('JH');
@@ -673,7 +674,7 @@ describe('InitiateReviewPanel form binding', () => {
     expect((host.querySelector('[data-testid="initiate-due-date"]') as HTMLInputElement | null)?.value)
       .toBe('2026-03-21');
     expect(host.textContent).toContain('Hull/REF-RESTORE-1');
-    expect(host.textContent).toContain('RefNo: REF-RESTORE-1');
+    expect(host.textContent).toContain('构件编号 REF-RESTORE-1');
 
     app.unmount();
     host.remove();
@@ -706,7 +707,7 @@ describe('InitiateReviewPanel form binding', () => {
     app.mount(host);
     await nextTick();
 
-    expect((host.querySelector('input[placeholder="输入编校审数据包名称..."]') as HTMLInputElement | null)?.value)
+    expect((host.querySelector('input[aria-label="数据包名称"]') as HTMLInputElement | null)?.value)
       .toBe('');
 
     sessionStorage.setItem('embed_landing_state', JSON.stringify({
@@ -744,9 +745,9 @@ describe('InitiateReviewPanel form binding', () => {
     window.dispatchEvent(new CustomEvent('plant3d:embed-landing-state-updated'));
     await flushAsyncWork();
 
-    expect((host.querySelector('input[placeholder="输入编校审数据包名称..."]') as HTMLInputElement | null)?.value)
+    expect((host.querySelector('input[aria-label="数据包名称"]') as HTMLInputElement | null)?.value)
       .toBe('晚到草稿');
-    expect((host.querySelector('textarea[placeholder="添加补充说明或设计注意事项..."]') as HTMLTextAreaElement | null)?.value)
+    expect((host.querySelector('textarea[aria-label="编校审说明"]') as HTMLTextAreaElement | null)?.value)
       .toBe('挂载后补写入的恢复数据');
     expect(host.textContent).toContain('Hull/REF-LATE-1');
 

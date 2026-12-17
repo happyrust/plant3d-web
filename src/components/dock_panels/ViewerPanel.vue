@@ -117,6 +117,7 @@ import {
   type MbdLatestRefreshInput,
 } from '@/composables/useMbdExternalSync';
 import { MeasurementAnnotationManager } from '@/composables/useMeasurementAnnotation';
+import { useMeasurementReferenceFrameStore } from '@/composables/useMeasurementReferenceFrameStore';
 import {
   createModelReloadRound,
   forgetLoadedRootInScene,
@@ -190,11 +191,19 @@ import {
   type DimensionSystem,
 } from '@/dimension';
 import { getOutputProjectFromUrl, onCurrentProjectPathChange } from '@/lib/currentProject';
+import {
+  GLOBAL_UNIT_TO_FORMAT_UNITS,
+  UNIT_SHORT_LABELS,
+  resolveMeasurementDistanceFormat,
+} from '@/measurement/units/measurementUnits';
 import { getGenModelV1ModelSource, getModelSource } from '@/model-source';
 import { fetchModelLinesForRoots } from '@/model-source/genModelV1/modelLines';
 import { mapWithConcurrency } from '@/model-source/genModelV1/modelRecords';
-import { onCommand } from '@/ribbon/commandBus';
+import { emitCommand, onCommand } from '@/ribbon/commandBus';
+import { MEASUREMENT_GROUPS } from '@/ribbon/ribbonConfig';
+import { ribbonIcons } from '@/ribbon/ribbonIcons';
 import { emitToast } from '@/ribbon/toastBus';
+import { modelOperationError } from '@/utils/modelOperationError';
 import {
   formatModelUnitVersionTime,
   MODEL_UNIT_GEOMETRY_STATUS_COLORS,
@@ -213,6 +222,7 @@ import { loadModelDisplayConfig } from '@/utils/three/dtx/materialConfig';
 import { DTXOverlayHighlighter } from '@/utils/three/dtx/selection/DTXOverlayHighlighter';
 import { LineOverlayLayer } from '@/utils/three/lineOverlayLayer';
 import {
+  angleMeasurementText,
   buildMeasurementComponentsText,
   buildMeasurementValueText,
 } from '@/utils/xeokitMeasurementFormat';
@@ -295,6 +305,11 @@ function stopCurrentModelLoad() {
 }
 const unitSettings = useUnitSettingsStore();
 const measurementStyle = useXeokitMeasurementStyleStore();
+const measurementReferenceFrame = useMeasurementReferenceFrameStore();
+const measurementDistanceFormat = computed(() => resolveMeasurementDistanceFormat(measurementStyle.state.measurementUnits, {
+  unit: unitSettings.displayUnit.value,
+  precision: unitSettings.precision.value,
+}));
 const selectionStore = useSelectionStore();
 const spatialQueryStore = useSpatialQuery();
 const spatialComputeStore = useSpatialCompute();
@@ -832,6 +847,7 @@ const isMeasureModeActive = computed(() => {
     mode === 'xeokit_measure_elevation_point' ||
     mode === 'xeokit_measure_elevation_delta' ||
     mode === 'measure_object_to_object' ||
+    mode === 'measure_point_to_object' ||
     mode === 'measure_pipe_to_structure' ||
     mode === 'measure_pipe_to_pipe'
   );
@@ -852,15 +868,20 @@ const isXeokitMeasureMode = computed(() => {
     store.toolMode.value === 'xeokit_measure_elevation_delta'
   );
 });
-const activeMeasureTools = computed(() => {
-  return isXeokitMeasureMode.value ? xeokitMeasurementToolsRef.value : toolsRef.value;
-});
 const activeMeasureStatusText = computed(() => {
-  const tools = activeMeasureTools.value;
-  return tools ? tools.statusText.value : '';
+  if (isXeokitMeasureMode.value) return xeokitMeasurementToolsRef.value?.canvasHint.value ?? '';
+  const mode = store.toolMode.value;
+  if (isNearestMeasurementWizardMode.value || mode === 'measure_object_to_object') return '';
+  if (spatialQueryOpen.value && mode === 'pick_query_center') return '';
+  const text = toolsRef.value?.statusText.value ?? '';
+  if (componentToWallClearance.picking.value
+    || (pipeDistDrawerOpen.value && (mode === 'pick_refno' || mode === 'pick_refno_box'))) {
+    return text.match(/光标处[^—]+/)?.[0] ?? '';
+  }
+  return text;
 });
 const activeMeasureHoverText = computed(() => {
-  // 提示条第二行放拾取消息（E3D `!!alert.*` 对应的告警、已选第一项 / 求交已选、P-Point 加载中、
+  // 提示条第二行放拾取消息（E3D `!!alert.*` 对应的告警、求交已选、连接点加载中、
   // 未命中原因……）。它此前只喂给指针透镜的 subtitle，而透镜未吸附时不画——这些话一直没有可见出口（golden MD §36）。
   // 非 xeokit 测量模式没有等价来源：旧代码读 `toolsRef.value?.hoverText`，而 useDtxTools 从未提供该字段，
   // 可选链让它一直静默返回空串。这里直接返回空串，不再留一条永不生效的分支。
@@ -873,6 +894,29 @@ const toolbarSettingsOpen = ref(false);
 const spatialQueryOpen = ref(false);
 const pipeDistDrawerOpen = ref(false);
 const modelGenerationOpen = ref(false);
+// 共用画布左上角。收起前一个窗口只释放它自己的拾取和隔离，保留输入与结果。
+function prepareMeasurementDrawer() {
+  closeToolbarMenus();
+  componentToWallClearance.cancel();
+  exitXeokitMeasureMode();
+  if (isMeasureModeActive.value) store.setToolMode('none');
+}
+watch(spatialQueryOpen, (open) => {
+  if (!open) return;
+  prepareMeasurementDrawer();
+  pipeDistDrawerOpen.value = false;
+});
+watch(pipeDistDrawerOpen, (open) => {
+  if (!open) return;
+  prepareMeasurementDrawer();
+  spatialQueryOpen.value = false;
+});
+watch(() => store.toolMode.value, mode => {
+  if (mode.startsWith('measure_') || mode.startsWith('xeokit_measure_')) {
+    spatialQueryOpen.value = false;
+    pipeDistDrawerOpen.value = false;
+  }
+});
 const projectRedeployOpen = ref(false);
 const projectSettingsOpen = ref(false);
 
@@ -1868,8 +1912,7 @@ watch(
       ptsetVisRef.value?.clearAll();
       clearBranClearanceAnnotations();
       emitToast({
-        message:
-                    '模型单位/重心设置已变更：为避免错位，已清空测量/批注/点集/BRAN清距标注（可重新创建）',
+        message: '单位或重心已变更。为避免错位，已清空测量、批注、点集和管道净距标注。',
       });
     } catch {
       // ignore
@@ -2264,39 +2307,23 @@ function reloadViewerPage() {
   window.location.reload();
 }
 
-function onLeftMeasureDistanceClick(): void {
-  setMeasureMode('xeokit_measure_distance');
+function runMeasurementCommand(commandId: string): void {
   measureMenuOpen.value = false;
+  emitCommand(commandId);
 }
 
-function onLeftMeasureAngleClick(): void {
-  setMeasureMode('xeokit_measure_angle');
-  measureMenuOpen.value = false;
-}
-
-function onLeftMeasureElevationPointClick(): void {
-  setMeasureMode('xeokit_measure_elevation_point');
-  measureMenuOpen.value = false;
-}
-
-function onLeftMeasureElevationDeltaClick(): void {
-  setMeasureMode('xeokit_measure_elevation_delta');
-  measureMenuOpen.value = false;
-}
-
-function onLeftMeasureObjectToObjectClick(): void {
-  setAutoNearestMode('measure_object_to_object');
-  measureMenuOpen.value = false;
-}
-
-function onLeftMeasurePipeToStructureClick(): void {
-  setAutoNearestMode('measure_pipe_to_structure');
-  measureMenuOpen.value = false;
-}
-
-function onLeftMeasurePipeToPipeClick(): void {
-  setAutoNearestMode('measure_pipe_to_pipe');
-  measureMenuOpen.value = false;
+function isMeasurementCommandActive(commandId: string): boolean {
+  if (commandId === 'panel.pipeDistance') return pipeDistDrawerOpen.value;
+  if (commandId === 'clearance.componentToWall') return componentToWallClearance.picking.value;
+  if (commandId === 'measurement.distance' || commandId === 'measurement.shortest') {
+    return store.toolMode.value === 'xeokit_measure_distance'
+      && (measurementStyle.state.distanceMeasureVariant === 'shortest') === (commandId === 'measurement.shortest');
+  }
+  if (!commandId.startsWith('measurement.')) return false;
+  const mode = commandId === 'measurement.point_to_mesh'
+    ? 'measure_point_to_object'
+    : commandId.replace('measurement.', 'measure_');
+  return store.toolMode.value === mode || store.toolMode.value === 'xeokit_' + mode;
 }
 
 function closeObjectMeasureMode(): void {
@@ -2356,9 +2383,9 @@ function flyToClearanceRecord(record: ClearanceRecord): void {
   const snapshot = record.snapshot;
   const compat = compatViewerRef.value;
   if (!snapshot || !compat) return;
-  const millimetresToScene = dtxLayerRef.value?.getGlobalModelMatrix() ?? new Matrix4();
+  const designToWorld = dimensionViewerAdapter.getDesignToWorld();
   const toScene = (point: readonly [number, number, number]) =>
-    new Vector3(point[0] * 1000, point[1] * 1000, point[2] * 1000).applyMatrix4(millimetresToScene);
+    new Vector3(...point).applyMatrix4(designToWorld);
   const a = toScene(snapshot.sourcePoint);
   const b = toScene(snapshot.targetPoint);
   const pad = Math.max(a.distanceTo(b), 0.5);
@@ -2502,8 +2529,16 @@ function handleRibbonCommand(commandId: string) {
       locateShowSelected();
       return;
     case 'measurement.distance':
+    case 'measurement.shortest': {
+      const variant = commandId === 'measurement.shortest' ? 'shortest' : 'point-to-point';
+      if (measurementStyle.state.distanceMeasureVariant !== variant) {
+        measurementStyle.updateStyle({ distanceMeasureVariant: variant });
+        // 两种方式共用距离工具，切换时由工具重置未完成的取点，避免重复点击逻辑退出测量。
+        if (store.toolMode.value === 'xeokit_measure_distance') return;
+      }
       setMeasureMode('xeokit_measure_distance');
       return;
+    }
     case 'measurement.elevation_point':
       setMeasureMode('xeokit_measure_elevation_point');
       return;
@@ -2597,7 +2632,12 @@ function handleRibbonCommand(commandId: string) {
       pipeDistDrawerOpen.value = !pipeDistDrawerOpen.value;
       return;
     case 'clearance.componentToWall':
-      componentToWallClearance.start();
+      if (hasSelectedRefno.value) exitXeokitMeasureMode();
+      if (componentToWallClearance.start()) {
+        pipeDistDrawerOpen.value = false;
+        spatialQueryOpen.value = false;
+        closeToolbarMenus();
+      }
       return;
     case 'clearance.clear':
       clearanceStore.clearRecords();
@@ -3466,15 +3506,33 @@ function onMeasurementMenuToggleAxis(): void {
   });
 }
 
+const usesDistanceUnit = computed(() =>
+  measurementContextMenuRecord.value?.kind === 'distance' && measurementStyle.state.measurementUnits.unitSystem === 'metric',
+);
+const measurementMenuUnit = computed(() => usesDistanceUnit.value
+  ? UNIT_SHORT_LABELS[measurementDistanceFormat.value.units]
+  : unitSettings.displayUnit.value,
+);
+
 function onMeasurementMenuChangeUnit(unit: LengthUnit): void {
-  unitSettings.setDisplayUnit(unit);
+  if (usesDistanceUnit.value) {
+    measurementStyle.updateMeasurementUnits({ displayUnit: GLOBAL_UNIT_TO_FORMAT_UNITS[unit] });
+  } else {
+    unitSettings.setDisplayUnit(unit);
+  }
 }
 
 function onMeasurementMenuCopyValue(): void {
   const record = measurementContextMenuRecord.value;
   if (!record) return;
   void copyMeasurementText(
-    buildMeasurementValueText(record, unitSettings.displayUnit.value, unitSettings.precision.value),
+    record.kind === 'angle'
+      ? angleMeasurementText(record, measurementStyle.state.measurementAngleUnits)
+      : buildMeasurementValueText(
+        record, unitSettings.displayUnit.value, unitSettings.precision.value,
+        measurementReferenceFrame.resolvedFrame.value, measurementStyle.state.measurementAngleUnits,
+        measurementDistanceFormat.value,
+      ),
     '测量值已复制',
   );
   closeMeasurementContextMenu();
@@ -3484,8 +3542,11 @@ function onMeasurementMenuCopyComponents(): void {
   const record = measurementContextMenuRecord.value;
   if (!record) return;
   void copyMeasurementText(
-    buildMeasurementComponentsText(record, unitSettings.displayUnit.value, unitSettings.precision.value),
-    '轴向分量已复制',
+    buildMeasurementComponentsText(
+      record, unitSettings.displayUnit.value, unitSettings.precision.value,
+      measurementReferenceFrame.resolvedFrame.value, measurementDistanceFormat.value,
+    ),
+    '测量分量已复制',
   );
   closeMeasurementContextMenu();
 }
@@ -3922,7 +3983,10 @@ function onToolbarSpatialQueryClick(): void {
 function toggleToolbarSettings(): void {
   measureMenuOpen.value = false;
   toolbarSettingsOpen.value = !toolbarSettingsOpen.value;
-  if (toolbarSettingsOpen.value) spatialQueryOpen.value = false;
+  if (toolbarSettingsOpen.value) {
+    spatialQueryOpen.value = false;
+    pipeDistDrawerOpen.value = false;
+  }
 }
 
 function handleOpenSpatialQueryEvent(event: Event): void {
@@ -4185,7 +4249,7 @@ onMounted(async () => {
       gizmo: { enabled: true, placement: 'top-right', size: 100 },
     });
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
+    const msg = modelOperationError(e, '无法打开三维视图，请检查浏览器图形加速');
     initError.value = msg;
     emitToast({ message: msg });
     return;
@@ -4816,7 +4880,7 @@ onMounted(async () => {
     try {
       await ensureDbMetaInfoLoaded();
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
+      const msg = modelOperationError(e, '无法读取模型信息，请稍后重试');
       initError.value = msg;
       emitToast({ message: msg });
       return;
@@ -5945,16 +6009,16 @@ onMounted(async () => {
 
   const onKeydown = (ev: KeyboardEvent) => {
     if (ev.key === 'Escape' && (measureMenuOpen.value || toolbarSettingsOpen.value)) {
+      if (measureMenuOpen.value) measureTrigger.value?.focus();
       closeToolbarMenus();
       return;
     }
     const target = ev.target as HTMLElement | null;
     const tag = target?.tagName?.toLowerCase() ?? '';
-    const isEditable =
-            tag === 'input' ||
-            tag === 'textarea' ||
-            (target as any)?.isContentEditable === true;
-    if (isEditable) return;
+    if (ev.defaultPrevented || ev.isComposing) return;
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) return;
+    // 让键盘用户能在面板中移动焦点并激活按钮，避免同时确认拾取或重复测量。
+    if (ev.key !== 'Escape' && target?.closest?.('button, summary, [role="button"], .measure-pane')) return;
 
     const dimensionResult = dimensionSystem?.pointer.keyDown(ev);
     if (dimensionResult?.consumed) {
@@ -6340,7 +6404,7 @@ onUnmounted(() => {
         <button type="button" title="显示选中对象" aria-label="显示选中对象" @click.stop="showSelected">
           <Eye /><span>显示</span>
         </button>
-        <button type="button" title="选中对象透视（X-ray）" aria-label="选中对象透视" @click.stop="toggleXraySelected">
+        <button type="button" title="透视选中构件" aria-label="选中对象透视" @click.stop="toggleXraySelected">
           <ScanEye /><span>透视</span>
         </button>
         <button type="button" title="全部隐藏" aria-label="全部隐藏" @click.stop="hideAll">
@@ -6363,7 +6427,7 @@ onUnmounted(() => {
         </button>
         <div class="tool-divider" />
         <button ref="measureTrigger" type="button" title="测量" aria-label="测量"
-          :aria-pressed="isMeasureModeActive" :aria-expanded="measureMenuOpen"
+          :aria-pressed="isMeasureModeActive || componentToWallClearance.picking.value || pipeDistDrawerOpen" :aria-expanded="measureMenuOpen"
           @click.stop="toggleMeasureMenu">
           <Ruler /><span>测量</span><ChevronDown class="tool-chevron" />
         </button>
@@ -6379,55 +6443,14 @@ onUnmounted(() => {
       <div v-if="measureMenuOpen" class="viewer-tool-popup measure-options"
         :style="{ left: `clamp(0px, ${measureMenuLeft}px, 100% - 156px)` }"
         data-testid="left-measure-menu">
-        <button type="button"
-          class="flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-left text-[13px] hover:bg-muted"
-          :class="store.toolMode.value === 'xeokit_measure_distance' ? 'bg-muted' : ''"
-          @click.stop="onLeftMeasureDistanceClick">
-          <Ruler class="h-3.5 w-3.5" />
-          <span>长度测量</span>
-        </button>
-        <button type="button"
-          class="flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-left text-[13px] hover:bg-muted"
-          :class="store.toolMode.value === 'xeokit_measure_elevation_point' ? 'bg-muted' : ''"
-          @click.stop="onLeftMeasureElevationPointClick">
-          <Ruler class="h-3.5 w-3.5" />
-          <span>点标高</span>
-        </button>
-        <button type="button"
-          class="flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-left text-[13px] hover:bg-muted"
-          :class="store.toolMode.value === 'xeokit_measure_elevation_delta' ? 'bg-muted' : ''"
-          @click.stop="onLeftMeasureElevationDeltaClick">
-          <Ruler class="h-3.5 w-3.5" />
-          <span>高差</span>
-        </button>
-        <button type="button"
-          class="flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-left text-[13px] hover:bg-muted"
-          :class="store.toolMode.value === 'xeokit_measure_angle' ? 'bg-muted' : ''"
-          @click.stop="onLeftMeasureAngleClick">
-          <Ruler class="h-3.5 w-3.5" />
-          <span>角度测量</span>
-        </button>
-        <button type="button"
-          class="flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-left text-[13px] hover:bg-muted"
-          :class="store.toolMode.value === 'measure_object_to_object' ? 'bg-muted' : ''"
-          @click.stop="onLeftMeasureObjectToObjectClick">
-          <Ruler class="h-3.5 w-3.5" />
-          <span>构件最近点</span>
-        </button>
-        <button type="button"
-          class="flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-left text-[13px] hover:bg-muted"
-          :class="store.toolMode.value === 'measure_pipe_to_structure' ? 'bg-muted' : ''"
-          @click.stop="onLeftMeasurePipeToStructureClick">
-          <Ruler class="h-3.5 w-3.5" />
-          <span>管-墙/柱</span>
-        </button>
-        <button type="button"
-          class="flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-left text-[13px] hover:bg-muted"
-          :class="store.toolMode.value === 'measure_pipe_to_pipe' ? 'bg-muted' : ''"
-          @click.stop="onLeftMeasurePipeToPipeClick">
-          <Ruler class="h-3.5 w-3.5" />
-          <span>管-管</span>
-        </button>
+        <div v-for="group in MEASUREMENT_GROUPS" :key="group.id" role="group" :aria-label="group.label">
+          <button v-for="item in group.items" :key="item.id" type="button"
+            :aria-pressed="isMeasurementCommandActive(item.commandId)"
+            @click.stop="runMeasurementCommand(item.commandId)">
+            <component :is="ribbonIcons[item.icon]" />
+            <span>{{ item.label }}</span>
+          </button>
+        </div>
       </div>
       <div v-if="toolbarSettingsOpen" class="viewer-tool-popup viewer-settings"
         data-testid="left-settings-popup">
@@ -6672,7 +6695,7 @@ onUnmounted(() => {
               :disabled="!civilGlobalTranslucentEnabled && !civilSelectedTranslucentEnabled"
               @input="onCivilTranslucentOpacityInput(($event.target as HTMLInputElement).value)" />
             <div class="text-[11px] text-muted-foreground">
-              PANE / FLOOR / WALL 等，支持穿透点选
+              可穿透板、楼板、墙等构件点选
             </div>
           </div>
         </div>
@@ -6691,12 +6714,12 @@ onUnmounted(() => {
         <template v-if="modelUnitCompareState.viewMode === 'split'">
           <div class="absolute inset-y-0 left-1/2 border-l border-white/80 shadow-[0_0_0_1px_rgba(15,23,42,0.35)]" />
           <div class="absolute left-3 top-3 rounded bg-blue-600/90 px-2 py-1 text-xs font-semibold text-white shadow"
-            :title="`sesno ${modelUnitCompareState.detail.before.sesno}`">
+            :title="`版本 ${modelUnitCompareState.detail.before.sesno}`">
             A · {{ formatModelUnitVersionTime(modelUnitCompareState.detail.before.version.sessionTime ?? '') || '时间未知' }}
             <span v-if="modelUnitCompareState.detail.before.version.impactKind === 'tombstone'" class="ml-1 font-normal opacity-80">· {{ modelUnitVersionAbsentNote('before') }}</span>
           </div>
           <div class="absolute left-[calc(50%+0.75rem)] top-3 rounded bg-emerald-600/90 px-2 py-1 text-xs font-semibold text-white shadow"
-            :title="`sesno ${modelUnitCompareState.detail.after.sesno}`">
+            :title="`版本 ${modelUnitCompareState.detail.after.sesno}`">
             B · {{ formatModelUnitVersionTime(modelUnitCompareState.detail.after.version.sessionTime ?? '') || '时间未知' }}
             <span v-if="modelUnitCompareState.detail.after.version.impactKind === 'tombstone'" class="ml-1 font-normal opacity-80">· {{ modelUnitVersionAbsentNote('after') }}</span>
           </div>
@@ -6705,7 +6728,7 @@ onUnmounted(() => {
           class="absolute left-3 top-3 rounded px-2 py-1 text-xs font-semibold text-white shadow"
           :class="modelUnitCompareState.activeSide === 'before' ? 'bg-blue-600/90' : 'bg-emerald-600/90'"
           :data-side="modelUnitCompareState.activeSide"
-          :title="`sesno ${modelUnitCompareState.activeSide === 'before' ? modelUnitCompareState.detail.before.sesno : modelUnitCompareState.detail.after.sesno}`"
+          :title="`版本 ${modelUnitCompareState.activeSide === 'before' ? modelUnitCompareState.detail.before.sesno : modelUnitCompareState.detail.after.sesno}`"
           data-testid="viewer-model-unit-side-badge">
           {{ modelUnitCompareState.activeSide === 'before' ? 'A' : 'B' }} ·
           {{ formatModelUnitVersionTime((modelUnitCompareState.activeSide === 'before' ? modelUnitCompareState.detail.before : modelUnitCompareState.detail.after).version.sessionTime ?? '') || '时间未知' }}
@@ -6725,7 +6748,7 @@ onUnmounted(() => {
           </span>
           <span v-if="modelUnitCompareState.diffOnly === true"
             class="rounded bg-foreground/85 px-1.5 py-0.5 font-medium text-background"
-            data-testid="viewer-model-unit-compare-diff-only-tag">只看差异 · 未变已藏</span>
+            data-testid="viewer-model-unit-compare-diff-only-tag">只看差异</span>
         </div>
       </div>
 
@@ -6736,7 +6759,7 @@ onUnmounted(() => {
         @pointerdown.stop
         @wheel.stop>
         <div class="flex items-center justify-between gap-2">
-          <div class="text-xs font-medium">DTX LOD Debug</div>
+          <div class="text-xs font-medium">模型精度调试</div>
           <button type="button"
             class="inline-flex h-7 w-7 items-center justify-center rounded border border-input bg-background hover:bg-muted"
             title="关闭"
@@ -6747,7 +6770,7 @@ onUnmounted(() => {
 
         <div class="mt-2 grid grid-cols-2 gap-2 text-xs">
           <label class="flex flex-col gap-1">
-            <span class="text-muted-foreground">L1 px</span>
+            <span class="text-muted-foreground">一级阈值（像素）</span>
             <input v-model.number="lodUiConfig.l1Px"
               type="number"
               min="1"
@@ -6755,7 +6778,7 @@ onUnmounted(() => {
               class="h-8 rounded border border-input bg-background px-2" />
           </label>
           <label class="flex flex-col gap-1">
-            <span class="text-muted-foreground">L2 px</span>
+            <span class="text-muted-foreground">二级阈值（像素）</span>
             <input v-model.number="lodUiConfig.l2Px"
               type="number"
               min="1"
@@ -6772,7 +6795,7 @@ onUnmounted(() => {
               class="h-8 rounded border border-input bg-background px-2" />
           </label>
           <label class="flex flex-col gap-1">
-            <span class="text-muted-foreground">settle ms</span>
+            <span class="text-muted-foreground">稳定时间（毫秒）</span>
             <input v-model.number="lodUiConfig.settleMs"
               type="number"
               min="0"
@@ -6782,19 +6805,16 @@ onUnmounted(() => {
         </div>
 
         <div class="mt-2 border-t border-border pt-2">
-          <div class="text-xs font-medium">预热（L2，仅影响后续加载）</div>
+          <div class="text-xs font-medium">预加载二级模型（下次加载生效）</div>
           <div class="mt-2 grid grid-cols-2 gap-2 text-xs">
-            <label class="flex items-center gap-2">
+            <label class="col-span-2 flex items-center gap-2">
               <input v-model="lodPrewarmUiConfig.enabled"
                 type="checkbox"
                 class="h-4 w-4" />
               <span>启用</span>
             </label>
-            <div class="text-[10px] text-muted-foreground">
-              keys: dtx_lod_prewarm*
-            </div>
             <label class="flex flex-col gap-1">
-              <span class="text-muted-foreground">topK</span>
+              <span class="text-muted-foreground">预加载上限</span>
               <input v-model.number="lodPrewarmUiConfig.topK"
                 type="number"
                 min="1"
@@ -6802,7 +6822,7 @@ onUnmounted(() => {
                 class="h-8 rounded border border-input bg-background px-2" />
             </label>
             <label class="flex flex-col gap-1">
-              <span class="text-muted-foreground">minCount</span>
+              <span class="text-muted-foreground">最少构件数</span>
               <input v-model.number="lodPrewarmUiConfig.minCount"
                 type="number"
                 min="1"
@@ -6833,11 +6853,12 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div v-if="store.toolMode.value !== 'none' && store.toolMode.value !== 'annotation_cloud' && activeMeasureTools && modelUnitCompareState?.viewMode !== 'split'"
+      <div v-if="store.toolMode.value !== 'none' && store.toolMode.value !== 'annotation_cloud' && (activeMeasureStatusText || activeMeasureHoverText) && modelUnitCompareState?.viewMode !== 'split'"
+        data-testid="viewer-tool-hint"
         class="pointer-events-none absolute bottom-2 right-2 max-w-[min(30rem,calc(100%-1rem))] rounded-sm border border-border bg-white px-2 py-1 text-xs text-foreground"
         style="z-index: 940">
-        <div>{{ activeMeasureStatusText }}</div>
-        <div v-if="activeMeasureHoverText" class="mt-1 text-muted-foreground">
+        <div v-if="activeMeasureStatusText">{{ activeMeasureStatusText }}</div>
+        <div v-if="activeMeasureHoverText" class="text-muted-foreground">
           {{ activeMeasureHoverText }}
         </div>
       </div>
@@ -6864,7 +6885,7 @@ onUnmounted(() => {
             <button v-if="modelLoadStoppable"
               type="button"
               class="pointer-events-auto inline-flex h-5 items-center gap-1 rounded border border-border px-1.5 text-[11px] leading-4 text-foreground hover:bg-muted"
-              title="停：停掉剩下的批次，把这个节点这次画出来的收起来；已取到的数据留着，再点眼睛会更快"
+              title="停止加载并隐藏本次新增构件，保留缓存"
               data-testid="model-load-status-stop"
               @mousedown.stop
               @click.stop="stopCurrentModelLoad">
@@ -6878,6 +6899,32 @@ onUnmounted(() => {
             :style="{ width: `${modelLoadStatus.state.value.progress}%` }" />
         </div>
       </div>
+
+      <section v-if="componentToWallClearance.picking.value"
+        class="measure-pane m-float" aria-label="构件至墙净距" data-testid="wall-clearance-picker"
+        @mousedown.stop @pointerdown.stop @click.stop @wheel.stop>
+        <div class="m-scroll">
+          <div class="m-heading">
+            <span>构件至墙净距</span>
+            <span class="m-subtle">源构件 {{ componentToWallClearance.sourceRefno.value }}</span>
+          </div>
+          <div class="m-section">
+            <div class="m-row m-between">
+              <span role="status" class="m-grow">
+                {{ componentToWallClearance.targets.value.length ? '墙 ' + componentToWallClearance.targets.value[0] : '在视图中点选墙面' }}
+              </span>
+              <button type="button" title="取消拾取 (Esc)" @click="componentToWallClearance.cancel">取消</button>
+              <button type="button" class="m-primary" title="计算净距 (Enter)"
+                :disabled="!componentToWallClearance.targets.value.length" @click="store.confirmPickRefno">
+                确认
+              </button>
+            </div>
+            <p v-if="componentToWallClearance.targets.value.length > 1" class="m-warning">
+              已选 {{ componentToWallClearance.targets.value.length }} 堵墙，仅计算第一堵。
+            </p>
+          </div>
+        </div>
+      </section>
 
       <SpatialQueryDrawer v-model:open="spatialQueryOpen" />
 
@@ -6904,7 +6951,6 @@ onUnmounted(() => {
 
       <ObjectMeasureDrawer v-if="store.toolMode.value === 'measure_object_to_object' && toolsRef"
         :title="'构件最近点测量'"
-        :subtitle="'点击模型或在模型树中双选两个构件'"
         :status-text="toolsRef.objectToObjectUiState.value.statusText"
         :source-refno="toolsRef.objectToObjectUiState.value.sourceRefno"
         :target-refno="toolsRef.objectToObjectUiState.value.targetRefno"
@@ -6918,8 +6964,8 @@ onUnmounted(() => {
           store.toolMode.value === 'measure_point_to_object'
             ? '点到面测量'
             : store.toolMode.value === 'measure_pipe_to_structure'
-              ? '管-结构/墙 最近点测量'
-              : '管-管 最近点测量'
+              ? '管道至墙柱净距'
+              : '管间中心距'
         "
         :status-text="toolsRef.statusText.value"
         @pointerdown.stop
@@ -6940,7 +6986,9 @@ onUnmounted(() => {
         :y="measurementContextMenu.y"
         :record="measurementContextMenuRecord"
         :axis-breakdown-enabled="measurementStyle.state.distanceShowAxisBreakdown"
-        :display-unit="unitSettings.displayUnit.value"
+        :can-repeat="store.toolMode.value === 'xeokit_measure_distance' && measurementStyle.state.distanceMeasureVariant === 'point-to-point' && !store.currentXeokitDistanceDraft.value"
+        :display-unit="measurementMenuUnit"
+        :uses-distance-unit="usesDistanceUnit"
         @close="closeMeasurementContextMenu"
         @toggle-axis="onMeasurementMenuToggleAxis"
         @change-unit="onMeasurementMenuChangeUnit"
@@ -6997,6 +7045,10 @@ onUnmounted(() => {
   flex: 1;
   min-height: 0;
   isolation: isolate;
+}
+/* 方向球的透明命中层只响应未被工具窗覆盖的区域。 */
+.viewer-panel-container :deep(.dtx-viewport-gizmo) {
+  z-index: 920 !important;
 }
 .viewer-tools,
 .viewer-commands,
@@ -7074,6 +7126,22 @@ onUnmounted(() => {
   padding: 4px;
   width: 156px;
 }
+.measure-options > div + div {
+  border-top: 1px solid var(--workbench-line);
+  padding-top: 3px;
+}
+.measure-options button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  padding: 5px 7px;
+  gap: 8px;
+  border-radius: 2px;
+  text-align: left;
+}
+.measure-options button svg { width: 15px; height: 15px; }
+.measure-options button:hover { background: var(--workbench-hover); }
+.measure-options button[aria-pressed='true'] { color: var(--workbench-blue); background: var(--workbench-selected); }
 .viewer-settings {
   right: 0;
   width: 300px;

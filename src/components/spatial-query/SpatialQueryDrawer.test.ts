@@ -24,6 +24,7 @@ type DraftState = SpatialQueryDraft;
 
 const applyCurrentSelection = vi.fn();
 const startPickCenter = vi.fn();
+const cancelPickCenter = vi.fn();
 const submitQuery = vi.fn();
 /** 翻页 / 改排序：沿用上一次结果的请求重查，不重解中心 */
 const requeryResults = vi.fn();
@@ -44,7 +45,7 @@ const showModelByRefnosMock = vi.fn(async (_options?: unknown) => ({ ok: [] as s
 const setMode = vi.fn((mode: SpatialQueryDraft['mode']) => {
   stubState.draft.mode = mode;
 });
-/** 房间过滤（ADR 0067）：清单拉取 / 增删 / 「当前选中所在房间」/ 归属解析 / 房间属性，全部由 store 给，抽屉只画 */
+/** 房间筛选（ADR 0067）：清单拉取 / 增删 / 「当前选中所在房间」/ 归属解析 / 房间属性，全部由 store 给，抽屉只画 */
 const roomStoreMocks = {
   setGroupDimension: vi.fn((dimension: SpatialQueryGroupDimension) => {
     stubState.groupDimension.value = dimension;
@@ -76,8 +77,10 @@ const roomStoreMocks = {
 };
 
 const stubState = {
+  pickingCenter: ref(false),
   draft: reactive<DraftState>({
     mode: 'distance',
+    resultView: 'tree',
     rangeCenterSource: 'selected',
     distanceCenterSource: 'refno',
     refno: '',
@@ -103,7 +106,7 @@ const stubState = {
   canSubmit: ref(true) as Ref<boolean>,
   /** 「每页数量」是否为正整数（store 算，抽屉据此标红输入框） */
   hasValidPageLimit: ref(true) as Ref<boolean>,
-  /** legacy 源有专业维度、没有房间过滤；gen-model-v1 的用例按需翻 */
+  /** legacy 源有专业维度、没有房间筛选；gen-model-v1 的用例按需翻 */
   spatialCapabilities: ref<SpatialQueryCapabilities>({ specValues: true, branCenterline: true, keywordMatchesName: true, nameSortExact: true, rooms: false, tree: false }) as Ref<SpatialQueryCapabilities>,
   /** 在册房间清单与房间体制状态（store 的 `loadRoomOptions` 填） */
   roomOptions: ref<SpatialQueryRoomOption[]>([]) as Ref<SpatialQueryRoomOption[]>,
@@ -119,11 +122,13 @@ vi.mock('@/composables/useSpatialQuery', () => ({
     setMode,
     applyCurrentSelection,
     startPickCenter,
+    cancelPickCenter,
     submitQuery,
     requeryResults,
     clearResults,
     activateResult,
     countLoadTargets,
+    currentQuerySignal: () => undefined,
     loadResults,
     showOnlySpecGroup,
     showOnlyDbnumGroup,
@@ -170,7 +175,9 @@ function mountDrawer() {
 
 function resetDraft() {
   const initial: DraftState = {
+    includeIntersectingRooms: false,
     mode: 'distance',
+    resultView: 'tree',
     rangeCenterSource: 'selected',
     distanceCenterSource: 'refno',
     refno: '',
@@ -275,6 +282,8 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
   beforeEach(() => {
     applyCurrentSelection.mockReset();
     startPickCenter.mockReset();
+    cancelPickCenter.mockReset();
+    stubState.pickingCenter.value = false;
     submitQuery.mockReset();
     requeryResults.mockReset();
     roomStoreMocks.roomsOf.mockReset();
@@ -315,13 +324,13 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     document.body.innerHTML = '';
   });
 
-  it('distance 模式下显示"拾取物项"按钮，点击触发 applyCurrentSelection', async () => {
+  it('distance 模式下显示"拾取构件"按钮，点击触发 applyCurrentSelection', async () => {
     const { host, unmount } = mountDrawer();
     await nextTick();
 
     const pickButton = host.querySelector('[data-testid="pick-from-selection"]') as HTMLButtonElement | null;
     expect(pickButton).toBeTruthy();
-    expect(pickButton?.textContent).toContain('拾取物项');
+    expect(pickButton?.textContent).toContain('拾取构件');
 
     pickButton?.click();
     await nextTick();
@@ -331,33 +340,33 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     unmount();
   });
 
-  it('distance 模式多一档「沿 BRAN 中心线」：点选后仍用 refno 输入区并给出口径提示；数据源没这一档时按钮不出现、残留选择退回 refno', async () => {
+  it('distance 模式多一档「沿管道中心线」：点选后仍用 refno 输入区并给出口径提示；数据源没这一档时按钮不出现、残留选择退回 refno', async () => {
     const { host, unmount } = mountDrawer();
     await nextTick();
 
     const centerlineButton = host.querySelector('[data-testid="distance-source-bran-centerline"]') as HTMLButtonElement | null;
     expect(centerlineButton).toBeTruthy();
-    expect(centerlineButton?.textContent).toContain('沿 BRAN 中心线');
+    expect(centerlineButton?.textContent).toContain('沿管道中心线');
 
     centerlineButton?.click();
     await nextTick();
 
     expect(stubState.draft.distanceCenterSource).toBe('bran_centerline');
     expect(host.querySelector('[data-testid="pick-from-selection"]')).toBeTruthy();
-    expect(host.textContent).toContain('拾取起始 BRAN');
-    expect(host.textContent).toContain('走廊外扩距离');
+    expect(host.textContent).toContain('起始管道编号');
+    expect(host.textContent).toContain('从管道中心线向外量距');
     expect(host.querySelector('[data-testid="distance-source-bran-centerline"]')?.className).toContain('bg-brand-subtle');
-    // 中心线档不画「量到整个包围盒」提示（那句只针对普通 refno 档）
+    // 中心线档不画「量到包围盒」提示（那句只针对普通 refno 档）
     expect(host.querySelector('[data-testid="distance-refno-box-hint"]')).toBeNull();
 
-    // 回到「通过 Refno」：给出「半径量到整个包围盒表面、不是到一个点」的口径提示
+    // 回到「通过编号」：给出「半径量到包围盒表面、不是到一个点」的口径提示
     stubState.draft.distanceCenterSource = 'refno';
     await nextTick();
     const boxHint = host.querySelector('[data-testid="distance-refno-box-hint"]');
     expect(boxHint).toBeTruthy();
-    expect(boxHint?.textContent).toContain('整个包围盒');
+    expect(boxHint?.textContent).toContain('包围盒');
 
-    // gen-model-v1 没有中心线：按钮消失，已选的那一档退回「通过 Refno」
+    // gen-model-v1 没有中心线：按钮消失，已选的那一档退回「通过编号」
     stubState.spatialCapabilities.value = { specValues: false, branCenterline: false, keywordMatchesName: false, nameSortExact: false, rooms: false, tree: false };
     await nextTick();
 
@@ -368,22 +377,81 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     unmount();
   });
 
-  it('已有 refno 时展示绿色状态圆点和 refno 文本；清空时显示"尚未选中物项"', async () => {
+  it('手填和当前选中共用一个 Refno 输入框，清空时不再显示前一次物项', async () => {
     const { host, unmount } = mountDrawer();
-    await nextTick();
-
-    const dot = host.querySelector('[data-testid="pick-from-selection"]')?.parentElement?.querySelector('span.rounded-full') as HTMLElement | null;
-    expect(dot).toBeTruthy();
-    expect(dot?.className).toContain('bg-gray-300');
-    expect(host.textContent).toContain('尚未选中物项');
-
+    const input = host.querySelector<HTMLInputElement>('[data-testid="spatial-refno-input"]')!;
     stubState.draft.refno = '24381_100818';
     await nextTick();
+    expect(input.value).toBe('24381_100818');
+    input.value = '';
+    input.dispatchEvent(new Event('input'));
+    expect(stubState.draft.refno).toBe('');
+    expect(host.textContent).not.toContain('24381_100818');
+    unmount();
+  });
 
-    const updatedDot = host.querySelector('[data-testid="pick-from-selection"]')?.parentElement?.querySelector('span.rounded-full') as HTMLElement | null;
-    expect(updatedDot?.className).toContain('bg-success');
-    expect(host.textContent).toContain('24381_100818');
+  it('半径输入留空、越界或超过毫米精度时禁用查询和回车，修正后可回车提交', async () => {
+    const { host, unmount } = mountDrawer();
+    const input = host.querySelector<HTMLInputElement>('[data-testid="spatial-radius-input"]')!;
+    const submit = host.querySelector<HTMLButtonElement>('[data-testid="spatial-submit"]')!;
+    for (const value of ['', '0', '-2', '0.0001', '101', '2.3456']) {
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+      await nextTick();
+      expect(submit.disabled).toBe(true);
+      expect(input.getAttribute('aria-invalid')).toBe('true');
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      expect(submitQuery).not.toHaveBeenCalled();
+    }
+    input.value = '1.256';
+    input.dispatchEvent(new Event('input'));
+    await nextTick();
+    expect(stubState.draft.radius).toBe(1256);
+    expect(submit.disabled).toBe(false);
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(submitQuery).toHaveBeenCalledTimes(1);
+    unmount();
+  });
 
+  it('两种模式默认按房间层级查询，只有构件列表显示排序和分页', async () => {
+    stubState.spatialCapabilities.value = { ...stubState.spatialCapabilities.value, rooms: true, tree: true };
+    const { host, unmount } = mountDrawer();
+    const get = (id: string) => host.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
+    get('spatial-advanced-toggle')!.click();
+    await nextTick();
+    for (const mode of ['range', 'distance']) {
+      get(`spatial-mode-${mode}`)!.click();
+      await nextTick();
+      expect(get('spatial-view-tree')?.getAttribute('aria-pressed')).toBe('true');
+      expect(get('spatial-page-limit')).toBeNull();
+      expect(get('spatial-sort-distanceAsc')).toBeNull();
+      expect(host.textContent).toContain('无需预选房间');
+    }
+    get('spatial-view-list')!.click();
+    await nextTick();
+    expect(stubState.draft.resultView).toBe('list');
+    expect(get('spatial-page-limit')).toBeTruthy();
+    expect(get('spatial-sort-distanceAsc')).toBeTruthy();
+    unmount();
+  });
+
+  it('两个入口在房间层级提供相交选项，列表不提供，编辑条件不立即重查', async () => {
+    stubState.spatialCapabilities.value = { ...stubState.spatialCapabilities.value, rooms: true, tree: true };
+    const { host, unmount } = mountDrawer();
+    const get = (id: string) => host.querySelector<HTMLInputElement>(`[data-testid="${id}"]`);
+    const box = () => get('spatial-include-intersecting-rooms');
+    expect(box()?.checked).toBe(false);
+    box()!.click();
+    await nextTick();
+    expect(stubState.draft.includeIntersectingRooms).toBe(true);
+    get('spatial-mode-range')!.click();
+    await nextTick();
+    expect(box()).not.toBeNull();
+    get('spatial-view-list')!.click();
+    await nextTick();
+    expect(box()).toBeNull();
+    expect(submitQuery).not.toHaveBeenCalled();
+    expect(requeryResults).not.toHaveBeenCalled();
     unmount();
   });
 
@@ -438,7 +506,7 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     await nextTick();
 
     expect(host.textContent).toContain('空间查询');
-    expect(host.textContent).toContain('距离查询');
+    expect(host.textContent).toContain('查看周边物项');
     expect(host.textContent).toContain('半径');
     expect(host.textContent).toContain('1 m');
     expect(host.textContent).toContain('3 项');
@@ -461,9 +529,9 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     expect(host.textContent).toContain('更多条件');
     expect(host.textContent).not.toContain('查询形状');
     expect(host.textContent).not.toContain('每页数量');
-    expect(host.textContent).not.toContain('Noun 类型');
-    expect(host.textContent).not.toContain('关键字');
-    expect(host.textContent).not.toContain('专业过滤');
+    expect(host.textContent).not.toContain('构件类型');
+    expect(host.textContent).not.toContain('关键词');
+    expect(host.textContent).not.toContain('专业筛选');
 
     const advancedToggle = host.querySelector('[data-testid="spatial-advanced-toggle"]') as HTMLButtonElement | null;
     expect(advancedToggle).toBeTruthy();
@@ -474,9 +542,9 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     expect(advancedToggle?.getAttribute('aria-expanded')).toBe('true');
     expect(host.textContent).toContain('查询形状');
     expect(host.textContent).toContain('每页数量');
-    expect(host.textContent).toContain('Noun 类型');
-    expect(host.textContent).toContain('关键字');
-    expect(host.textContent).toContain('专业过滤');
+    expect(host.textContent).toContain('构件类型');
+    expect(host.textContent).toContain('关键词');
+    expect(host.textContent).toContain('专业筛选');
     expect(host.textContent).toContain('显示负实体');
     const includeNegativeCheckbox = host.querySelector('[data-testid="include-negative-checkbox"]') as HTMLInputElement | null;
     expect(includeNegativeCheckbox).toBeTruthy();
@@ -520,22 +588,41 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     unmount();
   });
 
-  it('range 模式手输坐标：坐标格清空（v-model.number 写进 \'\'）时中心摘要显示「—」而不是抛错', async () => {
+  it('拾取时让出画布，取消保留原起点，关闭时退出拾取模式', async () => {
+    stubState.draft.mode = 'range';
+    stubState.draft.rangeCenterSource = 'coordinates';
+    stubState.draft.center.x = 123;
     const { host, unmount } = mountDrawer();
+    Array.from(host.querySelectorAll('button')).find(button => button.textContent?.trim() === '拾取中心')!.click();
+    expect(startPickCenter).toHaveBeenCalledOnce();
+    stubState.pickingCenter.value = true;
     await nextTick();
+    const drawer = host.querySelector<HTMLElement>('[data-testid="spatial-query-drawer"]')!;
+    expect(drawer.style.display).toBe('none');
+    host.querySelector<HTMLButtonElement>('[data-testid="spatial-pick-prompt"] button')!.click();
+    expect(cancelPickCenter).toHaveBeenCalledOnce();
+    stubState.pickingCenter.value = false;
+    await nextTick();
+    expect(drawer.style.display).not.toBe('none');
+    expect(stubState.draft.rangeCenterSource).toBe('coordinates');
+    expect(stubState.draft.center.x).toBe(123);
+    stubState.pickingCenter.value = true;
+    await nextTick();
+    unmount();
+    expect(cancelPickCenter).toHaveBeenCalledTimes(2);
+  });
 
+  it('手输坐标清空或无效时标出对应坐标并提示', async () => {
     stubState.draft.mode = 'range';
     stubState.draft.rangeCenterSource = 'coordinates';
     stubState.draft.center = { x: 1234, y: 5678, z: 910 };
-    await nextTick();
-    expect(host.textContent).toContain('1234, 5678, 910');
-
-    // Vue 的 looseToNumber 对空串转不动，原样写回 ''；改前 centerSummary 直接 toFixed → TypeError，整段摘要渲染挂掉
+    const { host, unmount } = mountDrawer();
+    expect(host.textContent).not.toContain('请填写有效的');
     (stubState.draft.center as unknown as { x: unknown }).x = '';
     stubState.draft.center.z = Number.NaN;
     await nextTick();
-    expect(host.textContent).toContain('—, 5678, —');
-
+    expect(host.querySelectorAll('input[aria-invalid="true"]')).toHaveLength(2);
+    expect(host.textContent).toContain('请填写有效的 X、Y、Z 坐标');
     unmount();
   });
 
@@ -545,21 +632,21 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     (host.querySelector('[data-testid="spatial-advanced-toggle"]') as HTMLButtonElement).click();
     await nextTick();
 
-    expect(host.querySelector('[data-testid="spatial-keyword-label"]')?.textContent).toContain('关键字（Refno / Noun / 名称）');
+    expect(host.querySelector('[data-testid="spatial-keyword-label"]')?.textContent).toContain('关键词');
     expect((host.querySelector('[data-testid="spatial-keyword-input"]') as HTMLInputElement).placeholder).toContain('名称');
 
     // gen-model-v1：服务端不按名称匹配，文案不再许诺「名称」（改前写死「Refno / 名称」）
     stubState.spatialCapabilities.value = { specValues: false, branCenterline: false, keywordMatchesName: false, nameSortExact: false, rooms: false, tree: false };
     await nextTick();
-    expect(host.querySelector('[data-testid="spatial-keyword-label"]')?.textContent).toContain('关键字（Refno / Noun）');
+    expect(host.querySelector('[data-testid="spatial-keyword-label"]')?.textContent).toContain('关键词');
     expect(host.querySelector('[data-testid="spatial-keyword-label"]')?.textContent).not.toContain('名称');
-    expect((host.querySelector('[data-testid="spatial-keyword-input"]') as HTMLInputElement).placeholder).toContain('不按名称匹配');
+    expect((host.querySelector('[data-testid="spatial-keyword-input"]') as HTMLInputElement).placeholder).toContain('编号或类型');
 
     // 每页数量清空：store 判无效 → 输入框标红 + 提示；有效时没有提示
     expect(host.querySelector('[data-testid="spatial-page-limit-hint"]')).toBeNull();
     stubState.hasValidPageLimit.value = false;
     await nextTick();
-    expect(host.querySelector('[data-testid="spatial-page-limit-hint"]')?.textContent).toContain('请填 ≥ 1 的整数');
+    expect(host.querySelector('[data-testid="spatial-page-limit-hint"]')?.textContent).toContain('请输入正整数');
     expect(host.querySelector('[data-testid="spatial-page-limit"]')?.className).toContain('border-danger');
     stubState.hasValidPageLimit.value = true;
     await nextTick();
@@ -586,8 +673,8 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     // gen-model-v1：只为本页补名字、全集按 Noun / Refno 近似排 → 按钮下方提示 + tooltip 说明
     stubState.spatialCapabilities.value = { specValues: false, branCenterline: false, keywordMatchesName: false, nameSortExact: false, rooms: false, tree: false };
     await nextTick();
-    expect(hint()?.textContent).toContain('当前源不按名称排整个命中集合');
-    expect(byName().title).toContain('近似');
+    expect(hint()?.textContent).toContain('仅本页补全名称');
+    expect(byName().title).toContain('跨页按类型和编号排序');
 
     // 没选「按名称」就不提示
     stubState.draft.sortBy = 'distanceAsc';
@@ -597,7 +684,7 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     unmount();
   });
 
-  it('查询结果数据中的过滤选项会驱动专业过滤项', async () => {
+  it('查询结果数据中的过滤选项会驱动专业筛选项', async () => {
     stubState.resultSet.value = {
       ...makeResultSet(2),
       filterOptions: {
@@ -627,7 +714,7 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     unmount();
   });
 
-  it('range 模式「当前选中」选中的是没加载几何的 owner 时，中心摘要显示 refno 与「由服务端解中心」，解出后回到坐标', async () => {
+  it('range 模式「当前选中」选中的是没加载几何的 owner 时，中心摘要显示 refno 与「查询时计算中心」，解出后回到坐标', async () => {
     const { host, unmount } = mountDrawer();
     await nextTick();
 
@@ -636,20 +723,20 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     stubState.draft.center = { x: 5964, y: 9972, z: 16552 };
     stubState.selectedCenterRefno.value = '24381_145000';
     await nextTick();
-    expect(host.textContent).toContain('24381_145000 · 未加载几何，查询时由服务端解中心');
+    expect(host.textContent).toContain('24381_145000 · 模型未加载，查询时计算中心');
     expect(host.textContent).not.toContain('5964, 9972, 16552');
 
     // 服务端 center 回来后 store 清掉 refno → 摘要回到坐标
     stubState.selectedCenterRefno.value = null;
     await nextTick();
     expect(host.textContent).toContain('5964, 9972, 16552');
-    expect(host.textContent).not.toContain('由服务端解中心');
+    expect(host.textContent).not.toContain('查询时计算中心');
 
     // 只对「当前选中」生效：手输坐标下即使残留 refno 也显示坐标
     stubState.selectedCenterRefno.value = '24381_145000';
     stubState.draft.rangeCenterSource = 'coordinates';
     await nextTick();
-    expect(host.textContent).not.toContain('由服务端解中心');
+    expect(host.textContent).not.toContain('查询时计算中心');
 
     unmount();
   });
@@ -672,7 +759,7 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     const radiusLabel = allLabels.find((label) => label.textContent?.includes('查询半径 (m)'));
     expect(radiusLabel).toBeDefined();
 
-    // 「当前选中」档给出「以包围盒中心点量距、未加载几何则按整个包围盒解」的口径提示；切到手输坐标即消失
+    // 「当前选中」档给出「以包围盒中心点量距、未加载几何则按包围盒解」的口径提示；切到手输坐标即消失
     const selectedHint = host.querySelector('[data-testid="range-selected-center-hint"]');
     expect(selectedHint).toBeTruthy();
     expect(selectedHint?.textContent).toContain('包围盒');
@@ -731,6 +818,22 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     unmount();
   });
 
+  it('筛选后本页为空仍可继续翻页，不显示 0-0 范围', async () => {
+    const result = makeResultSet(0, { page: 1, perPage: 20, total: 25, hasMore: true });
+    result.request.filters.onlyVisible = true;
+    stubState.resultSet.value = result;
+    const { host, unmount } = mountDrawer();
+    await nextTick();
+    await expandResults(host);
+    expect(host.textContent).toContain('本页没有符合条件的构件');
+    expect(host.textContent).not.toContain('当前 0-0');
+    const nextButton = host.querySelector<HTMLButtonElement>('[data-testid="spatial-result-page-next"]');
+    expect(nextButton?.disabled).toBe(false);
+    nextButton?.click();
+    expect(requeryResults).toHaveBeenCalledWith({ page: 2 });
+    unmount();
+  });
+
   it('「仅看已加载 / 仅看当前可见」的纯本地结果（localOnly）：分页行改成「本地扫描 · 不分页」，不画翻页按钮', async () => {
     stubState.resultSet.value = {
       ...makeResultSet(3, { page: 1, perPage: 100, total: 3 }),
@@ -764,13 +867,17 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
 
     await expandResults(host);
     await flushMicrotasks();
+    expect(roomStoreMocks.roomsOf).not.toHaveBeenCalled();
+    host.querySelector<HTMLButtonElement>('[data-testid="spatial-room-list-toggle"]')!.click();
+    await nextTick();
+    await flushMicrotasks();
     await nextTick();
 
     // 归属：每个条目一发、不取属性；属性：每个房间一发（改前每个条目各打一发 ancestors + 一发属性，且打的是旧后端）
     expect(roomStoreMocks.roomsOf).toHaveBeenCalledTimes(3);
     expect(roomStoreMocks.roomAttributes).toHaveBeenCalledTimes(2);
     expect(roomStoreMocks.roomAttributes.mock.calls.map((call) => call[0]).sort()).toEqual(['room_a', 'room_b']);
-    expect(host.textContent).toContain('当前页涉及 2 个房间');
+    expect(host.textContent).toContain('2 间');
     expect(host.textContent).toContain('房间 room_a');
     expect(host.textContent).toContain('2 项');
     expect(host.textContent).toContain('房间 room_b');
@@ -789,7 +896,7 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     await flushMicrotasks();
     await nextTick();
     expect(roomStoreMocks.roomsOf).toHaveBeenCalledTimes(5);
-    expect(host.textContent).toContain('当前页涉及 1 个房间');
+    expect(host.textContent).toContain('1 间');
 
     unmount();
   });
@@ -797,7 +904,7 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
   it('房间列表：一个构件横跨两间房就在两间房里各计一次；归属取数失败的条目跳过；在册清单里有的房间先用清单的名字', async () => {
     stubState.roomOptions.value = [{ refno: 'room_a', roomNum: 'A101', name: '/A101-RM', dbnum: 17496, panelCount: 4 }];
     roomStoreMocks.roomsOf.mockImplementation(async (refno: string) => {
-      if (refno === '24381_100001') return ['room_a', 'room_b'];
+      if (refno === '24381_100001') return ['room_a', 'room_a', 'room_b'];
       if (refno === '24381_100002') throw new Error('lookup failed');
       return ['room_b'];
     });
@@ -808,9 +915,14 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     await nextTick();
     await expandResults(host);
     await flushMicrotasks();
+    expect(roomStoreMocks.roomsOf).not.toHaveBeenCalled();
+    host.querySelector<HTMLButtonElement>('[data-testid="spatial-room-list-toggle"]')!.click();
+    await nextTick();
+    await flushMicrotasks();
     await nextTick();
 
-    expect(host.textContent).toContain('当前页涉及 2 个房间');
+    expect(host.textContent).toContain('2 间');
+    expect(host.textContent).toContain('1 项房间归属查询失败');
     // room_a：属性取不到（success:false）→ 名字来自在册清单
     expect(host.textContent).toContain('/A101-RM');
     // room_b：两条（100001 横跨 + 100003）
@@ -821,9 +933,29 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     unmount();
   });
 
-  // ---- 房间过滤（ADR 0067）----
+  it('关闭房间列表时不再派发队列中剩余的请求，也不会被旧查询回填', async () => {
+    let finish!: (rooms: string[]) => void;
+    const firstBatch = new Promise<string[]>((resolve) => { finish = resolve; });
+    roomStoreMocks.roomsOf.mockReturnValue(firstBatch);
+    stubState.resultSet.value = makeResultSet(40);
+    const { host, unmount } = mountDrawer();
+    await expandResults(host);
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="spatial-room-list-toggle"]')!;
+    button.click();
+    await nextTick();
+    expect(roomStoreMocks.roomsOf).toHaveBeenCalledTimes(4);
+    button.click();
+    await nextTick();
+    finish(['room_a']);
+    await flushMicrotasks();
+    expect(roomStoreMocks.roomsOf).toHaveBeenCalledTimes(4);
+    expect(roomStoreMocks.roomAttributes).not.toHaveBeenCalled();
+    unmount();
+  });
 
-  it('房间过滤：legacy 源（capabilities.rooms=false）不画房间块、也不拉清单', async () => {
+  // ---- 房间筛选（ADR 0067）----
+
+  it('房间筛选：legacy 源（capabilities.rooms=false）不画房间块、也不拉清单', async () => {
     const { host, unmount } = mountDrawer();
     await nextTick();
     (host.querySelector('[data-testid="spatial-advanced-toggle"]') as HTMLButtonElement).click();
@@ -833,7 +965,7 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     unmount();
   });
 
-  it('房间过滤：v1 源打开抽屉就拉清单；服务端 disabled 时整块换成一句原因；error 时给「重试」', async () => {
+  it('房间筛选：v1 源打开抽屉就拉清单；服务端 disabled 时整块换成一句原因；error 时给「重试」', async () => {
     stubState.spatialCapabilities.value = { specValues: true, branCenterline: true, keywordMatchesName: false, nameSortExact: false, rooms: true, tree: true };
     stubState.roomsStatus.value = { status: 'disabled', reason: 'room_membership=false：服务端未开启房间归属计算' };
 
@@ -846,21 +978,20 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     const block = host.querySelector('[data-testid="room-filter"]');
     expect(block).not.toBeNull();
     const unavailable = host.querySelector('[data-testid="room-filter-unavailable"]');
-    expect(unavailable?.textContent).toContain('服务端未开启房间归属计算');
-    expect(unavailable?.textContent).toContain('room_membership=false');
+    expect(unavailable?.textContent?.trim()).toBe('未启用房间归属计算');
     expect(host.querySelector('[data-testid="room-search-input"]')).toBeNull();
     expect(host.querySelector('[data-testid="room-filter-retry"]')).toBeNull();
 
     stubState.roomsStatus.value = { status: 'error', reason: 'HTTP 500' };
     await nextTick();
-    expect(host.querySelector('[data-testid="room-filter-unavailable"]')?.textContent).toContain('房间清单取不到');
+    expect(host.querySelector('[data-testid="room-filter-unavailable"]')?.textContent).toContain('无法获取房间清单');
     (host.querySelector('[data-testid="room-filter-retry"]') as HTMLButtonElement).click();
     expect(roomStoreMocks.loadRoomOptions).toHaveBeenLastCalledWith({ force: true });
 
     unmount();
   });
 
-  it('房间过滤：ready 时可搜索下拉按房间号 / 名称过滤、点选加进已选 chip、× 移除、「当前选中所在房间」走 store', async () => {
+  it('房间筛选：ready 时可搜索下拉按房间号 / 名称过滤、点选加进已选 chip、× 移除、「当前选中所在房间」走 store', async () => {
     stubState.spatialCapabilities.value = { specValues: true, branCenterline: true, keywordMatchesName: false, nameSortExact: false, rooms: true, tree: true };
     stubState.roomsStatus.value = { status: 'ready', reason: null };
     stubState.roomOptions.value = [
@@ -876,11 +1007,15 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
 
     const input = host.querySelector('[data-testid="room-search-input"]') as HTMLInputElement;
     expect(input).not.toBeNull();
-    expect(input.placeholder).toContain('在册 3 间');
+    expect(input.placeholder).toBe('房间号或名称（共 3 间）');
     input.dispatchEvent(new Event('focus'));
     await nextTick();
     expect(host.querySelectorAll('[data-testid="room-option"]')).toHaveLength(3);
 
+    input.value = '=17496/2';
+    input.dispatchEvent(new Event('input'));
+    await nextTick();
+    expect(Array.from(host.querySelectorAll('[data-testid="room-option"]')).map(el => el.getAttribute('data-room-refno'))).toEqual(['17496_2']);
     input.value = '泵房';
     input.dispatchEvent(new Event('input'));
     await nextTick();
@@ -913,7 +1048,7 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     unmount();
   });
 
-  it('房间过滤：回车按房间号精确加入（走 store 的 addRoomsByNumber），同号多间 / 没匹配到各提示一句', async () => {
+  it('房间筛选：回车按房间号精确加入（走 store 的 addRoomsByNumber），同号多间 / 没匹配到各提示一句', async () => {
     const { emitToast } = await import('@/ribbon/toastBus');
     stubState.spatialCapabilities.value = { specValues: true, branCenterline: true, keywordMatchesName: false, nameSortExact: false, rooms: true, tree: true };
     stubState.roomsStatus.value = { status: 'ready', reason: null };
@@ -1014,7 +1149,8 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     await expandResults(host);
 
     expect(host.textContent).toContain('中心 123, 568, 910');
-    expect(host.textContent).toContain('world_transform');
+    expect(host.textContent).toContain('世界坐标');
+    expect(host.textContent).not.toContain('world_transform');
     expect(host.textContent).toContain('24381_145018');
 
     unmount();
@@ -1052,7 +1188,7 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     return host.querySelector(`[data-testid="spatial-result-actions"] button[aria-label="${label}"]`) as HTMLButtonElement | null;
   }
 
-  /** 「复制 Refno」是一个按钮点开二选：返回打开后的两个选项（树态 / 没有页时 `currentPage` 为 null） */
+  /** 「复制构件编号」是一个按钮点开二选：返回打开后的两个选项（树态 / 没有页时 `currentPage` 为 null） */
   async function openCopyMenu(host: HTMLElement) {
     const menu = host.querySelector('[data-testid="copy-refnos-menu"]') as HTMLButtonElement | null;
     expect(menu).toBeTruthy();
@@ -1065,6 +1201,32 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
       all: host.querySelector('[data-testid="copy-all-returned-refnos"]') as HTMLButtonElement | null,
     };
   }
+
+  it('没有构件编号时直管单独汇总，构件操作禁用，恢复及清空可用', async () => {
+    stubState.resultSet.value = {
+      ...makeResultSet(0), total: 0, items: [], fullMatches: null,
+      tree: {
+        success: true, total_count: 0, total_tube_count: 3, candidate_count: 4, candidate_cap: 200000,
+        truncated_candidates: false, leaves_inline: true, leaf_cap: 5000, leaf_count: 3,
+        rooms: [], delivery_unit_types: ['BRAN'],
+      },
+    };
+    const { host, unmount } = mountDrawer();
+    await nextTick();
+    expect(host.querySelector('[data-testid="spatial-summary"]')?.textContent).toContain('0 个构件 · 3 段直管');
+    for (const label of ['全部显示', '全部隐藏', '隔离结果', '复制构件编号']) {
+      expect(actionButton(host, label)?.disabled).toBe(true);
+    }
+    expect(actionButton(host, '恢复场景')?.disabled).toBe(false);
+    expect(actionButton(host, '清空')?.disabled).toBe(false);
+    stubState.status.value = 'loading-results-batch';
+    stubState.resultSet.value = makeResultSet(2);
+    await nextTick();
+    for (const label of ['全部显示', '全部隐藏', '隔离结果', '复制构件编号']) {
+      expect(actionButton(host, label)?.disabled).toBe(true);
+    }
+    unmount();
+  });
 
   it('PR-B2 剪辑：结果动作收成一排图标——旧的九个文字按钮不再出现，动作行不必展开结果就在标题区', async () => {
     stubState.resultSet.value = makeResultSet(2);
@@ -1079,7 +1241,7 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     const actions = host.querySelector('[data-testid="spatial-result-actions"]');
     expect(actions).toBeTruthy();
     expect(Array.from(actions!.querySelectorAll('button')).map((button) => button.getAttribute('aria-label'))).toEqual([
-      '加载未加载（本页）', '全部显示', '全部隐藏', '隔离结果', '恢复场景', '复制 Refno', '清空',
+      '加载剩余构件（本页）', '全部显示', '全部隐藏', '隔离结果', '恢复场景', '复制构件编号', '清空',
     ]);
     // 每个图标都带 title（悬停可读）
     for (const button of Array.from(actions!.querySelectorAll('button'))) {
@@ -1093,7 +1255,20 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     unmount();
   });
 
-  it('复制 Refno 点开二选：「本页」按当前展示顺序输出；菜单缺省收起、复制后收起', async () => {
+  it('复制失败时提示检查剪贴板权限，不显示浏览器错误', async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error('Clipboard write denied'));
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    stubState.resultSet.value = makeResultSet(2);
+    const { host, unmount } = mountDrawer();
+    await nextTick();
+    const { currentPage } = await openCopyMenu(host);
+    currentPage?.click();
+    await flushMicrotasks();
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('复制失败，请检查剪贴板权限');
+    unmount();
+  });
+
+  it('复制构件编号点开二选：「本页」按当前展示顺序输出；菜单缺省收起、复制后收起', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', { clipboard: { writeText } });
     stubState.resultSet.value = makeResultSet(3);
@@ -1111,12 +1286,12 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     expect(writeText).toHaveBeenCalledWith('24381_100001\n24381_100002\n24381_100003');
     expect(host.querySelector('[data-testid="copy-refnos-options"]')).toBeNull();
     await flushMicrotasks();
-    expect(host.textContent).toContain('已复制 3 个当前页 Refno');
+    expect(host.textContent).toContain('已复制当前页构件编号 3 个');
 
     unmount();
   });
 
-  it('复制 Refno「全部命中」：取回了全集就复制整个命中集合（跨页）；没有全集时退回已返回条目去重后保持结果顺序', async () => {
+  it('复制构件编号「全部命中」：取回了全集就复制整个命中集合（跨页）；没有全集时退回已返回条目去重后保持结果顺序', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', { clipboard: { writeText } });
     const resultSet = makeResultSet(3);
@@ -1149,12 +1324,12 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     await nextTick();
     expect(writeText).toHaveBeenLastCalledWith('24381_100001\n24381_100002\n24381_100003\n24381_100004\n24381_100005');
     await flushMicrotasks();
-    expect(host.textContent).toContain('已复制 5 个命中 Refno');
+    expect(host.textContent).toContain('已复制命中构件编号 5 个');
 
     unmount();
   });
 
-  it('「加载未加载」平铺态只补本页（pages: current + onlyUnloaded），title 标「本页」；「加载当前页」已并进它', async () => {
+  it('「加载剩余构件」平铺态只补本页（pages: current + onlyUnloaded），title 标「本页」；「加载当前页」已并进它', async () => {
     stubState.resultSet.value = makeResultSet(2);
 
     const { host, unmount } = mountDrawer();
@@ -1162,7 +1337,7 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
 
     const button = host.querySelector('[data-testid="spatial-load-unloaded"]') as HTMLButtonElement | null;
     expect(button).toBeTruthy();
-    expect(button?.getAttribute('title')).toBe('加载未加载（本页）');
+    expect(button?.getAttribute('title')).toBe('加载剩余构件（本页）');
     button?.click();
     await nextTick();
     expect(loadResults).toHaveBeenCalledTimes(1);
@@ -1171,7 +1346,7 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     unmount();
   });
 
-  it('「加载未加载」超过 200 项先弹确认并显示数量：不超过直接加载，取消不加载，确认才加载', async () => {
+  it('「加载剩余构件」超过 200 项先弹确认并显示数量：不超过直接加载，取消不加载，确认才加载', async () => {
     stubState.resultSet.value = makeResultSet(2);
 
     const { host, unmount } = mountDrawer();
@@ -1198,7 +1373,7 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     expect(confirmOpen).toHaveBeenCalledTimes(1);
     const dialog = confirmOpen.mock.calls[0]![0];
     expect(dialog.title).toBe('加载数量较多');
-    expect(dialog.message).toContain('「加载未加载」将加载 1367 个模型');
+    expect(dialog.message).toContain('「加载剩余构件」将加载 1367 个模型');
     expect(dialog.message).toContain('超过 200 个');
     expect(dialog.confirmText).toBe('加载 1367 个');
     expect(loadResults).not.toHaveBeenCalled();
@@ -1250,13 +1425,15 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     expect(named.textContent).toContain('/C-IY-1R330-B');
     expect(named.textContent).not.toContain('24381_100001');
     expect(named.getAttribute('title')).toBe('/C-IY-1R330-B · 24381_100001 · PIPE · 1.234 m');
-    expect(named.className).toContain('text-gray-800');
+    expect(named.className).toContain('text-foreground');
 
     // store 把没名字的构件 `name` 填成 refno 本身：行上显 refno（等宽），title 不重复名字、尾巴带「未加载」
     const unnamed = rows[1]!.querySelector('button[title]') as HTMLButtonElement;
     expect(unnamed.textContent).toContain('24381_100002');
     expect(unnamed.getAttribute('title')).toBe('24381_100002 · PIPE · 0.001 m · 未加载');
-    expect(unnamed.className).toContain('text-gray-400');
+    expect(unnamed.className).toContain('text-muted-foreground');
+    expect(rows[1]!.querySelector('button[title="加载并定位"]')).toBeTruthy();
+    expect(rows[1]!.querySelector('button[title="隐藏"]')).toBeNull();
 
     // 旧卡片的三个 chip（「已加载 / 未加载」字样）不再画在行上
     expect(rows[1]!.textContent).not.toContain('未加载');
@@ -1291,6 +1468,7 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
 
   it('单项显示/隐藏按钮调用可见性切换并保留结果集', async () => {
     stubState.resultSet.value = makeResultSet(1);
+    stubState.resultSet.value.items[0]!.loaded = true;
 
     const { host, unmount } = mountDrawer();
     await nextTick();
@@ -1307,10 +1485,10 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     unmount();
   });
 
-  it('legacy（有专业维度）：专业过滤与「按专业」排序在，结果按专业分组，组按钮走 specValue 路径', async () => {
+  it('legacy（有专业维度）：专业筛选与「按专业」排序在，结果按专业分组，组按钮走 specValue 路径', async () => {
     const { host, unmount } = mountDrawer();
     await nextTick();
-    expect(host.textContent).toContain('结果会按专业分组');
+    expect(host.textContent).toContain('结果按专业分组');
 
     (host.querySelector('[data-testid="spatial-advanced-toggle"]') as HTMLButtonElement | null)?.click();
     await nextTick();
@@ -1335,7 +1513,7 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     unmount();
   });
 
-  it('gen-model-v1（无专业维度）：收起专业过滤与「按专业」排序，结果按库分组、组头用服务端全量计数、组按钮走 dbnum 路径，并提示覆盖面', async () => {
+  it('gen-model-v1（无专业维度）：收起专业筛选与「按专业」排序，结果按库分组、组头用服务端全量计数、组按钮走 dbnum 路径，并提示覆盖面', async () => {
     stubState.spatialCapabilities.value = { specValues: false, branCenterline: false, keywordMatchesName: false, nameSortExact: false, rooms: false, tree: false };
     const base = makeResultSet(3);
     base.items[0]!.dbnum = 24381;
@@ -1368,9 +1546,9 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     await expandResults(host);
     // PR-B2 剪辑：覆盖面缩成一句，全文在 title
     const coverageHint = host.querySelector('[data-testid="spatial-coverage-hint"]');
-    expect(coverageHint?.textContent?.trim()).toBe('只含已生成过模型的构件');
-    expect(coverageHint?.getAttribute('title')).toContain('空间索引只收已生成的包围盒');
-    expect(coverageHint?.getAttribute('title')).toContain('先显示它们再查会被纳入');
+    expect(coverageHint?.textContent?.trim()).toBe('仅含已生成模型的构件');
+    expect(coverageHint?.getAttribute('title')).toContain('请先显示该构件再查询');
+
     const titles = Array.from(host.querySelectorAll('[data-testid="spatial-result-group-title"]')).map((el) => el.textContent?.trim());
     expect(titles).toEqual(['库 24381', '库 24383', '库 24390']);
     const groups = Array.from(host.querySelectorAll('[data-testid="spatial-result-group"]'));
@@ -1412,7 +1590,98 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     unmount();
   });
 
-  it('树态（ADR 0068，选了房间）：结果区是层级树，房间列表 / 分页 / 分组开关不出现；「加载未加载」补整棵树（无 pages）；复制只给「全部（去重）」', async () => {
+  it('仅相交结果保留房间选择、清空与恢复操作，修改开关后提示重新查询', async () => {
+    stubState.spatialCapabilities.value = { ...stubState.spatialCapabilities.value, tree: true, rooms: true };
+    stubState.draft.includeIntersectingRooms = true;
+    const base = makeResultSet(0, { perPage: 1 });
+    stubState.resultSet.value = {
+      ...base, request: { ...base.request, resultView: 'tree', includeIntersectingRooms: true },
+      coverage: 'global-tree',
+      tree: {
+        success: true, total_count: 0, candidate_count: 0, truncated_candidates: false, candidate_cap: 200000,
+        leaves_inline: true, leaf_cap: 5000, leaf_count: 0, delivery_unit_types: [], room_intersections: 'complete',
+        rooms: [{ room_num: 'R320', refno: '7997_320', name: null, intersects_range: true, specs: [], count: 0 }],
+      },
+    };
+    const { host, unmount } = mountDrawer();
+    const byId = (id: string) => host.querySelector<HTMLElement>(`[data-testid="spatial-${id}"]`);
+    await nextTick();
+    expect(byId('tree-summary')?.textContent).toContain('1 间房');
+    expect(byId('summary')?.textContent).toContain('0 个构件');
+    expect(byId('load-unloaded')).toBeNull();
+    expect(host.querySelector('[aria-label="隔离结果"]')).toBeNull();
+    expect(host.querySelector('[aria-label="恢复场景"]')).toBeTruthy();
+    expect(host.querySelector('[aria-label="清空"]')).toBeTruthy();
+    expect(byId('tree-intersection')).toBeTruthy();
+    expect(byId('intersections-pending')).toBeNull();
+    byId('include-intersecting-rooms')!.click();
+    await nextTick();
+    expect(byId('intersections-pending')?.textContent).toContain('重新查询');
+    expect(byId('tree-intersection')).toBeTruthy();
+    expect(submitQuery).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('混合结果筛到仅相交房间时不提供隐藏构件的批量操作，取消筛选后恢复', async () => {
+    stubState.spatialCapabilities.value = { ...stubState.spatialCapabilities.value, tree: true, rooms: true };
+    stubState.draft.includeIntersectingRooms = true;
+    const base = makeResultSet(1);
+    const mixed: SpatialQueryResultSet = {
+      ...base, request: { ...base.request, resultView: 'tree', includeIntersectingRooms: true },
+      coverage: 'global-tree',
+      tree: {
+        success: true, total_count: 1, candidate_count: 1, truncated_candidates: false, candidate_cap: 200000,
+        leaves_inline: true, leaf_cap: 5000, leaf_count: 1, delivery_unit_types: [], room_intersections: 'complete',
+        rooms: [
+          { room_num: 'R320', refno: '7997_320', name: null, intersects_range: true, specs: [], count: 0 },
+          { room_num: 'R321', refno: '7997_321', name: null, count: 1, specs: [{
+            spec_value: 3, count: 1, unit_types: [], others: { count: 1, by_noun: [{
+              noun: 'PANE', count: 1, min_distance: 1, elements: [{ noun: 'PANE', refno: base.items[0]!.refno, distance: 1 }],
+            }] },
+          }] },
+        ],
+      },
+    };
+    stubState.resultSet.value = mixed;
+    const { host, unmount } = mountDrawer();
+    const get = (id: string) => host.querySelector<HTMLInputElement>(`[data-testid="${id}"]`);
+    await nextTick();
+    expect(get('spatial-load-unloaded')).toBeTruthy();
+    get('copy-refnos-menu')!.click();
+    await nextTick();
+    expect(get('copy-refnos-options')).toBeTruthy();
+    get('spatial-tree-intersection-filter')!.click();
+    await nextTick();
+    expect(get('spatial-load-unloaded')).toBeNull();
+    expect(get('copy-refnos-menu')).toBeNull();
+    expect(get('spatial-tree-intersection')).toBeTruthy();
+    expect(host.querySelector('[aria-label="隔离结果"]')).toBeNull();
+    expect(get('spatial-tree-summary')?.textContent).toContain('2 间房');
+    expect(get('spatial-result-actions')?.textContent).toContain('查看属性');
+    get('spatial-tree-intersection-filter')!.click();
+    await nextTick();
+    expect(get('spatial-load-unloaded')).toBeTruthy();
+    expect(get('copy-refnos-options')).toBeNull();
+    const search = get('spatial-tree-search')!;
+    search.value = 'R320';
+    search.dispatchEvent(new Event('input'));
+    await nextTick();
+    expect(get('spatial-load-unloaded')).toBeNull();
+    search.value = 'R321';
+    search.dispatchEvent(new Event('input'));
+    await nextTick();
+    expect(get('spatial-load-unloaded')).toBeTruthy();
+    get('spatial-tree-intersection-filter')!.click();
+    await nextTick();
+    stubState.resultSet.value = { ...mixed, request: { ...mixed.request, radius: 5000 } };
+    await nextTick();
+    expect(get('spatial-tree-intersection-filter')?.checked).toBe(false);
+    expect(get('spatial-load-unloaded')).toBeTruthy();
+    expect(submitQuery).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('树态（ADR 0068，选了房间）：结果区是层级树，房间列表 / 分页 / 分组开关不出现；「加载剩余构件」补整棵树（无 pages）；复制只给「全部（去重）」', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', { clipboard: { writeText } });
     stubState.spatialCapabilities.value = { specValues: true, branCenterline: true, keywordMatchesName: false, nameSortExact: false, rooms: true, tree: true };
@@ -1462,9 +1731,9 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     const { host, unmount } = mountDrawer();
     await nextTick();
 
-    // 「加载未加载」：树态没有页，补整棵树里没加载的
+    // 「加载剩余构件」：树态没有页，补整棵树里没加载的
     const loadUnloaded = host.querySelector('[data-testid="spatial-load-unloaded"]') as HTMLButtonElement | null;
-    expect(loadUnloaded?.getAttribute('title')).toBe('加载未加载（整棵树）');
+    expect(loadUnloaded?.getAttribute('title')).toBe('加载剩余构件（全部）');
     loadUnloaded?.click();
     await nextTick();
     expect(loadResults).toHaveBeenCalledWith({ onlyUnloaded: true, flyTo: true });
@@ -1478,16 +1747,25 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     await nextTick();
     expect(writeText).toHaveBeenCalledWith('24381_100001\n24381_100002\n24381_100003');
     await flushMicrotasks();
-    expect(host.textContent).toContain('已复制 3 个 Refno');
+    expect(host.textContent).toContain('已复制构件编号 3 个');
 
-    await expandResults(host);
+    expect(host.querySelector('[data-testid="spatial-results-toggle"]')?.getAttribute('aria-expanded')).toBe('true');
     expect(host.querySelector('[data-testid="spatial-tree-panel"]')).toBeTruthy();
+    expect(host.querySelector('[data-testid="spatial-tree-summary"]')?.textContent).toContain('1 间房 · 1 个专业 · 1 个最小交付单元');
+    expect(roomStoreMocks.roomsOf).not.toHaveBeenCalled();
+    expect(roomStoreMocks.roomAttributes).not.toHaveBeenCalled();
     expect(host.textContent).toContain('R432');
     expect(host.querySelector('[data-testid="spatial-result-group"]')).toBeNull();
     expect(host.querySelector('[data-testid="spatial-group-dimension"]')).toBeNull();
     expect(host.querySelector('[data-testid="spatial-result-page-prev"]')).toBeNull();
     expect(host.querySelector('[data-testid="spatial-room-row"]')).toBeNull();
     expect(host.textContent).not.toContain('房间列表');
+
+    expect(host.querySelector('[data-testid="spatial-coverage-hint"]')?.getAttribute('title')).toContain('跨房构件');
+    stubState.resultSet.value = { ...base, fullMatches: null, tree: { ...tree, leaves_inline: false } };
+    await nextTick();
+    expect(loadUnloaded?.getAttribute('title')).toContain('已读取的明细');
+    expect((await openCopyMenu(host)).all?.textContent).toContain('已读取的明细');
 
     unmount();
   });

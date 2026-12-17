@@ -34,28 +34,28 @@ export const MEASUREMENT_PICK_FILTER_IDS = [
 
 export type MeasurementPickFilterId = (typeof MEASUREMENT_PICK_FILTER_IDS)[number];
 
-/** `EDGPICK.std*` descriptions. */
+/** 中文界面名称。过滤器标识和命令提示词仍与 E3D 兼容。 */
 export const MEASUREMENT_PICK_FILTER_LABELS: Readonly<Record<MeasurementPickFilterId, string>> = {
-  any: 'Any',
-  element: 'Element',
-  aid: 'Aid',
-  pline: 'Pline',
-  ppoint: 'Ppoint',
-  screen: 'Screen',
-  graphics: 'Graphics',
-  external: 'External',
+  any: '常用',
+  element: '构件',
+  aid: '辅助线面',
+  pline: '型材线',
+  ppoint: '连接点',
+  screen: '屏幕',
+  graphics: '网格',
+  external: '外部模型',
 };
 
 /** What each filter admits in E3D, for tooltips. */
 export const MEASUREMENT_PICK_FILTER_HINTS: Readonly<Record<MeasurementPickFilterId, string>> = {
-  any: '任意可拾取对象：Item 原点 / 基本体与 PLINE 关键点 / P-Point / 设计点 / 直管轴线；Cursor 类型下为元素表面点（E3D Any）',
-  element: '元素显著点：Item 原点 / 基本体关键点；Cursor 类型下为元素表面点（E3D Element）',
-  aid: '本会话画的设计辅助线 / 面：线上任意处可拾（Snap 取近端、Mid-Point 等沿线派生），面取射线与面的交点；Perpendicular to / Intersect 以它们为无限线 / 面（E3D Aid）',
-  pline: '型材 PLINE（E3D Pline）',
-  ppoint: '目录 P-Point（E3D Ppoint）',
-  screen: '屏幕位置 → 模型表面点（E3D Screen）',
-  graphics: '网格边 / 面：光标附近的绘制边（相邻面夹角 ≥ 30° 或边界）吸成线，否则取光标下的面（E3D Graphics）',
-  external: '外部几何 / 点云（E3D External）',
+  any: '捕捉构件、连接点、设计点和型材线等',
+  element: '捕捉构件原点、关键点或直管轴线',
+  aid: '选择本次绘制的辅助线或辅助面',
+  pline: '选择型材的目录线',
+  ppoint: '捕捉构件连接点或设计点',
+  screen: '取光标下的模型表面点',
+  graphics: '优先捕捉网格边，否则取面',
+  external: '外部几何或点云',
 };
 
 /** `EDGPOSCNTRL.loadPicks` `pickTypes[1..7]`, in E3D list order. */
@@ -71,25 +71,25 @@ export const MEASUREMENT_PICK_TYPE_IDS = [
 
 export type MeasurementPickTypeId = (typeof MEASUREMENT_PICK_TYPE_IDS)[number];
 
-/** `EDGPICKTYPE.description` after `set*` (Exact is listed as "Cursor"). */
+/** 拾取方式的界面名称。 */
 export const MEASUREMENT_PICK_TYPE_LABELS: Readonly<Record<MeasurementPickTypeId, string>> = {
-  snap: 'Snap',
-  distance: 'Distance',
-  midpoint: 'Mid-Point',
-  fraction: 'Fraction',
-  proportion: 'Proportion',
-  intersect: 'Intersect',
-  exact: 'Cursor',
+  snap: '就近捕捉',
+  distance: '定距',
+  midpoint: '中点',
+  fraction: '等分',
+  proportion: '比例',
+  intersect: '交点',
+  exact: '光标位置',
 };
 
 export const MEASUREMENT_PICK_TYPE_HINTS: Readonly<Record<MeasurementPickTypeId, string>> = {
-  snap: '吸到最近的显著点 / 线端（E3D Snap）',
-  distance: '沿拾中线从近端走指定距离；P-Point 沿其方向偏移（E3D Distance）',
-  midpoint: '拾中线的中点（E3D Mid-Point = Proportion 0.5）',
-  fraction: '把拾中线等分 n 段，吸到最近的分点（E3D Fraction）',
-  proportion: '从近端按比例取点（E3D Proportion）',
-  intersect: '两次拾取的线 / 面交点：先选一条边 / PLINE / P-Point 轴或一个面，再选另一个，两个面要再选第三项（E3D Intersect）',
-  exact: '光标下的精确位置（E3D Cursor）',
+  snap: '捕捉最近的显著点或端点',
+  distance: '从近端沿线量取距离，或沿连接点方向偏移',
+  midpoint: '取线段中点',
+  fraction: '等分线段，取最近的分点',
+  proportion: '从近端按比例取点',
+  intersect: '依次选择线或面。若前两项都是面，再选一项。',
+  exact: '取光标对应的位置',
 };
 
 /** Which pick types carry an input value (`pickTypesInput[n]`). */
@@ -133,7 +133,7 @@ export const MEASUREMENT_PICK_FILTER_AVAILABILITY: Readonly<
   ppoint: { available: true },
   screen: { available: true },
   graphics: { available: true },
-  external: { available: false, reason: '外部几何拾取不在本期范围' },
+  external: { available: false, reason: '暂不支持拾取外部模型' },
 };
 
 export const MEASUREMENT_PICK_TYPE_AVAILABILITY: Readonly<
@@ -162,7 +162,7 @@ export function measurementPickTypeSelectable(filter: MeasurementPickFilterId): 
 }
 
 /** Tooltip suffix for the greyed pick-type buttons (D8). */
-export const MEASUREMENT_PICK_TYPE_INERT_REASON = 'Ppoint / Screen 过滤器下拾取类型不起作用（E3D Positioning Control 把这一排置灰，类型保持不变）';
+export const MEASUREMENT_PICK_TYPE_INERT_REASON = '连接点和屏幕取点无需设置拾取方式';
 
 /**
  * E3D Pick Settings → Sections & Walls → **Significant Snap Points** (`edgpicksettings.pmlfrm`
@@ -183,15 +183,15 @@ export type MeasurementSignificantSnapPointId = (typeof MEASUREMENT_SIGNIFICANT_
 
 /** E3D gadget strings (`toggle .fitting 'Fittings'` …) and the members each one collects. */
 export const MEASUREMENT_SIGNIFICANT_SNAP_POINT_LABELS: Readonly<Record<MeasurementSignificantSnapPointId, string>> = {
-  fitting: 'Fittings',
-  joint: 'Joints',
-  node: 'Nodes',
+  fitting: '配件',
+  joint: '接头',
+  node: '节点',
 };
 
 export const MEASUREMENT_SIGNIFICANT_SNAP_POINT_HINTS: Readonly<Record<MeasurementSignificantSnapPointId, string>> = {
-  fitting: '型材上的配件 FITT 把 p-line 分段（E3D Fittings）',
-  joint: '型材上的接头 SJOI / SUBJ 把 p-line 分段（E3D Joints）',
-  node: '型材上的节点 SNOD 把 p-line 分段（E3D Nodes）',
+  fitting: '按配件位置分段',
+  joint: '按接头位置分段',
+  node: '按节点位置分段',
 };
 
 /**

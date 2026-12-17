@@ -438,7 +438,7 @@ describe('K08 批次里整根删掉的单元', () => {
     expect(merged).not.toBe(notice);
     expect(merged.deletionsIncomplete).toBe(true);
     expect(formatGenModelV1UpdateNoticeText(merged)).toContain('删除清单不完整');
-    expect(formatGenModelV1UpdateNoticeTitle(merged)).toContain('删除清单没查全');
+    expect(formatGenModelV1UpdateNoticeTitle(merged)).toContain('删除清单不完整');
     // 已经标过不完整，再来一批完整的也不能把它抹掉
     expect(mergeGenModelV1DeletedRoots(merged, batch, [], Date.now(), false)?.deletionsIncomplete).toBe(true);
   });
@@ -447,9 +447,9 @@ describe('K08 批次里整根删掉的单元', () => {
 describe('K10 文案', () => {
   const probe = probeOf([8000, 7997], ['24384_24776', '24381_109449']);
 
-  it('单库：写会话范围与受影响根数，和 10-26 复验时的提示条一字不差', () => {
+  it('单库：写会话范围与受影响根数，只列单独加载的单元', () => {
     const notice = mergeGenModelV1UpdateNotice(null, evaluateGenModelV1UpdateNotice(batchOf({ startSesno: 726, endSesno: 727 }), probe)!);
-    expect(formatGenModelV1UpdateNoticeText(notice)).toBe('库 8000 已更新到会话 726→727（改 2 项，场景内 1 根受影响）');
+    expect(formatGenModelV1UpdateNoticeText(notice)).toBe('库 8000 已更新到会话 726→727（改 2 项，可重载 1 个单元）');
     expect(formatGenModelV1UpdateNoticeText({ ...notice, spans: [{ dbnum: 8000, startSesno: 734, endSesno: 734 }], loadedRoots: [] }))
       .toBe('库 8000 已更新到会话 734（改 2 项）');
   });
@@ -461,16 +461,16 @@ describe('K10 文案', () => {
       roots: ['24381_109449', '24381_109450'], failedRoots: ['24381_109450'],
     }), probe)!;
     const notice = mergeGenModelV1DeletedRoots(mergeGenModelV1UpdateNotice(mergeGenModelV1UpdateNotice(null, a), b), batchOf({ taskId: 't1' }), ['24384_24778'])!;
-    expect(formatGenModelV1UpdateNoticeText(notice)).toBe('库 8000、7997 已更新（改 4 项，场景内 3 根受影响，1 根生成失败）');
+    expect(formatGenModelV1UpdateNoticeText(notice)).toBe('库 8000、7997 已更新（改 4 项，可重载 3 个单元，1 个单元生成失败）');
     const title = formatGenModelV1UpdateNoticeTitle(notice);
-    expect(title).toContain('gen-model 任务 t1, t2');
+    expect(title).toContain('更新任务 t1, t2');
     expect(title).toContain('库 7997：会话 364→365');
-    expect(title).toContain('批次里删掉、场景里还在的：24384_24778（重载时撤下）');
-    expect(title).toContain('生成失败、重载不换（场景里保留旧几何）：24381_109450');
-    expect(title).toContain('点「重载」按最新记录替换场景里的 24384_24776, 24381_109449, 24384_24778');
+    expect(title).toContain('已删除：24384_24778（重载后移除）');
+    expect(title).toContain('生成失败，保留原模型：24381_109450');
+    expect(title).toContain('重载范围：24384_24776, 24381_109449, 24384_24778');
     // 「重载」只换点名的这几根：经上层节点装进来的单元认不出、不在名单里，这一点也说出来
     expect(title.split('\n').at(-1)).toBe(
-      '点「重载」按最新记录替换场景里的 24384_24776, 24381_109449, 24384_24778；不重新生成、不动相机（经上层的 SITE / ZONE 装进来的单元不在这份名单里）',
+      '重载范围：24384_24776, 24381_109449, 24384_24778。仅刷新单独加载的单元，保留视角，无需重新生成。',
     );
   });
 
@@ -478,10 +478,10 @@ describe('K10 文案', () => {
     const notice = mergeGenModelV1UpdateNotice(null, evaluateGenModelV1UpdateNotice(batchOf({ startSesno: 726, endSesno: 727 }), probe)!);
     expect(notice.loadedRoots).toEqual(['24384_24776']);
     expect(formatGenModelV1UpdateNoticeTitle(notice).split('\n').at(-1)).toBe(
-      '点「重载」按最新记录替换场景里的 24384_24776；不重新生成、不动相机（经上层的 SITE / ZONE 装进来的单元不在这份名单里）',
+      '重载范围：24384_24776。仅刷新单独加载的单元，保留视角，无需重新生成。',
     );
     expect(formatGenModelV1UpdateNoticeTitle({ ...notice, loadedRoots: [] }).split('\n').at(-1)).toBe(
-      '这一批改到的单元里没有本页单独装过的（经上层的 SITE / ZONE 装进来的在这里认不出），所以没有「重载」可点',
+      '未找到可单独重载的单元。随上级节点加载的单元需整体同步。',
     );
   });
 });
@@ -562,10 +562,10 @@ describe('K11 createGenModelV1LoadedProbe', () => {
       expect(notice.spans).toEqual([{ dbnum: 8000, startSesno: 1653, endSesno: 1684 }, { dbnum: 7998, startSesno: 676, endSesno: 677 }]);
       expect(notice.loadedRoots).toEqual([]);
       expect(useGenModelV1UpdateNotice().text.value).toBe('库 8000、7998 已更新（改 50 项）');
-      // 悬停说明不再说「受影响的构件都不在场景里」——那是认不出，不是不在
+      // 悬停说明不再说「未找到可单独重载的单元。随上级节点加载的单元需整体同步。」——那是认不出，不是不在
       const title = useGenModelV1UpdateNotice().title.value;
       expect(title).not.toContain('不在场景里');
-      expect(title.split('\n').at(-1)).toBe('这一批改到的单元里没有本页单独装过的（经上层的 SITE / ZONE 装进来的在这里认不出），所以没有「重载」可点');
+      expect(title.split('\n').at(-1)).toBe('未找到可单独重载的单元。随上级节点加载的单元需整体同步。');
     });
   });
 

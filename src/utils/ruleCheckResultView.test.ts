@@ -11,9 +11,11 @@ import {
   groupViolationsByRule,
   hasViolationDisplayMetrics,
   resolveRuleViolationUnit,
+  ruleCatalogWarning,
   ruleViolationKey,
   violationGapLabel,
   violationGaugeRatio,
+  violationObjectLabel,
 } from './ruleCheckResultView';
 
 import type { UnifiedRuleViolation } from '@/api/ruleCheckApi';
@@ -61,6 +63,17 @@ describe('ruleCheckResultView', () => {
       semi_auto: 1,
       firezone: 1,
     });
+  });
+
+  it('按构件类型中文名、代码或编号查找，保留工程原名', () => {
+    const rows = [mk({ key: 'a' }), mk({ key: 'b', sourceLabel: 'PIPE A-21', targetLabel: '厂房北墙' })];
+    expect(violationObjectLabel('PIPE 24381_10')).toBe('管道 24381_10');
+    expect(violationObjectLabel('WALL =24381/20')).toBe('墙体 =24381/20');
+    expect(violationObjectLabel('PIPE A-21')).toBe('PIPE A-21');
+    expect(violationObjectLabel('MYTYPE 24381_10')).toBe('MYTYPE 24381_10');
+    for (const keyword of ['管道', '墙体', 'wall', '管道 24381_10']) {
+      expect(filterRuleViolations(rows, { severity: 'all', keyword }).map(row => row.key)).toEqual(['a']);
+    }
   });
 
   it('filters by severity, firezone, room number, refno, and keyword', () => {
@@ -129,11 +142,14 @@ describe('ruleCheckResultView', () => {
 
   it('turns network and backend errors into one plain sentence', () => {
     expect(describeRuleCheckError('gen-model 请求失败 GET http://localhost:8022/api/v1/rule-check/rooms/run: Failed to fetch'))
-      .toBe('连不上 gen-model（后端没有响应）');
-    expect(describeRuleCheckError('HTTP 503 Service Unavailable: {"error":"attrs offline"}')).toBe('gen-model 服务出错（HTTP 503）');
-    expect(describeRuleCheckError('HTTP 404 Not Found')).toBe('gen-model 没有这个接口（可能是旧版本后端）');
+      .toBe('无法连接校验服务');
+    expect(describeRuleCheckError('HTTP 503 Service Unavailable: {"error":"attrs offline"}')).toBe('校验服务异常（503）');
+    expect(describeRuleCheckError('HTTP 404 Not Found')).toBe('校验服务暂不支持此操作');
     expect(describeRuleCheckError('request timed out after 120s')).toBe('请求超时');
-    expect(describeRuleCheckError('请先输入 BRAN refno')).toBe('请先输入 BRAN refno');
+    expect(describeRuleCheckError('请先输入 BRAN refno')).toBe('请先输入管道编号');
+    expect(describeRuleCheckError('spatial tree not ready')).toBe('空间索引尚未就绪');
+    expect(describeRuleCheckError('unexpected response')).toBe('校验异常，请重试');
+    expect(ruleCatalogWarning('BRAN 拓扑规则目录加载失败：HTTP 503 Service Unavailable')).toBe('管道拓扑规则加载失败');
   });
 
   it('resolves non-mm display units for exit counts, slopes, angles, and attribute counts', () => {

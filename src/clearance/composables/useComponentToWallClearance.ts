@@ -1,4 +1,4 @@
-import { computed, ref, type Ref } from 'vue';
+import { computed, shallowRef, type Ref } from 'vue';
 
 import type { ClearanceService } from '@/clearance/services/clearanceService';
 import type { useClearanceStore } from '@/clearance/stores/useClearanceStore';
@@ -6,6 +6,7 @@ import type { ToastPayload } from '@/ribbon/toastBus';
 
 import { clearanceFaceLabel, CLEARANCE_WALL_NOUNS, isWallClearanceNoun } from '@/clearance/adapters/clearanceExternalDimensions';
 import { normalizeClearanceRefno, type ClearanceRecord } from '@/clearance/domain/clearanceRecord';
+import { modelOperationError } from '@/utils/modelOperationError';
 
 /**
  * 「构件 → 墙净距」拾取流（计划 §6.3，Q8 (c) 的主入口）：
@@ -19,6 +20,8 @@ export const CLEARANCE_WALL_PICK_NOUNS: readonly string[] = CLEARANCE_WALL_NOUNS
 
 export type ComponentToWallToolStore = Readonly<{
   toolMode: Ref<string>;
+  pickRefnoCallback: Ref<((refnos: string[]) => void) | null>;
+  pickedRefnos: Ref<string[]>;
   startPickRefno(nounFilter: string[], onConfirm?: (refnos: string[]) => void, onCancel?: () => void): void;
   cancelPickRefno(): void;
 }>;
@@ -53,7 +56,7 @@ function perpendicularClause(record: ClearanceRecord): string {
     case 'contact':
       return `，与${surface}贴合，垂距即净距`;
     case 'edge':
-      return `，近似垂直于${surface}（最近点在${isWall ? '墙' : '构件'}的棱上，取连线为垂距）`;
+      return `，近似垂直于${surface}（最近点在棱上）`;
     default:
       return `，垂直于${surface}`;
   }
@@ -61,7 +64,7 @@ function perpendicularClause(record: ClearanceRecord): string {
 
 export function formatClearanceToast(record: ClearanceRecord): string {
   const snapshot = record.snapshot;
-  if (!snapshot) return `${record.inputs.sourceRefno} → ${record.inputs.targetRefno}：给定范围内两侧网格没有靠近到一起`;
+  if (!snapshot) return `${record.inputs.sourceRefno} → ${record.inputs.targetRefno}：范围内未找到最近点`;
   if (snapshot.intersects) return `${record.inputs.sourceRefno} 与 ${record.inputs.targetRefno} 相交（净距 0）`;
   const mm = snapshot.distanceM * 1000;
   const distance = mm < 10 ? mm.toFixed(2) : mm.toFixed(1);
@@ -75,18 +78,25 @@ export function useComponentToWallClearance(deps: ComponentToWallClearanceDeps) 
     if (payload.level === 'error') console.error('[clearance]', payload.message);
   });
   /** 本会话发起的拾取才算「在拾取」——别的功能也用 `pick_refno`。 */
-  const sourceRefno = ref<string | null>(null);
-  const picking = computed(() => sourceRefno.value !== null && toolStore.toolMode.value === 'pick_refno');
+  const session = shallowRef<{ source: string; confirm: (refnos: string[]) => void } | null>(null);
+  const picking = computed(() => toolStore.toolMode.value === 'pick_refno' && !!session.value
+    && toolStore.pickRefnoCallback.value === session.value.confirm);
+  const sourceRefno = computed(() => picking.value ? session.value!.source : null);
+
+  function wallTargets(refnos: string[], source: string) {
+    return refnos.map(normalizeClearanceRefno).filter(target => target && target !== source);
+  }
+  const targets = computed(() => sourceRefno.value ? wallTargets(toolStore.pickedRefnos.value, sourceRefno.value) : []);
 
   async function computeForPair(source: string, target: string, targetKind: 'wall' | 'any' = 'wall'): Promise<ClearanceRecord | null> {
     const sourceKey = normalizeClearanceRefno(source);
     const targetKey = normalizeClearanceRefno(target);
     if (!sourceKey || !targetKey) {
-      toast({ message: '构件 refno 为空，无法计算净距', level: 'warning' });
+      toast({ message: '缺少构件编号，无法计算净距', level: 'warning' });
       return null;
     }
     if (sourceKey === targetKey) {
-      toast({ message: '源与目标是同一个构件，换一堵墙再试', level: 'warning' });
+      toast({ message: '构件重复，请另选一面墙', level: 'warning' });
       return null;
     }
     const record = await clearanceStore.compute(
@@ -94,7 +104,7 @@ export function useComponentToWallClearance(deps: ComponentToWallClearanceDeps) 
       { service: deps.service },
     );
     if (!record) {
-      toast({ message: `净距计算失败：${clearanceStore.lastError.value ?? '未知错误'}`, level: 'error' });
+      toast({ message: `净距计算失败：${modelOperationError(clearanceStore.lastError.value, '请检查所选构件')}`, level: 'error' });
       return null;
     }
     toast({ message: formatClearanceToast(record), level: record.snapshot ? 'success' : 'warning' });
@@ -103,7 +113,7 @@ export function useComponentToWallClearance(deps: ComponentToWallClearanceDeps) 
   }
 
   function finishPick() {
-    sourceRefno.value = null;
+    session.value = null;
   }
 
   /**
@@ -114,29 +124,24 @@ export function useComponentToWallClearance(deps: ComponentToWallClearanceDeps) 
     const selected = selectionStore.selectedRefno.value;
     const source = selected ? normalizeClearanceRefno(selected) : '';
     if (!source) {
-      toast({ message: '先在三维里选中一个构件，再点「构件→墙净距」', level: 'warning' });
+      toast({ message: '请先在模型树或视图中选择源构件。', level: 'warning' });
       return false;
     }
-    sourceRefno.value = source;
-    toolStore.startPickRefno(
-      [...CLEARANCE_WALL_PICK_NOUNS],
-      (refnos) => {
-        const target = refnos.find(refno => normalizeClearanceRefno(refno) !== source) ?? null;
-        finishPick();
-        if (!target) {
-          toast({ message: '没有点到墙（CWALL / WALL / STWALL / GWALL / PANE）', level: 'warning' });
-          return;
-        }
-        if (refnos.length > 1) {
-          toast({ message: `点了 ${refnos.length} 堵墙，只算第一堵 ${normalizeClearanceRefno(target)}`, level: 'info' });
-        }
-        void computeForPair(source, target, 'wall');
-      },
-      () => {
-        finishPick();
-      },
-    );
-    toast({ message: `源构件 ${source}：请点选一堵墙，Enter 确认、Esc 取消`, level: 'info' });
+    const confirm = (refnos: string[]) => {
+      const walls = wallTargets(refnos, source);
+      const target = walls[0];
+      finishPick();
+      if (!target) {
+        toast({ message: '未选中墙体，请重新选择', level: 'warning' });
+        return;
+      }
+      if (walls.length > 1) {
+        toast({ message: '点了 ' + walls.length + ' 堵墙，只算第一堵 ' + target, level: 'info' });
+      }
+      void computeForPair(source, target, 'wall');
+    };
+    session.value = { source, confirm };
+    toolStore.startPickRefno([...CLEARANCE_WALL_PICK_NOUNS], confirm, finishPick);
     return true;
   }
 
@@ -148,6 +153,7 @@ export function useComponentToWallClearance(deps: ComponentToWallClearanceDeps) 
 
   return {
     sourceRefno,
+    targets,
     picking,
     start,
     cancel,

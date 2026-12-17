@@ -37,7 +37,7 @@ import type {
   SpatialNearbyRefnosResult,
   SpatialNearbyResult,
   SpatialRoomsResult,
-  SpatialTreeLeafSelector,
+  SpatialTreeRead,
   SpatialTreeResult,
 } from '@/api/genModelSpatialApi';
 import type { InstanceEntry } from '@/utils/instances/instanceManifest';
@@ -274,7 +274,7 @@ export type SpatialSourceCapabilities = {
   readonly rooms: boolean;
   /**
    * `nearby / nearbyRefnos` 认不认 `source_mode: 'bran_centerline'`（沿 BRAN 真实中心线走廊量距）：
-   * legacy 走 `/query?mode=bran_centerline`；gen-model-v1 的 `GLOBAL_AABB_TREE` 只有包围盒，没有这一档。
+   * gen-model-v1 从模型中提取 BRAN 中心线。
    */
   readonly branCenterline: boolean;
   /**
@@ -288,8 +288,8 @@ export type SpatialSourceCapabilities = {
    */
   readonly nameSortExact: boolean;
   /**
-   * 有没有房间层级树（ADR 0068）：gen-model-v1 有（`nearby/tree`，选了房间的查询以树代替平铺分组），legacy 没有。
-   * 与 `rooms` 一样是「源会不会」；树态还要求本次请求带了房间（Q4：没选房间不建树）。
+   * 有没有房间层级树（ADR 0068）：gen-model-v1 有（`nearby/tree`，由命中构件自动归房），legacy 没有。
+   * 未指定房间时保留全部命中，未归属构件单独分组。
    */
   readonly tree: boolean;
 };
@@ -328,22 +328,23 @@ export type SpatialSource = {
    */
   roomsOf(refno: string): Promise<string[]>;
   /**
-   * 房间层级树（ADR 0068）：同 `nearby` 的一组条件（必须带 `rooms`）由服务端一次折成 房间 → 专业 → 最小交付单元类型 →
+   * 房间层级树（ADR 0068）：同 `nearby` 的一组条件（`rooms` 可选，仅用于显式过滤）由服务端一次折成 房间 → 专业 → 最小交付单元类型 →
    * 单元 → 构件，覆盖全集、不分页、计数按 refno 去重；`page / per_page / sort` 被忽略。叶子超上限时 `leaves_inline=false`，
-   * 用 `only` 再取一组。不支持的源（legacy）回 `{ success: false, rooms: [] , error }`，不打后端。
+   * 按单元或构件类型取一组，按场景状态筛选时可按批次取明细。不支持的源（legacy）回 `{ success: false, rooms: [] , error }`，不打后端。
    */
-  tree(params: SpatialNearbyParams, only?: SpatialTreeLeafSelector): Promise<SpatialTreeResult>;
+  tree(params: SpatialNearbyParams, only?: SpatialTreeRead): Promise<SpatialTreeResult>;
   /**
    * 一间在册房间的房间层级树（ADR 0068，`GET /api/v1/spatial/rooms/{refno}/tree`，spec §4.13.6）：以房间自身的包围盒为范围、
    * `rooms=` 它自己、不算它自己的面板；响应同 `tree()`，`rooms[]` 恒一条。模型树「房间」页签展开一间房时吃它（plan
    * 2026-09-20-spatial-room-hierarchy-tree §4.5）。房间没生成过面板模型 → `success:false`（`error` 是原因）；房间体制不可用同 `tree()`。
    */
-  roomTree(roomRefno: string, options?: SpatialRoomTreeOptions, only?: SpatialTreeLeafSelector): Promise<SpatialTreeResult>;
+  roomTree(roomRefno: string, options?: SpatialRoomTreeOptions, only?: SpatialTreeRead): Promise<SpatialTreeResult>;
   readonly capabilities: SpatialSourceCapabilities;
 };
 
 /** `roomTree()` 的可选过滤：`margin` 是房间盒的外扩量（mm，缺省 0 = 与房间盒相交），其余同 `nearby` 的同名过滤。 */
 export type SpatialRoomTreeOptions = {
+  signal?: AbortSignal;
   margin?: number;
   nouns?: string[];
   keyword?: string;

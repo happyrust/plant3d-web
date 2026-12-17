@@ -60,7 +60,7 @@ describe('judgeNodeModelStatus（节点一级：只有模型生成之后真被�
     expect(status.verdict).toBe('lagging');
     expect(status.laggingSessions.map((item) => item.sesno)).toEqual([740, 745]);
     const text = describeNodeModelStatus(status);
-    expect(text.headline).toBe('落后：会话 740（2 个单元）、745（1 个单元）改到了本节点');
+    expect(text.headline).toBe('落后：会话 740（2 个单元）、745（1 个单元）涉及本节点');
     expect(text.detail).toContain('模型按会话 738 生成');
     expect(text.detail).toContain('更新到最新');
     expect(nodeModelStatusAction(status)).toBe('update');
@@ -73,8 +73,8 @@ describe('judgeNodeModelStatus（节点一级：只有模型生成之后真被�
     expect(status.verdict).toBe('reloadable');
     expect(status.reloadableSessions.map((item) => item.sesno)).toEqual([735]);
     const text = describeNodeModelStatus(status);
-    expect(text.headline).toBe('有更新可重载：会话 735（3 个单元）改到了本节点');
-    expect(text.detail).toContain('本页装的是会话 730 的模型，库里已到 738');
+    expect(text.headline).toBe('有更新可重载：会话 735（3 个单元）涉及本节点');
+    expect(text.detail).toContain('当前会话 730，库内会话 738');
     expect(nodeModelStatusAction(status)).toBe('reload');
     expect(nodeModelStatusIconKind(status)).toBe('reloadable');
   });
@@ -93,13 +93,13 @@ describe('judgeNodeModelStatus（节点一级：只有模型生成之后真被�
 
   it('会话多的时候只点前三个，其余说个数', () => {
     const status = judge(ROW_1112, 738, [session(739), session(740), session(741), session(742), session(743)]);
-    expect(describeNodeModelStatus(status).headline).toBe('落后：会话 739（1 个单元）、740（1 个单元）、741（1 个单元）等 5 个会话改到了本节点');
+    expect(describeNodeModelStatus(status).headline).toBe('落后：会话 739（1 个单元）、740（1 个单元）、741（1 个单元）等 5 个会话涉及本节点');
   });
 
   it('未初始化的库：模型按需生成，没有水位可比，标「未跟踪」', () => {
     const status = judge(ROW_7997, 0, []);
     expect(status.verdict).toBe('untracked');
-    expect(describeNodeModelStatus(status).headline).toBe('库未初始化：模型按需生成，暂不跟踪新旧');
+    expect(describeNodeModelStatus(status).headline).toBe('库未初始化，模型按需生成，暂不跟踪版本');
     expect(nodeModelStatusAction(status)).toBeNull();
     expect(nodeModelStatusIconKind(status)).toBeNull();
   });
@@ -107,19 +107,19 @@ describe('judgeNodeModelStatus（节点一级：只有模型生成之后真被�
   it('接口失败：未知，带上原因；不下「最新 / 落后」的结论', () => {
     const status = judge(ROW_1112, 738, null, 'timeout: node/versions');
     expect(status.verdict).toBe('unknown');
-    expect(describeNodeModelStatus(status).headline).toBe('新旧未知（timeout: node/versions）');
+    expect(describeNodeModelStatus(status).headline).toBe('版本未知（请求超时）');
     expect(nodeModelStatusAction(status)).toBeNull();
   });
 
   it('库状态还没取到、库没有模型水位：未知', () => {
-    expect(judge(null, null, []).verdict).toBe('unknown');
-    expect(judge({ ...ROW_1112, model_sesno: 0, model_verdict: 'lagging' }, null, []).verdict).toBe('unknown');
+    expect(judge(null, null, [])).toMatchObject({ verdict: 'unknown', reason: '暂未获取数据库状态' });
+    expect(judge({ ...ROW_1112, model_sesno: 0, model_verdict: 'lagging' }, null, [])).toMatchObject({ verdict: 'unknown', reason: '暂无模型版本' });
   });
 
   it('库正在被写：更新中', () => {
     const status = judge({ ...ROW_1112, model_source: 'memory', model_source_reason: 'initialization_publishing' }, 738, []);
     expect(status.verdict).toBe('updating');
-    expect(describeNodeModelStatus(status).headline).toBe('库正在更新，稍后再看');
+    expect(describeNodeModelStatus(status).headline).toBe('库正在更新，请稍后重试');
   });
 
   it('装的时候没记下水位（库状态当时没取到）：按现在的模型水位算', () => {
@@ -255,7 +255,7 @@ describe('judgeNodeModelFacts（接口给的事实 → 行上的状态）', () =
     const status = judgeFacts(SITE_NOT_GENERATED);
     expect(status).toMatchObject({ verdict: 'not_generated', unitsToGenerate: 21, modelSesno: null, generated: null });
     const text = describeNodeModelStatus(status);
-    expect(text.headline).toBe('未生成：21 个单元都没有模型');
+    expect(text.headline).toBe('未生成：21 个单元');
     expect(text.detail).toContain('生成并显示');
     expect(nodeModelStatusAction(status)).toBe('generate');
     expect(nodeModelStatusIconKind(status)).toBe('empty');
@@ -270,8 +270,8 @@ describe('judgeNodeModelFacts（接口给的事实 → 行上的状态）', () =
     });
     expect(status.verdict).toBe('partial');
     const text = describeNodeModelStatus(status);
-    expect(text.headline).toBe('部分生成：21 个单元里有 11 个没有模型（其中 2 个上次生成失败）');
-    expect(text.detail).toBe('模型是后端这次运行期间按需生成的，对应会话 447；库文件最新 447。点「生成」补齐（不重算已有的）');
+    expect(text.headline).toBe('部分生成：21 个单元，缺少 11 个模型（上次失败 2 个）');
+    expect(text.detail).toBe('本次运行按需生成，对应会话 447；库文件最新 447。选择“生成”补齐模型');
     expect(nodeModelStatusAction(status)).toBe('generate');
     expect(nodeModelStatusIconKind(status)).toBe('partial');
   });
@@ -286,13 +286,13 @@ describe('judgeNodeModelFacts（接口给的事实 → 行上的状态）', () =
     }, 1143);
     expect(nodeModelStatusAction(partial)).toBe('update');
     const text = describeNodeModelStatus(partial);
-    expect(text.headline).toBe('部分生成：2 个单元里有 1 个没有模型');
+    expect(text.headline).toBe('部分生成：2 个单元，缺少 1 个模型');
     expect(text.detail).toBe(
-      `模型按会话 1143 生成（${localMinute(LIBRARY_8000.model_sesno_time!)} 保存）；库文件最新 1146。库文件比模型水位新 3 个会话，没有模型的单元多半是之后才有的：点「更新」让后端把这个库更新到最新`,
+      `模型按会话 1143 生成（${localMinute(LIBRARY_8000.model_sesno_time!)} 保存）；库文件最新 1146。库中有 3 个新会话，“更新”将同步整库`,
     );
     const none = judgeFacts(SITE_NOT_GENERATED, { dbnum: 8000, library: LIBRARY_8000 });
     expect(nodeModelStatusAction(none)).toBe('update');
-    expect(describeNodeModelStatus(none).detail).toContain('点「更新」让后端把这个库更新到最新');
+    expect(describeNodeModelStatus(none).detail).toContain('“更新”将同步整库');
 
     // 库文件没有比水位新的会话（缺的是上次失败的）、库不在更新范围里、库没有模型水位：照旧是「生成」
     const caughtUp = { ...LIBRARY_8000, file_latest_sesno: 1143 };
@@ -304,7 +304,7 @@ describe('judgeNodeModelFacts（接口给的事实 → 行上的状态）', () =
   it('没有生成单元：不需要生成，没有动作，图标是一道短横', () => {
     const status = judgeFacts(ZONE_EMPTY);
     expect(status.verdict).toBe('empty');
-    expect(describeNodeModelStatus(status).headline).toBe('没有要生成的模型（这个节点下没有生成单元）');
+    expect(describeNodeModelStatus(status).headline).toBe('无可生成的单元');
     expect(nodeModelStatusAction(status)).toBeNull();
     expect(nodeModelStatusIconKind(status)).toBe('nothing');
   });
@@ -318,9 +318,9 @@ describe('judgeNodeModelFacts（接口给的事实 → 行上的状态）', () =
     }, 1143);
     expect(status).toMatchObject({ verdict: 'lagging', librarySessionsAhead: 3, inWatchScope: true });
     const text = describeNodeModelStatus(status);
-    expect(text.headline).toBe('落后：生成之后有 2 个单元被改到');
+    expect(text.headline).toBe('落后：生成后 2 个单元有变更');
     expect(text.detail).toBe(
-      `模型按会话 1143 生成（${localMinute(LIBRARY_8000.model_sesno_time!)} 保存）；库文件最新 1146。会话 1143 之后到 1146，改到 3 个交付单元（新增 1）。点「更新」让后端把这个库更新到最新`,
+      `模型按会话 1143 生成（${localMinute(LIBRARY_8000.model_sesno_time!)} 保存）；库文件最新 1146。会话 1143 之后至 1146，共变更 3 个交付单元（新增 1）。“更新”将同步整库`,
     );
     expect(nodeModelStatusAction(status)).toBe('update');
     expect(nodeModelStatusIconKind(status)).toBe('stale');
@@ -331,7 +331,7 @@ describe('judgeNodeModelFacts（接口给的事实 → 行上的状态）', () =
       verdict: 'lagging', verdict_reason: 'other_changes', library: LIBRARY_8000,
       changes: { from_sesno: 1143, to_sesno: 1146, units_changed: 0, units_added: 0, units_removed: 0, elements: { added: 0, deleted: 0, modified: 1, noop: 0 }, unattributed: true },
     });
-    expect(describeNodeModelStatus(status).headline).toBe('落后：生成之后这个节点下有改动（不在某个生成单元名下，或有单元被删）');
+    expect(describeNodeModelStatus(status).headline).toBe('落后：节点有变更或单元已删除');
   });
 
   it('落后、但库不在后端的更新范围里：库一级的更新会被拒绝，给节点一级的更新，写明只动这个节点', () => {
@@ -341,7 +341,7 @@ describe('judgeNodeModelFacts（接口给的事实 → 行上的状态）', () =
     });
     expect(nodeModelStatusAction(status)).toBe('update-node');
     const detail = describeNodeModelStatus(status).detail;
-    expect(detail).toContain('这个库不在后端的更新范围里（不参与）：点「更新」让后端把这个节点下的单元按库文件最新会话重新生成，做完自动换到屏幕上');
+    expect(detail).toContain('不支持整库更新，“更新”仅同步当前节点并刷新视图');
     // 不再把人指到右键「重新生成模型」上去
     expect(detail).not.toContain('重新生成模型');
   });
@@ -357,7 +357,7 @@ describe('judgeNodeModelFacts（接口给的事实 → 行上的状态）', () =
     expect(nodeModelStatusAction(status)).toBe('update-node');
     const text = describeNodeModelStatus(status);
     expect(text.detail).toContain('对应会话 445–447');
-    expect(text.detail).toContain('这个库的模型按需生成：点「更新」让后端把这个节点下的单元按库文件最新会话重新生成，做完自动换到屏幕上');
+    expect(text.detail).toContain('模型按需生成，“更新”仅同步当前节点并刷新视图');
     expect(text.detail).not.toContain('先清后生成');
   });
 
@@ -370,7 +370,7 @@ describe('judgeNodeModelFacts（接口给的事实 → 行上的状态）', () =
       precheck: { units_to_generate: 0, needs_confirm: false, confirm_threshold_units: 20 },
     });
     expect(nodeModelStatusAction(status)).toBe('update-node');
-    expect(describeNodeModelStatus(status).detail).toContain('有 2 个单元已被删，要先清后生成，点了会先说明再问');
+    expect(describeNodeModelStatus(status).detail).toContain('已删除 2 个单元，需先清空节点模型再生成');
   });
 
   it('两种「更新」怎么分：库有模型水位、在更新范围里才是库一级的；按需生成的（不管在不在范围里）和不在范围里的都是节点一级的', () => {
@@ -393,9 +393,9 @@ describe('judgeNodeModelFacts（接口给的事实 → 行上的状态）', () =
     expect(judgeFacts(SITE_LATEST, { verdict: 'updating', verdict_reason: 'data_batch_running' }).verdict).toBe('updating');
     const unknown = judgeFacts(SITE_LATEST, { verdict: 'unknown', verdict_reason: 'watermarks_inconsistent' });
     expect(unknown.verdict).toBe('unknown');
-    expect(describeNodeModelStatus(unknown).headline).toBe('新旧未知（这个库的数据水位和模型水位对不上）');
+    expect(describeNodeModelStatus(unknown).headline).toBe('版本未知（数据版本与模型版本不一致）');
     expect(describeNodeModelStatus(judgeFacts(SITE_LATEST, { verdict: 'unknown', verdict_reason: 'something_new' })).headline)
-      .toBe('新旧未知（后端判不了（something_new））');
+      .toBe('版本未知（暂时无法核对节点状态）');
   });
 
   it('有更新可重载：库里的模型比本页装的新，其间有会话改到了本节点', () => {
@@ -404,7 +404,7 @@ describe('judgeNodeModelFacts（接口给的事实 → 行上的状态）', () =
     expect(status.verdict).toBe('reloadable');
     expect(status.reloadableSessions.map((item) => item.sesno)).toEqual([210]);
     expect(nodeModelStatusAction(status)).toBe('reload');
-    expect(describeNodeModelStatus(status).detail).toContain('本页装的是会话 205 的模型，库里已到 213');
+    expect(describeNodeModelStatus(status).detail).toContain('当前会话 205，库内会话 213');
     // 其间没有改到它：仍是最新
     expect(judgeFacts(SITE_LATEST, {}, 205, []).verdict).toBe('latest');
     // 该问而没问到：不下「最新」的结论
@@ -417,7 +417,7 @@ describe('judgeNodeModelFacts（接口给的事实 → 行上的状态）', () =
       units: { total: 40, generated: 40, missing: 0, failed: 0, lagging: 1, exact: true },
     }, 1100, [session(1120, 2)]);
     expect(status.verdict).toBe('lagging');
-    expect(describeNodeModelStatus(status).detail).toContain('点「重载」可先换上');
+    expect(describeNodeModelStatus(status).detail).toContain('可重载查看');
   });
 });
 
@@ -493,7 +493,7 @@ describe('resolveNodeModelStatus（事实来源的唯一入口）', () => {
       dbnum: 7997, refno: '24381_999', row: ROW_7997, loadedModelSesno: null, listChangedSessions,
       fetchFacts: async () => { throw Object.assign(new Error('生成根 24381/999 解出 dbnum 7997，但 D:\\x\\ams7997_0001 最新会话上没有它'), { code: 'REFNO_NOT_FOUND' }); },
     });
-    expect(notFound).toMatchObject({ verdict: 'unknown', source: 'model-status', reason: '库文件最新会话上没有这个节点（可能已被删除）' });
+    expect(notFound).toMatchObject({ verdict: 'unknown', source: 'model-status', reason: '最新会话中未找到节点，可能已删除' });
     const network = await resolveNodeModelStatus({
       dbnum: 1112, refno: '9304_2', row: ROW_1112, loadedModelSesno: 738, listChangedSessions,
       fetchFacts: async () => { throw new Error('gen-model 请求失败 GET …: Failed to fetch'); },
@@ -571,7 +571,7 @@ describe('resolveNodeModelStatus（过渡办法：没有接上节点模型状态
     expect(exhausted).toMatchObject({
       verdict: 'unknown',
       errorCode: 'SOURCE_CHANGED',
-      reason: '库文件正在写入，版本核对暂不可用（请稍后重试）',
+      reason: '库文件正在写入，请稍后重试',
     });
   });
 });

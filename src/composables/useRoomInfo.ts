@@ -25,6 +25,7 @@ import { useSceneGraphOps } from '@/composables/useSceneGraph';
 import { setGlobalSelectedRefno } from '@/composables/useSelectionStore';
 import { showModelByRefnosWithAck, useViewerContext } from '@/composables/useViewerContext';
 import { emitToast } from '@/ribbon/toastBus';
+import { modelOperationError, roomStatusMessage } from '@/utils/modelOperationError';
 import { toRefnoKey } from '@/utils/refnoKey';
 import { flyToScope } from '@/viewer/camera/focusScope';
 
@@ -85,24 +86,13 @@ function emptyStatusText(
   roomMembership: boolean,
   detail?: { reason?: string | null; settledReason?: string | null },
 ): string {
-  if (status !== 'ready_empty' && status !== 'computed') {
-    const serverReason =
-      status === 'not_computed'
-        ? detail?.settledReason?.trim() || detail?.reason?.trim()
-        : detail?.reason?.trim() || detail?.settledReason?.trim();
-    if (serverReason) return serverReason;
-  }
-  switch (status) {
-    case 'computed':
-    case 'ready_empty': return '该构件算过归属，不属于任何房间';
-    case 'not_computed': return roomMembership ? '该构件还没参与归属计算（可能还没生成过模型）' : '服务端未开启房间归属计算（room_membership=false）';
-    case 'disabled': return '服务端未开启房间归属计算';
-    case 'unsupported':
-    case 'unavailable': return '当前构建不支持房间归属计算';
-    case 'initializing': return '房间模型正在就绪，稍后再试';
-    case 'failed': return '房间模型构建失败';
-    default: return roomMembership ? `归属查询状态：${status}` : '服务端未开启房间归属计算（room_membership=false）';
-  }
+  if (status === 'computed' || status === 'ready_empty') return '该构件不属于任何房间';
+  if (status === 'unsupported' || status === 'unavailable') return '暂不支持房间归属查询';
+  if (!roomMembership && status === 'not_computed') return roomStatusMessage('disabled');
+  const reason = status === 'not_computed'
+    ? detail?.settledReason?.trim() || detail?.reason
+    : detail?.reason?.trim() || detail?.settledReason;
+  return roomStatusMessage(status, reason);
 }
 
 /** 打开浮窗并对 `refno` 发归属查询；重复打开同一构件也重查（归属会随重算变）。 */
@@ -133,7 +123,7 @@ export function openRoomInfo(refno: string): void {
     } catch (error) {
       if (seq !== querySeq) return;
       phase.value = 'error';
-      errorMessage.value = error instanceof Error ? error.message : String(error);
+      errorMessage.value = modelOperationError(error, '房间归属查询失败');
     }
   })();
 }
@@ -239,7 +229,7 @@ async function focusRoom(roomRefno: string): Promise<void> {
     if (!tree.success) {
       if (seq !== detailSeq) return;
       detailPhase.value = 'error';
-      detailError.value = tree.error || '房间层级树取数失败';
+      detailError.value = modelOperationError(tree.error, '房间详情加载失败');
       return;
     }
     // 预览没坐满且还有没内联的叶子组：按选择器补几组（预览最多 50 行，补 8 组封顶）
@@ -255,7 +245,7 @@ async function focusRoom(roomRefno: string): Promise<void> {
   } catch (error) {
     if (seq !== detailSeq) return;
     detailPhase.value = 'error';
-    detailError.value = error instanceof Error ? error.message : String(error);
+    detailError.value = modelOperationError(error, '房间详情加载失败');
   }
 }
 
@@ -284,24 +274,24 @@ async function loadRoomModels(): Promise<void> {
   const confirmDialog = useConfirmDialogStore();
   const { refnos, complete } = await collectRoomRefnos();
   if (refnos.length === 0) {
-    emitToast({ message: '这间房还没有成员（或成员树取数失败）', level: 'info' });
+    emitToast({ message: '未获取到房间成员', level: 'info' });
     return;
   }
   if (refnos.length > LARGE_BATCH_LOAD_CONFIRM_THRESHOLD) {
     const ok = await confirmDialog.open({
       title: '加载数量较多',
-      message: `「加载房间模型」将加载 ${refnos.length} 个模型（超过 ${LARGE_BATCH_LOAD_CONFIRM_THRESHOLD} 个），可能要等一会儿。继续吗？`,
+      message: `将加载 ${refnos.length} 个模型，可能需要几分钟。继续加载吗？`,
       confirmText: `加载 ${refnos.length} 个`,
     });
     if (!ok) return;
   }
   const result = await showModelByRefnosWithAck({ refnos, flyTo: true, timeoutMs: 120_000, ensureViewerReady: true });
   if (result.error) {
-    emitToast({ message: result.error, level: 'error' });
+    emitToast({ message: modelOperationError(result.error, '房间模型加载失败'), level: 'error' });
   } else if (result.fail.length > 0) {
-    emitToast({ message: `${result.ok.length} 个已加载，${result.fail.length} 个失败：${result.fail[0]?.error ?? ''}`, level: 'warning' });
+    emitToast({ message: `已加载 ${result.ok.length} 个，失败 ${result.fail.length} 个。${modelOperationError(result.fail[0]?.error, '请重试')}`, level: 'warning' });
   } else if (!complete) {
-    emitToast({ message: '成员过多，部分分组的构件没取全', level: 'info' });
+    emitToast({ message: '成员过多，部分构件未加载', level: 'info' });
   }
 }
 
@@ -313,7 +303,7 @@ function flyToRoom(): void {
     .map((row) => row.refno)
     .filter((refno) => !!viewer.scene.objects[refno]);
   if (loaded.length === 0) {
-    emitToast({ message: '这间房还没有已加载几何的构件，先「加载房间模型」再聚焦', level: 'info' });
+    emitToast({ message: '请先加载房间模型，再定位', level: 'info' });
     return;
   }
   void flyToScope(viewer, { refnos: loaded, source: 'room' });
@@ -329,7 +319,7 @@ async function isolateRoom(): Promise<void> {
   if (!viewer) return;
   const { refnos } = await collectRoomRefnos();
   if (refnos.length === 0) {
-    emitToast({ message: '这间房还没有成员（或成员树取数失败）', level: 'info' });
+    emitToast({ message: '未获取到房间成员', level: 'info' });
     return;
   }
   const room = focusedRoom.value;

@@ -58,8 +58,8 @@ describe('decideNodeUpdate（点了节点一级的「更新」之后怎么办）
     if (decision.kind !== 'generate') throw new Error('unreachable');
     expect(decision.confirm).toMatchObject({ kind: 'scale', title: '更新到最新', confirmText: '更新', cancelText: '取消' });
     expect(decision.confirm?.message).toBe(
-      '这个库的模型按需生成，只能按节点更新：后端把这个节点下的 21 个单元逐个核对，不是库文件最新会话的重新生成（已是最新的跳过）。'
-      + '要占用后端一段时间，状态栏有进度；做完自动换到屏幕上。',
+      '此库按需生成模型，将核对当前节点下的 21 个单元，仅重新生成与最新会话不符的模型。'
+      + '更新可能耗时较长，进度见状态栏。完成后自动刷新视图。',
     );
     // 阈值 0 = 从不要求确认
     const never = decideNodeUpdate({
@@ -81,7 +81,7 @@ describe('decideNodeUpdate（点了节点一级的「更新」之后怎么办）
     expect(decision).toMatchObject({ kind: 'generate', unitsTotal: 3362, unitsLagging: 5 });
     if (decision.kind !== 'generate') throw new Error('unreachable');
     expect(decision.confirm?.kind).toBe('scale');
-    expect(decision.confirm?.message).toContain('这个库不在后端的更新范围里（不参与），只能按节点更新：后端把这个节点下的 3362 个单元逐个核对');
+    expect(decision.confirm?.message).toContain('此库不支持整库更新，将核对当前节点下的 3362 个单元');
   });
 
   it('有单元被删：要先清后生成（带 force）；后端没声明 #142 已修时先确认，用给人看的话说清楚后果', () => {
@@ -90,10 +90,10 @@ describe('decideNodeUpdate（点了节点一级的「更新」之后怎么办）
     if (decision.kind !== 'regenerate') throw new Error('unreachable');
     expect(decision.confirm).toMatchObject({ kind: 'purge-risk', title: '更新到最新', confirmText: '知道风险，继续', cancelText: '取消' });
     expect(decision.confirm?.message).toBe(
-      '这个节点下有 2 个单元已经被删掉。要把它们的旧模型一起清掉，只能先清后生成（同右键「重新生成模型」）：'
-      + '这个节点范围内的模型先清掉，再把 8 个单元按库文件最新会话重新生成。'
-      + '这个后端版本上，重新生成可能连带删掉别的构件、别的库共用的模型数据（标准图元和支管的管身；不报错，要整库重建才补得回来）。'
-      + '确认要继续吗？取消的话模型保持现在的样子，等后端修好之后再点「更新」。',
+      '这个节点下有 2 个单元已删除。'
+      + '将清空该节点的模型，按最新会话重新生成 8 个单元。'
+      + '当前服务可能误删其他构件或库共用的模型数据（标准图元、支管管身），且不会报错。恢复需重建整库。'
+      + '取消可保留现有模型。是否继续？',
     );
     // 给人看的话里不出现议题号、接口名这类内部叫法
     expect(decision.confirm?.message).not.toMatch(/#142|force|mesh_purge|capabilit/i);
@@ -106,14 +106,14 @@ describe('decideNodeUpdate（点了节点一级的「更新」之后怎么办）
     expect(large.kind).toBe('regenerate');
     if (large.kind !== 'regenerate') throw new Error('unreachable');
     expect(large.confirm?.kind).toBe('scale');
-    expect(large.confirm?.message).toContain('有 2 个单元已经被删掉，要先清后生成');
-    expect(large.confirm?.message).toContain('再把 21 个单元按库文件最新会话重新生成（中途不能停）');
-    expect(large.confirm?.message).not.toContain('连带删掉');
+    expect(large.confirm?.message).toContain('已删除 2 个单元，将清空该节点的模型');
+    expect(large.confirm?.message).toContain('按最新会话重新生成 21 个单元，中途无法停止');
+    expect(large.confirm?.message).not.toContain('误删其他构件');
   });
 
   it('后端此刻说已经最新（别处更新过了）：不生成，直接重载', () => {
     const decision = decideNodeUpdate({ facts: facts({ verdict: 'latest', verdict_reason: null, changes: null }), purgeKeepsShared: false });
-    expect(decision).toEqual({ kind: 'reload', message: '后端说这个节点已经是最新（别处更新过了），直接按最新记录换上' });
+    expect(decision).toEqual({ kind: 'reload', message: '节点已是最新，正在重载' });
   });
 
   it('这个库有库一级的更新可走（有模型水位、在更新范围里）：不按节点重新生成，指回行上的「更新」', () => {
@@ -129,9 +129,9 @@ describe('decideNodeUpdate（点了节点一级的「更新」之后怎么办）
   it('不该动的几种：没有接口、库正在更新、判不了、没有生成单元、已经不是「全部生成过」', () => {
     expect(decideNodeUpdate({ facts: null, purgeKeepsShared: false })).toMatchObject({ kind: 'abort', level: 'warning', recheck: false });
     expect(decideNodeUpdate({ facts: facts({ verdict: 'updating', verdict_reason: 'data_batch_running' }), purgeKeepsShared: false }))
-      .toEqual({ kind: 'abort', level: 'info', message: '这个库正在更新，等它做完再看', recheck: true });
+      .toEqual({ kind: 'abort', level: 'info', message: '库正在更新，请稍后重试', recheck: true });
     expect(decideNodeUpdate({ facts: facts({ verdict: 'unknown', verdict_reason: 'changes_unreadable' }), purgeKeepsShared: false }))
-      .toEqual({ kind: 'abort', level: 'warning', message: '后端判不了这个节点的状态（changes_unreadable），没有更新', recheck: true });
+      .toEqual({ kind: 'abort', level: 'warning', message: '无法读取生成后的变更记录，未更新', recheck: true });
     expect(decideNodeUpdate({
       facts: facts({ verdict: 'empty', units: { total: 0, generated: 0, missing: 0, failed: 0, lagging: 0, exact: true }, generated_at: null, changes: null }),
       purgeKeepsShared: false,
