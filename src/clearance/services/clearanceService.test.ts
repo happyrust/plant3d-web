@@ -135,6 +135,24 @@ describe('surfaceClearanceToRecord', () => {
 });
 
 describe('createClearanceService', () => {
+  it('单对重测不得用缺少管身的非零结果替换完整管道距离', async () => {
+    const hit = elboToCurvedWallResponse();
+    const input = { sourceRefno: '24384_22582', targetRefno: '17496_105912', targetKind: 'any' } as const;
+    const fetchSurfaceClearance = vi.fn(async () => ({
+      ...hit, source: { ...hit.source, noun: 'BRAN' }, target: { ...hit.target, noun: 'BRAN' },
+      debug: { source_leaves: [{ noun: 'BEND' }] },
+    }));
+    const fetchCenterline = vi.fn().mockImplementation(async (refno: string) => ({
+      refno, source_version: { sesno: 586 }, segments: [
+        { implicit: true, noun: 'TUBI', length_mm: 320, start: { x: 0, y: 0, z: 0 }, end: { x: 320, y: 0, z: 0 } },
+      ],
+    }));
+    const service = createClearanceService({ fetchSurfaceClearance, fetchCenterline });
+    const signal = new AbortController().signal;
+    await expect(service.compute(input, { signal })).rejects.toThrow('直管');
+    expect(fetchCenterline).toHaveBeenCalledWith(input.sourceRefno, { signal });
+  });
+
   it('重测相交管对时核对两个子树边界，拒绝错配、失效和缺失的边界', async () => {
     const hit = intersectingResponse();
     const input = { sourceRefno: '24384_22582', targetRefno: '17496_105912', targetKind: 'any' } as const;
@@ -146,7 +164,7 @@ describe('createClearanceService', () => {
       model_count: 15, source: 'test', publication_status: 'current',
     });
     const fetchModelBounds = vi.fn(async (refno: string) => box(refno));
-    const service = createClearanceService({ fetchSurfaceClearance, fetchModelBounds });
+    const service = createClearanceService({ fetchSurfaceClearance, fetchModelBounds, fetchCenterline: vi.fn().mockRejectedValue(new Error('offline')) });
     const signal = new AbortController().signal;
     expect((await service.compute(input, { signal })).snapshot?.intersects).toBe(true);
     expect(fetchModelBounds).toHaveBeenCalledWith(input.targetRefno, { signal });

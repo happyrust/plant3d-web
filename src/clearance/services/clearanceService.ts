@@ -5,6 +5,7 @@ import {
   genModelV1ModelBounds,
   genModelV1PipeClearance,
   genModelV1PointToSurface,
+  genModelV1SpatialCenterline,
   genModelV1SurfaceClearance,
   type GenModelV1RequestOptions,
   type PipeClearanceResponse,
@@ -36,7 +37,7 @@ import {
   unitVector,
   vectorMmToM,
 } from '@/clearance/services/clearanceContract';
-import { checkPipeIntersection, createPipeBoundsReader } from '@/clearance/services/surfaceWitness';
+import { checkPipeCoverage, checkPipeIntersection, createPipeBoundsReader } from '@/clearance/services/surfaceWitness';
 import {
   createComputationProvenance,
   type ComputationProvenance,
@@ -116,6 +117,7 @@ export type ClearanceService = Readonly<{
 export type ClearanceServiceDeps = Readonly<{
   fetchSurfaceClearance?: typeof genModelV1SurfaceClearance;
   fetchModelBounds?: typeof genModelV1ModelBounds;
+  fetchCenterline?: typeof genModelV1SpatialCenterline;
   fetchPointToSurface?: typeof genModelV1PointToSurface;
   fetchPipeClearance?: typeof genModelV1PipeClearance;
   requestOptions?: GenModelV1RequestOptions;
@@ -377,14 +379,24 @@ export function createClearanceService(deps: ClearanceServiceDeps = {}): Clearan
         targetRefno: input.targetRefno,
         targetKind,
         perpendicular: input.perpendicular,
+        ...(targetKind === 'any' && { debug: true }),
         maxDistanceMm: input.maxDistanceMm,
       },
       requestOptions(options),
     );
+    assertSurfacePair(response, input);
     if (response.result?.intersects) {
-      assertSurfacePair(response, input);
       const load = deps.fetchModelBounds ?? genModelV1ModelBounds;
       await checkPipeIntersection(response, createPipeBoundsReader(refno => load(refno, requestOptions(options))));
+    }
+    if (response.source.noun === 'BRAN' && response.target.noun === 'BRAN') {
+      const read = deps.fetchCenterline ?? genModelV1SpatialCenterline;
+      for (const side of ['source', 'target'] as const) {
+        options?.signal?.throwIfAborted();
+        const line = await read(input[`${side}Refno`], requestOptions(options)).catch(() => undefined);
+        options?.signal?.throwIfAborted();
+        checkPipeCoverage(response, side, line);
+      }
     }
     return surfaceClearanceToRecord(response, { ...input, targetKind }, now());
   }
