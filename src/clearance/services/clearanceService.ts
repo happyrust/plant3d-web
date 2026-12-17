@@ -2,6 +2,7 @@ import type { ComputationPoint } from '@/measurement/domain/measurementResult';
 
 import {
   fromV1Refno,
+  genModelV1ModelBounds,
   genModelV1PipeClearance,
   genModelV1PointToSurface,
   genModelV1SurfaceClearance,
@@ -35,6 +36,7 @@ import {
   unitVector,
   vectorMmToM,
 } from '@/clearance/services/clearanceContract';
+import { checkPipeIntersection, createPipeBoundsReader } from '@/clearance/services/surfaceWitness';
 import {
   createComputationProvenance,
   type ComputationProvenance,
@@ -113,6 +115,7 @@ export type ClearanceService = Readonly<{
 
 export type ClearanceServiceDeps = Readonly<{
   fetchSurfaceClearance?: typeof genModelV1SurfaceClearance;
+  fetchModelBounds?: typeof genModelV1ModelBounds;
   fetchPointToSurface?: typeof genModelV1PointToSurface;
   fetchPipeClearance?: typeof genModelV1PipeClearance;
   requestOptions?: GenModelV1RequestOptions;
@@ -378,6 +381,11 @@ export function createClearanceService(deps: ClearanceServiceDeps = {}): Clearan
       },
       requestOptions(options),
     );
+    if (response.result?.intersects) {
+      assertSurfacePair(response, input);
+      const load = deps.fetchModelBounds ?? genModelV1ModelBounds;
+      await checkPipeIntersection(response, createPipeBoundsReader(refno => load(refno, requestOptions(options))));
+    }
     return surfaceClearanceToRecord(response, { ...input, targetKind }, now());
   }
 

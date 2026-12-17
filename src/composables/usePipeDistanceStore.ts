@@ -16,7 +16,6 @@ import { computed, ref, watch } from 'vue';
 import type { Vec3 } from '@/types/vec3';
 
 import {
-  genModelV1ModelBounds,
   genModelV1SpatialCenterline,
   genModelV1SpatialNearbyBranches,
   genModelV1SurfaceClearance,
@@ -48,6 +47,7 @@ import { assertSurfacePair } from '@/clearance/services/clearanceContract';
 import { surfaceClearanceToRecord } from '@/clearance/services/clearanceService';
 import { cloneResultSnapshot } from '@/clearance/services/resultSnapshot';
 import { createScopedResultPersistence } from '@/clearance/services/scopedResultPersistence';
+import { checkPipeIntersection, createPipeBoundsReader, SurfaceWitnessError, type ModelBox } from '@/clearance/services/surfaceWitness';
 import { useClearanceStore } from '@/clearance/stores/useClearanceStore';
 import {
   PIPE_JOINT_TOLERANCE_MM, buildStraightRuns,
@@ -114,14 +114,14 @@ const resultMinDistance = ref<number | null>(null);
 /** 最近一次检测实际落库的记录数（0 = 本轮一条没算出来）。 */
 const lastRunSettledCount = ref(0);
 /** 一轮所有管对 / 周边检测里各管对的去向：抽屉据此给汇总提示，并判断要不要兜底。 */
-export type PipeDetectionOutcome = Readonly<{ total: number; settled: number; beyond: number; connected: number; failed: number }>;
+export type PipeDetectionOutcome = Readonly<{ witnessConflict?: boolean; total: number; settled: number; beyond: number; connected: number; failed: number }>;
 const lastRunOutcome = ref<PipeDetectionOutcome | null>(null);
 /** 所有管对 / 周边检测的进度（已有结论的管对数 / 总管对数）；不在检测时为 null。 */
 const detectProgress = ref<Readonly<{ done: number; total: number }> | null>(null);
 
-/** 只在服务端把每一对都算失败时才用网格拟合兜底：超限、相连都是服务端给出的结论，不拿估算顶替。 */
+/** 仅当所有请求都失败且没有见证点冲突时，才允许用网格拟合兜底。 */
 export function needsAxisEstimateFallback(outcome: PipeDetectionOutcome | null): boolean {
-  return !!outcome && outcome.failed > 0 && outcome.failed === outcome.total;
+  return !!outcome && !outcome.witnessConflict && outcome.failed > 0 && outcome.failed === outcome.total;
 }
 /** 计算失败的管对多于这么多条时，红字只列前几条，全部收进可展开的明细。 */
 const FAILURE_LINES_SHOWN = 5;
@@ -539,15 +539,6 @@ async function fetchCenterlines(refnos: readonly string[], sequence: number, fai
   return lines;
 }
 
-type ModelBox = Readonly<{ min: readonly number[]; max: readonly number[] }>;
-
-function modelBox(bounds: Readonly<{ min_mm?: unknown; max_mm?: unknown }> | null | undefined): ModelBox | null {
-  const corner = (value: unknown) => (Array.isArray(value) && value.length === 3 && value.every(Number.isFinite) ? value as number[] : null);
-  const min = corner(bounds?.min_mm);
-  const max = corner(bounds?.max_mm);
-  return min && max ? { min, max } : null;
-}
-
 /** 两个模型包围盒之间的距离（mm）：不大于两侧网格的真实最近距离，大于上限的管对一定超限。 */
 function modelBoxDistanceMm(a: ModelBox, b: ModelBox): number {
   return Math.hypot(...[0, 1, 2].map(axis => Math.max(0, a.min[axis]! - b.max[axis]!, b.min[axis]! - a.max[axis]!)));
@@ -783,6 +774,8 @@ export function usePipeDistanceStore() {
     // 现存记录要改的状态先记下，等回包到齐、本轮仍有效时再改：迟到的回包不许把已清空、已换上下文的记录写回去
     const invalidated = new Map<number, 'stale' | 'failed'>();
     const unlined: string[] = [];
+    const bounds = createPipeBoundsReader();
+    let witnessConflict = false;
     let done = 0;
     const progress = () => {
       if (sequence === detectionSequence) detectProgress.value = { done, total: pairs.length };
@@ -843,6 +836,7 @@ export function usePipeDistanceStore() {
       clearanceStore.setActive(first?.id ?? null);
       lastRunOutcome.value = {
         total: pairs.length, settled: lastRunSettledCount.value, beyond, connected: connected.length, failed: failures.length,
+        ...(witnessConflict && { witnessConflict }),
       };
 
       const limitText = limited ? ` ${distanceLimit} mm` : '检测上限';
@@ -878,7 +872,7 @@ export function usePipeDistanceStore() {
       const [centerlines, boxes] = await Promise.all([
         fetchCenterlines(branRefnos, sequence),
         limited && pairs.length > branRefnos.length
-          ? fetchPerBran(branRefnos, sequence, async refno => modelBox(await genModelV1ModelBounds(refno)))
+          ? fetchPerBran(branRefnos, sequence, bounds)
           : new Map<string, ModelBox>(),
       ]);
       if (sequence !== detectionSequence) return false;
@@ -948,6 +942,10 @@ export function usePipeDistanceStore() {
               invalidated.set(index, 'stale');
               continue;
             }
+            if (resp.result.intersects) {
+              await checkPipeIntersection(resp, bounds);
+              if (sequence !== detectionSequence || !requests[index]!.current()) continue;
+            }
             if (suspected && resp.result.distance_mm <= PIPE_CONNECTED_CLEARANCE_MM) {
               connections.set(index, 'branch');
               continue;
@@ -956,6 +954,7 @@ export function usePipeDistanceStore() {
             settled[index] = surfaceClearanceToRecord(resp, inputs, new Date());
           } catch (error) {
             if (sequence !== detectionSequence) return;
+            if (error instanceof SurfaceWitnessError) witnessConflict = true;
             const message = modelOperationError(error, '无法获取量距数据');
             errors.set(index, `${sourceRefno} ↔ ${targetRefno}：${message}`);
             // 计算出错：已有记录标 failed 留住旧快照（与 store.compute 的语义一致）。

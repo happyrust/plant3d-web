@@ -129,3 +129,17 @@ it('切换到同一编号的新查询后，旧的扩展回包不合并', async (
   expect(calls).toHaveLength(0);
   expect(store.canExpand.value).toBe(true);
 });
+
+it('目标包围盒外的相交点不能成为已核实的零距', async () => {
+  const { store, state, sample, send } = await setup('24381_145018');
+  const target = state.resultRows.find(row => sample.pairs.some(pair => pair.targetRefno === row.refno && pair.intersectsExact))!;
+  const response = sample.pairs.find(pair => pair.targetRefno === target.refno)!.raw_surface_clearance;
+  const point = { x: 0, y: 0, z: 0.5 };
+  send.mockResolvedValueOnce(Response.json({ ...response, result: { ...response.result, source_point: point, target_point: point } }));
+  await store.refineBranCandidate(target.candidateKey!);
+  expect(state.error).toContain('超出模型边界');
+  expect(state.failedKeys).toContain(target.candidateKey);
+  expect(state.resultRows.find(row => row.refno === target.refno)?.confirmedIntersection).toBe(false);
+  await store.refineBranCandidate(target.candidateKey!);
+  expect(state.resultRows.find(row => row.refno === target.refno)?.confirmedIntersection).toBe(true);
+});

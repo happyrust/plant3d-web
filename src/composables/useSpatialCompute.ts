@@ -30,6 +30,7 @@ import {
 import { createClearanceRequestGate } from '@/clearance/services/clearanceRequestGate';
 import { cloneResultSnapshot } from '@/clearance/services/resultSnapshot';
 import { createScopedResultPersistence } from '@/clearance/services/scopedResultPersistence';
+import { checkCandidateWitness } from '@/clearance/services/surfaceWitness';
 import { isSpatialComputeRefnoMissing, resetMeasurementScene } from '@/clearance/stores/measurementSceneState';
 import { useSelectionStore } from '@/composables/useSelectionStore';
 import { useViewerContext } from '@/composables/useViewerContext';
@@ -964,6 +965,7 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
         if (!(error instanceof ClearanceContractError)) throw error;
         throw new Error('无法精算，已保留包围盒估算。请检查网格或相交状态。');
       }
+      checkCandidateWitness(response, candidate.aabb);
       const result = response.result!;
       const modelVersion = {
         sourceSesno: response.model?.source_sesno ?? null,
