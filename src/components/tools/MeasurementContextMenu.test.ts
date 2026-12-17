@@ -35,6 +35,7 @@ function mountMenu(record: XeokitMeasurementRecord, listeners: Record<string, un
     record,
     axisBreakdownEnabled: false,
     displayUnit: 'm',
+    canRepeat: true,
     ...listeners,
   });
   app.mount(host);
@@ -42,6 +43,25 @@ function mountMenu(record: XeokitMeasurementRecord, listeners: Record<string, un
 }
 
 describe('MeasurementContextMenu', () => {
+  it('使用独立公制单位时标明作用范围并高亮当前距离单位', async () => {
+    const { app, host } = mountMenu(distanceRecord, { usesDistanceUnit: true, displayUnit: 'cm' });
+    await nextTick();
+    expect(host.querySelector('[data-testid="measurement-menu-change-unit"]')?.textContent).toContain('距离单位');
+    expect(host.querySelector('[data-testid="measurement-menu-unit-cm"]')?.getAttribute('aria-pressed')).toBe('true');
+    app.unmount();
+    host.remove();
+  });
+
+  it('最短距离或已有取点时保留复制和定位，隐藏续测入口', async () => {
+    const { app, host } = mountMenu(distanceRecord, { canRepeat: false });
+    await nextTick();
+    expect(host.querySelector('[data-testid="measurement-menu-repeat"]')).toBeNull();
+    expect(host.querySelector('[data-testid="measurement-menu-copy-components"]')).toBeTruthy();
+    expect(host.querySelector('[data-testid="measurement-menu-locate"]')).toBeTruthy();
+    app.unmount();
+    host.remove();
+  });
+
   it('距离测量显示全部 8 项菜单能力，并派发对应动作', async () => {
     const onToggleAxis = vi.fn();
     const onChangeUnit = vi.fn();
@@ -56,7 +76,7 @@ describe('MeasurementContextMenu', () => {
     await nextTick();
 
     expect(host.querySelector('[data-testid="measurement-menu-display-axis"]')).toBeTruthy();
-    expect(host.querySelector('[data-testid="measurement-menu-change-unit"]')).toBeTruthy();
+    expect(host.querySelector('[data-testid="measurement-menu-change-unit"]')?.textContent).toContain('全局单位');
     expect(host.querySelector('[data-testid="measurement-menu-copy-value"]')?.textContent).toContain('复制距离值');
     expect(host.querySelector('[data-testid="measurement-menu-copy-components"]')).toBeTruthy();
     expect(host.querySelector('[data-testid="measurement-menu-repeat"]')).toBeTruthy();
@@ -76,6 +96,17 @@ describe('MeasurementContextMenu', () => {
     (host.querySelector('[data-testid="measurement-menu-repeat"]') as HTMLButtonElement).click();
     expect(onRepeat).toHaveBeenCalledTimes(1);
 
+    app.unmount();
+    host.remove();
+  });
+
+  it('垂距的分量操作对应垂直和水平距离', async () => {
+    const { app, host } = mountMenu({ ...distanceRecord, perpendicular: { targetKind: 'plane' } });
+    await nextTick();
+    expect(host.textContent).toContain('垂距测量');
+    expect(host.textContent).toContain('显示垂直和水平分量');
+    expect(host.textContent).toContain('复制垂直和水平分量');
+    expect(host.textContent).not.toContain('轴向分量');
     app.unmount();
     host.remove();
   });

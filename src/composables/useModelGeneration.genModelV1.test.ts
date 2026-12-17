@@ -4052,7 +4052,7 @@ describe('showModelByRefno 节点一级的更新到最新（方案第 12 节；�
 
     expect(openChoiceMock).toHaveBeenCalledWith(expect.objectContaining({
       title: '更新到最新', choices: [{ id: 'update', text: '更新' }], cancelText: '取消',
-      message: expect.stringContaining('后端把这个节点下的 30 个单元逐个核对'),
+      message: expect.stringContaining('将核对当前节点下的 30 个单元'),
     }));
     expect(v1Source.records.generateThenCollect).not.toHaveBeenCalled();
     expect(v1Source.records.invalidateRoot).not.toHaveBeenCalled();
@@ -4061,7 +4061,7 @@ describe('showModelByRefno 节点一级的更新到最新（方案第 12 节；�
     expect(emitToastMock).toHaveBeenLastCalledWith(expect.objectContaining({ level: 'info', message: expect.stringContaining('已取消更新') }));
   });
 
-  it('有单元被删、后端没声明清几何不再带走别人共用的东西：先确认，话里说清楚可能连带删掉别的构件的模型数据；取消就什么都不发', async () => {
+  it('删除单元后重新生成时提示误删共享模型的风险，取消后不发请求', async () => {
     nodeFactsMock.mockResolvedValue(LAGGING_WITH_REMOVED);
     openChoiceMock.mockResolvedValue(null);
     const { useModelGeneration } = await import('./useModelGeneration');
@@ -4072,7 +4072,7 @@ describe('showModelByRefno 节点一级的更新到最新（方案第 12 节；�
     expect(openChoiceMock).toHaveBeenCalledTimes(1);
     expect(openChoiceMock).toHaveBeenCalledWith(expect.objectContaining({
       title: '更新到最新', choices: [{ id: 'update', text: '知道风险，继续' }], cancelText: '取消',
-      message: expect.stringContaining('这个后端版本上，重新生成可能连带删掉别的构件、别的库共用的模型数据'),
+      message: expect.stringContaining('当前服务可能误删其他构件或库共用的模型数据'),
     }));
     expect(v1Source.records.generateThenCollect).not.toHaveBeenCalled();
     expect(loadInstancesMock).not.toHaveBeenCalled();
@@ -4159,7 +4159,7 @@ describe('showModelByRefno 节点一级的更新到最新（方案第 12 节；�
     expect(loadInstancesMock).toHaveBeenCalledWith(expect.anything(), 7997, MEMBERS, expect.objectContaining({ replaceExistingObjects: true }));
     // 后端没有被叫去重新生成：不用记「屏幕上还没换上」
     expect(markLoadedNodeStaleMock).not.toHaveBeenCalled();
-    expect(emitToastMock).toHaveBeenLastCalledWith(expect.objectContaining({ level: 'info', message: expect.stringContaining('后端说这个节点已经是最新') }));
+    expect(emitToastMock).toHaveBeenLastCalledWith(expect.objectContaining({ level: 'info', message: expect.stringContaining('节点已是最新') }));
   });
 
   it('不该动的时候不动：节点模型状态没问到、服务端没有那个接口、库正在更新——都不生成、不重载', async () => {
@@ -4172,11 +4172,11 @@ describe('showModelByRefno 节点一级的更新到最新（方案第 12 节；�
 
     nodeFactsMock.mockResolvedValueOnce(null);
     expect(await gen.showModelByRefno(UPDATE_ZONE, { update: true, flyTo: false })).toBe(false);
-    expect(emitToastMock).toHaveBeenLastCalledWith(expect.objectContaining({ level: 'warning', message: expect.stringContaining('后端没有节点模型状态接口') }));
+    expect(emitToastMock).toHaveBeenLastCalledWith(expect.objectContaining({ level: 'warning', message: expect.stringContaining('当前服务无法核对节点状态') }));
 
     nodeFactsMock.mockResolvedValueOnce({ ...LAGGING, verdict: 'updating', verdictReason: 'data_batch_running' });
     expect(await gen.showModelByRefno(UPDATE_ZONE, { update: true, flyTo: false })).toBe(false);
-    expect(emitToastMock).toHaveBeenLastCalledWith(expect.objectContaining({ level: 'info', message: expect.stringContaining('这个库正在更新') }));
+    expect(emitToastMock).toHaveBeenLastCalledWith(expect.objectContaining({ level: 'info', message: expect.stringContaining('库正在更新') }));
     // 行上的状态和后端此刻说的对不上了：叫它重问
     expect(recheckLoadedNodeMock).toHaveBeenCalledWith(UPDATE_ZONE);
 

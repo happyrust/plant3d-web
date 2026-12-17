@@ -368,7 +368,7 @@ describe('useDtxTools object measure tree flow', () => {
     await nextTick();
 
     await clickOnce(tools);
-    expect(tools.statusText.value).toBe('管-管间距：已选第一条 BRAN 24381_1000（点选 24381_1001），请点第二条 BRAN 上的管件');
+    expect(tools.statusText.value).toBe('已选管道 24381_1000（点选 24381_1001），请选择另一根管道');
     expect(genModelV1SpatialCenterline).not.toHaveBeenCalled();
 
     await clickOnce(tools);
@@ -395,7 +395,7 @@ describe('useDtxTools object measure tree flow', () => {
     expect(record.snapshot?.witness).toBe('closest-points');
     expect(record.derivedDimensionId).toBeNull();
     // 全局默认显示单位为 mm + 0 位小数（E3D 惯例，V2 迁移）；中心线上的中心距是精确值，不标「估算」
-    expect(tools.statusText.value).toBe('管-管间距：24381_1000 ↔ 24381_2000 找到 1 对平行直段（1 / 2 条直段），中心距 600mm，已生成 1 条中心距记录');
+    expect(tools.statusText.value).toBe('24381_1000 ↔ 24381_2000，1 对平行直段，中心距 600mm');
     expect(tools.statusText.value).not.toContain('估算');
     expect(tools.statusText.value).not.toContain('尺寸');
   });
@@ -414,19 +414,19 @@ describe('useDtxTools object measure tree flow', () => {
       { objectId: 'o:24381_1002:0', point: new Vector3(3, 0, 0) },
     ]);
     await nextTick();
-    expect(tools.statusText.value).toBe('管-管间距：点第一根管道（量两条 BRAN 平行直段之间的中心距，一对平行直段一条中心距记录）');
+    expect(tools.statusText.value).toBe('选择第一根管道，测量平行直段的中心距。');
 
     await clickOnce(tools);
-    expect(tools.statusText.value).toBe('管-管间距：24381_9999 不属于任何 BRAN——只能量两条 BRAN 之间的平行直段，请点管件或直管');
+    expect(tools.statusText.value).toBe('24381_9999 不属于管道，请选择管件或直管');
 
     await clickOnce(tools);
     await clickOnce(tools);
-    expect(tools.statusText.value).toBe('管-管间距：24381_1001 与第一根同属 BRAN 24381_1000，请点另一条 BRAN 上的管件');
+    expect(tools.statusText.value).toBe('24381_1001 也属于管道 24381_1000，请选择另一根管道');
     expect(genModelV1SpatialCenterline).not.toHaveBeenCalled();
 
     await clickOnce(tools);
     expect(genModelV1SpatialCenterline).toHaveBeenCalledTimes(2);
-    expect(tools.statusText.value).toBe('管-管间距：24381_1000 ↔ 24381_2000 没有平行的直段（1 / 1 条直段，夹角容差 0.5°），上一次这一对的中心距记录已清掉');
+    expect(tools.statusText.value).toBe('24381_1000 ↔ 24381_2000 无平行直段（1 / 1 条直段，容差 0.5°），已清除这对管道的旧记录');
     expect(tools.statusText.value).not.toContain('暂不创建尺寸');
     expect(useClearanceStore().records.value).toHaveLength(0);
   });
@@ -470,7 +470,7 @@ describe('useDtxTools object measure tree flow', () => {
 
     await clickOnce(tools);
     await clickOnce(tools);
-    expect(tools.statusText.value).toBe('管-管间距计算失败：centerline 503');
+    expect(tools.statusText.value).toBe('中心距计算失败：模型服务异常（503）');
     expect(useClearanceStore().records.value).toHaveLength(0);
   });
 
@@ -522,15 +522,15 @@ describe('useDtxTools object measure tree flow', () => {
       expect(record.provenance.method).toBe('sampled-object');
       expect(record.provenance.accuracyClass).toBe('approximate-sampled');
       expect(record.provenance.warnings).toEqual([
-        { code: 'mesh_sampling', message: '源侧参考点/网格采样 + 目标表面最近点，估算距离非外表面净距' },
+        { code: 'mesh_sampling', message: '按参考点和网格采样估算，仅供参考' },
       ]);
       expect(record.targetNoun).toBe('WALL');
       expect(record.snapshot?.targetLeafNoun).toBe('WALL');
       expect(record.snapshot?.witness).toBe('closest-points');
       expect(record.snapshot?.distanceM).toBeGreaterThan(0);
       expect(record.derivedDimensionId).toBeNull();
-      expect(tools.statusText.value).toContain('估算最近距离');
-      expect(tools.statusText.value).toContain('已生成净距记录');
+      expect(tools.statusText.value).toContain('估算净距');
+      expect(tools.statusText.value).toContain('网格采样');
       expect(tools.statusText.value).not.toContain('画出尺寸');
     });
 
@@ -651,16 +651,19 @@ describe('useDtxTools object measure tree flow', () => {
       expect(rejected).toBeNull();
     });
 
-    it('接口抛错只报状态，不落半成品记录', async () => {
+    it.each([
+      ['nearest-clearance 503', '模型服务异常（503）'],
+      ['Failed to fetch', '无法连接模型服务'],
+    ])('接口抛错 %s 只报中文状态，不落半成品记录', async (message, reason) => {
       installPipeToStructure();
-      genModelV1SpatialNearestClearance.mockRejectedValue(new Error('nearest-clearance 503'));
+      genModelV1SpatialNearestClearance.mockRejectedValue(new Error(message));
       const tools = createPipeMeasureTools('measure_pipe_to_structure', [
         { objectId: `o:${PIPE_REFNO}:0`, point: new Vector3(0, 0, 0) },
       ], createLayerWithWall());
       await nextTick();
 
       await clickOnce(tools);
-      expect(tools.statusText.value).toBe('计算失败：nearest-clearance 503');
+      expect(tools.statusText.value).toBe(`净距计算失败：${reason}`);
       expect(useClearanceStore().records.value).toHaveLength(0);
     });
   });

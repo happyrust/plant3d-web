@@ -139,9 +139,9 @@ describe('useNodeVersionTimeline', () => {
     expect(state.hasUnit.value).toBe(false);
     state.manualA.value = '9';
     state.manualB.value = '9';
-    expect(state.applyManualPair()).toBe('手填的 A / B 要是两个不同的会话号');
+    expect(state.applyManualPair()).toBe('请为 A、B 输入不同的版本号');
     state.manualB.value = 'x';
-    expect(state.applyManualPair()).toBe('手填的 A / B 要是两个不同的会话号');
+    expect(state.applyManualPair()).toBe('请为 A、B 输入不同的版本号');
     state.manualA.value = '30';
     state.manualB.value = '12';
     expect(beforePairChange).not.toHaveBeenCalled();

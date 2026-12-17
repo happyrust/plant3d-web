@@ -39,7 +39,7 @@ const hasRequestedOutputProject = requestedOutputProject.length > 0;
 const { currentProject, loadProjects, switchProjectById, projects } = useModelProjects();
 
 const projectLabel = computed(() => currentProject.value?.name || requestedOutputProject || 'Plant3D');
-const menuModeLabel = computed(() => isRibbonMode.value ? '切换到普通菜单' : '切换到 Ribbon 菜单');
+const menuModeLabel = computed(() => isRibbonMode.value ? '切换到普通菜单' : '切换到功能区菜单');
 const onboarding = useOnboardingGuide();
 // 带 user_token 的嵌入链接一进来就置 pending：否则首帧先挂一次 DockLayout，onMounted 里置 pending
 // 又把它卸掉、预选完项目再挂第二次——第一份实例的异步启动链还在跑，会把 postMessage 桥泄漏成两份。

@@ -42,8 +42,8 @@ function getImportedTasks(payload: unknown, source: string): ReviewTask[] {
     failFileValidation({
       source,
       format: 'json',
-      reason: '缺少可导入的 tasks 数组',
-      expected: '至少包含 1 项的 tasks 数组',
+      reason: '缺少可导入的任务列表',
+      expected: '至少包含一项的任务列表',
       actual: describeValue(tasks),
     });
   }
@@ -58,8 +58,8 @@ function getImportedTasks(payload: unknown, source: string): ReviewTask[] {
     failFileValidation({
       source,
       format: 'json',
-      reason: `tasks[${invalidTaskIndex}] 缺少有效任务 ID`,
-      expected: '包含非空 id 的任务对象',
+      reason: `第 ${invalidTaskIndex + 1} 项缺少有效任务编号`,
+      expected: '含编号的任务',
       actual: describeValue(tasks[invalidTaskIndex]),
     });
   }
@@ -194,15 +194,15 @@ async function importFromFile(event: Event) {
       </label>
     </div>
     <div class="mt-2 text-xs text-muted-foreground">
-      勾选后会覆盖同标识的任务和记录，未勾选时保留现有数据并跳过重复项。
+      勾选后覆盖同编号的任务和记录，否则跳过重复项。
     </div>
     <div class="mt-1 text-xs text-muted-foreground">
-      导入成功后会刷新当前工作台任务和确认记录。
+      导入后自动刷新任务和确认记录。
     </div>
     <div v-if="currentTask" class="mt-2 text-xs text-muted-foreground">
-      当前同步上下文：<span class="font-medium text-foreground">{{ currentTaskTitle }}</span>
-      <span v-if="currentTaskFormId"> · Form ID {{ currentTaskFormId }}</span>
-      <span v-else> · 未绑定单据，将按任务 ID 恢复</span>
+      当前任务<span class="font-medium text-foreground">{{ currentTaskTitle }}</span>
+      <span v-if="currentTaskFormId"> · 单据编号 {{ currentTaskFormId }}</span>
+      <span v-else> · 未绑定单据，按任务编号恢复</span>
     </div>
     <div v-if="syncError" class="mt-2 text-xs text-danger">{{ syncError }}</div>
   </div>

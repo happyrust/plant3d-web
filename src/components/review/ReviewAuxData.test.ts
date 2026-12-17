@@ -153,7 +153,7 @@ describe('ReviewAuxData', () => {
       }),
       expect.any(Object),
     );
-    expect(document.body.textContent).toContain('当前任务上下文完整');
+    expect(document.body.textContent).toContain('任务包含 1 个构件');
 
     mounted.unmount();
   });
@@ -172,8 +172,8 @@ describe('ReviewAuxData', () => {
     const mounted = mountReviewAuxData();
     await flushUi();
 
-    expect(document.body.textContent).toContain('缺少关键上下文');
-    expect(document.body.textContent).toContain('project_id / formId');
+    expect(document.body.textContent).toContain('缺少');
+    expect(document.body.textContent).toContain('项目编号、单据编号');
 
     const button = Array.from(mounted.host.querySelectorAll('button')).find((node) =>
       node.textContent?.includes('获取当前任务辅助数据')
@@ -232,7 +232,7 @@ describe('ReviewAuxData', () => {
     currentTask.value = createTask({ id: 'task-2', formId: 'FORM-002', components: [{ id: 'comp-2', name: '法兰', refNo: 'F-02' }] });
     await flushUi();
 
-    expect(document.body.textContent).toContain('formId=FORM-002');
+    expect(document.body.textContent).toContain('单据编号 FORM-002');
     expect(document.body.textContent).not.toContain('total=1');
 
     mounted.unmount();

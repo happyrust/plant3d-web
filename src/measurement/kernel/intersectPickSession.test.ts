@@ -118,7 +118,7 @@ describe('advanceIntersectPick · EDGPICKTYPE.intersect sequencing', () => {
     if (third.status !== 'rejected') throw new Error('unreachable');
     expect(third.e3dCode).toBe('2,874');
     expect(third.session).toEqual(EMPTY_INTERSECT_SESSION);
-    expect(third.message).toBe('面 × 面 × 第三项没有唯一交点，求交已重置，请重新拾取（E3D 2,874）');
+    expect(third.message).toBe('三项没有唯一交点，请从头选择');
     expect(INTERSECT_MESSAGES.planesNoPoint).not.toContain('三个平面');
     // Same line but crossing the first plane resolves on the first plane (E3D intersects the line with plane 1 only).
     const crossing: IntersectOperand = { kind: 'line', start: [0, 4, 1], end: [6, 4, 1] };

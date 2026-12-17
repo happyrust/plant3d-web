@@ -278,6 +278,21 @@ describe('DTXLayer 不透明 / 透明分表选段', () => {
     expect(layer.getCullStats().selectCount).toBe(n + 2);
   });
 
+  it('演示模型的毫米包围盒与测量标注、场景定位使用同一变换', () => {
+    const layer = new DTXLayer({ maxVertices: 4096, maxIndices: 16384, maxObjects: 4 });
+    loadDtxPrimitiveDemo(layer, { objectCount: 4, spacing: 2.5 });
+
+    const raw = layer.getObject('demo:0')!.boundingBox;
+    const world = layer.getObjectBoundingBox('demo:0')!;
+    expect(raw.getSize(new Vector3()).toArray()).toEqual([1000, 1000, 1000]);
+    expect(raw.getCenter(new Vector3()).toArray()).toEqual([-1250, -1250, 0]);
+    expect(world.getSize(new Vector3()).toArray()).toEqual([1, 1, 1]);
+    expect(world.getCenter(new Vector3()).toArray()).toEqual([-1.25, -1.25, 0]);
+    expect(new Vector3(1250, 1250, 0).applyMatrix4(layer.getGlobalModelMatrix()))
+      .toEqual(layer.getObjectBoundingBox('demo:3')!.getCenter(new Vector3()));
+    layer.dispose();
+  });
+
   it('调色板满 256 种后（如 dtxPrimitiveDemo 360 色）设 10% 半透明：透明通道统计非零且不污染原色（#101）', () => {
     const layer = new DTXLayer({ maxVertices: 4096, maxIndices: 16384, maxObjects: 1024 });
     loadDtxPrimitiveDemo(layer, { objectCount: 1000 });

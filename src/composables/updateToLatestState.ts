@@ -9,6 +9,8 @@ import { reactive } from 'vue';
 
 import type { UpdateExecuteReceipt } from '@/api/genModelV1AdminApi';
 
+import { modelOperationError } from '@/utils/modelOperationError';
+
 /**
  * - `requesting`：请求刚发出去；
  * - `queued`：后端排上了（或这个库本来就在队列里）；
@@ -72,7 +74,7 @@ export function updateToLatestView(dbnum: number): { busy: boolean; label: strin
   return {
     busy,
     label: busy ? '更新中' : '更新',
-    title: busy ? `库 ${dbnum} 更新到最新：${state.message}` : `库 ${dbnum} 上一次更新到最新：${state.message}`,
+    title: busy ? `库 ${dbnum} 更新进度：${state.message}` : `库 ${dbnum} 上次更新：${state.message}`,
   };
 }
 
@@ -93,23 +95,26 @@ export function interpretUpdateReceipt(
     return { phase: 'queued', taskIds: batches.map((batch) => batch.task_id).filter(Boolean), message: `已排队${span}` };
   }
   const blocked = (receipt.blocked ?? []).find((item) => item.dbnum === dbnum);
-  if (blocked) return { phase: 'rejected', taskIds: [], message: `后端拒绝：${blocked.reason}` };
+  if (blocked) return { phase: 'rejected', taskIds: [], message: `无法更新：${modelOperationError(blocked.reason, '请检查库状态')}` };
   if ((receipt.already_covered ?? []).includes(dbnum)) {
-    return { phase: 'queued', taskIds: [], message: '这个库已经在后端的队列里，做完会提示' };
+    return { phase: 'queued', taskIds: [], message: '该库已在更新队列中' };
   }
   if (typeof receipt.status === 'string' && receipt.status !== '') {
-    if (receipt.status === 'up_to_date') return { phase: 'up_to_date', taskIds: [], message: '后端说这个库已经是最新' };
+    if (receipt.status === 'up_to_date') return { phase: 'up_to_date', taskIds: [], message: '该库已是最新' };
     return {
       phase: 'queued',
       taskIds: [],
-      message: receipt.status === 'model_refresh_queued' ? '已排队模型刷新，做完会提示' : `后端回执：${receipt.status}`,
+      message: receipt.status === 'model_refresh_queued' ? '模型刷新已排队' : '已提交更新请求',
     };
   }
   const named = new RegExp(`dbnum\\s*=\\s*${dbnum}(?!\\d)`);
   const warning = (receipt.warnings ?? []).find((text) => named.test(String(text)));
-  if (warning) return { phase: 'rejected', taskIds: [], message: `后端没有受理：${warning}` };
-  if ((receipt.up_to_date ?? 0) > 0) return { phase: 'up_to_date', taskIds: [], message: '后端说这个库已经是最新' };
-  return { phase: 'rejected', taskIds: [], message: '后端没有为这个库排任何批次' };
+  if (warning) {
+    const detail = warning.replace(named, '').replace(/^[\s:：]+/, '');
+    return { phase: 'rejected', taskIds: [], message: `未受理：${modelOperationError(detail, '请检查库状态')}` };
+  }
+  if ((receipt.up_to_date ?? 0) > 0) return { phase: 'up_to_date', taskIds: [], message: '该库已是最新' };
+  return { phase: 'rejected', taskIds: [], message: '该库没有更新批次' };
 }
 
 /** 测试用。 */

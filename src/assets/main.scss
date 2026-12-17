@@ -1,4 +1,5 @@
 @use './inspection';
+@use './measurement';
 
 /* 工作台外框、工具栏和停靠面板共用的界面色，独立于三维场景主题。 */
 :root {

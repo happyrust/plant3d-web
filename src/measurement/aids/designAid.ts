@@ -391,8 +391,8 @@ export function nextAidNumber(aids: readonly Pick<MeasurementAid, 'number'>[]): 
   return aids.reduce((max, aid) => (Number.isFinite(aid.number) ? Math.max(max, aid.number) : max), 0) + 1;
 }
 
-/** E3D-style tag text: the description, or `Line [n]` / `Plane [n]` (`GPHLINE.draw` tag branch). */
+/** 优先显示用户名称，未命名时使用中文类型和序号。 */
 export function aidDisplayName(aid: MeasurementAid): string {
   if (aid.description) return aid.description;
-  return aid.kind === 'line' ? `Line [${aid.number}]` : `Plane [${aid.number}]`;
+  return aid.kind === 'line' ? `辅助线 ${aid.number}` : `辅助面 ${aid.number}`;
 }

@@ -242,19 +242,19 @@ test('叶子构件：时间线带 user / comment / 属性 n，叶子缺省「仅
   const between = history.entries.filter((entry) => entry.sesno > a && entry.sesno <= b);
   const changesBetween = between.flatMap((entry) => entry.changes);
   const names = [...new Set(changesBetween.filter((change) => !change.stamp).map((change) => change.name))];
-  // 戳（`CACHID` 一类，服务端 `stamp: true`；attribute_diff 那一笔起 `SPAMAP` 也算戳）缺省不列，勾「含戳」才列
+  // 戳（`CACHID` 一类，服务端 `stamp: true`；attribute_diff 那一笔起 `SPAMAP` 也算戳）缺省不列，勾「显示系统标记」才列
   const stampNames = [...new Set(changesBetween.filter((change) => change.stamp).map((change) => change.name))].filter((name) => !names.includes(name));
-  for (const name of names) await expect(table).toContainText(name);
-  for (const name of stampNames) await expect(table).not.toContainText(name);
+  for (const name of names) await expect(table.getByTitle(name, { exact: true })).toBeVisible();
+  for (const name of stampNames) await expect(table.getByTitle(name, { exact: true })).toHaveCount(0);
   if (stampNames.length) {
-    await page.getByLabel('含戳').check();
-    for (const name of stampNames) await expect(table).toContainText(name);
-    await page.getByLabel('含戳').uncheck();
+    await page.getByLabel('显示系统标记').check();
+    for (const name of stampNames) await expect(table.getByTitle(name, { exact: true })).toBeVisible();
+    await page.getByLabel('显示系统标记').uncheck();
   }
   // 净差的来路照实写在表底：服务端带 element/attribute-diff 就两端直接读终态（`server`），否则折时间线（`folded`）——P2-c
   const source = attributeDiffStatus === 200 ? 'server' : 'folded';
   await expect(table).toHaveAttribute('data-source', source);
-  await expect(page.getByTestId('model-unit-compare-attr-source')).toContainText(source === 'server' ? '取数：服务端 element/attribute-diff' : '服务端还没有 element/attribute-diff');
+  await expect(page.getByTestId('model-unit-compare-attr-source')).toContainText(source === 'server' ? '按两版的属性值对比' : '按历史记录汇总');
   test.info().annotations.push({ type: 'attribute-diff source', description: `${source}（element/attribute-diff HTTP ${attributeDiffStatus}）` });
   const attrText = (await page.getByTestId('model-unit-compare-attributes').textContent()) ?? '';
   await evidence(page, 'leaf-self-attr-compare', { leaf: LEAF, a, b, names, stampNames, source, attrText });
@@ -274,7 +274,7 @@ test('容器节点：子树时间线来自 node/versions（不再手填会话号
 
   // 容器缺省「仅自身」（Q10 c）；提示来自 node/versions；手填栏不再露出；自动跑不报「没有几何」
   await expect(page.getByTestId('model-unit-compare-scope-self')).toHaveAttribute('aria-pressed', 'true', { timeout: 120_000 });
-  await expect(page.getByTestId('model-unit-compare-notice')).toContainText(`子树时间线 ${subtree.versions.length} 版来自 node/versions`, { timeout: 120_000 });
+  await expect(page.getByTestId('model-unit-compare-notice')).toContainText(`子节点共 ${subtree.versions.length} 版，按交付单元分组对比`, { timeout: 120_000 });
   await expect(page.getByTestId('model-unit-compare-manual-pair')).toHaveCount(0);
   await expect(page.getByTestId('model-unit-compare-error')).toHaveCount(0);
   // 「仅自身」的行 = 两条来源的并集：node/versions self（模型口径的记录变化）∪ attribute-history（任何属性变过，UDA 也算）；
@@ -375,7 +375,7 @@ test('容器节点：子树时间线来自 node/versions（不再手填会话号
   // 模型对比 tab：差异摘要（未生成几何）+ 按单元分组；容器自己没有几何 → 顶部按钮禁用；点一组「在三维中对比」装那个单元的 A / B
   await page.getByTestId('model-unit-compare-tab-model').click();
   await expect(page.getByTestId('model-unit-compare-run')).toBeDisabled();
-  await expect(page.getByTestId('model-unit-compare-diff-summary')).toContainText(`变了的单元 ${summary.units.changed}`, { timeout: 120_000 });
+  await expect(page.getByTestId('model-unit-compare-diff-summary')).toContainText(`变更单元 ${summary.units.changed}`, { timeout: 120_000 });
   const geometryGroups = summary.groups.filter((group) => group.unit_root && group.geometry_changed);
   await expect(page.locator('[data-testid="model-unit-compare-groups"] > div')).toHaveCount(geometryGroups.length);
   await evidence(page, 'container-subtree-diff-summary', { a: aRow.sesno, b: bRow.sesno, units: summary.units, groups: geometryGroups.map((g) => g.unit_root) });
@@ -515,7 +515,7 @@ test('容器 URL 直达 compare_a / compare_b → 全部变了的单元一起进
   if (subtreeSesnos.size > 20) await expect(page.getByTestId('model-unit-compare-timeline-more')).toContainText('加载更早');
 
   // 差异摘要 + 分组 + 总按钮（P2-a）
-  await expect(page.getByTestId('model-unit-compare-diff-summary')).toContainText(`变了的单元 ${summary.units.changed}`, { timeout: 120_000 });
+  await expect(page.getByTestId('model-unit-compare-diff-summary')).toContainText(`变更单元 ${summary.units.changed}`, { timeout: 120_000 });
   await expect(page.locator('[data-testid="model-unit-compare-groups"] > div')).toHaveCount(geometryGroups.length);
   await expect(page.getByTestId('model-unit-compare-run-groups-row')).toContainText(`${geometryGroups.length} 个单元`);
   await evidence(page, 'multi-url-direct-diff-summary', { container: MULTI_CONTAINER, a: MULTI_A, b: MULTI_B, units: summary.units, groups: geometryGroups.map((g) => g.unit_root) });
@@ -539,16 +539,16 @@ test('容器 URL 直达 compare_a / compare_b → 全部变了的单元一起进
   for (const group of geometryGroups) {
     await expect(page.getByTestId(`model-unit-compare-run-group-${underscore(group.unit_root!)}`)).toContainText('三维中 · 只看这组');
   }
-  // A / B 卡列这一侧不存在的单元：B 时已删 → B 卡「n 个单元该版本单元已删除：…」；A 时还没建 → A 卡「n 个单元该版本没有这个单元：…」
+  // A / B 卡列这一侧不存在的单元：B 时已删 → B 卡「n 个单元在 B 版中已删除：…」；A 时还没建 → A 卡「n 个单元在 A 版中不存在：…」
   const absent = absentUnitsBySide(geometryGroups);
   await expect(page.getByTestId('model-unit-compare-absent-before')).toHaveCount(absent.before.length ? 1 : 0);
   await expect(page.getByTestId('model-unit-compare-absent-after')).toHaveCount(absent.after.length ? 1 : 0);
   if (absent.before.length) {
-    await expect(page.getByTestId('model-unit-compare-absent-before')).toContainText(`${absent.before.length} 个单元该版本没有这个单元`);
+    await expect(page.getByTestId('model-unit-compare-absent-before')).toContainText(`${absent.before.length} 个单元在 A 版中不存在`);
     for (const unit of absent.before) await expect(page.getByTestId('model-unit-compare-absent-before')).toContainText(unit);
   }
   if (absent.after.length) {
-    await expect(page.getByTestId('model-unit-compare-absent-after')).toContainText(`${absent.after.length} 个单元该版本单元已删除`);
+    await expect(page.getByTestId('model-unit-compare-absent-after')).toContainText(`${absent.after.length} 个单元在 B 版中已删除`);
     for (const unit of absent.after) await expect(page.getByTestId('model-unit-compare-absent-after')).toContainText(unit);
   }
   const allText = (await page.getByTestId('model-unit-compare-summary').textContent()) ?? '';
@@ -556,7 +556,7 @@ test('容器 URL 直达 compare_a / compare_b → 全部变了的单元一起进
 
   // P3-b：分屏后换成只看一组（面板 close → open），分屏跟过去，不掉回单视口
   await page.getByTestId('model-unit-compare-split-mode').click();
-  await expect(page.getByTestId('model-unit-compare-split-summary')).toContainText(`左 A · sesno ${Math.min(MULTI_A, MULTI_B)}`);
+  await expect(page.getByTestId('model-unit-compare-split-summary')).toContainText(`左 A · ${Math.min(MULTI_A, MULTI_B)}`);
   await expect.poll(async () => (await compareState(page))?.viewMode).toBe('split');
   const bothSides = geometryGroups.find((group) => {
     const root = group.rows.find((row) => row.refno === group.unit_root);
@@ -568,12 +568,12 @@ test('容器 URL 直达 compare_a / compare_b → 全部变了的单元一起进
   await expect(page.getByTestId('model-unit-compare-summary')).toContainText(onlyUnit);
   expect((await compareState(page))!.units).toEqual([onlyUnit]);
   await expect(page.getByTestId('model-unit-compare-split-mode')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByTestId('model-unit-compare-split-summary')).toContainText(`右 B · sesno ${Math.max(MULTI_A, MULTI_B)}`);
+  await expect(page.getByTestId('model-unit-compare-split-summary')).toContainText(`右 B · ${Math.max(MULTI_A, MULTI_B)}`);
   await expect(page.getByTestId('viewer-model-unit-split-overlay')).toContainText(`A · ${beforeTime}`);
   expect((await compareState(page))!.viewMode).toBe('split');
   await expect(page.getByTestId(`model-unit-compare-run-group-${onlyUnit}`)).toHaveText(/^\s*三维中\s*$/);
   await expect(page.getByTestId('model-unit-compare-run-groups')).toContainText('在三维中对比');
-  await expect(page.getByTestId('model-unit-compare-runtime-title')).toContainText(`${onlyUnit} · DB ${DBNUM}`);
+  await expect(page.getByTestId('model-unit-compare-runtime-title')).toContainText(`${onlyUnit} · 数据库 ${DBNUM}`);
   await evidence(page, 'multi-one-group-split-kept', { unit: onlyUnit, viewMode: (await compareState(page))!.viewMode });
 
   // 退出：运行态没了、五个组按钮全部回「在三维中对比」、生成过的历史快照有 DELETE
@@ -628,23 +628,23 @@ test('服务端带 element/attribute-diff：「所有子节点」里有变的构
   await page.getByTestId(`model-unit-compare-pick-a-${ATTRDIFF_A}`).click();
   await expect(page.getByTestId('model-unit-compare-a')).toHaveAttribute('data-sesno', String(ATTRDIFF_A));
   await expect(page.getByTestId('model-unit-compare-b')).toHaveAttribute('data-sesno', String(ATTRDIFF_B));
-  await expect(page.getByTestId('model-unit-compare-attributes')).toContainText(`A ${ATTRDIFF_A} → B ${ATTRDIFF_B} · 有变的构件 ${rows.length} 个`, { timeout: 120_000 });
+  await expect(page.getByTestId('model-unit-compare-attributes')).toContainText(`A ${ATTRDIFF_A} → B ${ATTRDIFF_B} · 变更构件 ${rows.length} 个`, { timeout: 120_000 });
 
   for (const [refno, diff] of samples) {
     await page.getByTestId(`model-unit-compare-element-${underscore(refno)}`).click();
     const detail = page.getByTestId(`model-unit-compare-element-diff-${underscore(refno)}`);
     await expect(detail).toBeVisible();
-    await expect(detail).not.toContainText('正在算', { timeout: 60_000 });
+    await expect(detail).not.toContainText('正在对比属性', { timeout: 60_000 });
     // 服务端的真差：成员按「新增 n / 移除 n / 重排」、owner 按「A → B」各说一句；不再有「折出来的」那行
     if (diff.members) {
       await expect(detail).toContainText('成员 ');
       for (const piece of expectedMemberPieces(diff.members)) await expect(detail).toContainText(piece);
     }
-    if (diff.owner) await expect(detail).toContainText(`owner ${diff.owner[0]} → ${diff.owner[1]}`);
-    await expect(detail).not.toContainText('服务端还没有 element/attribute-diff');
-    await expect(detail).not.toContainText('成员表动过（增删或重排）');
+    if (diff.owner) await expect(detail).toContainText(`所属对象 ${diff.owner[0]} → ${diff.owner[1]}`);
+    await expect(detail).not.toContainText('按历史记录汇总');
+    await expect(detail).not.toContainText('成员有变更');
     const visibleChanges = diff.changes.filter((change) => !change.stamp);
-    if (visibleChanges.length) await expect(detail).toContainText(visibleChanges[0]!.name);
+    if (visibleChanges.length) await expect(detail.getByTitle(visibleChanges[0]!.name, { exact: true })).toBeVisible();
     await evidence(page, `attrdiff-${underscore(refno)}`, { refno, a: ATTRDIFF_A, b: ATTRDIFF_B, diff, text: await detail.textContent() });
     await page.getByTestId(`model-unit-compare-element-${underscore(refno)}`).click();
     await expect(detail).toHaveCount(0);

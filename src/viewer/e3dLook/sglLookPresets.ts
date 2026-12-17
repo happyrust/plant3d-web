@@ -53,8 +53,8 @@ export interface SglLookPreset {
 export const SGL_LOOK_PRESETS: Readonly<Record<SglLookPresetId, Readonly<SglLookPreset>>> = Object.freeze({
   'e3d31-factory': Object.freeze({
     id: 'e3d31-factory' as const,
-    label: '出厂 E3D 3.1',
-    description: '边线、伪阴影、渐变背景与抗锯齿全开',
+    label: 'E3D 3.1 默认',
+    description: '开启全部效果',
     light: SGL_E3D31_VIEW_DEFAULT_LIGHT,
     hlr: true,
     ao: true,
@@ -66,8 +66,8 @@ export const SGL_LOOK_PRESETS: Readonly<Record<SglLookPresetId, Readonly<SglLook
   }),
   'sgl-machine': Object.freeze({
     id: 'sgl-machine' as const,
-    label: '本机真机',
-    description: '关闭全部后处理，纯灰背景',
+    label: '纯灰背景',
+    description: '关闭全部效果',
     light: SGL_DEFAULT_LIGHT,
     hlr: false,
     ao: false,

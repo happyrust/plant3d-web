@@ -114,7 +114,6 @@ describe('reviewerTaskListActions', () => {
       setCurrentTask,
       emitCommand,
       loadReviewTasks,
-      scheduleOpenReviewPanel: (callback) => callback(),
       onTaskSelected: (selectedTask) => {
         selected.push(selectedTask);
       },
@@ -145,7 +144,6 @@ describe('reviewerTaskListActions', () => {
         task: createTask({ id: 'task-existing', status: 'in_review' }),
         setCurrentTask: vi.fn(async () => {}),
         emitCommand,
-        scheduleOpenReviewPanel: (callback) => callback(),
       });
       expect(reveal).toHaveBeenCalledWith('review');
       expect(setActive).toHaveBeenCalledTimes(1);
@@ -170,7 +168,6 @@ describe('reviewerTaskListActions', () => {
       setCurrentTask,
       emitCommand,
       loadReviewTasks,
-      scheduleOpenReviewPanel: (callback) => callback(),
     });
 
     expect(reviewTaskStartReviewMock).not.toHaveBeenCalled();
@@ -192,7 +189,6 @@ describe('reviewerTaskListActions', () => {
       setCurrentTask,
       emitCommand,
       skipStatusMutation: true,
-      scheduleOpenReviewPanel: (callback) => callback(),
     });
 
     expect(reviewTaskStartReviewMock).not.toHaveBeenCalled();
@@ -456,7 +452,6 @@ describe('reviewerTaskListActions', () => {
       emitCommand,
       loadReviewTasks,
       getTasksSnapshot: () => [refreshedSeededTask],
-      scheduleOpenReviewPanel: (callback) => callback(),
       onTaskSelected: (task) => {
         selected.push(task);
       },

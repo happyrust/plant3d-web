@@ -83,6 +83,8 @@ import {
   type SpatialQueryStatus,
 } from '@/types/spatialQuery';
 import { getSpecValueName } from '@/types/spec';
+import { modelOperationError } from '@/utils/modelOperationError';
+import { nounLabel } from '@/utils/propertyDisplay';
 import { beginCameraIntent } from '@/viewer/camera/cameraIntent';
 
 type ViewerLike = {
@@ -507,7 +509,8 @@ function includesKeyword(refno: string, noun: string, keyword: string): boolean 
   if (!keyword) return true;
   const needle = keyword.trim().toLowerCase();
   if (!needle) return true;
-  return refno.toLowerCase().includes(needle) || noun.toLowerCase().includes(needle);
+  return refno.toLowerCase().includes(needle) || noun.toLowerCase().includes(needle)
+    || nounLabel(noun).toLowerCase().includes(needle);
 }
 
 function toSpecName(specValue: number): string {
@@ -578,7 +581,7 @@ const SORT_BY_TO_SERVER_PARAM: Record<SpatialQuerySortBy, SpatialQuerySortParam>
 };
 
 /** 跨页批量操作的按钮清单，全集截断 / 取不到的提示里点名它们受影响。 */
-const BATCH_ACTIONS_LABEL = '「全部显示 / 全部隐藏 / 隔离结果 / 只加载未加载」与分组的「加载本专业（本库）/ 仅显示本专业（本库）」';
+const BATCH_ACTIONS_LABEL = '批量操作和分组操作';
 
 /**
  * 按专业分组。
@@ -640,7 +643,7 @@ function mergeSpecGroupCounts(
  * 换算成秒附在后面，让人知道该等多久再点；服务端消息里已经写了「重试」的不重复。
  */
 function formatQueryError(err: unknown): string {
-  const message = err instanceof Error ? err.message : String(err);
+  const message = modelOperationError(err, '空间查询失败，请稍后重试');
   if (!isGenModelV1ApiError(err) || !err.isRetryable || /重试/.test(message)) return message;
   const seconds = err.retryAfterMs ? Math.max(1, Math.ceil(err.retryAfterMs / 1000)) : null;
   return seconds ? `${message}（约 ${seconds} 秒后可重试）` : `${message}（稍后重试）`;
@@ -900,7 +903,7 @@ async function batchLoadSpatialQueryRefnos(
   if (!dtxLayer) {
     return {
       ok: [],
-      fail: normalizedRefnos.map((refno) => ({ refno, error: 'DTXLayer 未初始化，无法批量加载模型' })),
+      fail: normalizedRefnos.map((refno) => ({ refno, error: '模型图层未就绪，无法批量加载' })),
     };
   }
 
@@ -1014,7 +1017,7 @@ async function loadSpatialQueryAabbProxies(
   if (!dtxLayer) {
     return {
       ok: [],
-      fail: normalizedItems.map(({ refno }) => ({ refno, error: 'DTXLayer 未初始化，无法生成空间查询代理模型' })),
+      fail: normalizedItems.map(({ refno }) => ({ refno, error: '模型图层未就绪，无法生成代理模型' })),
     };
   }
 
@@ -1034,7 +1037,7 @@ async function loadSpatialQueryAabbProxies(
 
   for (const entry of normalizedItems) {
     if (!entry.aabb) {
-      fail.push({ refno: entry.refno, error: '空间查询结果缺少 AABB，无法生成代理模型' });
+      fail.push({ refno: entry.refno, error: '缺少构件包围盒，无法生成代理模型' });
       continue;
     }
     try {
@@ -1079,7 +1082,7 @@ async function loadSpatialQueryAabbProxies(
     }
 
     for (const refno of proxyResult.missingRefnos) {
-      fail.push({ refno, error: '空间查询结果缺少有效 AABB，无法生成代理模型' });
+      fail.push({ refno, error: '构件包围盒无效，无法生成代理模型' });
     }
   }
 
@@ -1251,14 +1254,14 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
       // 期间又来了一次（源切换 / 强刷）：这一份作废，以后到的那份为准
       if (seq !== roomOptionsSeq) return roomsStatus.value;
       if (!resp.success) {
-        roomsStatus.value = { status: 'error', reason: resp.error || '房间清单取不到' };
+        roomsStatus.value = { status: 'error', reason: modelOperationError(resp.error, '无法获取房间清单') };
         return roomsStatus.value;
       }
       roomOptions.value = (resp.rooms ?? []).map(toRoomOption);
       roomsStatus.value = { status: resp.status, reason: resp.reason ?? null };
     } catch (err) {
       if (seq !== roomOptionsSeq) return roomsStatus.value;
-      roomsStatus.value = { status: 'error', reason: err instanceof Error ? err.message : String(err) };
+      roomsStatus.value = { status: 'error', reason: modelOperationError(err, '无法获取房间清单') };
     }
     return roomsStatus.value;
   }
@@ -1330,7 +1333,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     try {
       const [rooms] = await Promise.all([roomsOfSource(refno), loadRoomOptions()]);
       if (rooms.length === 0) {
-        return { refno, added: [], error: `${refno} 不在任何在册房间里（或它的房间归属还没算）` };
+        return { refno, added: [], error: `${refno} 暂无所属房间` };
       }
       const selections = rooms.map((roomRefno) => {
         const normalized = normalizeRefno(roomRefno);
@@ -1595,39 +1598,39 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
 
     if (serverResp) {
       if (hasMore) {
-        warnings.push('服务端还有更多结果，请使用分页继续查看');
+        warnings.push('还有更多结果，请翻页查看');
       } else if (serverResp.truncated || serverResp.truncated_results) {
         warnings.push('服务端结果已按当前页数量返回');
       }
       if (serverResp.truncated_candidates) {
-        warnings.push('服务端候选集已截断，结果可能只覆盖候选上限范围');
+        warnings.push('候选已达上限，结果可能不完整');
       }
       if (serverResp.truncated_results) {
-        warnings.push('服务端结果集已截断，请缩小半径或过滤条件');
+        warnings.push('结果已达上限，请缩小半径或增加筛选条件');
       }
       // refno 路由的请求（距离查询 refno / 中心线、「当前选中」无盒兜底）中心要服务端解，「仅看已加载 / 仅看当前可见」
       // 只能在服务端分页之后于本页内后筛：服务端不知道这两项，总数与页数按它的全量计
       if (request.resultView !== 'tree' && (request.filters.onlyLoaded || request.filters.onlyVisible)) {
-        warnings.push('「仅看已加载 / 仅看当前可见」只在本页内后筛，总数与页数按服务端全量计');
+        warnings.push('加载和可见性筛选仅限本页，总数和页数不变');
       }
       // 「按名称」在 gen-model-v1 只为本页补名字，全集按 noun / refno 近似排（spec §4.13）：顺序不是名称序，说出来
       if (request.sortBy === 'nameAsc' && options.nameSortExact === false) {
-        warnings.push('「按名称」在当前源不按名称排整个命中集合：服务端按 Noun / Refno 近似排、只为本页补名字，跨页顺序不是名称序');
+        warnings.push('仅本页补全名称，跨页按类型和编号排序');
       }
       // 房间过滤下（ADR 0067）归属只有服务端判得出：本地扫描的独有命中不追加（下面按 hasRoomFilter 跳过），说一句
       if (hasRoomFilter(request) && (request.filters.onlyLoaded || request.filters.onlyVisible)) {
-        warnings.push('按房间过滤时结果以服务端房间归属为准：查看器里已加载但服务端索引里没有的构件不会补进来');
+        warnings.push('房间筛选仅含已在服务端登记的构件');
       }
       // 全集有服务端上限（v1 result_cap 100000 / legacy 中心线一页 10000），超出时跨页批量操作只动取到的这部分；
       // 全集取不到（接口失败）时退回只动当前页——两种都要说，否则「全部隐藏」静默地少动一批
       if (options.fullMatches?.truncated) {
         const full = options.fullMatches;
         const capText = typeof full.cap === 'number' && full.cap > 0 ? `，服务端上限 ${full.cap}` : '';
-        warnings.push(`完整命中集合已截断：只取到 ${full.refnos.length} / ${full.total} 项${capText}；${BATCH_ACTIONS_LABEL}只作用于取到的这部分`);
+        warnings.push(`仅获取 ${full.refnos.length} / ${full.total} 项${capText}；${BATCH_ACTIONS_LABEL}仅限已获取项`);
       } else if (options.fullMatchesUnavailable) {
         warnings.push(request.resultView === 'tree'
-          ? '未能获取全部构件编号，批量操作和复制仅包含已展开读取的构件。'
-          : '完整命中集合取不到，批量操作和复制仅包含本页构件。');
+          ? '未取全编号，批量操作和复制仅限已读取的构件'
+          : '未取全编号，批量操作和复制仅限本页');
       }
       // 服务端的非致命问题（中心线模式成员表取不到 → 结果可能混入 BRAN 自身构件）原样带给用户
       for (const warning of serverResp.warnings ?? []) {
@@ -1784,13 +1787,13 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     };
   }
 
-  /** 「沿 BRAN 中心线」那一档要多带 `source_mode`；其余请求一个字段都不多给，老用例的参数断言原样成立。 */
+  /** 「沿管道中心线」那一档要多带 `source_mode`；其余请求一个字段都不多给，老用例的参数断言原样成立。 */
   function centerlineSourceMode(request: SpatialQueryRequest): Pick<ApiSpatialNearbyParams, 'source_mode'> {
     return request.centerSource === 'bran_centerline' ? { source_mode: 'bran_centerline' } : {};
   }
 
   /**
-   * 走服务端 refno 模式的请求：距离查询「通过 Refno」/「沿 BRAN 中心线」，以及范围查询「当前选中」在查看器
+   * 走服务端 refno 模式的请求：距离查询「通过 Refno」/「沿管道中心线」，以及范围查询「当前选中」在查看器
    * 解不出盒时的兜底（`resolveRequest` 给它带上 `refno`）。「手输坐标 / 拾取」永远是点模式，即使草稿里残留着 refno。
    */
   function isRefnoRoutedRequest(request: SpatialQueryRequest): request is SpatialQueryRequest & { refno: string } {
@@ -1891,11 +1894,11 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     if (draft.mode === 'distance' && isRefnoCenterSource(centerSource)) {
       const refno = draft.refno.trim();
       if (!refno) {
-        throw new Error(centerSource === 'bran_centerline' ? '请输入起始 BRAN Refno' : '请输入起始物项 Refno');
+        throw new Error(centerSource === 'bran_centerline' ? '请输入起始管道编号' : '请输入起始构件编号');
       }
       // 抽屉在没有这一档能力时不画按钮；URL / 旧草稿残留下来的选择在这里拦住，别发一个服务端不认的请求
       if (centerSource === 'bran_centerline' && !spatialSource().capabilities.branCenterline) {
-        throw new Error('当前数据源不支持沿 BRAN 中心线查询');
+        throw new Error('当前数据源不支持沿管道中心线查询');
       }
       return { request: normalizeRequestFromCenter(draft.center, centerSource) };
     }
@@ -2104,7 +2107,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     const pageBySelector = new Map<string, number>();
     if (initial.leaf_pages !== undefined) {
       if (!Number.isSafeInteger(initial.leaf_pages) || initial.leaf_pages < 1 || initial.leaf_pages > initial.leaf_count) {
-        throw new Error('房间明细批数无效，请重新查询');
+        throw new Error('房间明细分页有误，请重新查询');
       }
       assertCompatibleTree(initial, initial, { leafPage: 1 }, pageBySelector);
       for (let page = 2; page <= initial.leaf_pages; page++) pending.push({ leafPage: page });
@@ -2165,7 +2168,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
         throw new Error(treeResp.error || '无法读取房间层级，请重试');
       }
       if (request.mode === 'range') {
-        throw new Error(treeResp.error || '当前服务端不支持房间层级，请切换到构件列表');
+        throw new Error(treeResp.error || '暂不支持房间层级，请切换到构件列表');
       }
       return false;
     }
@@ -2200,7 +2203,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
       try {
         const partial = await fetchTree(params, resume.selector);
         if (options.id !== queryId) return true;
-        if (!partial.success) throw new Error(partial.error || '取该组构件失败');
+        if (!partial.success) throw new Error(partial.error || '无法读取该组构件');
         assertCompatibleTree(treeResp, partial, resume.selector);
         treeResp = mergeTreeLeaves(treeResp, partial);
       } catch (err) {
@@ -2222,7 +2225,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
       isVisible: viewer ? (refno) => isViewerObjectVisible(viewer, refno) : undefined,
     });
     if (!treeResp.leaves_inline) {
-      merged.warnings.push(`共 ${treeResp.leaf_count} 行明细（跨房分别计，含直管），超过 ${treeResp.leaf_cap} 行。展开单元或构件类型查看明细。`);
+      merged.warnings.push(`共 ${treeResp.leaf_count} 行明细（含直管，跨房分计），超过 ${treeResp.leaf_cap} 行。展开分组查看明细。`);
     }
     if (!initialTree.tree_revision && !initialTree.leaves_inline) {
       merged.warnings.push('服务端未提供模型版本。已核对房间结构和可用编号，模型更新后请重新查询。');
@@ -2248,7 +2251,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     try {
       const partial = await fetchTree(toNearbyParams(current.request), only);
       if (!partial.success) {
-        throw new Error(partial.error || '取该组构件失败');
+        throw new Error(partial.error || '无法读取该组构件');
       }
       const latest = resultSet.value;
       if (id !== queryId || !latest?.tree || latest.request !== current.request) return;
@@ -2398,7 +2401,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     });
     if (!isCurrent()) return;
     if (result.error || result.fail.length > 0 || result.ok.length === 0) {
-      throw new Error(result.error || result.fail[0]?.error || `加载模型失败: ${item.refno}`);
+      throw new Error(result.error || result.fail[0]?.error || `模型加载失败（${item.refno}）`);
     }
 
     const currentItem = resultSet.value?.items.find((entry) => entry.refno === item.refno);
@@ -2432,7 +2435,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
         if (!hasRenderableSpatialResult(viewer as ViewerRuntimeLike, item.refno)) {
           const proxyResult = await loadSpatialQueryAabbProxies(viewer as ViewerRuntimeLike, [item], { isCurrent });
           if (proxyResult.ok.length === 0) {
-            throw new Error(proxyResult.fail[0]?.error || `加载模型失败: ${item.refno}`);
+            throw new Error(proxyResult.fail[0]?.error || `模型加载失败（${item.refno}）`);
           }
         }
       } catch (loadError) {
@@ -2475,7 +2478,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
       status.value = 'ready';
     } catch (err) {
       if (!isCurrent()) return;
-      error.value = err instanceof Error ? err.message : String(err);
+      error.value = modelOperationError(err, '模型加载失败');
       status.value = 'error';
     }
   }
@@ -2638,14 +2641,14 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
 
       if (unresolvedFail.length > 0) {
         error.value = unresolvedFail.length === 1
-          ? (unresolvedFail[0]?.error || `加载模型失败: ${unresolvedFail[0]?.refno}`)
+          ? modelOperationError(unresolvedFail[0]?.error, `模型 ${unresolvedFail[0]?.refno} 加载失败`)
           : `有 ${unresolvedFail.length} 个模型加载失败`;
       }
 
       status.value = 'ready';
     } catch (err) {
       if (!isCurrent()) return;
-      error.value = err instanceof Error ? err.message : String(err);
+      error.value = modelOperationError(err, '模型加载失败');
       status.value = 'error';
     }
   }

@@ -175,7 +175,7 @@ export async function openDrawer(page: Page, mode: 'range' | 'distance'): Promis
     await page.evaluate((detail) => {
       window.dispatchEvent(new CustomEvent('openSpatialQuery', { detail }));
     }, { mode });
-    return page.getByRole('button', { name: '执行空间查询', exact: true }).isVisible().catch(() => false);
+    return page.getByTestId('spatial-submit').isVisible().catch(() => false);
   }, { timeout: 30_000, intervals: [500, 1000] }).toBe(true);
   await page.getByTestId(`spatial-mode-${mode}`).click();
 }
@@ -193,7 +193,7 @@ export async function expandAdvanced(page: Page): Promise<void> {
 export async function expandResults(page: Page): Promise<void> {
   const toggle = page.getByTestId('spatial-results-toggle');
   await expect(toggle).toBeVisible();
-  if ((await toggle.textContent())?.includes('查看结果')) {
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') {
     await toggle.click();
   }
 }
@@ -272,7 +272,7 @@ export async function waitForSettled(page: Page): Promise<void> {
 /** 点「执行空间查询」并拿到它发出的那一发 `/nearby`。 */
 export async function submitAndCapture(page: Page, predicate?: (params: URLSearchParams) => boolean): Promise<NearbyExchange> {
   const pending = nextNearby(page, predicate);
-  await page.getByRole('button', { name: '执行空间查询', exact: true }).click();
+  await page.getByTestId('spatial-submit').click();
   return pending;
 }
 
@@ -312,7 +312,7 @@ export function resultRow(page: Page, refno: string) {
 }
 
 /**
- * 结果动作里的「复制 Refno」是一个按钮点开二选（PR-B2 剪辑）：点开菜单后返回「本页」/「全部」两个选项的定位器
+ * 结果动作里的「复制构件编号」是一个按钮点开二选（PR-B2 剪辑）：点开菜单后返回「本页」/「全部」两个选项的定位器
  * （树态没有「本页」）。
  */
 export async function openCopyRefnosMenu(page: Page) {
@@ -325,7 +325,7 @@ export async function openCopyRefnosMenu(page: Page) {
 }
 
 export function errorBanner(page: Page) {
-  return page.getByText(/查看器未就绪|无法解析当前选中构件的位置|空间查询失败|加载模型失败/);
+  return page.getByTestId('spatial-query-drawer').getByRole('alert');
 }
 
 /** 查看器里若干 refno 的状态（`window.__xeokitViewer.scene.objects`）。 */

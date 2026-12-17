@@ -371,7 +371,7 @@ function tubeNode(roomRefno: string, parentId: string, unitRefno: string, tube: 
       tube.ordinal > 0 ? `第 ${tube.ordinal + 1} 段` : null,
       tube.invalid ? '无效直管' : null,
       shared,
-      `属 BRAN ${unitRefno}`,
+      `所属管道分支 ${unitRefno}`,
     ].filter(Boolean).join(' · '),
     tube: { unitRefno, tube },
   };

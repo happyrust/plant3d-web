@@ -443,7 +443,7 @@ describe('gen-model-v1 spatialSource', () => {
     const missingRoute = await legacyBuild.rooms();
     expect(missingRoute.status).toBe('unsupported');
     expect(missingRoute.rooms).toEqual([]);
-    expect(missingRoute.reason).toContain('旧版');
+    expect(missingRoute.reason).toBe('暂不支持房间查询');
 
     const bare = createGenModelV1SpatialSource({ api: { nearby: api.nearby, nearbyRefnos: api.nearbyRefnos, negativeNouns: api.negativeNouns } });
     expect((await bare.rooms()).status).toBe('unsupported');
@@ -479,8 +479,10 @@ describe('gen-model-v1 spatialSource', () => {
     const result = await source.nearby({ x: 1, y: 2, z: 3, radius: 800, rooms: '17496_1' });
     expect(result.success).toBe(false);
     expect(result.error).toBe(spatialRoomsUnavailableMessage('disabled', 'room_membership=false：服务端未开启房间归属计算'));
-    expect(result.error).toContain('disabled');
-    expect(result.error).toContain('room_membership=false');
+    expect(result.error).toBe('未启用房间归属计算');
+    expect(spatialRoomsUnavailableMessage('initializing', undefined)).toBe('房间模型加载中，请稍后重试');
+    expect(spatialRoomsUnavailableMessage('failed', '房间边界不完整')).toBe('房间边界不完整');
+    expect(spatialRoomsUnavailableMessage(undefined, 'rooms_unavailable')).toBe('房间数据暂不可用');
     const thrown = await source.nearby({ x: 1, y: 2, z: 3, radius: 800, rooms: '17496_2' }).then(() => null, (e: unknown) => e as GenModelV1ApiError);
     expect(thrown?.detail).toEqual({ reason: 'other' });
   });

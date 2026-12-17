@@ -65,12 +65,11 @@ export async function startReviewerTask(options: StartReviewerTaskOptions): Prom
   options.onTaskSelected?.(taskToOpen);
   options.emitCommand('panel.reviewerTasks');
 
-  const scheduleOpenReviewPanel = options.scheduleOpenReviewPanel ?? ((callback) => {
-    setTimeout(callback, 100);
-  });
-
-  scheduleOpenReviewPanel(() => {
+  const openReview = () => {
     // panel.review 是开关命令，已有校审页时直接切换，避免再次打开反而关闭。
     if (!dockActivatePanelIfExists('review')) options.emitCommand('panel.review');
-  });
+  };
+  // 默认随待办关闭同步切换，延迟激活会重新展开用户刚收起的侧栏。
+  if (options.scheduleOpenReviewPanel) options.scheduleOpenReviewPanel(openReview);
+  else openReview();
 }

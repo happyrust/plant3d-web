@@ -26,7 +26,7 @@ import {
 
 /**
  * 「待删除节点」页签的状态（gen-model #94）：SITE → ZONE 一次取全、带计数；展开 ZONE /「未归属区域」才按页取单元，
- * 取不完补「加载更多」；认不出 SITE 的那一组叫「未知 SITE」、找不到 ZONE 的记录进「未归属区域」，都在最后；
+ * 取不完补「加载更多」；认不出 SITE 的那一组叫「未知站点」、找不到 ZONE 的记录进「未归属区域」，都在最后；
  * 刷新保持展开并重取单元，旧一代的回包丢掉。
  */
 
@@ -92,7 +92,7 @@ function makeSource(overrides: Partial<DeliveryDeleteSource> = {}) {
 const flush = () => new Promise<void>((resolve) => { setTimeout(resolve, 0); });
 
 describe('usePendingDeletesTree', () => {
-  it('根是各 SITE（服务端的序）+ 末尾「未归属区域」；认不出 SITE 的叫「未知 SITE」；取过就不重取', async () => {
+  it('根是各 SITE（服务端的序）+ 末尾「未归属区域」；认不出 SITE 的叫「未知站点」；取过就不重取', async () => {
     const { source, tree } = makeSource();
     const store = usePendingDeletesTree({ source: () => source });
     await store.loadTree();
@@ -107,7 +107,7 @@ describe('usePendingDeletesTree', () => {
     });
     expect(store.flatRows.value.map((row) => [row.id, row.label, row.count, row.depth])).toEqual([
       [siteNodeId('24381_2'), '/1PTU-PIPE', 5, 0],
-      [siteNodeId(null), '未知 SITE', 2, 0],
+      [siteNodeId(null), '未知站点', 2, 0],
       [UNASSIGNED_NODE_ID, '未归属区域', 1, 0],
     ]);
     await store.loadTree();
@@ -124,7 +124,7 @@ describe('usePendingDeletesTree', () => {
     expect(store.flatRows.value.filter((row) => row.kind === 'zone').map((row) => [row.label, row.deleted, row.depth])).toEqual([
       ['/1PTU-PIPE-Z1', false, 1],
       ['/1PTU-PIPE-Z2', true, 1],
-      ['ZONE 24381/99', false, 1],
+      ['区域 24381/99', false, 1],
     ]);
 
     store.toggleExpand(zoneNodeId('24381_5'));
@@ -172,7 +172,7 @@ describe('usePendingDeletesTree', () => {
     const more = rows[moreIndex]!;
     expect(rows[moreIndex - 1]?.kind).toBe('unit');
     expect(rows[moreIndex + 1]?.id).toBe(zoneNodeId('24381_6'));
-    expect(more.label).toBe(`加载更多（已显示 ${PENDING_DELETES_PAGE_SIZE} / ${all.length}）`);
+    expect(more.label).toBe(`加载更多（${PENDING_DELETES_PAGE_SIZE} / ${all.length}）`);
 
     store.selectRow(more.id);
     await flush();

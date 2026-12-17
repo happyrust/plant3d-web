@@ -1,22 +1,22 @@
 <template>
   <div class="spatial-tree space-y-1 text-xs" data-testid="spatial-tree">
     <div v-if="!rooms.length" role="status" class="px-2 py-4 text-center leading-5 text-muted-foreground">
-      当前范围内没有命中的构件。可增大半径或减少筛选条件。
+      未找到构件。请增大半径或减少筛选条件。
     </div>
     <div v-if="rooms.length > 1" class="sticky top-0 z-10 flex items-center gap-2 bg-background px-1 py-2">
       <label class="flex min-h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-input px-2 focus-within:border-brand">
         <Search class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-        <input v-model="roomQuery" type="search" placeholder="查找结果中的房间" aria-label="查找结果中的房间"
+        <input v-model="roomQuery" type="search" placeholder="查找房间" aria-label="查找房间"
           data-testid="spatial-tree-search" class="h-7 min-w-0 flex-1 bg-transparent" @keydown.esc.stop="roomQuery = ''" />
       </label>
       <button type="button" class="min-h-8 shrink-0 px-1 text-brand hover:underline"
         :disabled="!visibleRooms.length" data-testid="spatial-tree-fold" @click="toggleRooms">
         {{ anyRoomOpen ? '收起房间' : '展开房间' }}
       </button>
-      <span class="shrink-0 pr-1 text-muted-foreground" title="跨房构件在各房间内分别计数，直管单独按段计数">{{ tree.total_tube_count && !tree.total_count ? '直管段数' : '构件数' }}</span>
+      <span class="shrink-0 pr-1 text-muted-foreground" title="跨房构件分房计数，直管按段计数">{{ tree.total_tube_count && !tree.total_count ? '直管段数' : '构件数' }}</span>
     </div>
     <p v-if="rooms.length && !visibleRooms.length" class="px-2 py-3 text-center text-muted-foreground" role="status">
-      没有匹配的房间。<button type="button" class="text-brand hover:underline" @click="roomQuery = ''">清除查找</button>
+      未找到房间。<button type="button" class="text-brand hover:underline" @click="roomQuery = ''">清除查找</button>
     </p>
 
     <div v-for="room in visibleRooms" :key="room.refno" data-testid="spatial-tree-room" :data-room-refno="room.refno">
@@ -41,7 +41,7 @@
                 :open="isOpen(unitTypeId(room, spec, group), expandType(group))" v-on="actions"
                 @toggle="toggle(unitTypeId(room, spec, group), expandType(group))">
                 <span class="flex min-w-0 items-center gap-2" :title="`${group.noun} · ${group.units.length} 个单元 · ${countPhrase(group.count, group.tube_count)}`">
-                  <span class="truncate font-medium">{{ group.noun }}</span>
+                  <span class="truncate font-medium">{{ nounLabel(group.noun) }}</span>
                   <span class="shrink-0 text-muted-foreground">{{ group.units.length }} 个单元</span>
                 </span>
               </SpatialResultTreeRow>
@@ -76,7 +76,7 @@
             <div v-if="spec.others.count > 0" data-testid="spatial-tree-others">
               <SpatialResultTreeRow :target="{ kind: 'others', node: spec.others }" :busy="busy"
                 :open="isOpen(othersId(room, spec), false)" v-on="actions" @toggle="toggle(othersId(room, spec), false)">
-                <span class="truncate" :title="`其他构件 · 不属任何最小交付单元的构件，按 noun 分 · ${spec.others.count} 个`">其他构件</span>
+                <span class="truncate" :title="`未归入交付单元，按构件类型分组 · ${spec.others.count} 个`">其他构件</span>
               </SpatialResultTreeRow>
               <div v-if="isOpen(othersId(room, spec), false)" class="tree-branch">
                 <div v-for="group in spec.others.by_noun" :key="group.noun" data-testid="spatial-tree-other-noun" :data-noun="group.noun">
@@ -84,7 +84,7 @@
                     :open="isOpen(otherNounId(room, spec, group), false)" v-on="actions"
                     @toggle="toggleLeaves(otherNounId(room, spec, group), group.elements, { otherNoun: group.noun }, room, spec)">
                     <span class="flex min-w-0 flex-1 items-center gap-2" :title="`${group.noun} · 不属任何最小交付单元 · 最近 ${formatDistance(group.min_distance)} · ${group.count} 个`">
-                      <span class="min-w-0 flex-1 truncate">{{ group.noun }}</span>
+                      <span class="min-w-0 flex-1 truncate">{{ nounLabel(group.noun) }}</span>
                       <span class="shrink-0 text-muted-foreground">{{ formatDistance(group.min_distance) }}</span>
                     </span>
                   </SpatialResultTreeRow>
@@ -126,6 +126,7 @@ import type { SpatialQueryResultItem, SpatialTreeExpansion } from '@/types/spati
 
 import { countPhrase, formatTreeDistance as formatDistance, treeLeafKey, UNASSIGNED_ROOM } from '@/composables/spatialTree';
 import { getSpecBadgeStyle, getSpecValueName } from '@/types/spec';
+import { nounLabel } from '@/utils/propertyDisplay';
 
 const props = defineProps<{
   tree: SpatialTreeResult;

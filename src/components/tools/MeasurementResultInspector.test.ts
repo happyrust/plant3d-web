@@ -64,15 +64,17 @@ describe('MeasurementResultInspector', () => {
     await nextTick();
 
     const rows = Array.from(host.querySelectorAll('[data-testid^="measurement-result-row-"]'));
+    expect(rows[0]?.querySelector('dt')?.textContent?.trim()).toBe('距离');
+    expect(rows[0]?.querySelector('dt')?.hasAttribute('title')).toBe(false);
     expect(rows.map(row => [
       row.querySelector('dt')?.textContent?.trim(),
       row.querySelector('dd')?.textContent?.replace(/\s+/g, ' ').trim(),
     ])).toEqual([
-      ['Distance', '3000mm'],
-      ['Offset X', '+1000mm'],
-      ['Offset Y', '+2000mm'],
-      ['Offset Z', '+2000mm'],
-      ['Direction', 'N 26.5651 E 41.8103 U'],
+      ['距离', '3000mm'],
+      ['X 分量', '+1000mm'],
+      ['Y 分量', '+2000mm'],
+      ['Z 分量', '+2000mm'],
+      ['方向', 'N 26.5651 E 41.8103 U'],
     ]);
 
     const showDirect = host.querySelector<HTMLInputElement>(
@@ -95,6 +97,44 @@ describe('MeasurementResultInspector', () => {
 
     app.unmount();
     host.remove();
+  });
+
+  it('切换标高和高差只显示当前模式的最新记录', async () => {
+    const { default: MeasurementResultInspector } = await import('./MeasurementResultInspector.vue');
+    const { useToolStore } = await import('@/composables/useToolStore');
+    const store = useToolStore();
+    store.clearAll();
+    const origin = { entityId: 'a', worldPos: [0, 0, 2] as [number, number, number] };
+    const target = { entityId: 'b', worldPos: [0, 0, 5] as [number, number, number] };
+    const common = { visible: true, approximate: false, datumElevation: 0 };
+    store.addXeokitElevationPointMeasurement({
+      ...common, kind: 'elevation_point', id: 'p2', point: target,
+      absoluteElevation: 5, relativeElevation: 5, createdAt: 2,
+    });
+    store.addXeokitElevationPointMeasurement({
+      ...common, kind: 'elevation_point', id: 'p1', point: origin,
+      absoluteElevation: 2, relativeElevation: 2, createdAt: 1,
+    });
+    store.setToolMode('xeokit_measure_elevation_point');
+    const host = document.createElement('div');
+    const app = createApp(MeasurementResultInspector);
+    app.mount(host);
+    const result = () => host.querySelector('[data-testid="measurement-elevation-result"] .m-value')?.textContent;
+    expect(result()).toContain('5000');
+    store.setToolMode('xeokit_measure_elevation_delta');
+    await nextTick();
+    expect(result()).toBeUndefined();
+    expect(host.querySelector('[data-testid^="measurement-result-row-"]')).toBeNull();
+    store.addXeokitElevationDeltaMeasurement({
+      ...common, kind: 'elevation_delta', id: 'delta', origin, target, createdAt: 3,
+      originElevation: 2, targetElevation: 5, deltaElevation: 3,
+    });
+    await nextTick();
+    expect(result()).toContain('3000');
+    store.setToolMode('xeokit_measure_elevation_point');
+    await nextTick();
+    expect(result()).toContain('5000');
+    app.unmount();
   });
 
   it('renders the E3D perpendicular rows, pins wrt to World and exposes the Perpendicular to toggle', async () => {
@@ -139,19 +179,22 @@ describe('MeasurementResultInspector', () => {
       row.querySelector('dt')?.textContent?.trim(),
       row.querySelector('dd')?.textContent?.replace(/\s+/g, ' ').trim(),
     ])).toEqual([
-      ['Distance', '1500mm'],
-      ['Vertical', '0mm'],
-      ['Horizontal', '1500mm'],
+      ['距离', '1500mm'],
+      ['垂直距离', '0mm'],
+      ['水平距离', '1500mm'],
       // golden G4-02 实测 `S`；Perpendicular 那张表 `.before('WRT')`，没有尾巴。
-      ['Direction', 'S'],
+      ['方向', 'S'],
     ]);
     expect(host.querySelector('[data-testid="measurement-wrt-active"]')?.textContent)
-      .toContain('World（垂距模式固定）');
-    expect(host.querySelector('[data-testid="measurement-perpendicular-info"]')?.textContent)
+      .toContain('世界坐标系（固定）');
+    expect(host.querySelector('[data-testid="measurement-result-points"]')).toBeNull();
+    expect(host.querySelector('dl [data-testid="measurement-perpendicular-info"]')?.textContent)
       .toContain('点→无限面');
     expect(host.querySelector('[data-testid="measurement-wrt-controls"]')?.getAttribute('aria-disabled'))
       .toBe('true');
 
+    expect(host.querySelector<HTMLSelectElement>('[data-testid="measurement-wrt-mode"]')?.disabled).toBe(true);
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="measurement-wrt-apply"]')?.disabled).toBe(true);
     const toggle = host.querySelector<HTMLInputElement>(
       '[data-testid="measurement-result-perpendicular-toggle"]',
     )!;
@@ -257,15 +300,15 @@ describe('MeasurementResultInspector', () => {
     host.querySelector<HTMLButtonElement>('[data-testid="measurement-wrt-apply"]')!.click();
     await vi.waitFor(() => {
       expect(host.querySelector('[data-testid="measurement-wrt-active"]')?.textContent)
-        .toContain('DBREF 7/8');
+        .toContain('构件 7/8');
     });
 
     expect(host.querySelector('[data-testid="measurement-result-row-offset-x"]')?.textContent)
-      .toContain('Offset U+3000mm');
+      .toContain('U 分量+3000mm');
     expect(host.querySelector('[data-testid="measurement-result-row-offset-y"]')?.textContent)
-      .toContain('Offset V+2000mm');
+      .toContain('V 分量+2000mm');
     expect(host.querySelector('[data-testid="measurement-result-row-offset-z"]')?.textContent)
-      .toContain('Offset W+4000mm');
+      .toContain('W 分量+4000mm');
     expect(origin.designWorldPos).toEqual([10, 20, 30]);
     expect(target.designWorldPos).toEqual([8, 23, 34]);
 
@@ -274,12 +317,12 @@ describe('MeasurementResultInspector', () => {
     host.querySelector<HTMLButtonElement>('[data-testid="measurement-wrt-apply"]')!.click();
     await vi.waitFor(() => {
       expect(host.querySelector('[data-testid="measurement-wrt-error"]')?.textContent)
-        .toContain('REFERENCE_ELEMENT_NOT_FOUND');
+        .toContain('未找到参考构件。仍使用构件 7/8。');
     });
     expect(host.querySelector('[data-testid="measurement-wrt-active"]')?.textContent)
-      .toContain('DBREF 7/8');
+      .toContain('构件 7/8');
     expect(host.querySelector('[data-testid="measurement-result-row-offset-x"]')?.textContent)
-      .toContain('Offset U+3000mm');
+      .toContain('U 分量+3000mm');
 
     app.unmount();
     host.remove();
@@ -311,12 +354,12 @@ describe('MeasurementResultInspector', () => {
     // E3D 功能区两个按钮 → Web 一个下拉；缺省三点。
     const variant = host.querySelector<HTMLSelectElement>('[data-testid="measurement-angle-variant"]')!;
     expect(variant.value).toBe('three-point');
-    expect(Array.from(variant.options).map((option) => option.textContent?.trim())).toEqual(['Angle 3 Points', 'Angle 2 Lines']);
+    expect(Array.from(variant.options).map((option) => option.textContent?.trim())).toEqual(['三点角度', '两线夹角']);
     variant.value = 'two-line';
     variant.dispatchEvent(new Event('change'));
     await nextTick();
     expect(style.state.angleMeasureVariant).toBe('two-line');
-    expect(host.textContent).toContain('先拾一条线，再拾一条线或一个面');
+    expect(host.textContent).toContain('先选线，再选线或面');
 
     // gmfArc.radius2Lines：弧心 (10,10,15)，E 臂 × 60° 臂，两臂端点在弧半径 1 m 处。
     store.addXeokitAngleMeasurement({
@@ -342,21 +385,44 @@ describe('MeasurementResultInspector', () => {
     await nextTick();
 
     const rows = Array.from(host.querySelectorAll('[data-testid^="measurement-result-row-"]'));
-    // 经 store 落库的记录没有 provenance → legacy-unknown → 角度值后面带「近似（口径未知）」角标（#59 诚实措辞）。
+    // 经 store 落库的记录没有 provenance → legacy-unknown → 角度值后面带「近似（精度未知）」角标（#59 诚实措辞）。
     expect(rows.map(row => [
       row.querySelector('dt')?.textContent?.trim(),
-      row.querySelector('dd')?.textContent?.replace(/\s+/g, ' ').replace(/\s*近似（口径未知）$/, '').trim(),
+      row.querySelector('dd')?.textContent?.replace(/\s+/g, ' ').replace(/\s*近似（精度未知）$/, '').trim(),
     ])).toEqual([
-      ['Decimal Angle', '60 Degrees'],
-      ['DMS', '60° 0\' 0\'\''],
-      ['Direction1', 'E'],
-      ['Direction2', 'N 30.00 E'],
+      ['角度', '60°'],
+      ['度分秒', '60° 0\' 0\'\''],
+      ['第一边方向', 'E'],
+      ['第二边方向', 'N 30.00 E'],
     ]);
     expect(host.querySelector('[data-testid="measurement-angle-accuracy-badge"]')?.textContent?.trim())
-      .toBe('近似（口径未知）');
+      .toBe('近似（精度未知）');
     const info = host.querySelector('[data-testid="measurement-angle-line-info"]')?.textContent?.replace(/\s+/g, ' ').trim();
-    expect(info).toBe('线 × 线 · Graphics 边 · BOX 24381/1 × Graphics 边 · BOX 24381/2 · 异面：弧心取第一条线上离第二条最近的点');
+    expect(info).toBe('线 × 线 · 网格边 · 箱体 24381/1 × 网格边 · 箱体 24381/2 · 异面线，弧心取第一条线上的最近点');
     expect(host.querySelector('[data-testid="measurement-angle-points"]')).toBeNull();
+
+    const decimals = host.querySelector<HTMLInputElement>('[data-testid="measurement-angle-decimals"]')!;
+    decimals.value = '9';
+    decimals.dispatchEvent(new Event('change'));
+    await nextTick();
+    expect(decimals.value).toBe('2');
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('0 至 8');
+    decimals.value = '3';
+    decimals.dispatchEvent(new Event('change'));
+    style.updateMeasurementAngleUnits({ unit: 'radians' });
+    await nextTick();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.querySelector('[data-testid="measurement-result-row-angle"]')?.textContent).toContain('1.047 rad');
+
+    variant.value = 'three-point';
+    variant.dispatchEvent(new Event('change'));
+    await nextTick();
+    expect(host.querySelector('[data-testid="measurement-angle-result"]')).toBeNull();
+    expect(host.textContent).toContain('先选顶点');
+    variant.value = 'two-line';
+    variant.dispatchEvent(new Event('change'));
+    await nextTick();
+    expect(host.querySelector('[data-testid="measurement-result-row-angle"]')?.textContent).toContain('1.047 rad');
 
     app.unmount();
     host.remove();
@@ -377,6 +443,7 @@ describe('MeasurementResultInspector', () => {
     store.clearAll();
     const style = useXeokitMeasurementStyleStore();
     style.resetStyle();
+    style.updateStyle({ distanceMeasureVariant: 'shortest' });
     // LOOP3 那对相距 8 mm 的平行边（golden MD §33 里点点两击是 593 mm）：最短距离的两端是 witness。
     store.setMeasurementDraftResult({
       id: 'shortest-1',
@@ -411,32 +478,35 @@ describe('MeasurementResultInspector', () => {
       row.querySelector('dt')?.textContent?.trim(),
       row.querySelector('dd')?.textContent?.replace(/\s+/g, ' ').trim(),
     ])).toEqual([
-      ['Distance', '8mm'],
-      ['Offset X', '0mm'],
-      ['Offset Y', '0mm'],
-      ['Offset Z', '-8mm'],
-      ['Direction', 'D'],
+      ['距离', '8mm'],
+      ['X 分量', '0mm'],
+      ['Y 分量', '0mm'],
+      ['Z 分量', '-8mm'],
+      ['方向', 'D'],
     ]);
     const info = host.querySelector('[data-testid="measurement-shortest-info"]')?.textContent?.replace(/\s+/g, ' ').trim();
     expect(info).toBe(
-      '最短距离 · 线 × 线 · Graphics 边 · SCTN 24381/177330（线） × Graphics 边 · PANE 24381/177335（线） · 平行：起点取第一项上的拾中处',
+      '线 × 线 · 网格边 · 型钢 24381/177330 × 网格边 · 面板 24381/177335 · 平行，起点取首次拾取位置',
     );
 
     const variant = host.querySelector<HTMLSelectElement>('[data-testid="measurement-distance-variant"]')!;
-    expect(variant.value).toBe('point-to-point');
+    expect(variant.value).toBe('shortest');
     expect(Array.from(variant.options).map((option) => option.textContent?.trim()))
-      .toEqual(['Point to Point', 'Shortest（Web 增强）']);
-    const perpendicular = host.querySelector<HTMLInputElement>(
-      '[data-testid="measurement-result-perpendicular-toggle"]',
-    )!;
-    expect(perpendicular.disabled).toBe(false);
+      .toEqual(['两点距离', '最短距离']);
+    expect(host.querySelector('[data-testid="measurement-result-perpendicular-toggle"]')).toBeNull();
+    expect(host.querySelector('[data-testid="measurement-result-points"]')).toBeNull();
+    variant.value = 'point-to-point';
+    variant.dispatchEvent(new Event('change'));
+    await nextTick();
+    expect(host.querySelector('[data-testid="measurement-result-perpendicular-toggle"]')).toBeTruthy();
+    expect(host.querySelector('[data-testid="measurement-shortest-info"]')).toBeNull();
+    expect(host.querySelector('[data-testid="measurement-result-row-distance"]')).toBeNull();
 
     variant.value = 'shortest';
     variant.dispatchEvent(new Event('change'));
     await nextTick();
     expect(style.state.distanceMeasureVariant).toBe('shortest');
-    // Shortest 下两击拾的是几何项，Perpendicular to 那一档无从谈起。
-    expect(perpendicular.disabled).toBe(true);
+    expect(host.querySelector('[data-testid="measurement-result-row-distance"]')?.textContent).toContain('8mm');
 
     app.unmount();
     host.remove();

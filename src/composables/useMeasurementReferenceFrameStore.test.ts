@@ -69,22 +69,22 @@ describe('measurement reference-frame session', () => {
     });
     const session = createMeasurementReferenceFrameSession(resolverFrom(resolve));
 
-    expect(session.resolvedLabel.value).toBe('World');
+    expect(session.resolvedLabel.value).toBe('世界坐标系');
     expect(session.axisLabels.value).toEqual(['X', 'Y', 'Z']);
 
     await session.setMode('current-element');
     expect(resolve).toHaveBeenLastCalledWith('CE');
-    expect(session.resolvedLabel.value).toBe('CE 1/2');
+    expect(session.resolvedLabel.value).toBe('当前构件 1/2');
 
     await session.setMode('owner');
     expect(resolve).toHaveBeenLastCalledWith('Owner');
-    expect(session.resolvedLabel.value).toBe('Owner 1/1');
+    expect(session.resolvedLabel.value).toBe('上级构件 1/1');
 
     await session.setMode('explicit-refno');
     session.setExplicitRefno('DBREF =2/3');
     await session.resolveCurrent();
     expect(resolve).toHaveBeenLastCalledWith('DBREF =2/3');
-    expect(session.resolvedLabel.value).toBe('DBREF 2/3');
+    expect(session.resolvedLabel.value).toBe('构件 2/3');
   });
 
   it('keeps the last successfully applied frame when resolution fails', async () => {
@@ -104,7 +104,7 @@ describe('measurement reference-frame session', () => {
     expect(await session.resolveCurrent()).toBe(false);
 
     expect(session.resolvedFrame.value).toBe(good);
-    expect(session.resolvedLabel.value).toBe('CE 1/2');
+    expect(session.resolvedLabel.value).toBe('当前构件 1/2');
     expect(session.resolutionError.value?.code).toBe('INVALID_WRT_INPUT');
   });
 
@@ -124,7 +124,7 @@ describe('measurement reference-frame session', () => {
     await ceRequest;
 
     expect(session.resolvedFrame.value).toBe(owner);
-    expect(session.resolvedLabel.value).toBe('Owner 1/1');
+    expect(session.resolvedLabel.value).toBe('上级构件 1/1');
     expect(session.isResolving.value).toBe(false);
   });
 });

@@ -7,6 +7,7 @@ import { STATUS_CLASS, STATUS_LABEL } from './nodeVersionPanelFormat';
 
 import type { ModelNodeDiffGroup, ModelNodeDiffScope, ModelNodeDiffSummary } from '@/model-source';
 
+import { modelOperationError } from '@/utils/modelOperationError';
 import {
   countGroupProjections,
   formatModelUnitVersionTime,
@@ -18,6 +19,7 @@ import {
   type ModelUnitGeometryStatus,
   type ModelUnitVersionCompareRuntimeState,
 } from '@/utils/modelUnitVersionCompare';
+import { nounLabel } from '@/utils/propertyDisplay';
 
 /**
  * 节点版本面板的「模型对比」tab（版本对比审核计划 P2-2 从 `ModelUnitVersionComparePanel` 拆出）：差异摘要卡、「在三维中对比」、
@@ -58,7 +60,7 @@ const props = defineProps<{
 }>();
 
 const statusFilter = defineModel<'all' | Exclude<ModelUnitGeometryStatus, 'unchanged'>>('statusFilter', { required: true });
-/** 「包含未变化」：与属性对比 tab 的「含戳」是同一个开关（拆出前就共用 `includeUnchanged`） */
+/** 「显示未变项」：与属性对比 tab 的「显示系统标记」是同一个开关（拆出前就共用 `includeUnchanged`） */
 const includeUnchanged = defineModel<boolean>('includeUnchanged', { required: true });
 
 const emit = defineEmits<{
@@ -118,28 +120,28 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
     <div v-if="diffSummary && pairReady" class="rounded-md border border-border bg-muted/20 p-2" data-testid="model-unit-compare-diff-summary">
       <div class="text-[11px] font-semibold text-foreground">A {{ beforeSesno }} → B {{ afterSesno }} · 差异摘要（未生成几何）</div>
       <div class="mt-1 flex flex-wrap gap-1 text-[10px]">
-        <span class="rounded bg-primary/10 px-1.5 py-0.5 text-primary">变了的单元 {{ diffSummary.units.changed }}</span>
+        <span class="rounded bg-primary/10 px-1.5 py-0.5 text-primary">变更单元 {{ diffSummary.units.changed }}</span>
         <span class="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">未变单元 {{ diffSummary.units.unchanged }}<template v-if="!diffSummary.units.complete">+</template></span>
         <span class="rounded bg-emerald-100 px-1.5 py-0.5 text-emerald-700">新增 {{ diffSummary.elements.added }}</span>
         <span class="rounded bg-rose-100 px-1.5 py-0.5 text-rose-700">删除 {{ diffSummary.elements.deleted }}</span>
         <span class="rounded bg-amber-100 px-1.5 py-0.5 text-amber-700">修改 {{ diffSummary.elements.modified }}</span>
-        <span class="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">noop {{ diffSummary.elements.noop }}</span>
+        <span class="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">几何未变 {{ diffSummary.elements.noop }}</span>
       </div>
       <p v-if="diffSummary.needsConfirm" class="mt-1 text-[10px] text-amber-700" data-testid="model-unit-compare-needs-confirm">
-        变了的单元超过阈值 {{ diffSummary.confirmThresholdUnits }} 个（服务端估约 {{ diffSummary.estimatedProjections }} 份历史投影）：一起进三维前会先问一句，也可以逐组点开看。
+        变更超过 {{ diffSummary.confirmThresholdUnits }} 个单元，预计生成 {{ diffSummary.estimatedProjections }} 份历史投影。可分组对比。
       </p>
-      <p v-if="diffSummary.warnings.length" class="mt-1 text-[10px] text-muted-foreground">{{ diffSummary.warnings[0] }}</p>
+      <p v-if="diffSummary.warnings.length" class="mt-1 text-[10px] text-muted-foreground">{{ modelOperationError(diffSummary.warnings[0], '部分对比数据可能不完整') }}</p>
     </div>
-    <p v-else-if="loadingSummary" class="text-[10px] text-muted-foreground">正在算差异摘要…</p>
+    <p v-else-if="loadingSummary" class="text-[10px] text-muted-foreground">正在汇总差异…</p>
     <p v-else-if="diffSummaryUnavailable && pairReady" class="text-[10px] text-amber-600" data-testid="model-unit-compare-summary-missing">
-      服务端还没有 <code>node/diff-summary</code>：差异摘要要新版服务端，直接「在三维中对比」也能拿到几何差异。
+      差异摘要暂不可用，可在三维中查看几何差异。
     </p>
 
     <div class="mt-2 flex gap-2">
       <button class="flex-1 rounded-md bg-primary px-3 py-2 text-xs font-medium text-primary-foreground disabled:opacity-50"
         data-testid="model-unit-compare-run"
         :disabled="comparing || loadingVersions || !hasUnit"
-        :title="hasUnit ? `装载 ${comparedUnitRefno} 的 A / B 两版` : '不在任何最小交付单元下，没有几何'"
+        :title="hasUnit ? `加载 ${comparedUnitRefno} 的两个版本` : '未归入最小交付单元，无法对比几何'"
         @click="runCompare">
         {{ comparing ? '正在比较…' : (scope === 'subtree' && geometryGroups.length > 1 ? `在三维中对比 · ${comparedUnitRefno}` : '在三维中对比') }}
       </button>
@@ -160,17 +162,17 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
       </div>
     </div>
 
-    <!-- 阈值确认（P2-b，设计稿 S2b ②）：超过一次装载上限或服务端说要确认时先问；「先装变化最大的 N 个」按组内变更数排 -->
+    <!-- 阈值确认（P2-b，设计稿 S2b ②）：超过单次加载上限或服务端说要确认时先问；「仅加载变化最大的 N 个」按组内变更数排 -->
     <div v-if="pendingGroupsConfirm"
       class="mt-2 rounded-md border border-amber-300 bg-amber-50/70 p-2 text-[11px] text-amber-900"
       data-testid="model-unit-compare-confirm"
       role="alertdialog">
       <div class="font-semibold">
-        一次要装 {{ pendingGroupsConfirm.length }} 个单元、约 {{ countGroupProjections(pendingGroupsConfirm) }} 份历史投影
-        <template v-if="pendingGroupsConfirm.length > MODEL_UNIT_COMPARE_MAX_UNITS">，超过一次装载上限 {{ MODEL_UNIT_COMPARE_MAX_UNITS }} 个</template>
-        <template v-else-if="diffSummary?.needsConfirm">，服务端提示超过阈值 {{ diffSummary.confirmThresholdUnits }} 个</template>
+        将加载 {{ pendingGroupsConfirm.length }} 个单元，约 {{ countGroupProjections(pendingGroupsConfirm) }} 份历史投影
+        <template v-if="pendingGroupsConfirm.length > MODEL_UNIT_COMPARE_MAX_UNITS">，超过单次加载上限 {{ MODEL_UNIT_COMPARE_MAX_UNITS }} 个</template>
+        <template v-else-if="diffSummary?.needsConfirm">，超过确认阈值 {{ diffSummary.confirmThresholdUnits }} 个</template>
       </div>
-      <div class="mt-0.5 opacity-80">每份都要服务端按会话重算一遍几何，多的话要等一会儿；装进来的单元越多，三维里越挤。</div>
+      <div class="mt-0.5 opacity-80">历史模型需重新生成，可能耗时较长。</div>
       <div class="mt-1.5 flex flex-wrap gap-1.5">
         <button type="button"
           class="rounded-md bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground"
@@ -183,7 +185,7 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
           class="rounded-md border border-amber-400 bg-background px-2 py-1 text-[11px] text-foreground hover:bg-muted/50"
           data-testid="model-unit-compare-confirm-top"
           @click="confirmGroups('top')">
-          先装变化最大的 {{ MODEL_UNIT_COMPARE_MAX_UNITS }} 个
+          仅加载变化最大的 {{ MODEL_UNIT_COMPARE_MAX_UNITS }} 个
         </button>
         <button type="button"
           class="rounded-md border border-border bg-background px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground"
@@ -199,13 +201,13 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
       class="mt-2 flex items-center gap-2 rounded-md border border-dashed border-indigo-300 bg-indigo-50/30 px-2 py-1.5 text-xs"
       data-testid="model-unit-compare-run-groups-row">
       <div class="min-w-0 flex-1">
-        <div class="font-semibold text-foreground">全部变了的单元一起进三维</div>
-        <div class="text-[10px] text-muted-foreground">{{ groupsProjectionText }}<template v-if="geometryGroups.length > MODEL_UNIT_COMPARE_MAX_UNITS">（超过一次装载上限 {{ MODEL_UNIT_COMPARE_MAX_UNITS }}，会先问）</template></div>
+        <div class="font-semibold text-foreground">对比全部变更单元</div>
+        <div class="text-[10px] text-muted-foreground">{{ groupsProjectionText }}<template v-if="geometryGroups.length > MODEL_UNIT_COMPARE_MAX_UNITS">（超过单次加载上限 {{ MODEL_UNIT_COMPARE_MAX_UNITS }}，需确认）</template></div>
       </div>
       <button type="button"
         class="shrink-0 rounded-md bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground disabled:opacity-50"
         :disabled="comparing || pendingGroupsConfirm !== null"
-        :title="`把这 ${geometryGroups.length} 个单元的 A / B 一起装进三维（每份历史投影都要服务端按会话重算）`"
+        :title="`加载 ${geometryGroups.length} 个单元的两个版本`"
         data-testid="model-unit-compare-run-groups"
         @click="runCompareGroups(geometryGroups)">
         {{ comparedInViewer.length > 1 && comparedInViewer.length === geometryGroups.length ? '三维中' : '在三维中对比' }}
@@ -216,12 +218,12 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
         class="flex items-center gap-2 rounded-md border px-2 py-1.5 text-xs"
         :class="group.unitRefno && comparedInViewer.includes(group.unitRefno) ? 'border-indigo-300 bg-indigo-50/50' : 'border-border'">
         <div class="min-w-0 flex-1">
-          <div class="truncate font-mono font-semibold">{{ group.unitNoun }} {{ group.unitRefno }}<span v-if="group.unitName" class="ml-1 font-sans text-[10px] font-normal text-muted-foreground">{{ group.unitName }}</span></div>
+          <div class="truncate font-mono font-semibold">{{ nounLabel(group.unitNoun) }} {{ group.unitRefno }}<span v-if="group.unitName" class="ml-1 font-sans text-[10px] font-normal text-muted-foreground">{{ group.unitName }}</span></div>
           <div class="flex flex-wrap gap-1 text-[10px]">
             <span v-if="group.counts.added" class="rounded bg-emerald-100 px-1 text-emerald-700">新增 {{ group.counts.added }}</span>
             <span v-if="group.counts.deleted" class="rounded bg-rose-100 px-1 text-rose-700">删除 {{ group.counts.deleted }}</span>
             <span v-if="group.counts.modified" class="rounded bg-amber-100 px-1 text-amber-700">修改 {{ group.counts.modified }}</span>
-            <span v-if="group.counts.noop" class="rounded bg-slate-100 px-1 text-slate-600">noop {{ group.counts.noop }}</span>
+            <span v-if="group.counts.noop" class="rounded bg-slate-100 px-1 text-slate-600">几何未变 {{ group.counts.noop }}</span>
           </div>
         </div>
         <button type="button"
@@ -235,14 +237,14 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
     </div>
 
     <section v-if="compareRuntime"
-      class="mt-3 rounded-md border border-indigo-200 bg-indigo-50/30 p-2.5"
+      class="mt-3 border-y border-border py-2"
       data-testid="model-unit-compare-runtime">
       <div class="flex items-center justify-between gap-2">
         <div class="min-w-0">
           <div class="text-xs font-semibold text-foreground">三维查看</div>
           <div class="truncate font-mono text-[10px] text-muted-foreground" data-testid="model-unit-compare-runtime-title">
             <template v-if="compareRuntime.detail.units?.length">{{ compareRuntime.detail.units.length }} 个单元 · {{ compareRuntime.detail.unitRefno }} 下 · </template>
-            <template v-else>{{ compareRuntime.detail.unitRefno }} · </template>DB {{ compareRuntime.detail.dbnum }}
+            <template v-else>{{ compareRuntime.detail.unitRefno }} · </template>数据库 {{ compareRuntime.detail.dbnum }}
           </div>
         </div>
         <button type="button"
@@ -254,11 +256,11 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
       </div>
 
       <div v-if="compareRuntime.status === 'loading'" class="mt-2 text-xs text-muted-foreground">
-        正在加载两个精确版本…
+        正在加载所选版本…
       </div>
       <div v-else-if="compareRuntime.status === 'error'"
         class="mt-2 rounded border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
-        {{ compareRuntime.error }}
+        {{ modelOperationError(compareRuntime.error, '版本加载失败，请重试') }}
       </div>
       <template v-else>
         <div class="mt-2 grid grid-cols-2 gap-1 rounded-md bg-muted p-1 text-xs">
@@ -286,11 +288,11 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
             :class="compareRuntime.activeSide === 'before' ? 'ring-2 ring-blue-500' : 'opacity-60'"
             data-testid="model-unit-compare-show-before"
             @click="setCompareSide('before')">
-            <div class="font-semibold">A · sesno {{ compareRuntime.detail.before.sesno }}</div>
+            <div class="font-semibold">A · {{ compareRuntime.detail.before.sesno }}</div>
             <div class="mt-0.5 text-[10px] opacity-75">{{ formatModelUnitVersionTime(compareRuntime.detail.before.version.sessionTime ?? '') }}</div>
             <div v-if="compareRuntime.detail.before.version.impactKind === 'tombstone'" class="mt-0.5 text-[10px] opacity-75">{{ modelUnitVersionAbsentNote('before') }}</div>
             <div v-else-if="absentUnits(compareRuntime.detail, 'before').length" class="mt-0.5 text-[10px] opacity-75" data-testid="model-unit-compare-absent-before">
-              {{ absentUnits(compareRuntime.detail, 'before').length }} 个单元{{ modelUnitVersionAbsentNote('before') }}：{{ absentUnits(compareRuntime.detail, 'before').join('、') }}
+              {{ absentUnits(compareRuntime.detail, 'before').length }} 个单元在 A 版中不存在，{{ absentUnits(compareRuntime.detail, 'before').join('、') }}
             </div>
           </button>
           <button type="button"
@@ -298,33 +300,33 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
             :class="compareRuntime.activeSide === 'after' ? 'ring-2 ring-emerald-500' : 'opacity-60'"
             data-testid="model-unit-compare-show-after"
             @click="setCompareSide('after')">
-            <div class="font-semibold">B · sesno {{ compareRuntime.detail.after.sesno }}</div>
+            <div class="font-semibold">B · {{ compareRuntime.detail.after.sesno }}</div>
             <div class="mt-0.5 text-[10px] opacity-75">{{ formatModelUnitVersionTime(compareRuntime.detail.after.version.sessionTime ?? '') }}</div>
             <div v-if="compareRuntime.detail.after.version.impactKind === 'tombstone'" class="mt-0.5 text-[10px] opacity-75">{{ modelUnitVersionAbsentNote('after') }}</div>
             <div v-else-if="absentUnits(compareRuntime.detail, 'after').length" class="mt-0.5 text-[10px] opacity-75" data-testid="model-unit-compare-absent-after">
-              {{ absentUnits(compareRuntime.detail, 'after').length }} 个单元{{ modelUnitVersionAbsentNote('after') }}：{{ absentUnits(compareRuntime.detail, 'after').join('、') }}
+              {{ absentUnits(compareRuntime.detail, 'after').length }} 个单元在 B 版中已删除，{{ absentUnits(compareRuntime.detail, 'after').join('、') }}
             </div>
           </button>
         </div>
         <div v-else
           class="mt-2 rounded-md border border-border bg-background px-2 py-1.5 text-[11px] text-muted-foreground"
           data-testid="model-unit-compare-split-summary">
-          左 A · sesno {{ compareRuntime.detail.before.sesno }}
+          左 A · {{ compareRuntime.detail.before.sesno }}
           <span class="px-1">·</span>
-          右 B · sesno {{ compareRuntime.detail.after.sesno }}
+          右 B · {{ compareRuntime.detail.after.sesno }}
           <!-- P3-c：软渲染（远程桌面 / 虚拟机 / 无显卡驱动）下分屏不走描边合成器，照实说 -->
           <div v-if="compareRuntime.splitOutline && !compareRuntime.splitOutline.compositor"
             class="mt-1 text-[10px] text-amber-700"
             :title="compareRuntime.splitOutline.renderer ?? ''"
             data-testid="model-unit-compare-split-direct-render">
-            这台机子是软渲染（{{ compareRuntime.splitOutline.renderer ?? '显卡串未知' }}）：分屏走直接渲染、不走描边合成器——选中的环境构件按选中色显示、没有描边，帧率优先。
+            当前使用软件渲染，分屏选中构件时仅高亮，不描边。
           </div>
         </div>
         <label class="mt-2 flex items-center gap-1.5 text-[11px] text-muted-foreground"
           :class="compareRuntimeHasGeometryDifference ? '' : 'opacity-60'"
           :title="compareRuntimeHasGeometryDifference
-            ? '三维里藏掉两版都没变的构件，只剩新增 / 删除 / 修改；着色与下方徽章同一套'
-            : '本次对比没有几何差异，三维里没有可单看的构件'">
+            ? '仅显示新增、删除和修改的构件'
+            : '两版无几何差异'">
           <input type="checkbox"
             :checked="compareRuntime.diffOnly === true"
             :disabled="!compareRuntimeHasGeometryDifference"
@@ -342,7 +344,7 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
             <div class="font-semibold">
               {{ compareRuntime.environment.error ? '当前环境（刷新失败）' : '最新环境' }}
             </div>
-            <div class="mt-0.5 opacity-80">已固定当前加载范围：{{ compareRuntime.environment.loadedRefnos }} 个 refno</div>
+            <div class="mt-0.5 opacity-80">已固定 {{ compareRuntime.environment.loadedRefnos }} 个构件</div>
           </div>
           <button type="button"
             class="inline-flex shrink-0 items-center gap-1 rounded border border-amber-300 bg-background px-1.5 py-1 font-medium disabled:opacity-50"
@@ -355,11 +357,11 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
         </div>
         <div class="mt-1 border-t border-amber-200 pt-1">
           {{ compareRuntime.environment.error
-            ? '整库最新环境不可用；当前仅显示两个所选最小交付单元。'
-            : '混合时间视图：环境始终取 dbnum 最新模型，目标单元取所选 sesno。' }}
+            ? '环境模型加载失败，仅显示所选单元。'
+            : '环境使用最新模型，目标单元使用所选版本。' }}
         </div>
         <div v-if="compareRuntime.environment.error" class="mt-1 text-destructive">
-          {{ compareRuntime.environment.error }}
+          {{ modelOperationError(compareRuntime.environment.error, '请稍后刷新') }}
         </div>
       </div>
     </section>
@@ -377,7 +379,7 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
           <span class="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">未变 {{ summary.unchanged }}</span>
         </div>
         <p v-if="noGeometryDifference" class="mt-2 text-xs font-medium text-emerald-700" data-testid="model-unit-compare-noop">
-          无几何差异<span v-if="sameGeometry">；A/B 几何相同，只加载了一次</span>
+          无几何差异<span v-if="sameGeometry">，已复用同一模型</span>
         </p>
       </div>
 
@@ -390,7 +392,7 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
           {{ { all: '全部差异', added: '新增', deleted: '删除', modified: '修改' }[filter] }}
         </button>
         <label class="ml-auto flex items-center gap-1 text-[11px] text-muted-foreground">
-          <input v-model="includeUnchanged" type="checkbox" />包含未变化
+          <input v-model="includeUnchanged" type="checkbox" />显示未变项
         </label>
       </div>
 
@@ -406,9 +408,9 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
           </span>
           <span class="min-w-0 flex-1 truncate font-mono">{{ row.refno }}</span>
           <span v-if="row.refno === queriedElementRefno" class="rounded bg-primary/10 px-1 py-0.5 text-[10px] text-primary">本构件</span>
-          <span class="text-[10px] text-muted-foreground">{{ row.noun }}</span>
+          <span class="text-[10px] text-muted-foreground">{{ nounLabel(row.noun) }}</span>
         </button>
-        <p v-if="visibleRows.length === 0" class="py-4 text-center text-xs text-muted-foreground">当前筛选没有差异项</p>
+        <p v-if="visibleRows.length === 0" class="py-4 text-center text-xs text-muted-foreground">未找到差异项</p>
       </div>
     </template>
   </section>

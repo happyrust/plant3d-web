@@ -855,7 +855,7 @@ describe('createSpatialQueryStore', () => {
     expect(spatialSourceMocks.nearbyRefnos).toHaveBeenCalledTimes(1);
   });
 
-  it('distance「沿 BRAN 中心线」：refno 路径多带 source_mode，不扫本地，服务端回来的源 BRAN 自身被剔掉', async () => {
+  it('distance「沿管道中心线」：refno 路径多带 source_mode，不扫本地，服务端回来的源 BRAN 自身被剔掉', async () => {
     const viewer = createViewerStub();
     const queryNearbyByPosition = vi.fn();
     const queryNearbyByRefno = vi.fn<QueryNearbyByRefnoFn>(async (): Promise<SpatialQueryResult> => ({
@@ -904,7 +904,7 @@ describe('createSpatialQueryStore', () => {
     expect(store.resultSet.value?.center).toBeNull();
   });
 
-  it('distance「沿 BRAN 中心线」：当前数据源没有这一档能力时提交报错、不发请求', async () => {
+  it('distance「沿管道中心线」：当前数据源没有这一档能力时提交报错、不发请求', async () => {
     spatialSourceMocks.state.branCenterline = false;
     const queryNearbyByRefno = vi.fn();
     const store = createSpatialQueryStore({
@@ -921,7 +921,7 @@ describe('createSpatialQueryStore', () => {
     await store.submitQuery();
 
     expect(store.status.value).toBe('error');
-    expect(store.error.value).toContain('沿 BRAN 中心线');
+    expect(store.error.value).toContain('沿管道中心线');
     expect(queryNearbyByRefno).not.toHaveBeenCalled();
   });
 
@@ -2180,7 +2180,7 @@ describe('createSpatialQueryStore · 审核 P1–P8', () => {
     failNext = true;
     await store.requeryResults({ page: 2 });
     expect(store.status.value).toBe('error');
-    expect(store.error.value).toBe('spatial tree is loading（约 5 秒后可重试）');
+    expect(store.error.value).toBe('空间数据尚未就绪（约 5 秒后可重试）');
     // 第 1 页还在
     expect(store.resultSet.value?.page).toBe(1);
     expect(store.resultSet.value?.items.map((item) => item.refno)).toEqual(['server_p1']);
@@ -2225,7 +2225,7 @@ describe('createSpatialQueryStore · 审核 P1–P8', () => {
       ['loaded_b', true],
     ]);
     expect(store.resultSet.value?.localOnly).toBe(false);
-    expect(store.resultSet.value?.warnings).toEqual(expect.arrayContaining([expect.stringContaining('只在本页内后筛')]));
+    expect(store.resultSet.value?.warnings).toEqual(expect.arrayContaining([expect.stringContaining('筛选仅限本页')]));
   });
 
   it('P5：本地命中、服务端整个命中集合都没有的已加载构件（TUBI）以 viewer-local 追加在第 1 页末尾，计入「共 N 项」但不进页数', async () => {
@@ -2481,7 +2481,7 @@ describe('createSpatialQueryStore · 审核 P1–P8', () => {
     spatialSourceMocks.state.nameSortExact = false;
     await store.submitQuery();
     expect(store.resultSet.value?.warnings).toEqual([
-      expect.stringContaining('「按名称」在当前源不按名称排整个命中集合'),
+      expect.stringContaining('仅本页补全名称，跨页按类型和编号排序'),
     ]);
     expect(store.resultSet.value?.items.map((item) => item.refno)).toEqual(['server_only', 'loaded_a']);
 
@@ -2529,10 +2529,10 @@ describe('createSpatialQueryStore · 审核 P1–P8', () => {
     await store.submitQuery();
     expect(store.status.value).toBe('ready');
     expect(store.resultSet.value?.fullMatches).toEqual(expect.objectContaining({ truncated: true, cap: 2, total: 3 }));
-    const truncatedWarning = store.resultSet.value?.warnings.find((warning) => warning.includes('完整命中集合已截断'));
-    expect(truncatedWarning).toContain('只取到 2 / 3 项，服务端上限 2');
-    expect(truncatedWarning).toContain('只加载未加载');
-    expect(truncatedWarning).toContain('只作用于取到的这部分');
+    const truncatedWarning = store.resultSet.value?.warnings.find((warning) => warning.includes('仅获取'));
+    expect(truncatedWarning).toContain('仅获取 2 / 3 项，服务端上限 2');
+    expect(truncatedWarning).toContain('批量操作和分组操作');
+    expect(truncatedWarning).toContain('仅限已获取项');
     // 批量作用域就是取到的那 2 条（改前静默地少动第 3 条）
     expect(store.countLoadTargets({ onlyUnloaded: true })).toBe(2);
 
@@ -2554,8 +2554,8 @@ describe('createSpatialQueryStore · 审核 P1–P8', () => {
     await store.requeryResults({ page: 2 });
     expect(store.status.value).toBe('ready');
     expect(store.resultSet.value?.fullMatches).toBeNull();
-    expect(store.resultSet.value?.warnings).toEqual(expect.arrayContaining([expect.stringContaining('完整命中集合取不到')]));
-    expect(store.resultSet.value?.warnings.some((warning) => warning.includes('已截断'))).toBe(false);
+    expect(store.resultSet.value?.warnings).toEqual(expect.arrayContaining([expect.stringContaining('批量操作和复制仅限本页')]));
+    expect(store.resultSet.value?.warnings.some((warning) => warning.includes('仅获取'))).toBe(false);
     expect(store.countLoadTargets({ onlyUnloaded: true })).toBe(1);
 
     // 没翻页：本页就是全集，不取全集、两种提示都没有
@@ -2574,7 +2574,7 @@ describe('createSpatialQueryStore · 审核 P1–P8', () => {
     singleStore.draft.radius = 50;
     await singleStore.submitQuery();
     expect(nearbyRefnos).not.toHaveBeenCalled();
-    expect(singleStore.resultSet.value?.warnings.some((warning) => warning.includes('完整命中集合'))).toBe(false);
+    expect(singleStore.resultSet.value?.warnings.some((warning) => warning.includes('批量操作和分组操作'))).toBe(false);
   });
 });
 
@@ -2653,13 +2653,22 @@ describe('房间 / 专业过滤（ADR 0067，plan 2026-09-20）', () => {
 
     spatialSourceMocks.rooms.mockRejectedValueOnce(new Error('HTTP 500'));
     await store.loadRoomOptions({ force: true });
-    expect(store.roomsStatus.value).toEqual({ status: 'error', reason: 'HTTP 500' });
+    expect(store.roomsStatus.value).toEqual({ status: 'error', reason: '模型服务异常（500）' });
 
     spatialSourceMocks.state.rooms = false;
     const { store: legacy } = makeStore();
     await legacy.loadRoomOptions();
     expect(legacy.roomsStatus.value.status).toBe('unsupported');
     expect(spatialSourceMocks.rooms).toHaveBeenCalledTimes(4);
+  });
+
+  it('刷新房间清单时断网，保留已有选项并提示连接失败', async () => {
+    const { store } = makeStore();
+    await store.loadRoomOptions();
+    const previous = [...store.roomOptions.value];
+    spatialSourceMocks.rooms.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await expect(store.loadRoomOptions({ force: true })).resolves.toEqual({ status: 'error', reason: '无法连接模型服务' });
+    expect(store.roomOptions.value).toEqual(previous);
   });
 
   it('已选房间：按 refno 去重加 / 删 / 清；手输房间号精确匹配、同号多间全加并报 duplicated、没有的进 missing', async () => {
@@ -2705,7 +2714,7 @@ describe('房间 / 专业过滤（ADR 0067，plan 2026-09-20）', () => {
     spatialSourceMocks.roomsOf.mockResolvedValueOnce([]);
     const empty = await withSelection.applySelectedRefnoRooms();
     expect(empty.added).toEqual([]);
-    expect(empty.error).toContain('不在任何在册房间');
+    expect(empty.error).toContain('暂无所属房间');
 
     spatialSourceMocks.roomsOf.mockRejectedValueOnce(new Error('lookup 500'));
     expect((await withSelection.applySelectedRefnoRooms()).error).toBe('lookup 500');
@@ -2793,7 +2802,7 @@ describe('房间 / 专业过滤（ADR 0067，plan 2026-09-20）', () => {
     expect(queryNearbyByPosition).toHaveBeenCalledTimes(1);
     expect(store.resultSet.value?.localOnly).toBe(false);
     expect(store.resultSet.value?.items.map((item) => item.refno)).toEqual([]);
-    expect(store.resultSet.value?.warnings.some((warning) => warning.includes('以服务端房间归属为准'))).toBe(true);
+    expect(store.resultSet.value?.warnings.some((warning) => warning.includes('仅含已在服务端登记的构件'))).toBe(true);
 
     store.clearRooms();
     queryNearbyByPosition.mockClear();
@@ -3245,7 +3254,7 @@ describe('房间层级树（ADR 0068，plan 2026-09-20 spatial-room-hierarchy-tr
     store.clearRooms();
     await store.submitQuery();
     expect(store.status.value).toBe('error');
-    expect(store.error.value).toBe('tree not mocked');
+    expect(store.error.value).toBe('空间查询失败，请稍后重试');
     expect(store.resultSet.value).toBeNull();
   });
 
@@ -3570,11 +3579,11 @@ describe('房间层级树（ADR 0068，plan 2026-09-20 spatial-room-hierarchy-tr
     expect(store.resultSet.value?.tree).toBeUndefined();
     expect(store.resultSet.value?.items.map((item) => item.refno)).toEqual(['loaded_a']);
 
-    const fetchTree = vi.fn(async (): Promise<SpatialTreeResult> => ({ ...treeResult(), success: false, error: '房间过滤此刻不可用（disabled）', rooms: [] }));
+    const fetchTree = vi.fn(async (): Promise<SpatialTreeResult> => ({ ...treeResult(), success: false, error: '未启用房间归属计算', rooms: [] }));
     const { store: failing } = makeStore({ fetchTree, queryNearbyByPosition });
     await failing.submitQuery();
     expect(failing.status.value).toBe('error');
-    expect(failing.error.value).toBe('房间过滤此刻不可用（disabled）');
+    expect(failing.error.value).toBe('未启用房间归属计算');
     expect(failing.resultSet.value).toBeNull();
 
     spatialSourceMocks.state.tree = false;

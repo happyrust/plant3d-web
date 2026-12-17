@@ -10,7 +10,14 @@ export type ChangedElementRow = ModelNodeDiffRow & { unitRefno: string | null; u
  */
 
 export function impactLabel(impact: ModelVersionImpactKind | null): string {
-  return impact ?? '未变';
+  switch (impact) {
+    case 'mesh': return '几何';
+    case 'placement': return '位置';
+    case 'delivery': return '交付';
+    case 'tombstone': return '已删除';
+    case 'noop': return '几何未变';
+    default: return '未变';
+  }
 }
 
 export function impactClass(impact: ModelVersionImpactKind | null): string {
@@ -24,7 +31,7 @@ export function impactClass(impact: ModelVersionImpactKind | null): string {
   }
 }
 
-export const STATUS_LABEL: Record<string, string> = { added: '新增', deleted: '删除', modified: '修改', unchanged: '未变', noop: 'noop' };
+export const STATUS_LABEL: Record<string, string> = { added: '新增', deleted: '删除', modified: '修改', unchanged: '未变', noop: '几何未变' };
 export const STATUS_CLASS: Record<string, string> = {
   added: 'bg-emerald-100 text-emerald-700',
   deleted: 'bg-rose-100 text-rose-700',
@@ -34,7 +41,7 @@ export const STATUS_CLASS: Record<string, string> = {
 };
 
 /** 属性净差的去向（服务端 `kind`）：created = A 侧不存在，deleted = B 侧不存在 */
-export const DIFF_KIND_LABEL: Record<string, string> = { created: 'A 侧不存在 · 新建', modified: '修改', deleted: 'B 侧不存在 · 已删', unchanged: '两端一字没差' };
+export const DIFF_KIND_LABEL: Record<string, string> = { created: '新增', modified: '修改', deleted: '已删除', unchanged: '无变化' };
 export const DIFF_KIND_CLASS: Record<string, string> = {
   created: 'bg-emerald-100 text-emerald-700',
   modified: 'bg-amber-100 text-amber-700',
@@ -54,6 +61,6 @@ export function membersText(members: NonNullable<AttributeNetDiffView['members']
 /** 一格净差的取数口径，写在表底：服务端两端直接读终态，还是旧服务端下折出来的 */
 export function diffSourceText(view: AttributeNetDiffView): string {
   return view.source === 'server'
-    ? '取数：服务端 element/attribute-diff——A / B 各钉一个会话、同一个属性渲染器两端各出一次字，直接读终态；未变的属性不列。'
-    : '取数：服务端还没有 element/attribute-diff，这里把 (A, B] 里逐会话的 before / after 折成净差；成员 / owner 只能说「动过」。';
+    ? '按两版的属性值对比，仅列出差异。'
+    : '按历史记录汇总，成员与所属对象仅标记是否变更。';
 }

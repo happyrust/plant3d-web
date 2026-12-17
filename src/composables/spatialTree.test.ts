@@ -327,9 +327,9 @@ describe('spatialTree（ADR 0068 纯函数）', () => {
     expect(parseTubeKey(tubeKey('b1', tube('t1', 'x1', 2)))).toEqual({ unitRefno: 'b1', from: 't1', to: 'x1', ordinal: 2 });
     expect(parseTubeKey('24381_1'), '整根 BRAN 不是直段键').toBeNull();
     expect(parseTubeKey('b1#t1-x1#-1')).toBeNull();
-    expect(tubeLabel(tube('b1', 't1'))).toBe('BRAN → REDU');
-    expect(tubeLabel(tube('t1', 'b1'))).toBe('ELBO → BRAN');
-    expect(tubeLabel({ from_noun: '', to_noun: 'REDU' })).toBe('? → REDU');
+    expect(tubeLabel(tube('b1', 't1'))).toBe('管道分支 → 变径管');
+    expect(tubeLabel(tube('t1', 'b1'))).toBe('弯头 → 管道分支');
+    expect(tubeLabel({ from_noun: '', to_noun: 'REDU' })).toBe('未知 → 变径管');
     expect(formatTubeLength(141.5)).toBe('142 mm');
     expect(formatTubeLength(999.6)).toBe('1000 mm');
     expect(formatTubeLength(2500)).toBe('2.5 m');

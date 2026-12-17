@@ -147,7 +147,7 @@ describe('useRuleCheck', () => {
     await store.runChecks();
 
     expect(runBranRuleCheckMock).not.toHaveBeenCalled();
-    expect(store.state.runWarnings.some((w) => w.includes('未填 BRAN refno'))).toBe(true);
+    expect(store.state.runWarnings.some((w) => w.includes('未填管道编号'))).toBe(true);
     expect(store.summaryStats.value.violations).toBe(2);
     expect(store.summaryStats.value.firezones).toBe(1);
     expect(store.summaryStats.value.precise).toBeNull();
@@ -160,7 +160,7 @@ describe('useRuleCheck', () => {
     store.state.activeEngine = 'bran';
     await store.runChecks();
 
-    expect(store.state.runError).toContain('BRAN');
+    expect(store.state.runError).toContain('管道编号');
   });
 
   it('passes ordered scopeRefnos when running attrs engine with selected rules', async () => {
@@ -671,7 +671,7 @@ describe('useRuleCheck', () => {
     expect(store.effectiveRunPlan.value.skippedBranCount).toBe(1);
     const branOnlyFail = await store.runChecks();
     expect(branOnlyFail).toBe(false);
-    expect(store.state.runError).toContain('BRAN');
+    expect(store.state.runError).toContain('管道编号');
     expect(store.state.results.map((r) => r.id)).toEqual(['HYD-001']);
 
     // Pre-run BRAN validation failure preserves prior batches/results
@@ -681,7 +681,7 @@ describe('useRuleCheck', () => {
     store.state.branRefno = '';
     const branFail = await store.runChecks();
     expect(branFail).toBe(false);
-    expect(store.state.runError).toContain('BRAN');
+    expect(store.state.runError).toContain('管道编号');
     expect(store.state.results.map((r) => r.id)).toEqual(['HYD-001']);
     expect(store.state.batches.length).toBeGreaterThan(0);
 

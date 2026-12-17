@@ -195,13 +195,13 @@ export const MEASUREMENT_PICK_SOURCE_IDS: readonly MeasurementPickSourceId[] = [
 
 export const MEASUREMENT_PICK_SOURCE_LABELS: Record<MeasurementPickSourceId, string> = {
   mesh_pick_point: '模型表面点',
-  ptset: 'P-Point',
-  position: 'Item 原点',
-  primitive_key_point: '基本体 / PLINE 关键点',
-  mesh_graphics: '网格边 / 面（Graphics）',
-  tubing_axis: '管身轴线（TUBING）',
-  design_aid: '设计辅助线 / 面（Aid）',
-  design_point: '设计点（DPOINT）',
+  ptset: '连接点',
+  position: '构件原点',
+  primitive_key_point: '几何关键点',
+  mesh_graphics: '网格边面',
+  tubing_axis: '直管轴线',
+  design_aid: '辅助线面',
+  design_point: '设计点',
 };
 
 /** Screen aperture inside which a drawn edge wins over the facet under the cursor (E3D `pickdetail`). */

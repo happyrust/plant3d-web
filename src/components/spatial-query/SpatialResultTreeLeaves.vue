@@ -19,7 +19,7 @@
         :class="itemOf(leaf).loaded ? 'text-foreground' : 'text-muted-foreground'"
         :title="leafTitle(leaf)" :aria-label="`定位 ${leafTitle(leaf)}`" @click="emit('focus', itemOf(leaf))">
         <span class="max-w-full truncate font-mono">{{ leaf.refno }}</span>
-        <span class="shrink-0">{{ leaf.noun }}</span>
+        <span class="shrink-0">{{ nounLabel(leaf.noun) }}</span>
         <span class="shrink-0 tabular-nums">{{ formatDistance(leaf.distance) }}</span>
         <span v-if="leaf.shared_rooms && leaf.shared_rooms > 1"
           class="shrink-0 rounded bg-warning-subtle px-1 text-[11px] text-warning" data-testid="spatial-tree-shared">
@@ -54,6 +54,7 @@ import type { SpatialTreeLeafNode } from '@/api/genModelSpatialApi';
 import type { SpatialQueryResultItem } from '@/types/spatialQuery';
 
 import { formatTreeDistance as formatDistance } from '@/composables/spatialTree';
+import { nounLabel } from '@/utils/propertyDisplay';
 
 /**
  * 房间层级树的一组叶子（构件）：一行一个——refno · noun · 距离（· 跨 N 房），未加载灰字；眼睛切显隐、箭头定位。

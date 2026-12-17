@@ -149,12 +149,13 @@ describe('VersionTimelineScrubber：空态与错误（Requirement 1.11、1.12）
     expect(host.querySelector('[data-testid="version-timeline-scrubber-empty"]')?.textContent).toContain('当前范围没有可浏览的版本');
   });
 
-  it('版本表请求失败：显示错误码与消息 + 重试', async () => {
+  it('版本表请求失败：显示中文原因，保留诊断码和重试操作', async () => {
     const { host } = mountScrubber({ tableError: { code: 'HISTORY_QUERY_TIMEOUT', message: '查询超时' } });
     await flushUi();
 
     const box = host.querySelector('[data-testid="version-timeline-scrubber-error"]');
-    expect(box?.textContent).toContain('HISTORY_QUERY_TIMEOUT');
+    expect(box?.querySelector('[data-error-code="HISTORY_QUERY_TIMEOUT"]')).not.toBeNull();
+    expect(box?.textContent).not.toContain('HISTORY_QUERY_TIMEOUT');
     expect(box?.textContent).toContain('查询超时');
     expect(host.querySelector('[data-testid="version-timeline-scrubber-retry-table"]')).not.toBeNull();
     // 有错误时不画轴
@@ -172,9 +173,33 @@ describe('VersionTimelineScrubber：刻度与图例（Requirement 1.1、1.4）',
     expect(host.querySelector('[data-testid="version-timeline-scrubber-tick-15"]')).not.toBeNull();
 
     const legend = host.querySelector('[data-testid="version-timeline-scrubber-legend"]');
-    expect(legend?.textContent).toContain('mesh');
-    expect(legend?.textContent).toContain('仅属性（空心）');
+    expect(legend?.textContent).toContain('几何');
+    expect(legend?.textContent).toContain('几何未变');
+    expect(legend?.textContent).not.toContain('mesh');
+    expect(legend?.textContent).toContain('仅属性');
     expect(legend?.textContent).toContain('时间异常');
+  });
+
+  it('刻度和游标都可查看版本，缺少保存人或备注时省略空行', async () => {
+    const { host } = mountScrubber({ tickStatus: new Map([[10, 'failed']]) });
+    await flushUi();
+    const tooltip = () => host.querySelector('[data-testid="version-timeline-scrubber-tooltip"]');
+    const tick = host.querySelector('[data-testid="version-timeline-scrubber-tick-10"] circle')!;
+    tick.dispatchEvent(new MouseEvent('mouseenter'));
+    await nextTick();
+    expect(tooltip()?.textContent).toContain('版本 10 · 几何');
+    expect(tooltip()?.textContent).toContain('查询失败，请重试');
+    expect(tooltip()?.textContent).not.toMatch(/保存人|备注|sesno/);
+    tick.dispatchEvent(new MouseEvent('mouseleave'));
+    await nextTick();
+    expect(tooltip()).toBeNull();
+    const cursor = host.querySelector('[data-testid="version-timeline-scrubber-cursor"]')!;
+    cursor.dispatchEvent(new MouseEvent('mouseenter'));
+    await nextTick();
+    expect(tooltip()?.textContent).toContain('版本 15');
+    cursor.dispatchEvent(new MouseEvent('mouseleave'));
+    await nextTick();
+    expect(tooltip()).toBeNull();
   });
 
   it('时间异常刻度带标记（Requirement 1.3）', async () => {
@@ -228,7 +253,7 @@ describe('VersionTimelineScrubber：游标与操作（Requirement 2.5、2.7、5.
 
     expect(scrubber.cursor.value).toBe(15);
     const label = host.querySelector('[data-testid="version-timeline-scrubber-cursor-label"]')?.textContent ?? '';
-    expect(label).toContain('sesno 15');
+    expect(label).toContain('版本 15');
     expect(label).toContain('2026');
   });
 
@@ -270,7 +295,7 @@ describe('VersionTimelineScrubber：游标与操作（Requirement 2.5、2.7、5.
     expect(compare.disabled).toBe(false);
   });
 
-  it('钉同一版本时提示「同一版不能同时做 A 和 B」（Requirement 5.3）', async () => {
+  it('钉同一版本时提示「请为 A、B 选择不同版本」（Requirement 5.3）', async () => {
     const { host, scrubber } = mountScrubber();
     await flushUi();
     scrubber.clearPins();
@@ -285,7 +310,7 @@ describe('VersionTimelineScrubber：游标与操作（Requirement 2.5、2.7、5.
     await flushUi();
 
     expect(scrubber.pins.value).toEqual({ a: 15, b: null });
-    expect(host.querySelector('[data-testid="version-timeline-scrubber-notice"]')?.textContent).toContain('同一版不能同时做 A 和 B');
+    expect(host.querySelector('[data-testid="version-timeline-scrubber-notice"]')?.textContent).toContain('请为 A、B 选择不同版本');
   });
 
   it('「浏览 / 退出浏览」按 browsing 切换文案', async () => {
@@ -325,10 +350,10 @@ describe('VersionTimelineScrubber：日期输入与降级提示（Requirement 8.
     expect(scrubber.cursor.value).toBe(before);
   });
 
-  it('降级时底部显示「服务端没有实时历史查询，改用逐版生成」', async () => {
+  it('降级时底部显示「实时历史查询不可用，已改为逐版生成」', async () => {
     const { host } = mountScrubber({ legacyFallback: true });
     await flushUi();
     expect(host.querySelector('[data-testid="version-timeline-scrubber-legacy"]')?.textContent)
-      .toContain('服务端没有实时历史查询，改用逐版生成');
+      .toContain('实时历史查询不可用，已改为逐版生成');
   });
 });

@@ -13,7 +13,7 @@ import {
 
 // -----------------------------------------------------------------------------------------------
 // 属性面板 × 「版本钉住」选中（版本对比里在三维点了 A / B 隔离图层的构件）：
-// 属性不走当前会话的 `uiAttr`，改按钉住时带来的 `load`（闭包住那一侧版本几何的句柄）取那一版的；标题栏下给一条「属性来自版本 A · sesno N」；
+// 属性不走当前会话的 `uiAttr`，改按钉住时带来的 `load`（闭包住那一侧版本几何的句柄）取那一版的；标题栏下给一条「属性来自版本 A · N」；
 // 同一 refno 的「当前会话」与「某一版」各自缓存、互不串；任何一次正常选中都把钉住复位。
 // -----------------------------------------------------------------------------------------------
 
@@ -74,7 +74,7 @@ describe('PropertiesPanel × 版本钉住选中（版本对比里点 A / B 构�
     expect(loadA).toHaveBeenCalledTimes(1);
     expect(uiAttr).not.toHaveBeenCalled();
     expect(getGlobalSelectedVersionPin()).toEqual({ sesno: 626, label: 'A' });
-    expect(notice(host)?.textContent).toContain('A · sesno 626');
+    expect(notice(host)?.textContent).toContain('A · 626');
     expect(notice(host)?.getAttribute('data-sesno')).toBe('626');
     expect(host.textContent).toContain('/AT-626');
     expect(host.textContent).toContain('3400');
@@ -95,7 +95,7 @@ describe('PropertiesPanel × 版本钉住选中（版本对比里点 A / B 构�
     setGlobalSelectedRefnoAtVersion(FTUB, { sesno: 630, label: 'B', load: loadB });
     await flushUi();
     expect(loadB).toHaveBeenCalledTimes(1);
-    expect(notice(host)?.textContent).toContain('B · sesno 630');
+    expect(notice(host)?.textContent).toContain('B · 630');
     expect(host.textContent).toContain('/AT-630');
   });
 
@@ -103,11 +103,11 @@ describe('PropertiesPanel × 版本钉住选中（版本对比里点 A / B 构�
     mounted = mountPanel();
     const { host } = mounted;
     setGlobalSelectedRefnoAtVersion(FTUB, {
-      sesno: 573, label: 'A', load: vi.fn().mockResolvedValue({ success: false, refno: FTUB, attrs: {}, error_message: '该构件在 sesno 573 那一版不存在' }),
+      sesno: 573, label: 'A', load: vi.fn().mockResolvedValue({ success: false, refno: FTUB, attrs: {}, error_message: '版本 573 中没有该构件' }),
     });
     await flushUi();
-    expect(notice(host)?.textContent).toContain('A · sesno 573');
-    expect(host.textContent).toContain('该构件在 sesno 573 那一版不存在');
+    expect(notice(host)?.textContent).toContain('A · 573');
+    expect(host.textContent).toContain('版本 573 中没有该构件');
     expect(uiAttr).not.toHaveBeenCalled();
 
     // 清空：钉住复位

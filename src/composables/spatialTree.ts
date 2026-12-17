@@ -20,6 +20,8 @@ import type {
 } from '@/api/genModelSpatialApi';
 import type { SpatialQueryFullMatchSet, SpatialQuerySortBy } from '@/types/spatialQuery';
 
+import { nounLabel } from '@/utils/propertyDisplay';
+
 export { assertCompatibleTree, assertMatchRevision, SpatialRevisionError } from './spatialTreeRevision';
 
 export const UNASSIGNED_ROOM = 'unassigned';
@@ -64,9 +66,9 @@ export function parseTubeKey(key: string): { unitRefno: string; from: string; to
   return match ? { unitRefno: match[1]!, from: match[2]!, to: match[3]!, ordinal: Number(match[4]) } : null;
 }
 
-/** 直段行的主标识：两端 noun「REDU → BEND」；读不出的一端画 `?`（容器头 / 尾那一端服务端给 `BRAN`）。 */
+/** 直段行的主标识：两端类型「变径管 → 弯管」，缺失时显示「未知」（容器头 / 尾那一端服务端给 `BRAN`）。 */
 export function tubeLabel(tube: Pick<SpatialTreeTubeNode, 'from_noun' | 'to_noun'>): string {
-  return `${tube.from_noun || '?'} → ${tube.to_noun || '?'}`;
+  return `${nounLabel(tube.from_noun) || '未知'} → ${nounLabel(tube.to_noun) || '未知'}`;
 }
 
 // 小于 1 cm 的非零距离用毫米，避免与包围盒相交时的 0 混淆。

@@ -176,14 +176,14 @@ describe('useRoomTree', () => {
     const disabled = makeSource({ rooms: vi.fn(async () => roomsResult({ status: 'disabled', reason: 'room_membership=false', rooms: [] })) as unknown as SpatialSource['rooms'] });
     const t1 = useRoomTree({ value: null }, { source: () => disabled.source });
     await t1.loadRoots();
-    expect(t1.rootsStatus.value).toEqual({ status: 'unavailable', reason: 'room_membership=false', total: 0 });
+    expect(t1.rootsStatus.value).toEqual({ status: 'unavailable', reason: '未启用房间归属计算', total: 0 });
     expect(t1.flatRows.value).toEqual([]);
 
     const unsupported = makeSource({ rooms: vi.fn(async () => roomsResult({ status: 'unsupported', reason: null, rooms: [] })) as unknown as SpatialSource['rooms'] });
     const t2 = useRoomTree({ value: null }, { source: () => unsupported.source });
     await t2.loadRoots();
     expect(t2.rootsStatus.value.status).toBe('unavailable');
-    expect(t2.rootsStatus.value.reason).toContain('没有房间接口');
+    expect(t2.rootsStatus.value.reason).toBe('暂不支持房间查询');
 
     const degraded = makeSource({ rooms: vi.fn(async () => roomsResult({ status: 'degraded', reason: '2 块面板无几何' })) as unknown as SpatialSource['rooms'] });
     const t3 = useRoomTree({ value: null }, { source: () => degraded.source });
@@ -193,7 +193,7 @@ describe('useRoomTree', () => {
     const failing = makeSource({ rooms: vi.fn(async () => { throw new Error('boom'); }) as unknown as SpatialSource['rooms'] });
     const t4 = useRoomTree({ value: null }, { source: () => failing.source });
     await t4.loadRoots();
-    expect(t4.rootsStatus.value).toEqual({ status: 'error', reason: 'boom', total: 0 });
+    expect(t4.rootsStatus.value).toEqual({ status: 'error', reason: '无法获取房间清单', total: 0 });
   });
 
   it('搜索：无点号房间仍按 未知厂房 → 未知楼层 分组并按房间号 / 名字 / refno（a_b 或 a/b）过滤', async () => {
@@ -600,7 +600,7 @@ describe('useRoomTree', () => {
       'tube:24381_35580:24381_1200#24381_1240-24381_1241#0',
     ]);
     const tubeRow = rows.find((row) => row.id === tubeId)!;
-    expect(tubeRow).toMatchObject({ type: 'TUBI', name: 'BRAN → TUBI · 142 mm', hasChildren: false, depth: 6 });
+    expect(tubeRow).toMatchObject({ type: 'TUBI', name: '管道分支 → 直管 · 142 mm', hasChildren: false, depth: 6 });
     expect(tubeRow.refno).toBeUndefined();
     expect(rows.find((row) => row.id === 'unit:24381_35580:24381_1200')!.name).toBe('/B1 · 2 · 2 段直管');
 

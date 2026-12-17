@@ -7,8 +7,8 @@
  * 结果动作（全部显示 / 隔离 / 恢复 / 眼睛 / 飞行 / 复制 / 加载未加载）、大数量确认框、距离查询、错误路径、URL 入口、拾取中心。
  *
  * 2026-09-20 PR-B2（plan `2026-09-20-spatial-room-hierarchy-tree-plan.md` §4.4）把结果区剪辑成一排图标：动作按 `aria-label` 找
- * （「全部显示」等名字不变）；「加载当前页」并进「加载未加载」（平铺态只补本页，`data-testid="spatial-load-unloaded"`）；
- * 「复制 Refno」点开二选（本页 / 全部）；构件行单行 `spatial-result-row`；查询中心并进摘要第二行；覆盖面提示缩成一句、全文在 title。
+ * （「全部显示」等名字不变）；「加载当前页」并进「加载剩余构件」（平铺态只补本页，`data-testid="spatial-load-unloaded"`）；
+ * 「复制构件编号」点开二选（本页 / 全部）；构件行单行 `spatial-result-row`；查询中心并进摘要第二行；覆盖面提示缩成一句、全文在 title。
  *
  * 数量断言一律**取自服务端响应**而不写死（记录里的 16 / 1387 项是当时那棵 54 979 条的树给的；换台服务数字就不同）：
  * 翻页 / 确认框这类要「结果够多」的用例在结果不够时 `test.skip` 说明原因。
@@ -216,7 +216,7 @@ test('沿 BRAN 中心线查看周边，按中心线走廊归房且可以搜索�
   expect(params.has('rooms')).toBe(false);
   const tree = await response.json() as TreeResponseBody;
   await waitForSettled(page);
-  await expect(page.getByTestId('spatial-origin-edit')).toContainText('BRAN 中心线');
+  await expect(page.getByTestId('spatial-origin-edit')).toContainText('管道中心线');
   await expect(page.getByTestId('spatial-summary')).toContainText(`共 ${tree.total_count} 项`);
   const room = tree.rooms.find(r => r.refno !== 'unassigned' && r.specs.some(spec => spec.unit_types.length));
   expect(room).toBeDefined();
@@ -302,7 +302,7 @@ test('大范围按需展开，失败可以重试，跨房单元共享明细，�
   await page.getByLabel('仅看已加载').check();
   await page.getByTestId('spatial-submit').click();
   await waitForSettled(page);
-  await expect(page.getByTestId('spatial-tree')).toContainText('当前范围内没有命中的构件');
+  await expect(page.getByTestId('spatial-tree')).toContainText('未找到构件');
   expect(calls).toHaveLength(4);
   expect(pageErrors).toEqual([]);
 });
@@ -376,7 +376,7 @@ test('同一物项区分旧版缺路由、无包围盒和房间体系不可用',
   await expect(drawer.getByRole('alert')).toContainText('请先显示该构件');
   await test.info().attach('geometry-missing', { body: await drawer.screenshot(), contentType: 'image/png' });
   await submit();
-  await expect(drawer.getByRole('alert')).toContainText('initializing');
+  await expect(drawer.getByRole('alert')).toContainText('房间模型加载中，请稍后重试');
   await submit();
   await expect(page.getByTestId('spatial-view-list')).toHaveAttribute('aria-pressed', 'true');
   await expandResults(page);
@@ -542,7 +542,7 @@ test('房间层级树 · 直段行（方案 B）：选了房间的查询打 near
   await expect(page.locator('[data-testid="room-chip"][data-room-refno="24381_35580"]')).toBeVisible();
 
   const pendingTree = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/api/v1/spatial/nearby/tree') && !new URL(response.url()).searchParams.has('unit'), { timeout: 60_000 });
-  await page.getByRole('button', { name: '执行空间查询', exact: true }).click();
+  await page.getByTestId('spatial-submit').click();
   const treeResponse = await pendingTree;
   expect(treeResponse.status()).toBe(200);
   const treeUrl = new URL(treeResponse.url());
@@ -613,7 +613,7 @@ test('房间层级树 · 直段行（方案 B）：选了房间的查询打 near
   }, tubeKey);
   // 未加载：点眼睛 → 提示先加载所属 BRAN，什么都没藏
   await firstEye.click();
-  await expect(page.getByText('这段直管还没装进场景').first()).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText('请先加载所属管道，再切换直段显隐').first()).toBeVisible({ timeout: 10_000 });
   expect(await tubeState()).toEqual({ loaded: false, hidden: false, sceneVisible: null });
 
   // 单元「加载」→ 整条 BRAN 进场景（服务端 T2 起 records 带 tube，加载链据此登记直段键）→ 行变 data-tube-loaded=true
@@ -715,7 +715,7 @@ test('翻页：下一页发 page=2、首条换了、总数不变；上一页回�
   expect(pageErrors, pageErrors.join('\n')).toEqual([]);
 });
 
-test('过滤：Noun 类型透传且 total_count = filter_options 里该 noun 的计数；关键字只命中含它的 refno；「显示负实体」翻 include_negative', async ({ page }) => {
+test('过滤：构件类型透传且 total_count = filter_options 里该 noun 的计数；关键字只命中含它的 refno；「显示负实体」翻 include_negative', async ({ page }) => {
   const { pageErrors } = await openSpatialUiPage(page, { mode: 'range' });
   const center = (await fetchServerCenter(FIXTURE.bran))!;
   await fillCenter(page, center);
@@ -733,7 +733,7 @@ test('过滤：Noun 类型透传且 total_count = filter_options 里该 noun 的
   const noun = nounOptions.sort((a, b) => b.count - a.count)[0]!;
 
   await expandAdvanced(page);
-  await page.getByLabel('Noun 类型（逗号分隔）').fill(noun.value.toLowerCase());
+  await page.getByLabel('构件类型（逗号分隔）').fill(noun.value.toLowerCase());
   const filtered = await submitAndCapture(page, (params) => params.has('nouns'));
   expect(filtered.params.get('nouns')).toBe(noun.value);
   expect(filtered.body.total_count).toBe(noun.count);
@@ -741,7 +741,7 @@ test('过滤：Noun 类型透传且 total_count = filter_options 里该 noun 的
   expect(filtered.body.total_count!).toBeLessThan(total);
 
   await expandAdvanced(page);
-  await page.getByLabel('Noun 类型（逗号分隔）').fill('');
+  await page.getByLabel('构件类型（逗号分隔）').fill('');
   const target = serverRefnos(baseline.body)[0]!;
   await page.getByTestId('spatial-keyword-input').fill(target);
   const keyword = await submitAndCapture(page, (params) => params.get('keyword') === target);
@@ -760,7 +760,7 @@ test('过滤：Noun 类型透传且 total_count = filter_options 里该 noun 的
   expect(pageErrors, pageErrors.join('\n')).toEqual([]);
 });
 
-test('当前选中：BRAN 取子树盒中心 = 服务端 refno_aabb_center；叶子 VALV 同理；没加载几何的 PIPE 走 refno 兜底由服务端解中心，解完摘要回到坐标', async ({ page }) => {
+test('当前选中：BRAN 取子树盒中心 = 服务端 refno_aabb_center；叶子 VALV 同理；没加载几何的 PIPE 走 refno 兜底查询时计算中心，解完摘要回到坐标', async ({ page }) => {
   const { pageErrors } = await openSpatialUiPage(page, { mode: 'range' });
   await setRadiusMeters(page, 1);
   await setPageLimit(page, 20);
@@ -790,7 +790,7 @@ test('当前选中：BRAN 取子树盒中心 = 服务端 refno_aabb_center；叶
   // owner 兜底：PIPE 自身与成员都没加载几何 → 记 refno，摘要说明，提交发 refno= 让服务端解中心（方案 3，`12ac0f7`）
   await selectRefno(page, FIXTURE.ownerPipe);
   await page.getByRole('button', { name: '使用当前选中', exact: true }).click();
-  await expect(page.getByText(`${FIXTURE.ownerPipe} · 未加载几何，查询时由服务端解中心`)).toBeVisible();
+  await expect(page.getByText(`${FIXTURE.ownerPipe} · 模型未加载，查询时计算中心`)).toBeVisible();
   store = await readStoreState(page);
   expect(store.selectedCenterRefno).toBe(FIXTURE.ownerPipe);
 
@@ -801,7 +801,7 @@ test('当前选中：BRAN 取子树盒中心 = 服务端 refno_aabb_center；叶
   expect(pipeQuery.params.has('x')).toBe(false);
   expect(pipeQuery.body.center?.source).toBe('refno_aabb_center');
   // 服务端 center 写回草稿、标记清掉，摘要改显示坐标
-  await expect(page.getByText('未加载几何，查询时由服务端解中心')).toHaveCount(0);
+  await expect(page.getByText('模型未加载，查询时计算中心')).toHaveCount(0);
   store = await readStoreState(page);
   expect(store.selectedCenterRefno).toBeNull();
   expectPointClose(store.center, pipeQuery.body.center!, 0.01);
@@ -811,7 +811,7 @@ test('当前选中：BRAN 取子树盒中心 = 服务端 refno_aabb_center；叶
   expect(pageErrors, pageErrors.join('\n')).toEqual([]);
 });
 
-test('结果动作（一排图标）：全部显示 → 结果全可见；隔离 → 其余 X-Ray；恢复 → X-Ray 清零；单行眼睛；飞行定位选中目标；复制 Refno 二选「本页」；加载未加载把本页未加载清零；旧文字按钮不在；全程无错误横幅', async ({ page, context }) => {
+test('结果动作（一排图标）：全部显示 → 结果全可见；隔离 → 其余 X-Ray；恢复 → X-Ray 清零；单行眼睛；飞行定位选中目标；复制构件编号 二选「本页」；加载未加载把本页未加载清零；旧文字按钮不在；全程无错误横幅', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   const { pageErrors } = await openSpatialUiPage(page, { mode: 'range' });
   const center = (await fetchServerCenter(FIXTURE.bran))!;
@@ -828,7 +828,7 @@ test('结果动作（一排图标）：全部显示 → 结果全可见；隔离
   const actions = page.getByTestId('spatial-result-actions');
   await expect(actions).toBeVisible();
   expect(await actions.locator('button').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label')))).toEqual([
-    '加载未加载（本页）', '全部显示', '全部隐藏', '隔离结果', '恢复场景', '复制 Refno', '清空',
+    '加载剩余构件（本页）', '全部显示', '全部隐藏', '隔离结果', '恢复场景', '复制构件编号', '清空',
   ]);
   for (const gone of ['加载当前页', '只加载未加载', '复制当前页 Refno', '复制已返回 Refno']) {
     await expect(page.getByRole('button', { name: gone, exact: true })).toHaveCount(0);
@@ -889,14 +889,14 @@ test('结果动作（一排图标）：全部显示 → 结果全可见；隔离
     return state.selected && state.visible;
   }, { timeout: 30_000 }).toBe(true);
 
-  // 复制 Refno → 二选「本页」：剪贴板一行一个，按 store 里当前页的顺序（服务端页序 + 末尾的本地独有项；`copyCurrentPageRefnos` 取
+  // 复制构件编号 → 二选「本页」：剪贴板一行一个，按 store 里当前页的顺序（服务端页序 + 末尾的本地独有项；`copyCurrentPageRefnos` 取
   // `pagedResultItems`，不是分组后的 DOM 顺序——按专业分组时两者不同），条数与结果区行数相同；菜单点完收起
   const rows = await resultRowRefnos(page);
   const copyMenu = await openCopyRefnosMenu(page);
   await expect(copyMenu.currentPage).toContainText('本页');
   await expect(copyMenu.currentPage).toContainText(String(rows.length));
   await copyMenu.currentPage.click();
-  await expect(page.getByText(`已复制 ${rows.length} 个当前页 Refno`)).toBeVisible();
+  await expect(page.getByText(`已复制当前页构件编号 ${rows.length} 个`)).toBeVisible();
   await expect(page.getByTestId('copy-refnos-options')).toHaveCount(0);
   const clipboard = await page.evaluate(() => navigator.clipboard.readText());
   // Windows 上 Chrome 剪贴板回读的是 CRLF
@@ -917,12 +917,12 @@ test('结果动作（一排图标）：全部显示 → 结果全可见；隔离
   expect(pageErrors, pageErrors.join('\n')).toEqual([]);
 });
 
-test('大数量确认：「加载未加载」（平铺态 = 本页）超过 200 项先弹确认框并显示数量；取消后不发 ensure / records、摘要不变', async ({ page }) => {
+test('大数量确认：「加载剩余构件」（平铺态 = 本页）超过 200 项先弹确认框并显示数量；取消后不发 ensure / records、摘要不变', async ({ page }) => {
   const { pageErrors } = await openSpatialUiPage(page, { mode: 'range' });
   const center = (await fetchServerCenter(FIXTURE.bran))!;
   await fillCenter(page, center);
   await setRadiusMeters(page, 100);
-  // PR-B2 起「加载未加载」在平铺态只补本页：要凑出 > 200 个待加载得把每页数量开大（上限 1000）
+  // PR-B2 起「加载剩余构件」在平铺态只补本页：要凑出 > 200 个待加载得把每页数量开大（上限 1000）
   await setPageLimit(page, 1000);
 
   const query = await submitAndCapture(page);
@@ -944,7 +944,7 @@ test('大数量确认：「加载未加载」（平铺态 = 本页）超过 200 
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText('加载数量较多');
   const message = (await dialog.textContent()) ?? '';
-  expect(message).toContain('「加载未加载」将加载');
+  expect(message).toContain('「加载剩余构件」将加载');
   const matched = message.match(/将加载 (\d+) 个模型（超过 200 个）/);
   expect(matched, `确认框正文应带数量：${message}`).toBeTruthy();
   const count = Number(matched![1]);
@@ -965,10 +965,10 @@ test('大数量确认：「加载未加载」（平铺态 = 本页）超过 200 
   expect(pageErrors, pageErrors.join('\n')).toEqual([]);
 });
 
-test('距离 · 通过 Refno：发 refno= + include_self=false，中心行给 refno_aabb_center，结果不含源构件，每行带净距标注按钮；通过坐标走点模式', async ({ page }) => {
+test('距离 · 通过编号：发 refno= + include_self=false，中心行给 refno_aabb_center，结果不含源构件，每行带净距标注按钮；通过坐标走点模式', async ({ page }) => {
   const { pageErrors } = await openSpatialUiPage(page, { mode: 'distance' });
-  await page.getByRole('button', { name: '通过 Refno', exact: true }).click();
-  await page.getByPlaceholder(/例如：24381_100818/).fill(FIXTURE.bran);
+  await page.getByRole('button', { name: '通过编号', exact: true }).click();
+  await page.getByTestId('spatial-refno-input').fill(FIXTURE.bran);
   await setRadiusMeters(page, 5);
   await setPageLimit(page, 20);
 
@@ -983,7 +983,7 @@ test('距离 · 通过 Refno：发 refno= + include_self=false，中心行给 re
 
   await expandResults(page);
   const centerRow = page.getByTestId('spatial-result-center');
-  await expect(centerRow).toContainText('refno_aabb_center');
+  await expect(centerRow).toContainText('包围盒中心');
   await expect(centerRow).toContainText(FIXTURE.bran);
   await expect(centerRow).toContainText(`中心 ${byRefno.body.center!.x.toFixed(0)}, ${byRefno.body.center!.y.toFixed(0)}, ${byRefno.body.center!.z.toFixed(0)}`);
   const rows = await resultRowRefnos(page);
@@ -1006,17 +1006,17 @@ test('距离 · 通过 Refno：发 refno= + include_self=false，中心行给 re
 
 test('错误路径：树里没有的 refno 折成「…还没生成过模型」提示；refno 为空时「执行空间查询」禁用；整轮无 pageerror', async ({ page }) => {
   const { pageErrors } = await openSpatialUiPage(page, { mode: 'distance', withModel: false });
-  await page.getByRole('button', { name: '通过 Refno', exact: true }).click();
-  const refnoInput = page.getByPlaceholder(/例如：24381_100818/);
+  await page.getByRole('button', { name: '通过编号', exact: true }).click();
+  const refnoInput = page.getByTestId('spatial-refno-input');
   await refnoInput.fill(FIXTURE.missing);
   await setRadiusMeters(page, 5);
 
   const missing = await submitAndCapture(page, (params) => params.get('refno') === toSlashRefno(FIXTURE.missing));
   expect(missing.status).toBe(404);
-  await expect(page.getByText(`构件 ${FIXTURE.missing} 还没有生成过模型，空间索引里没有它的包围盒；请先显示该构件，再按距离查询`)).toBeVisible();
+  await expect(page.getByText(`构件 ${FIXTURE.missing} 尚未生成模型，请先显示该构件。`)).toBeVisible();
 
   await refnoInput.fill('');
-  await expect(page.getByRole('button', { name: '执行空间查询', exact: true })).toBeDisabled();
+  await expect(page.getByTestId('spatial-submit')).toBeDisabled();
   expect(pageErrors, pageErrors.join('\n')).toEqual([]);
 });
 
@@ -1041,11 +1041,11 @@ test('URL 入口：spatial_refno + spatial_radius(m) + spatial_autorun 自动打
   expect(autorun.status).toBe(200);
   expect(autorun.params.get('radius')).toBe('2000');
   expect(autorun.params.get('shape')).toBe('sphere');
-  await expect(page.getByRole('button', { name: '执行空间查询', exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('spatial-submit')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId('spatial-tree-panel')).toBeVisible();
   await expect(page.getByTestId('spatial-origin-edit')).toContainText(FIXTURE.bran);
   await page.getByTestId('spatial-origin-edit').click();
-  await expect(page.getByPlaceholder(/例如：24381_100818/)).toHaveValue(FIXTURE.bran);
+  await expect(page.getByTestId('spatial-refno-input')).toHaveValue(FIXTURE.bran);
 
   await expect(errorBanner(page)).toHaveCount(0);
   expect(pageErrors, pageErrors.join('\n')).toEqual([]);

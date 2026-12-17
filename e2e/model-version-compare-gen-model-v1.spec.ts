@@ -328,9 +328,10 @@ async function runPinnedCompare(page: Page, fixture: UnitFixture, aSesno: number
   await page.getByTestId('model-unit-compare-timeline-more').click({ timeout: 3_000 }).catch(() => undefined);
   await expect(page.locator('[data-testid="model-unit-compare-timeline"] > li')).toHaveCount(timeline.sesnos.size, { timeout: 120_000 });
   await expect(page.getByTestId('model-unit-compare-timeline-head')).toContainText(`本范围 ${timeline.versions} 版`);
+  const labels: Record<string, string> = { mesh: '几何', placement: '位置', delivery: '交付', tombstone: '已删除', noop: '几何未变' };
   for (const row of fixture.elementRows.filter((item) => timeline.sesnos.has(item.sesno))) {
     const shown = scope === 'self' ? row.element_impact : row.unit_impact ?? row.element_impact;
-    await expect(timelineRow(row.sesno)).toContainText(shown ?? '未变');
+    await expect(timelineRow(row.sesno)).toContainText(shown ? labels[shown]! : '未变');
   }
   test.info().annotations.push({
     type: 'timeline',
@@ -395,8 +396,8 @@ async function runPinnedCompare(page: Page, fixture: UnitFixture, aSesno: number
   await expect.poll(() => page.evaluate(() => (
     (window as unknown as { __dtxViewer?: { controls: { enabled: boolean } } }).__dtxViewer?.controls.enabled
   ))).toBe(true);
-  await expect(page.getByTestId('model-unit-compare-split-summary')).toContainText(`左 A · sesno ${a.sesno}`);
-  await expect(page.getByTestId('model-unit-compare-split-summary')).toContainText(`右 B · sesno ${b.sesno}`);
+  await expect(page.getByTestId('model-unit-compare-split-summary')).toContainText(`左 A · ${a.sesno}`);
+  await expect(page.getByTestId('model-unit-compare-split-summary')).toContainText(`右 B · ${b.sesno}`);
   await expect(page.getByTestId('viewer-model-unit-split-overlay')).toContainText(`A · ${formatModelUnitVersionTime(a.session_time ?? '')}`);
   await expect(page.getByTestId('viewer-model-unit-split-overlay')).toContainText(`B · ${formatModelUnitVersionTime(b.session_time ?? '')}`);
   await expect(page.getByTestId('viewer-model-unit-side-badge')).toHaveCount(0);

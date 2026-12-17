@@ -1,0 +1,204 @@
+// 测量、空间查询、颜色配置和工具管理共用的停靠窗与画布控件。
+.measure-pane {
+  --m-line: var(--workbench-line);
+  --m-blue: var(--workbench-blue);
+  --m-muted: var(--workbench-muted);
+  --m-bg: var(--workbench-surface);
+  container: measure / inline-size;
+  min-width: 0;
+  min-height: 0;
+  background: white;
+  color: var(--workbench-ink);
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  accent-color: var(--m-blue);
+
+  &.m-dock {
+    height: 100%;
+    width: 100%;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+
+  &.m-float {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    z-index: 950;
+    width: min(330px, calc(100% - 16px));
+    max-height: calc(100% - 16px);
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--m-line);
+    border-radius: 3px;
+    box-shadow: 0 3px 13px rgb(23 45 67 / 24%);
+    overflow: hidden;
+    pointer-events: auto;
+  }
+
+  .m-scroll {
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+
+  &, .m-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: #a8b7c6 transparent;
+  }
+
+  .m-heading, .m-row, .m-actions, .m-check, .m-input {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .m-heading, .m-row, .m-actions { flex-wrap: wrap; }
+  .m-between { justify-content: space-between; }
+  .m-grow { flex: 1 1 0; min-width: 0; }
+  .m-heading {
+    flex: none;
+    justify-content: space-between;
+    background: var(--m-bg);
+    padding: 5px 10px;
+    border-bottom: 1px solid var(--m-line);
+    min-height: 33px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .m-section, .m-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  .m-section, .m-result {
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--m-line);
+  }
+  .m-result { display: grid; gap: 4px; }
+  .m-result[data-drawn='true'], .m-result[aria-selected='true'] {
+    background: #edf5fd;
+  }
+  .m-result:hover { background: var(--m-bg); }
+  .m-result strong, .m-value { font-size: 13px; font-weight: 600; }
+  .m-value { color: var(--m-blue); }
+  .m-subtle, .m-help { color: var(--m-muted); font-weight: 400; font-size: 12px; }
+  .m-help { line-height: 1.55; }
+  .m-warning { color: #8b4b00; }
+  .m-error { color: #ae2731; }
+  .m-link { color: var(--m-blue); font-weight: 500; }
+  .m-field {
+    display: grid;
+    grid-template-columns: minmax(65px, 29%) minmax(0, 1fr);
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .m-field > span:first-child, .m-input > span { color: var(--m-muted); }
+  .m-input > span { flex: none; }
+  .m-input > :is(input,select) { flex: 1; }
+  .m-check { cursor: pointer; min-height: 22px; }
+  :is(input[type='checkbox'],input[type='radio']) {
+    width: 14px;
+    height: 14px;
+    flex: none;
+    margin: 0;
+    cursor: pointer;
+  }
+  :is(input:not([type='checkbox'], [type='radio'], [type='range']),select,textarea) {
+    box-sizing: border-box;
+    min-width: 0;
+    width: 100%;
+    min-height: 28px;
+    font: inherit;
+    background-color: white;
+    color: var(--workbench-ink);
+    border: 1px solid #b7c4d1;
+    border-radius: 2px;
+    padding: 3px 6px;
+    &:hover { border-color: #8a9bad; }
+    &:disabled { background: var(--m-bg); color: var(--m-muted); }
+    &::placeholder { color: #65768a; }
+  }
+  select { appearance: auto; }
+  input[type='number'] { text-align: right; }
+  :is(input,select,textarea,summary,button):focus-visible {
+    outline: 2px solid var(--m-blue);
+    outline-offset: -2px;
+  }
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    max-width: 100%;
+    min-height: 27px;
+    padding: 3px 7px;
+    color: var(--workbench-ink);
+    background: white;
+    border: 1px solid var(--m-line);
+    border-radius: 2px;
+    font-size: 12px;
+    line-height: 1.4;
+    cursor: pointer;
+    svg { width: 15px; height: 15px; flex: none; }
+    &.m-icon, &.m-plain, &.m-link { background: transparent; border-color: transparent; padding: 2px 4px; }
+    &.m-icon { width: 27px; flex: none; }
+    &.m-link { color: var(--m-blue); }
+    &:is([aria-pressed='true'], [aria-checked='true'], [aria-selected='true'], .m-active) {
+      background: var(--workbench-selected);
+      color: #075694;
+      border-color: #91b8db;
+      font-weight: 600;
+    }
+    &:enabled:hover { background: var(--workbench-hover); color: #164a72; }
+    &.m-primary {
+      background: var(--m-blue);
+      border-color: var(--m-blue);
+      min-height: 30px;
+      color: white;
+      font-weight: 600;
+      &:enabled:hover { background: #08558e; }
+    }
+    &:disabled { background: var(--m-bg); color: #718295; cursor: not-allowed; border-color: #dde4eb; }
+  }
+
+  .m-actions {
+    > button { flex: 1 1 auto; }
+    > button.m-icon { flex: none; }
+  }
+  .m-switch {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 2px;
+    button { padding: 4px 1px; }
+  }
+  .m-fold {
+    border-bottom: 1px solid var(--m-line);
+    > summary {
+      padding: 6px 10px;
+      cursor: pointer;
+      font-weight: 500;
+      background: var(--m-bg);
+      &::marker { color: var(--m-muted); }
+      &:hover { background: var(--workbench-hover); }
+    }
+    > .m-section:last-child { border-bottom: none; }
+  }
+  .m-inline-fold {
+    > summary { cursor: pointer; color: var(--m-blue); padding-block: 3px; }
+    > .m-stack { padding-block: 5px; }
+  }
+  @container measure (max-width: 219px) {
+    .m-field { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+    .m-section, .m-result, .m-heading { padding-inline: 6px; }
+    .m-switch { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+}

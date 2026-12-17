@@ -1,5 +1,8 @@
 import type { RuleCheckEngine, UnifiedRuleViolation } from '@/api/ruleCheckApi';
 
+import { modelOperationError } from '@/utils/modelOperationError';
+import { nounLabel } from '@/utils/propertyDisplay';
+
 export type RuleCheckResultSeverityFilter =
   | 'all'
   | 'violation'
@@ -70,20 +73,35 @@ export function countViolationsByDiscipline(violations: UnifiedRuleViolation[]):
   return counts;
 }
 
-/** 把网络与 gen-model 的报错改成一句话；认不出来的原样返回。 */
+/** 部分目录不可用时保留具体类别，原始报错仍可复制排障。 */
+export function ruleCatalogWarning(message: string): string {
+  const [scope] = message.split('规则目录加载失败', 1);
+  switch (scope) {
+    case '空间': return '空间净距规则加载失败';
+    case 'BRAN 拓扑': return '管道拓扑规则加载失败';
+    case '房间语义': return '房间规则加载失败';
+    case '属性/通道/火灾分区': return '属性、通道和火灾分区规则加载失败';
+    default: return describeRuleCheckError(message);
+  }
+}
+
+/** 界面只显示校验失败的原因，导出保留原始信息。 */
 export function describeRuleCheckError(message: string): string {
   if (/Failed to fetch|NetworkError|ECONNREFUSED|ERR_CONNECTION|fetch failed/i.test(message)) {
-    return '连不上 gen-model（后端没有响应）';
+    return '无法连接校验服务';
   }
   const http = /HTTP (\d{3})/.exec(message);
   if (http) {
     const code = Number(http[1]);
-    if (code === 404) return 'gen-model 没有这个接口（可能是旧版本后端）';
-    if (code >= 500) return `gen-model 服务出错（HTTP ${code}）`;
-    if (code >= 400) return `gen-model 拒绝了请求（HTTP ${code}）`;
+    if (code === 404) return '校验服务暂不支持此操作';
+    if (code >= 500) return `校验服务异常（${code}）`;
+    if (code >= 400) return `校验请求被拒绝（${code}）`;
   }
   if (/timed? ?out|超时/i.test(message)) return '请求超时';
-  return message;
+  if (/spatial tree not ready/i.test(message)) return '空间索引尚未就绪';
+  return modelOperationError(message, '校验异常，请重试')
+    .replace(/\s*BRAN refno/gi, '管道编号')
+    .replace(/\brefno\b/gi, '构件编号');
 }
 
 /** 850 → `850 ms`，52010 → `52.0 s`，161000 → `2 分 41 秒`。 */
@@ -173,6 +191,11 @@ export function countViolationsByAccuracy(
   return counts;
 }
 
+/** 只转换接口拼接的「类型 编号」，保留房间号、项目名称与自定义说明。 */
+export function violationObjectLabel(label: string): string {
+  return label.replace(/^([A-Z][A-Z0-9]*)(?= =?\d+[_/]\d+$)/, (noun) => nounLabel(noun));
+}
+
 export function filterRuleViolations(
   violations: UnifiedRuleViolation[],
   options: RuleCheckResultFilterOptions,
@@ -196,6 +219,8 @@ export function filterRuleViolations(
       || v.detail.toLowerCase().includes(kw)
       || v.sourceLabel.toLowerCase().includes(kw)
       || v.targetLabel.toLowerCase().includes(kw)
+      || violationObjectLabel(v.sourceLabel).includes(kw)
+      || violationObjectLabel(v.targetLabel).includes(kw)
       || (v.roomNum?.toLowerCase().includes(kw) ?? false)
       || (v.branchRefno?.toLowerCase().includes(kw) ?? false)
       || (v.copyNamed === true && COPY_TAG_TEXT.includes(kw))

@@ -115,7 +115,7 @@ describe('ToolManagerPanel import cutover', () => {
     app.mount(host);
     await nextTick();
 
-    const textarea = host.querySelector('textarea[placeholder="粘贴 JSON 后点击导入"]') as HTMLTextAreaElement | null;
+    const textarea = host.querySelector('textarea[aria-label="导入内容"]') as HTMLTextAreaElement | null;
     expect(textarea).toBeTruthy();
     if (!textarea) {
       throw new Error('import textarea not found');

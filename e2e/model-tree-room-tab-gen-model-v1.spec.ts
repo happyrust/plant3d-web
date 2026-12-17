@@ -115,13 +115,13 @@ function pickLoadableUnit(tree: RoomTreeResponse): { spec: TreeSpec; unitType: T
   return null;
 }
 
-test('切到「房间」页签：状态句「在册 N 间房」N = /spatial/rooms 条数、搜索框 placeholder 同数；搜房间号只剩匹配的行；搜不着给「没有匹配的房间」；切回 PDMS 房间面板隐藏、再切回来还在；无 pageerror', async ({ page }) => {
+test('切到「房间」页签：状态句「在册 N 间房」N = /spatial/rooms 条数、搜索框提示可搜范围；搜房间号只剩匹配的行；搜不着给「没有匹配的房间」；切回 PDMS 房间面板隐藏、再切回来还在；无 pageerror', async ({ page }) => {
   const rooms = await fetchRooms();
   const { pageErrors } = await openRoomTab(page);
   const total = rooms.rooms.length;
 
   await expect(page.getByTestId('room-tree-status')).toContainText(`在册 ${total} 间房`);
-  await expect(page.getByTestId('room-tree-search')).toHaveAttribute('placeholder', `搜索厂房 / 楼层 / 房间号 / 名称（在册 ${total} 间）`);
+  await expect(page.getByTestId('room-tree-search')).toHaveAttribute('placeholder', '搜索厂房、楼层或房间');
   expect(await rowsIn(page).count(), '虚拟列表至少渲染一屏').toBeGreaterThan(0);
 
   const target = rooms.rooms.find((room) => room.refno === PREFERRED_ROOM) ?? rooms.rooms[0]!;
@@ -370,7 +370,7 @@ test('右键单元「加载模型（N 个构件）」：records 后单元的构�
   await rowById(page, unit.refno).click({ button: 'right' });
   const menu = page.locator('[data-room-tree-context-menu="true"]');
   await expect(menu).toBeVisible();
-  await expect(menu.locator('button')).toHaveText(['聚焦飞行', '隔离（XRAY 其它）', '取消隔离', '显示', '隐藏', `加载模型（${unit.count} 个构件）`, '查看关联房间', '查看属性']);
+  await expect(menu.locator('button')).toHaveText(['聚焦', '隔离（淡化其他构件）', '取消隔离', '显示', '隐藏', `加载模型（${unit.count} 个构件）`, '查看关联房间', '查看属性']);
 
   const loadRequests: string[] = [];
   page.on('request', (request) => {
@@ -483,11 +483,11 @@ test('直段行（方案 B）：页签的 rooms/{refno}/tree 恒带 tubes=1；�
     import((window as AppModuleWindow).__appModuleUrl?.('/src/composables/useSelectionStore.ts') ?? '/src/composables/useSelectionStore.ts')
       .then((mod) => mod.getGlobalSelectedRefno() as string | null)), { timeout: 10_000 }).toBe(unit.refno);
 
-  // 右键：聚焦飞行 / 显示 / 隐藏（逐段）/ 查看属性——没有隔离与加载（那是单元级的事）
+  // 右键：聚焦 / 显示 / 隐藏（逐段）/ 查看属性——没有隔离与加载（那是单元级的事）
   await firstRow.click({ button: 'right' });
   const menu = page.locator('[data-room-tree-context-menu="true"]');
   await expect(menu).toBeVisible();
-  await expect(menu.locator('button')).toHaveText(['聚焦飞行', '显示', '隐藏', '查看关联房间', '查看属性']);
+  await expect(menu.locator('button')).toHaveText(['聚焦', '显示', '隐藏', '查看关联房间', '查看属性']);
   await expect(page.getByTestId('room-tree-load-models')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await page.mouse.click(5, 5);
@@ -512,7 +512,7 @@ test('直段行（方案 B）：页签的 rooms/{refno}/tree 恒带 tubes=1；�
   expect(await tubeState()).toEqual({ loaded: false, hidden: false, sceneVisible: null });
   await firstRow.hover();
   await firstRow.locator('button').last().click();
-  await expect(page.getByText('这段直管还没装进场景').first()).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText('请先加载所属管道，再切换直段显隐').first()).toBeVisible({ timeout: 10_000 });
   expect((await tubeState()).hidden).toBe(false);
 
   // 给所属 BRAN 单元「加载模型」→ 直管对象进场景（服务端 T2 起 records 带 tube，加载链据此登记直段键）

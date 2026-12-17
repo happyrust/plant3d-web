@@ -1,499 +1,305 @@
 <template>
-  <div class="flex h-full min-h-0 flex-col overflow-hidden bg-background">
-    <!-- Header -->
-    <div class="flex items-start justify-between border-b border-border px-5 py-4">
-      <div>
-        <div class="text-lg font-bold text-foreground">管道与结构净距</div>
-        <div class="mt-0.5 text-[11px] text-muted-foreground">查询周边候选并精算实体外表面距离。</div>
-      </div>
+  <div class="measure-pane m-dock bran-clearance" data-testid="bran-clearance-panel">
+    <div class="m-heading">
+      <span>管道与结构净距</span>
+      <span v-if="spatialCompute.hasPersistenceContext.value" class="m-subtle" role="status">
+        {{ spatialCompute.persistenceLabel.value }}
+      </span>
     </div>
-
-    <div v-if="spatialCompute.hasPersistenceContext.value" class="border-b border-border px-5 py-2 text-xs text-muted-foreground" role="status">
-      {{ spatialCompute.persistenceLabel.value }}
-      <div v-if="spatialCompute.persistenceError.value" class="mt-1 text-destructive">
-        {{ spatialCompute.persistenceError.value }}
-        <button type="button" class="ml-2 underline" @click="spatialCompute.persistRecords()">重试保存</button>
-      </div>
+    <div v-if="spatialCompute.persistenceError.value" class="m-section m-error" role="alert">
+      {{ spatialCompute.persistenceError.value }}
+      <button type="button" @click="spatialCompute.persistRecords()">重试保存</button>
     </div>
-
-    <!-- Tabs: 属性 / 计算 -->
-    <div class="px-5 pt-4">
-      <div class="flex rounded-[10px] border border-gray-200 bg-gray-50 p-[3px]">
-        <button type="button"
-          class="flex-1 rounded-lg py-2 text-center text-xs font-medium transition-all"
-          :class="panelMode === 'query'
-            ? 'bg-white text-foreground shadow-sm'
-            : 'text-muted-foreground hover:text-foreground'"
-          @click="setPanelMode('query')">
-          属性
+    <form class="m-section" @submit.prevent="runComputeScenario">
+      <div class="m-field">
+        <label for="bran-source">管道编号</label>
+        <div class="m-input">
+          <input id="bran-source"
+            v-model="computeState.suppoRefno"
+            type="text"
+            :placeholder="currentScenarioMeta.exampleRefno"
+            :title="currentScenarioMeta.sourceHelp"
+            spellcheck="false" />
+          <button type="button" class="shrink-0" title="读取所选管道编号" @click="applyComputeSelection">
+            读取选中
+          </button>
+        </div>
+      </div>
+      <label class="m-field">
+        <span>目标结构</span>
+        <select v-model="computeState.structureCategory" data-testid="structure-category">
+          <option value="all">按类型筛选</option>
+          <option value="wall">墙</option>
+          <option value="column">柱</option>
+          <option value="beam">梁</option>
+          <option value="slab">板</option>
+        </select>
+      </label>
+      <label class="m-field">
+        <span>搜索半径</span>
+        <span class="m-input">
+          <input v-model="computeState.searchRadius" type="number" min="0" step="any" placeholder="5000" />
+          <span>mm</span>
+        </span>
+      </label>
+      <template v-if="computeState.structureCategory === 'column' || computeState.structureCategory === 'beam'">
+        <label class="m-field">
+          <span>轴线容差</span>
+          <span class="m-input">
+            <input v-model="computeState.structuralAngleDeg"
+              data-testid="structural-angle"
+              type="number"
+              min="0"
+              max="45"
+              step="any"
+              placeholder="5" />
+            <span>°</span>
+          </span>
+        </label>
+        <p class="m-help">按世界坐标轴识别水平梁和竖直柱，排除斜向、弯曲和无轴线构件。</p>
+      </template>
+      <details class="m-inline-fold">
+        <summary>类型筛选与垂直距</summary>
+        <div class="m-stack">
+          <label v-if="computeState.structureCategory === 'all'">
+            目标类型
+            <input v-model="computeState.targetNouns"
+              type="text"
+              data-testid="bran-target-nouns"
+              placeholder="半径内全部类型" />
+          </label>
+          <label>
+            按高差计算的类型（Z 轴）
+            <input v-model="computeState.verticalNouns"
+              type="text"
+              data-testid="bran-vertical-nouns"
+              placeholder="全部按三维最近距" />
+          </label>
+          <p class="m-help">楼板取管底至板顶或管顶至板底的高差，投影无重叠时也适用。</p>
+          <label>
+            排除类型
+            <input v-model="computeState.excludeNouns"
+              type="text"
+              data-testid="bran-exclude-nouns"
+              placeholder="如 WELD,ATTA" />
+          </label>
+          <p class="m-help">用英文逗号分隔，排除优先。</p>
+        </div>
+      </details>
+      <label class="m-check" data-testid="bran-auto-follow">
+        <input type="checkbox" :checked="autoFollowSelection" @change="onAutoFollowChange" />
+        选中管道或管件后自动计算
+      </label>
+      <div class="m-actions">
+        <button type="submit"
+          class="m-primary"
+          :disabled="computeState.loading || isComputeBusy"
+          data-testid="bran-compute-run">
+          <Loader2 v-if="computeState.loading" class="animate-spin" />
+          {{ computeState.loading ? '计算中…' : '计算并定位' }}
         </button>
         <button type="button"
-          class="flex-1 rounded-lg py-2 text-center text-xs font-medium transition-all"
-          :class="panelMode === 'compute'
-            ? 'bg-white text-brand shadow-sm font-semibold'
-            : 'text-muted-foreground hover:text-foreground'"
-          @click="setPanelMode('compute')">
-          计算
+          class="m-link"
+          data-testid="bran-jump-pipe-nearby"
+          :title="linkSource ? '查看 ' + linkSource + ' 周边的管道' : '打开管道距离'"
+          @click="jumpToPipeNearbyClearance">
+          查看周边管道
+          <ArrowRight />
         </button>
       </div>
-    </div>
+      <p v-if="computeState.error" class="m-error" role="alert">{{ computeState.error }}</p>
+    </form>
 
-    <div v-if="panelMode === 'compute'" class="flex-1 overflow-y-auto px-5 py-4">
-      <div class="flex flex-col gap-4">
-        <!-- Banner -->
-        <div class="rounded-xl border border-brand/25 bg-brand-subtle px-3 py-2">
-          <div class="text-xs font-bold text-brand">两种输入方式</div>
-          <div class="text-[11px] leading-relaxed text-brand">读取当前选中构件，或输入编号后计算。</div>
-        </div>
-
-        <!-- Scenario Accordion -->
-        <div class="rounded-xl border border-gray-200 bg-gray-50 p-3">
-          <div class="flex items-center justify-between">
-            <div>
-              <div class="text-[13px] font-bold text-foreground">场景选择</div>
-              <div class="text-[11px] font-medium text-muted-foreground">折叠后仅显示当前场景，减少 Dock 纵向占用</div>
-            </div>
-            <div class="flex items-center gap-1.5">
-              <span v-if="!scenarioExpanded" class="rounded-full bg-brand-subtle px-2 py-0.5 text-[11px] font-semibold text-brand">已折叠</span>
-              <button type="button"
-                class="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-2.5 py-1.5 text-[11px] font-semibold text-gray-700 hover:bg-white"
-                @click="toggleScenarioExpanded">
-                {{ scenarioExpanded ? '收起' : `展开 ${scenarioList.length} 个场景` }}
-                <ChevronDown class="h-3.5 w-3.5 text-muted-foreground transition-transform" :class="scenarioExpanded && 'rotate-180'" />
-              </button>
-            </div>
-          </div>
-
-          <!-- Expanded: all scenarios -->
-          <div v-if="scenarioExpanded" class="mt-3 grid grid-cols-2 gap-2">
-            <button v-for="scenario in scenarioList"
-              :key="scenario.key"
-              type="button"
-              class="rounded-lg border p-2.5 text-left transition-colors"
-              :class="activeScenario === scenario.key
-                ? 'border-brand bg-brand-subtle'
-                : 'border-gray-200 bg-white hover:border-gray-300'"
-              @click="setActiveScenario(scenario.key); scenarioExpanded = false">
-              <div class="text-xs font-semibold text-foreground">{{ scenario.title }}</div>
-              <div class="mt-0.5 text-[11px] text-muted-foreground">{{ scenario.endpoint }}</div>
-            </button>
-          </div>
-
-          <!-- Collapsed: active scenario card -->
-          <div v-else class="mt-2 rounded-[10px] border border-gray-200 bg-white p-2.5">
-            <div class="flex items-center justify-between">
-              <div class="text-xs font-bold text-foreground">{{ currentScenarioMeta.title }}</div>
-              <span class="rounded-full bg-brand-subtle px-2 py-0.5 text-[11px] font-semibold text-brand">当前场景</span>
-            </div>
-            <div class="mt-1 text-[11px] font-medium text-muted-foreground">{{ currentScenarioMeta.description }}</div>
-            <div class="mt-1 text-[11px] text-gray-400">其余 {{ scenarioList.length - 1 }} 个场景已折叠，点击"展开"查看。</div>
-          </div>
-        </div>
-
-        <!-- Detail Card -->
-        <div class="rounded-2xl border border-gray-200 bg-white p-4">
-          <div>
-            <div class="flex flex-wrap items-center justify-between gap-1.5">
-              <div class="text-[15px] font-bold text-foreground">{{ currentScenarioMeta.title }}</div>
-              <span class="rounded-full bg-brand-subtle px-2 py-0.5 font-mono text-[11px] font-semibold text-brand">
-                默认样例：{{ currentScenarioMeta.exampleRefno }}
+    <div class="m-section" data-testid="bran-inspect-block">
+      <div class="m-actions">
+        <button type="button"
+          :disabled="!computeState.annotationCandidates.length && !branInspectMode"
+          data-testid="bran-xray-toggle"
+          :aria-pressed="branInspectMode === 'xray'"
+          title="保留管道和标注对象，淡化其余构件"
+          @click="toggleBranInspect('xray')">
+          {{ branInspectMode === 'xray' ? '取消淡化' : '淡化其他' }}
+        </button>
+        <button type="button"
+          :disabled="!computeState.annotationCandidates.length && !branInspectMode"
+          data-testid="bran-only-toggle"
+          :aria-pressed="branInspectMode === 'only'"
+          title="仅显示源管道和标注目标"
+          @click="toggleBranInspect('only')">
+          {{ branInspectMode === 'only' ? '退出仅显示' : '仅显示' }}
+        </button>
+      </div>
+      <div class="m-row m-between">
+        <label class="m-check" data-testid="bran-xray-unrelated-label">
+          <input v-model="clearanceStore.xrayUnrelatedModels.value"
+            type="checkbox"
+            data-testid="bran-xray-unrelated-toggle" />
+          淡化其他构件
+        </label>
+        <details class="m-inline-fold" data-testid="bran-range-block">
+          <summary>范围显示</summary>
+          <div class="m-stack">
+            <label class="m-field">
+              <span>范围半径</span>
+              <span class="m-input">
+                <input v-model="rangeDistance" type="number" min="1" max="100000" data-testid="bran-range-distance" />
+                <span>mm</span>
               </span>
-            </div>
-            <div class="mt-1 text-xs leading-relaxed text-muted-foreground">{{ currentScenarioMeta.description }}</div>
-          </div>
-
-          <!-- Form -->
-          <div class="mt-3 space-y-2.5">
-            <label class="block">
-              <span class="mb-1 block text-xs font-semibold text-muted-foreground">目标结构类别</span>
-              <select v-model="computeState.structureCategory" data-testid="structure-category" class="h-10 w-full rounded-[10px] border border-gray-200 bg-white px-3 text-[13px]">
-                <option value="all">指定类型集合（默认结构类）</option>
-                <option value="wall">墙</option>
-                <option value="column">柱</option>
-                <option value="beam">梁</option>
-                <option value="slab">板</option>
-              </select>
             </label>
-            <label v-if="computeState.structureCategory === 'column' || computeState.structureCategory === 'beam'" class="block">
-              <span class="mb-1 block text-xs font-semibold text-muted-foreground">梁柱分类角度容差（度）</span>
-              <input v-model="computeState.structuralAngleDeg" data-testid="structural-angle" type="number" min="0" max="45" class="h-10 w-full rounded-[10px] border border-gray-200 px-3" />
-              <span class="text-[11px] text-muted-foreground">按世界轴线与水平/垂直方向分类，默认 5° 待专业确认；斜向、弯曲和缺少轴线的构件不归入梁柱。</span>
-            </label>
-            <label class="block">
-              <span class="mb-1 block text-xs font-semibold text-muted-foreground">{{ currentScenarioMeta.sourceLabel }}</span>
-              <input v-model="computeState.suppoRefno"
-                type="text"
-                :placeholder="`${currentScenarioMeta.exampleRefno}`"
-                class="h-10 w-full rounded-[10px] border bg-brand-subtle px-3 font-mono text-[13px] font-medium text-foreground outline-none transition-colors focus:border-brand"
-                :class="computeState.suppoRefno ? 'border-brand' : 'border-gray-200'" />
-              <span class="mt-0.5 block text-[11px] font-medium text-gray-400">{{ currentScenarioMeta.sourceHelp }}</span>
-            </label>
-
-            <label v-if="hasField('tolerance')" class="block">
-              <span class="mb-1 block text-xs font-semibold text-muted-foreground">容差 tolerance（可选，mm）</span>
-              <input v-model="computeState.tolerance"
-                type="number"
-                placeholder="可空"
-                class="h-10 w-full rounded-[10px] border border-gray-200 bg-white px-3 font-mono text-[13px] font-medium text-foreground outline-none focus:border-brand" />
-            </label>
-
-            <div v-if="hasField('suppoType') || hasField('searchRadius')" class="grid grid-cols-2 gap-2.5">
-              <label v-if="hasField('suppoType')" class="block">
-                <span class="mb-1 block text-xs font-semibold text-muted-foreground">suppo_type</span>
-                <input v-model="computeState.suppoType"
-                  type="text"
-                  placeholder="S1 / S2，可空"
-                  class="h-10 w-full rounded-[10px] border border-gray-200 bg-white px-3 text-[13px] text-foreground outline-none focus:border-brand" />
-              </label>
-              <label v-if="hasField('searchRadius')" class="block">
-                <span class="mb-1 block text-xs font-semibold text-muted-foreground">search_radius (mm)</span>
-                <input v-model="computeState.searchRadius"
-                  type="number"
-                  placeholder="可空"
-                  class="h-10 w-full rounded-[10px] border border-gray-200 bg-white px-3 font-mono text-[13px] text-foreground outline-none focus:border-brand" />
-              </label>
-            </div>
-
-            <label v-if="hasField('targetNouns')" class="block">
-              <span class="mb-1 block text-xs font-semibold text-muted-foreground">目标类型 target_nouns（逗号分隔；留空 = 半径内全部类型）</span>
-              <input v-model="computeState.targetNouns"
-                type="text"
-                data-testid="bran-target-nouns"
-                placeholder="WALL,PANE,GWALL,STWALL,FLOOR,COLU,SCTN,GENSEC"
-                class="h-10 w-full rounded-[10px] border border-gray-200 bg-white px-3 font-mono text-[13px] text-foreground outline-none focus:border-brand" />
-              <span class="mt-0.5 block text-[11px] font-medium text-gray-400">仅「指定类型集合」类别下生效；默认墙/柱/梁/楼板，管件邻居（FTUB/BEND/ELBO/FITT…）不标注。</span>
-            </label>
-
-            <label v-if="hasField('verticalNouns')" class="block">
-              <span class="mb-1 block text-xs font-semibold text-muted-foreground">垂直距 vertical_nouns（逗号分隔；留空 = 全按三维最近距）</span>
-              <input v-model="computeState.verticalNouns"
-                type="text"
-                data-testid="bran-vertical-nouns"
-                placeholder="FLOOR"
-                class="h-10 w-full rounded-[10px] border border-gray-200 bg-white px-3 font-mono text-[13px] text-foreground outline-none focus:border-brand" />
-              <span class="mt-0.5 block text-[11px] font-medium text-gray-400">命中的类型按 Z 向高差量（楼板类：管在板上方量管底→板顶、下方量管顶→板底；XY 不相交也照标高差），精算同口径。</span>
-            </label>
-
-            <label v-if="hasField('excludeNouns')" class="block">
-              <span class="mb-1 block text-xs font-semibold text-muted-foreground">exclude_nouns（可空，先剔掉的噪声类型）</span>
-              <input v-model="computeState.excludeNouns"
-                type="text"
-                data-testid="bran-exclude-nouns"
-                placeholder="WELD,ATTA"
-                class="h-10 w-full rounded-[10px] border border-gray-200 bg-white px-3 font-mono text-[13px] text-foreground outline-none focus:border-brand" />
-              <span class="mt-0.5 block text-[11px] font-medium text-gray-400">白名单内命中的类型出现在下方 facet，可再逐个勾选/取消标注。</span>
-            </label>
-
-            <label v-if="hasField('neighborWindow')" class="block">
-              <span class="mb-1 block text-xs font-semibold text-muted-foreground">neighbor_window (mm)</span>
-              <input v-model="computeState.neighborWindow"
-                type="number"
-                placeholder="可空"
-                class="h-10 w-full rounded-[10px] border border-gray-200 bg-white px-3 font-mono text-[13px] text-foreground outline-none focus:border-brand" />
-            </label>
-          </div>
-
-          <!-- 自动模式：开着时选中 BRAN / 其管件即自动提交本场景；关掉回到手动「从场景读取 + 执行计算」 -->
-          <label v-if="isBranScenario"
-            class="mt-3 flex cursor-pointer items-start gap-2.5 rounded-[10px] border px-3 py-2 transition-colors"
-            :class="autoFollowSelection ? 'border-brand bg-brand-subtle' : 'border-gray-200 bg-white'"
-            data-testid="bran-auto-follow">
-            <input type="checkbox"
-              :checked="autoFollowSelection"
-              class="mt-0.5 h-3.5 w-3.5 shrink-0 accent-brand"
-              @change="onAutoFollowChange" />
-            <div class="min-w-0 flex-1">
-              <div class="text-xs font-semibold leading-snug" :class="autoFollowSelection ? 'text-brand' : 'text-foreground'">选中 BRAN / 管件自动计算</div>
-              <div class="mt-0.5 text-[11px] leading-snug text-muted-foreground">半径内每类默认标注最近 1 条（管表面到包围盒估算）</div>
-            </div>
-          </label>
-
-          <!-- 测量时无关模型 X 光半透明（与管道距离抽屉、测量面板共享同一开关） -->
-          <label v-if="isBranScenario"
-            class="mt-2 flex cursor-pointer items-start gap-2.5 rounded-[10px] border px-3 py-2 transition-colors"
-            :class="clearanceStore.xrayUnrelatedModels.value ? 'border-brand bg-brand-subtle' : 'border-gray-200 bg-white'"
-            data-testid="bran-xray-unrelated-label">
-            <input v-model="clearanceStore.xrayUnrelatedModels.value"
-              type="checkbox"
-              data-testid="bran-xray-unrelated-toggle"
-              class="mt-0.5 h-3.5 w-3.5 shrink-0 accent-brand" />
-            <div class="min-w-0 flex-1">
-              <div class="text-xs font-semibold leading-snug"
-                :class="clearanceStore.xrayUnrelatedModels.value ? 'text-brand' : 'text-foreground'">
-                无关模型 X 光半透明
-              </div>
-              <div class="mt-0.5 text-[11px] leading-snug text-muted-foreground">
-                仅保留当前净距测量相关构件实体，其余模型半透明（无结果或关闭后自动还原）
-              </div>
-            </div>
-          </label>
-
-          <!-- 查看方式：算出候选后可用——只留源 BRAN 与最近目标可看，其余 X 光半透明或隐藏；随标注集自动重放 -->
-          <div v-if="isBranScenario" class="mt-2 flex items-center gap-2" data-testid="bran-inspect-block">
-            <span class="shrink-0 text-xs font-semibold text-muted-foreground">查看方式</span>
-            <button type="button"
-              :disabled="computeState.annotationCandidates.length === 0 && !branInspectMode"
-              data-testid="bran-xray-toggle"
-              :aria-pressed="branInspectMode === 'xray'"
-              class="flex-1 rounded-[10px] border px-2 py-1.5 text-[12px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50"
-              :class="branInspectMode === 'xray'
-                ? 'border-brand bg-brand-subtle text-brand'
-                : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'"
-              title="源 BRAN 与每类最近目标保持实体，其余构件全部半透明；再点一次退出"
-              @click="toggleBranInspect('xray')">
-              {{ branInspectMode === 'xray' ? '退出 X 光' : 'X 光查看' }}
-            </button>
-            <button type="button"
-              :disabled="computeState.annotationCandidates.length === 0 && !branInspectMode"
-              data-testid="bran-only-toggle"
-              :aria-pressed="branInspectMode === 'only'"
-              class="flex-1 rounded-[10px] border px-2 py-1.5 text-[12px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50"
-              :class="branInspectMode === 'only'
-                ? 'border-brand bg-brand-subtle text-brand'
-                : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'"
-              title="只显示源 BRAN 与每类最近目标，其余构件全部隐藏；再点一次退出"
-              @click="toggleBranInspect('only')">
-              {{ branInspectMode === 'only' ? '退出仅显示' : '仅显示' }}
-            </button>
-          </div>
-
-          <!-- 范围显示：沿当前 BRAN 中心线按半径圈周边构件 → 加载未加载的 → 命中实体、其余半透明（空间查询抽屉同一管线） -->
-          <div v-if="isBranScenario" class="mt-3" data-testid="bran-range-block">
-            <div class="mt-1.5 flex items-center gap-1.5">
-              <span class="shrink-0 text-xs font-semibold text-muted-foreground">范围显示</span>
-              <div class="flex h-9 w-24 shrink-0 items-center rounded-[10px] border border-gray-200 bg-white px-2">
-                <input v-model="rangeDistance"
-                  type="number"
-                  min="1"
-                  max="100000"
-                  data-testid="bran-range-distance"
-                  class="w-full bg-transparent font-mono text-[12px] outline-none" />
-                <span class="text-[11px] text-muted-foreground">mm</span>
-              </div>
-            </div>
-            <div class="mt-1.5 flex gap-1.5">
-              <button type="button"
-                :disabled="rangeBusy"
-                class="h-9 min-w-[116px] flex-1 whitespace-nowrap rounded-[10px] bg-primary px-2.5 text-[12px] font-bold text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
-                data-testid="bran-range-show"
-                @click="showBranRange">
-                <Loader2 v-if="rangeBusy" class="mr-1 inline h-3.5 w-3.5 animate-spin" />
+            <div class="m-actions">
+              <button type="button" :disabled="rangeBusy" data-testid="bran-range-show" @click="showBranRange">
+                <Loader2 v-if="rangeBusy" class="animate-spin" />
                 {{ rangeBusy ? '查询并加载…' : '显示范围内模型' }}
               </button>
-              <button type="button"
-                class="h-9 shrink-0 whitespace-nowrap rounded-[10px] border border-gray-200 px-2.5 text-[12px] font-semibold text-gray-700 transition-colors hover:bg-gray-50"
-                title="清掉隔离的半透明效果，恢复被显隐动过的构件"
-                data-testid="bran-range-restore"
-                @click="restoreBranRange">
-                恢复
-              </button>
+              <button type="button" data-testid="bran-range-restore" @click="restoreBranRange">恢复</button>
             </div>
-            <p class="mt-1 text-[11px] leading-relaxed text-gray-400">
-              沿当前 BRAN 中心线按半径圈出全部构件：未加载的自动加载，命中实体显示、其余半透明；源 BRAN 保持实体。结果同时进空间查询抽屉，可继续按库/专业操作。
+            <p class="m-help">
+              加载 {{ linkSource || '当前管道' }} 中心线周边的构件，淡化其余模型。
             </p>
-            <p v-if="rangeError" class="mt-1 text-[11px] font-medium text-danger" data-testid="bran-range-error">{{ rangeError }}</p>
+            <p v-if="rangeError" data-testid="bran-range-error" class="m-error" role="alert">{{ rangeError }}</p>
           </div>
-
-          <!-- Action Row -->
-          <div class="mt-3 flex gap-2">
-            <button type="button"
-              class="flex-1 rounded-[10px] border border-gray-200 bg-white py-2.5 text-center text-[13px] font-semibold text-gray-700 transition-colors hover:bg-gray-50"
-              @click="applyComputeSelection">
-              从场景读取 Refno
-            </button>
-            <button type="button"
-              :disabled="computeState.loading || isComputeBusy"
-              data-testid="bran-compute-run"
-              class="flex-1 rounded-[10px] bg-primary py-2.5 text-center text-[13px] font-bold text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
-              @click="runComputeScenario()">
-              <Loader2 v-if="computeState.loading" class="mr-1 inline h-3.5 w-3.5 animate-spin" />
-              {{ computeState.loading ? '计算中...' : '执行计算并定位' }}
-            </button>
-          </div>
-          <div v-if="isBranScenario" class="mt-2 flex items-center justify-between rounded-[10px] border border-gray-200 bg-gray-50 px-3 py-1.5 text-[11px] text-muted-foreground">
-            <span>管道与周边 BRAN 管道的外表面精确净距在「管道距离」抽屉检测</span>
-            <button type="button"
-              class="shrink-0 font-semibold text-brand hover:underline"
-              data-testid="bran-jump-pipe-nearby"
-              @click="jumpToPipeNearbyClearance">
-              去查周边管道净距 →
-            </button>
-          </div>
-
-          <!-- BRAN 净距：由 noun_counts 驱动的类型 facet（计算后才出现；勾选只在前端过滤，不重新请求） -->
-          <div v-if="isBranScenario && computeState.nounFacets.length > 0" class="mt-3" data-testid="bran-noun-facet">
-            <div class="flex flex-wrap items-center justify-between gap-y-1 pb-1.5">
-              <div class="text-xs font-semibold text-muted-foreground">
-                目标类型 · {{ computeState.structureCategory === 'all' ? '半径内' : '返回' }} {{ computeState.nounFacets.length }} 类 / {{ branFacetTotal }} 个候选
-              </div>
-              <div class="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
-                <button type="button" class="text-brand hover:underline" data-testid="bran-noun-facet-all" @click="setAllBranNounFacets(true)">全选</button>
-                <button type="button" class="text-muted-foreground hover:underline" data-testid="bran-noun-facet-none" @click="setAllBranNounFacets(false)">清空</button>
-                <template v-if="refiningAll">
-                  <span class="tabular-nums text-brand" data-testid="bran-refine-all-progress">精算中 {{ refineAllProgress.done }}/{{ refineAllProgress.total }}</span>
-                  <button type="button" class="text-muted-foreground hover:underline" data-testid="bran-refine-all-cancel" @click="cancelRefineAllDrawn">停止</button>
-                </template>
-                <button v-else
-                  type="button"
-                  :disabled="refinableDrawnCount === 0 || computeState.loading"
-                  class="text-brand hover:underline disabled:cursor-not-allowed disabled:opacity-50 disabled:no-underline"
-                  title="精算当前已标注的候选，遇到降级或过期可重测。最多同时计算 3 项，可停止"
-                  data-testid="bran-refine-all"
-                  @click="refineAllDrawnCandidates()">
-                  精算已标注项 ({{ refinableDrawnCount }})
-                </button>
-                <button v-if="!refiningAll && refinableListedCount > refinableDrawnCount"
-                  type="button"
-                  class="text-brand hover:underline"
-                  title="精算当前列表中可重测的候选，包括未标注项。最多同时计算 3 项，可停止"
-                  data-testid="bran-refine-listed"
-                  @click="refineAllListedCandidates()">
-                  精算列表 ({{ refinableListedCount }})
-                </button>
-              </div>
-            </div>
-            <div class="flex flex-wrap gap-1.5">
-              <button v-for="facet in computeState.nounFacets"
-                :key="facet.noun"
-                type="button"
-                :data-testid="`bran-noun-chip-${facet.noun}`"
-                :aria-pressed="facet.selected"
-                class="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors"
-                :class="facet.selected
-                  ? 'border-brand bg-brand-subtle text-brand'
-                  : 'border-gray-200 bg-white text-muted-foreground hover:border-gray-300'"
-                @click="toggleBranNounFacet(facet.noun)">
-                <Check v-if="facet.selected" class="h-3 w-3" />
-                <span class="font-mono">{{ facet.noun }}</span>
-                <span class="rounded-full px-1.5 text-[10px] tabular-nums" :class="facet.selected ? 'bg-brand/15' : 'bg-gray-100'">{{ facet.count }}</span>
-              </button>
-            </div>
-            <div class="mt-1.5 text-[11px] leading-relaxed text-gray-400">
-              每类最多返回 3 条，默认标注估算最近的 1 条。已排除自身成员 {{ computeState.excludedSelfMembers }} 个。
-              <div data-testid="bran-clearance-coverage" class="text-muted-foreground">
-                列表中 {{ unverifiedCount }} 项净距待核实<span v-if="unreturnedCount">，另有 {{ unreturnedCount }} 个候选未返回</span>。结果仅覆盖所列候选，不能排除其他构件相交。
-              </div>
-            </div>
-          </div>
-
-          <!-- Result Table -->
-          <div v-if="displayWarnings.length" data-testid="clearance-warnings" class="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-            <p v-for="label in warningSummary.degraded" :key="label" data-testid="clearance-degraded-warning" class="font-bold text-amber-950">降级：{{ label }}</p>
-            <p v-for="warning in warningSummary.other" :key="warning">{{ warning }}</p>
-          </div>
-          <div v-if="computeState.resultRows.length > 0 || computeState.error || computeState.responseText" class="mt-3">
-            <div class="flex items-center justify-between pb-2">
-              <div class="text-[13px] font-bold text-foreground">查询结果表</div>
-              <div class="flex items-center gap-2">
-                <div class="text-xs font-bold text-brand">{{ isBranScenario ? '高亮行已画进三维尺寸' : '可点击行自动选中并跳转' }}</div>
-              </div>
-            </div>
-
-            <div v-if="computeState.error" class="rounded-[10px] border border-danger/25 bg-danger-subtle px-3 py-2 text-sm text-danger">
-              {{ computeState.error }}
-            </div>
-
-            <div v-if="computeState.refiningKeys.length > 0"
-              data-testid="bran-refining-notice"
-              class="mb-2 flex items-center gap-1.5 rounded-[10px] border border-brand/25 bg-brand-subtle px-3 py-1.5 text-[11px] font-medium text-brand"
-              role="status">
-              <Loader2 class="h-3.5 w-3.5 shrink-0 animate-spin" />
-              <span>正在进行网格外表面精算（{{ computeState.refiningKeys.length }} 项，复杂构件可能需要数秒）…</span>
-            </div>
-
-            <div v-if="computeState.resultRows.length > 0" class="overflow-hidden rounded-[10px] border border-gray-200">
-              <!-- Table Header -->
-              <div class="flex h-8 items-center justify-between bg-gray-50 px-2.5 text-[11px] font-semibold text-muted-foreground">
-                <div>构件 Refno · 类型 · 距离</div>
-                <div>操作</div>
-              </div>
-              <!-- Rows: 双行紧凑卡片布局（D3a），窄 Dock 下完整展示 Refno、距离与操作按钮 -->
-              <div v-for="(row, idx) in computeState.resultRows" :key="row.candidateKey ?? idx"
-                class="border-t px-2 py-1.5 text-xs"
-                :data-testid="isBranScenario ? 'bran-result-row' : undefined"
-                :data-drawn="isBranScenario ? String(Boolean(row.drawn)) : undefined"
-                :class="isRowEmphasized(row, idx) ? 'border-brand/25 bg-brand-subtle' : 'border-gray-200'"
-                @mouseenter="hoverBranRowDimension(row, true)"
-                @mouseleave="hoverBranRowDimension(row, false)">
-                <div class="flex items-center justify-between gap-1">
-                  <div class="flex min-w-0 items-center gap-1.5">
-                    <div class="font-mono text-[11px] font-semibold text-foreground">{{ row.refno }}</div>
-                    <div class="shrink-0 rounded bg-gray-100 px-1 py-0.5 text-[10px] font-semibold text-gray-700">{{ row.noun }}</div>
-                    <div v-if="!isBranScenario" class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
-                      {{ formatDistanceMm(row.distanceMm) }}
-                    </div>
-                  </div>
-                  <div class="ml-auto flex shrink-0 items-center gap-1">
-                    <button v-if="row.candidateKey && !row.parallel" type="button" :data-testid="`bran-refine-${row.candidateKey}`"
-                      :disabled="!canRefineCandidate(row.candidateKey)"
-                      :title="isBranTargetMissing(row.refno) ? '所测构件已不在场景中' : computeState.refiningKeys.includes(row.candidateKey) ? '正在精算' : '重新计算外表面净距'"
-                      class="whitespace-nowrap rounded border border-gray-200 bg-white px-1.5 py-0.5 text-[11px] disabled:opacity-50"
-                      @click="refineBranCandidate(row.candidateKey)">
-                      {{ computeState.refiningKeys.includes(row.candidateKey) ? '精算中…' : '精算' }}
-                    </button>
-                    <button v-if="isBranScenario && row.candidateKey"
-                      type="button"
-                      :data-testid="`bran-draw-toggle-${row.candidateKey}`"
-                      :aria-pressed="Boolean(row.drawn)"
-                      class="inline-flex items-center whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors"
-                      :class="row.drawn
-                        ? 'bg-brand-subtle text-brand hover:bg-brand/15'
-                        : 'border border-gray-200 bg-white text-gray-700 hover:bg-gray-50'"
-                      @click="toggleBranCandidateDrawn(row.candidateKey)">
-                      {{ row.drawn ? '已标注' : '标注' }}
-                    </button>
-                    <button type="button"
-                      class="inline-flex items-center whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors"
-                      :class="isRowEmphasized(row, idx)
-                        ? 'bg-primary text-primary-foreground hover:bg-primary/90'
-                        : 'border border-gray-200 bg-white text-gray-700 hover:bg-gray-50'"
-                      @click="jumpToRow(row); $emit('select-refno', row.refno)">
-                      {{ isBranScenario ? '跳转' : '选中并跳转' }}
-                    </button>
-                  </div>
-                </div>
-                <div v-if="isBranScenario" :title="[row.label, ...(row.warnings ?? [])].join('\n')" class="mt-1 flex items-center gap-1.5 truncate text-[11px] text-muted-foreground">
-                  <span class="shrink-0 font-mono text-[11px] tabular-nums"
-                    :title="row.confirmedIntersection ? row.label : row.intersects ? '估算可能相交，请核实实体几何' : undefined"
-                    :class="row.intersects
-                      ? 'font-semibold text-amber-600'
-                      : isRowEmphasized(row, idx) ? 'font-semibold text-brand' : 'font-semibold text-foreground'">
-                    {{ row.approximate ? '≈' : '' }}{{ formatDistanceMm(row.distanceMm) }}
-                  </span>
-                  <span v-if="row.intersects" class="inline-flex shrink-0 rounded px-1 py-0.5 align-middle text-[10px] font-bold"
-                    :class="row.confirmedIntersection ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-700'">{{ row.confirmedIntersection ? '相交' : '相交?' }}</span>
-                  <span v-if="row.exceedsRadius"
-                    data-testid="bran-exceeds-radius-badge"
-                    :title="computeState.queriedRadius !== null ? `当前精算或估算净距超出查询半径 (${computeState.queriedRadius} mm)` : '净距超出当前查询半径'"
-                    class="inline-flex shrink-0 rounded bg-amber-100 px-1 py-0.5 align-middle text-[10px] font-bold text-amber-800">超出半径</span>
-                  <span v-if="isBranTargetMissing(row.refno)" class="shrink-0 rounded bg-rose-50 px-1 py-0.5 text-[10px] font-medium text-rose-700">所测构件已不在场景中</span>
-                  <span class="truncate">{{ row.label || '-' }}</span>
-                </div>
-              </div>
-            </div>
-
-            <div v-else-if="!computeState.error" class="rounded-[10px] border border-gray-200 bg-gray-50 px-3 py-4 text-center text-sm text-muted-foreground">
-              {{ isBranScenario && computeState.nounFacets.length > 0 ? '所有类型都已取消勾选，勾回任意类型即可显示候选。' : '未找到符合条件的结果。' }}
-            </div>
-          </div>
-
-          <!-- Empty state -->
-          <div v-else-if="!computeState.loading && !computeState.responseText" class="mt-3 rounded-[10px] border border-gray-200 bg-white px-3 py-8 text-center text-sm text-muted-foreground">
-            结果将在执行计算后显示。
-          </div>
-        </div>
-
-        <!-- Footer -->
-        <div class="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
-          <span>点击结果表任意行，场景将选中并飞到目标位置。</span>
-          <span>已选场景：{{ currentScenarioMeta.endpoint.split('/').pop() }}</span>
-        </div>
+        </details>
       </div>
     </div>
 
-    <!-- 属性 tab placeholder -->
-    <div v-else class="flex flex-1 items-center justify-center px-5 text-sm text-muted-foreground">
-      属性面板暂未启用，请切换到"计算"标签。
+    <div class="m-heading">
+      <span>净距结果 {{ computeState.resultRows.length }} 项</span>
+      <span v-if="computeState.queriedSourceRefno" class="m-subtle">
+        管道 {{ computeState.queriedSourceRefno }}
+        <template v-if="computeState.queriedRadius !== null"> · 半径 {{ computeState.queriedRadius }} mm</template>
+      </span>
+    </div>
+    <p v-if="computeState.queriedSourceRefno && sourceChanged" class="m-section m-warning" role="status">
+      编号或半径已变，请重新计算。
+    </p>
+    <div v-if="computeState.nounFacets.length" class="m-section" data-testid="bran-noun-facet">
+      <div class="m-row m-between">
+        <details class="m-inline-fold">
+          <summary>
+            {{ computeState.structureCategory === 'all' ? '半径内' : '返回' }} {{ computeState.nounFacets.length }} 类 /
+            {{ branFacetTotal }} 个候选
+          </summary>
+          <p class="m-help">
+            每类最多 3 项，默认标注估算最近项。已排除自身构件 {{ computeState.excludedSelfMembers }} 个。
+          </p>
+        </details>
+        <div class="m-row">
+          <button type="button" class="m-link" data-testid="bran-noun-facet-all" @click="setAllBranNounFacets(true)">
+            全选
+          </button>
+          <button type="button" class="m-link" data-testid="bran-noun-facet-none" @click="setAllBranNounFacets(false)">
+            清空
+          </button>
+        </div>
+      </div>
+      <div class="m-row">
+        <button v-for="facet in computeState.nounFacets"
+          :key="facet.noun"
+          type="button"
+          :data-testid="'bran-noun-chip-' + facet.noun"
+          :aria-pressed="facet.selected"
+          @click="toggleBranNounFacet(facet.noun)">
+          <Check v-if="facet.selected" />
+          <span :title="facet.noun">{{ nounLabel(facet.noun) }}</span>
+          <span>{{ facet.count }}</span>
+        </button>
+      </div>
+      <div class="m-actions">
+        <template v-if="refiningAll">
+          <span data-testid="bran-refine-all-progress" role="status">
+            精算中 {{ refineAllProgress.done }}/{{ refineAllProgress.total }}
+          </span>
+          <button type="button" data-testid="bran-refine-all-cancel" @click="cancelRefineAllDrawn">停止</button>
+        </template>
+        <template v-else>
+          <button type="button"
+            :disabled="!refinableDrawnCount || computeState.loading"
+            data-testid="bran-refine-all"
+            @click="refineAllDrawnCandidates()">
+            精算已标注项 ({{ refinableDrawnCount }})
+          </button>
+          <button v-if="refinableListedCount > refinableDrawnCount"
+            type="button"
+            data-testid="bran-refine-listed"
+            title="包含未标注项"
+            @click="refineAllListedCandidates()">
+            精算列表 ({{ refinableListedCount }})
+          </button>
+        </template>
+      </div>
+      <p class="m-warning" data-testid="bran-clearance-coverage">
+        {{ unverifiedCount }} 项待核实<template v-if="unreturnedCount">，{{ unreturnedCount }} 项未列出</template>。其他构件仍可能相交。
+      </p>
+    </div>
+    <div v-if="displayWarnings.length" class="m-section m-warning" data-testid="clearance-warnings">
+      <p v-for="label in warningSummary.degraded" :key="label" data-testid="clearance-degraded-warning">
+        降级：{{ label }}
+      </p>
+      <p v-for="warning in warningSummary.other" :key="warning">{{ warning }}</p>
+    </div>
+    <div v-if="computeState.refiningKeys.length" class="m-section" data-testid="bran-refining-notice" role="status">
+      正在精算 {{ computeState.refiningKeys.length }} 项净距…
+    </div>
+    <div v-for="(row, idx) in computeState.resultRows"
+      :key="row.candidateKey ?? idx"
+      class="m-result"
+      data-testid="bran-result-row"
+      :data-drawn="String(Boolean(row.drawn))"
+      @mouseenter="hoverBranRowDimension(row, true)"
+      @mouseleave="hoverBranRowDimension(row, false)"
+      @focusin="hoverBranRowDimension(row, true)"
+      @focusout="hoverBranRowDimension(row, false)">
+      <div class="m-row m-between">
+        <span class="m-row">
+          <span :title="row.noun">{{ nounLabel(row.noun) }}</span>
+          <span class="font-mono">{{ row.refno }}</span>
+        </span>
+        <strong :class="row.intersects ? 'm-warning' : 'm-value'">
+          {{ row.approximate ? '≈' : '' }}{{ formatDistanceMm(row.distanceMm) }}
+        </strong>
+      </div>
+      <div class="m-row">
+        <strong v-if="row.intersects" :class="row.confirmedIntersection ? 'm-error' : 'm-warning'">
+          {{ row.confirmedIntersection ? '相交' : '可能相交' }}
+        </strong>
+        <strong v-if="row.exceedsRadius" data-testid="bran-exceeds-radius-badge" class="m-warning">超出半径</strong>
+        <span v-if="isBranTargetMissing(row.refno)" class="m-error">构件已移出场景</span>
+        <span class="m-subtle">{{ row.label }}</span>
+      </div>
+      <div class="m-actions">
+        <button v-if="row.candidateKey && !row.parallel"
+          type="button"
+          :data-testid="'bran-refine-' + row.candidateKey"
+          :disabled="!canRefineCandidate(row.candidateKey)"
+          :title="isBranTargetMissing(row.refno) ? '构件已移出场景' : '重新计算外表面净距'"
+          @click="refineBranCandidate(row.candidateKey)">
+          {{ computeState.refiningKeys.includes(row.candidateKey) ? '精算中…' : '精算' }}
+        </button>
+        <button v-if="row.candidateKey"
+          type="button"
+          :data-testid="'bran-draw-toggle-' + row.candidateKey"
+          :aria-pressed="Boolean(row.drawn)"
+          @click="toggleBranCandidateDrawn(row.candidateKey)">
+          {{ row.drawn ? '已标注' : '标注' }}
+        </button>
+        <button type="button"
+          @click="
+            jumpToRow(row);
+            $emit('select-refno', row.refno);
+          ">
+          跳转
+        </button>
+      </div>
+    </div>
+    <div v-if="!computeState.resultRows.length && !computeState.error && !computeState.loading"
+      class="m-section m-help">
+      {{
+        computeState.nounFacets.length
+          ? '勾选类型查看候选。'
+          : computeState.responseText
+            ? '未找到符合条件的结果。'
+            : '选择管道或输入编号。计算后可逐项精算。'
+      }}
     </div>
   </div>
 </template>
@@ -501,9 +307,9 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue';
 
-import { Check, ChevronDown, Loader2 } from 'lucide-vue-next';
+import { ArrowRight, Check, Loader2 } from 'lucide-vue-next';
 
-import type { SpatialComputeResultRow, SpatialComputeScenarioField } from '@/composables/useSpatialCompute';
+import type { SpatialComputeResultRow } from '@/composables/useSpatialCompute';
 
 import { branAnnotationPointsMm } from '@/clearance/adapters/branClearanceEvidence';
 import { summarizeClearanceWarnings } from '@/clearance/services/clearanceContract';
@@ -518,6 +324,7 @@ import { resolveSceneWorldTransform, useSpatialQuery } from '@/composables/useSp
 import { useViewerContext } from '@/composables/useViewerContext';
 import { branClearanceDimensionId } from '@/dimension';
 import { emitCommand } from '@/ribbon/commandBus';
+import { nounLabel } from '@/utils/propertyDisplay';
 
 defineEmits<{
   'select-refno': [refno: string];
@@ -526,15 +333,10 @@ defineEmits<{
 const spatialCompute = useSpatialCompute();
 useGetWorkMeasurementSync();
 const {
-  panelMode,
   activeScenario,
-  scenarioList,
-  scenarioExpanded,
   currentScenarioMeta,
   currentScenarioState,
   isBusy: isComputeBusy,
-  setPanelMode,
-  setActiveScenario,
   applyCurrentSelection: applyComputeSelection,
   autoFollowSelection,
   setAutoFollowSelection,
@@ -551,7 +353,6 @@ const {
   refineAllProgress,
   refineAllDrawnCandidates,
   cancelRefineAllDrawn,
-  toggleScenarioExpanded,
   toggleBranNounFacet,
   setAllBranNounFacets,
   toggleBranCandidateDrawn,
@@ -592,7 +393,7 @@ onUnmounted(() => {
 });
 
 /**
- * 「执行计算并定位」：算完把相机框到「源 BRAN 整根管道 + 本次画出的最近目标」。
+ * 「计算并定位」：算完把相机框到「源 BRAN 整根管道 + 本次画出的最近目标」。
  * 之前这个按钮只发查询、根本不动相机（面板的 flyTo 能力只在行「跳转」里用过）——
  * 算完眼前还是原来那一屏，看不到自己那根管道，也看不出尺寸线量的是谁。
  */
@@ -692,15 +493,14 @@ const rangeError = ref('');
 async function showBranRange() {
   if (rangeBusy.value) return;
   rangeError.value = '';
-  const state = spatialCompute.currentScenarioState.value;
-  const bran = normalizeBranComputeRefno(state.queriedSourceRefno || state.suppoRefno);
+  const bran = linkSource.value;
   if (!bran) {
-    rangeError.value = '先选中一个 BRAN（或开上面的「自动计算」）再显示范围';
+    rangeError.value = '请先选择管道或开启自动计算';
     return;
   }
   const radius = Number(rangeDistance.value);
   if (!Number.isFinite(radius) || radius <= 0 || radius > 100000) {
-    rangeError.value = '范围距离需是 1–100000 mm 的数字';
+    rangeError.value = '范围半径应为 1–100000 mm';
     return;
   }
   rangeBusy.value = true;
@@ -841,7 +641,7 @@ watch(() => currentScenarioState.value.annotationCandidates, candidates => {
 });
 
 watch(clearanceStore.xrayUnrelatedModels, (enabled, prev) => {
-  // 关闭全局「无关模型 X 光半透明」时，如当前面板正处于自动/手动 X 光查看态则一并退出还原场景。
+  // 关闭全局「淡化其他构件」时，如当前面板正处于自动/手动 X 光查看态则一并退出还原场景。
   if (prev === true && !enabled && branInspectMode.value === 'xray') {
     void setBranInspectMode('');
   }
@@ -896,20 +696,19 @@ async function jumpToRow(row: SpatialComputeResultRow) {
   if (aabb) viewer.cameraFlight.flyTo({ aabb, fit: true, duration: 0.8 });
 }
 
-function hasField(field: SpatialComputeScenarioField) {
-  return currentScenarioMeta.value.fields.includes(field);
-}
-
-/** BRAN 净距按「画进三维了没」高亮；其余场景沿用「首行 = 最近 / 主结果」。 */
-function isRowEmphasized(row: SpatialComputeResultRow, idx: number): boolean {
-  return isBranScenario.value ? Boolean(row.drawn) : idx === 0;
-}
+// 周边查询和范围显示使用当前输入。已生成的标注和隔离仍绑定上次计算的源管道。
+const linkSource = computed(() => normalizeBranComputeRefno(computeState.value.suppoRefno)
+  || computeState.value.queriedSourceRefno);
+const sourceChanged = computed(() => {
+  const state = computeState.value;
+  return normalizeBranComputeRefno(state.suppoRefno) !== state.queriedSourceRefno
+    || (state.queriedRadius !== null && Number(state.searchRadius || 5000) !== state.queriedRadius);
+});
 
 const pipeDistanceStore = usePipeDistanceStore();
 
 function jumpToPipeNearbyClearance() {
-  const state = computeState.value;
-  const bran = normalizeBranComputeRefno(state.queriedSourceRefno || state.suppoRefno);
+  const bran = linkSource.value;
   pipeDistanceStore.detectionMode.value = 'all-pairs';
   if (bran) {
     pipeDistanceStore.setBranRefnos([bran]);
@@ -918,9 +717,14 @@ function jumpToPipeNearbyClearance() {
 }
 
 function formatDistanceMm(mm: number | null): string {
-  if (mm == null) return '-';
-  if (isBranScenario.value) return `${Math.round(mm)}mm`;
-  if (mm >= 1000) return `${(mm / 1000).toFixed(1)}m`;
-  return `${mm.toFixed(0)}mm`;
+  return mm == null ? '—' : Math.round(mm) + ' mm';
 }
 </script>
+
+<style scoped lang="scss">
+.bran-clearance {
+  .m-section { gap: 5px; padding-block: 6px; }
+  .m-result { gap: 2px; padding-block: 5px; }
+  .m-inline-fold[open] { flex-basis: 100%; }
+}
+</style>
