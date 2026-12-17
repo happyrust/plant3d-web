@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted } from 'vue';
 
 import {
+  Check,
   Copy,
   Crosshair,
   Eye,
@@ -13,7 +14,7 @@ import {
 import type { XeokitMeasurementRecord } from '@/composables/useToolStore';
 import type { LengthUnit } from '@/composables/useUnitSettingsStore';
 
-import { formatMeasurementKindLabel } from '@/utils/xeokitMeasurementFormat';
+import { formatMeasurementRecordLabel } from '@/utils/xeokitMeasurementFormat';
 
 const props = defineProps<{
   x: number;
@@ -21,6 +22,8 @@ const props = defineProps<{
   record: XeokitMeasurementRecord;
   axisBreakdownEnabled: boolean;
   displayUnit: LengthUnit;
+  usesDistanceUnit?: boolean;
+  canRepeat: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -38,9 +41,10 @@ const emit = defineEmits<{
 const UNIT_OPTIONS: readonly LengthUnit[] = ['mm', 'cm', 'm'];
 
 const isDistance = computed(() => props.record.kind === 'distance');
-/** 角度不用长度单位，其余三类跟随全局显示单位。 */
+const isPerpendicular = computed(() => props.record.kind === 'distance' && !!props.record.perpendicular);
+/** 距离可以有独立单位，标高和高差跟随全局单位。 */
 const supportsUnit = computed(() => props.record.kind !== 'angle');
-const kindLabel = computed(() => formatMeasurementKindLabel(props.record.kind));
+const kindLabel = computed(() => formatMeasurementRecordLabel(props.record));
 const copyValueLabel = computed(() => {
   switch (props.record.kind) {
     case 'distance':
@@ -73,100 +77,112 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="absolute inset-0" style="z-index: 960" data-testid="measurement-context-menu-root">
-    <div class="absolute inset-0"
-      data-testid="measurement-context-menu-backdrop"
+    <div data-testid="measurement-context-menu-backdrop"
+      class="absolute inset-0"
       @pointerdown.stop="emit('close')"
       @contextmenu.prevent.stop="emit('close')" />
-    <div class="absolute min-w-48 rounded-xl border border-border bg-background/95 py-1 text-sm shadow-xl backdrop-blur"
-      data-testid="measurement-context-menu"
+    <div data-testid="measurement-context-menu"
+      class="measure-pane measure-context"
       :style="{ left: `${x}px`, top: `${y}px` }"
+      @wheel.stop
       @pointerdown.stop
       @contextmenu.prevent.stop>
-      <div class="px-3 py-1.5 text-xs text-muted-foreground">
+      <div class="m-heading">
         {{ kindLabel }}
       </div>
 
       <button v-if="isDistance"
         type="button"
         data-testid="measurement-menu-display-axis"
-        class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-muted"
+        class="m-plain"
+        :aria-pressed="axisBreakdownEnabled"
         @click="emit('toggle-axis')">
-        <span class="inline-block w-4 text-center">{{ axisBreakdownEnabled ? '✓' : '' }}</span>
-        <span>Display Axis（轴向分量）</span>
+        <Check v-if="axisBreakdownEnabled" />
+        <span v-else class="w-[15px]" />
+        <span>{{ isPerpendicular ? '显示垂直和水平分量' : '显示轴向分量' }}</span>
       </button>
 
-      <div v-if="supportsUnit"
-        class="flex items-center gap-1 px-3 py-1.5"
-        data-testid="measurement-menu-change-unit">
-        <span class="mr-1 inline-block w-4" />
-        <span class="mr-1 text-muted-foreground">单位</span>
+      <div v-if="supportsUnit" data-testid="measurement-menu-change-unit" class="m-row">
+        <span class="m-subtle">{{ usesDistanceUnit ? '距离单位' : '全局单位' }}</span>
         <button v-for="unit in UNIT_OPTIONS"
           :key="unit"
           type="button"
+          :aria-pressed="displayUnit === unit"
           :data-testid="`measurement-menu-unit-${unit}`"
-          class="rounded-md border px-2 py-0.5 text-xs"
-          :class="displayUnit === unit
-            ? 'border-primary bg-primary text-primary-foreground'
-            : 'border-border bg-background text-muted-foreground hover:bg-muted'"
           @click="emit('change-unit', unit)">
           {{ unit }}
         </button>
-        <span class="ml-1 text-xs text-muted-foreground">（全局）</span>
       </div>
 
-      <div class="my-1 h-px bg-border/80" />
+      <hr />
 
-      <button type="button"
-        data-testid="measurement-menu-copy-value"
-        class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-muted"
-        @click="emit('copy-value')">
-        <Copy class="h-3.5 w-3.5" />
+      <button type="button" data-testid="measurement-menu-copy-value" class="m-plain" @click="emit('copy-value')">
+        <Copy />
         <span>{{ copyValueLabel }}</span>
       </button>
 
       <button v-if="isDistance"
         type="button"
         data-testid="measurement-menu-copy-components"
-        class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-muted"
+        class="m-plain"
         @click="emit('copy-components')">
-        <Copy class="h-3.5 w-3.5" />
-        <span>复制轴向分量</span>
+        <Copy />
+        <span>{{ isPerpendicular ? '复制垂直和水平分量' : '复制轴向分量' }}</span>
       </button>
 
-      <div class="my-1 h-px bg-border/80" />
+      <hr />
 
-      <button v-if="isDistance"
+      <button v-if="isDistance && canRepeat"
         type="button"
         data-testid="measurement-menu-repeat"
-        class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-muted"
+        class="m-plain"
         @click="emit('repeat')">
-        <Repeat2 class="h-3.5 w-3.5" />
-        <span>Repeat（以终点继续测量）</span>
+        <Repeat2 />
+        <span>从终点继续测量</span>
       </button>
 
-      <button type="button"
-        data-testid="measurement-menu-locate"
-        class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-muted"
-        @click="emit('locate')">
-        <Crosshair class="h-3.5 w-3.5" />
+      <button type="button" data-testid="measurement-menu-locate" class="m-plain" @click="emit('locate')">
+        <Crosshair />
         <span>定位到测量</span>
       </button>
 
       <button type="button"
         data-testid="measurement-menu-toggle-visible"
-        class="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-muted"
+        class="m-plain"
         @click="emit('toggle-visible')">
-        <component :is="record.visible ? EyeOff : Eye" class="h-3.5 w-3.5" />
+        <component :is="record.visible ? EyeOff : Eye" />
         <span>{{ visibilityLabel }}</span>
       </button>
 
-      <button type="button"
-        data-testid="measurement-menu-remove"
-        class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-destructive hover:bg-muted"
-        @click="emit('remove')">
-        <Trash2 class="h-3.5 w-3.5" />
+      <button type="button" data-testid="measurement-menu-remove" class="m-plain remove" @click="emit('remove')">
+        <Trash2 />
         <span>删除测量</span>
       </button>
     </div>
   </div>
 </template>
+
+<style scoped lang="scss">
+.measure-context {
+  position: absolute;
+  width: min(208px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  box-shadow: 0 3px 13px rgb(23 45 67 / 20%);
+  border-radius: 3px;
+  border: 1px solid var(--m-line);
+  padding-bottom: 3px;
+
+  > .m-plain {
+    width: 100%;
+    justify-content: flex-start;
+    gap: 8px;
+    padding: 5px 9px;
+    border-radius: 0;
+  }
+  > .remove { color: #ae2731; }
+  .m-row { padding: 5px 9px; }
+  hr { border-color: var(--m-line); margin-block: 2px; }
+}
+</style>

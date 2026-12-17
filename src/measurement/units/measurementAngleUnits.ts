@@ -123,13 +123,17 @@ export function formatMeasurementAngleScalar(
   return Number(fixed) === 0 ? body : `${raw < 0 ? '-' : ''}${body}`;
 }
 
-/** 结果表 `Decimal Angle` 行：`<数值> <单位词>`（`gphanglemeasure` 407）。 */
+const ANGLE_SUFFIX = { default: '°', degrees: '°', radians: ' rad', gradians: ' gon' } as const;
+
+/** 默认保留 E3D 的单位词，工作台与画布使用工程单位符号。 */
 export function formatMeasurementAngle(
   angleDeg: number,
   selection: MeasurementAngleUnitSelection,
+  display: 'word' | 'symbol' = 'word',
 ): string {
   const value = convertAngleFromDegrees(angleDeg, selection.unit);
   const text = formatMeasurementAngleScalar(value, selection.decimalPlaces, { trailZeros: false });
+  if (display === 'symbol') return text + ANGLE_SUFFIX[selection.unit];
   return `${text} ${measurementAngleUnitWord(selection.unit)}`;
 }
 

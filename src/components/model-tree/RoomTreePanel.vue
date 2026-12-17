@@ -22,6 +22,7 @@ import { setGlobalSelectedRefno, useSelectionStore } from '@/composables/useSele
 import { showModelByRefnosWithAck } from '@/composables/useViewerContext';
 import { cn } from '@/lib/utils';
 import { emitToast } from '@/ribbon/toastBus';
+import { modelOperationError } from '@/utils/modelOperationError';
 
 const props = defineProps<{
   viewer: DtxCompatViewer | null;
@@ -65,15 +66,13 @@ function rowAt(index: number) {
 }
 
 const status = computed(() => tree.rootsStatus.value);
-const searchPlaceholder = computed(() => (status.value.status === 'ready'
-  ? `搜索厂房 / 楼层 / 房间号 / 名称（在册 ${status.value.total} 间）`
-  : '搜索厂房 / 楼层 / 房间号 / 名称'));
+
 const filteredCount = computed(() => tree.filteredRoots.value.length);
 
-/** 展开过、取树 / 补叶子失败的节点：一句原因列在树上方 */
+/** 折叠的房间也能直接点眼睛，所有可见行取数失败时都要提供重试入口。 */
 const nodeErrors = computed(() => {
   const out: { id: string; label: string; message: string }[] = [];
-  for (const id of tree.expandedIds.value) {
+  for (const { id } of rows.value) {
     const message = tree.nodeError(id);
     if (!message) continue;
     const node = tree.nodesById.value[id];
@@ -110,6 +109,7 @@ const offGetWorkRooms = registerGetWorkDerived({
   },
 });
 onUnmounted(offGetWorkRooms);
+onUnmounted(tree.reset);
 
 function onSearchInput(ev: Event) {
   tree.setFilter((ev.target as HTMLInputElement).value);
@@ -129,7 +129,7 @@ function onFloorFilterChange(ev: Event) {
   tree.setFloorFilter(value || null);
 }
 
-const TUBE_NOT_LOADED_MESSAGE = '这段直管还没装进场景：先对所属 BRAN 单元「加载模型」，再逐段显隐';
+const TUBE_NOT_LOADED_MESSAGE = '请先加载所属管道，再切换直段显隐';
 
 /** 眼睛：构件 / 分组按 refno 走；直段行逐段（T4）——对象没装进来时提示先加载所属 BRAN，勾选不变。 */
 async function onToggleVisible(id: string, visible: boolean) {
@@ -190,6 +190,7 @@ function isGroupContainerRow(id: string): boolean {
 }
 
 function rowTag(id: string): string | undefined {
+  if (tree.nodeError(id)) return '明细未取全';
   const kind = tree.nodesById.value[id]?.kind;
   if (kind === 'building') return '厂房';
   if (kind === 'floor') return '楼层';
@@ -197,6 +198,8 @@ function rowTag(id: string): string | undefined {
 }
 
 function rowTitle(id: string): string | undefined {
+  const error = tree.nodeError(id);
+  if (error) return error;
   const node = tree.nodesById.value[id];
   if (!node) return undefined;
   if (node.kind === 'room' || node.kind === 'tube' || node.kind === 'building' || node.kind === 'floor') {
@@ -250,7 +253,7 @@ async function focusNode() {
   closeContextMenu();
   if (!id) return;
   const ok = await tree.flyTo(id);
-  if (!ok) emitToast({ message: '该节点下还没有已加载几何的构件，先「加载模型」再定位', level: 'info' });
+  if (!ok && !tree.nodeError(id)) emitToast({ message: '请先加载模型，再定位', level: 'info' });
 }
 
 function isolateNode() {
@@ -284,22 +287,22 @@ async function loadNodeModels() {
   if (!id) return;
   const refnos = await tree.collectRefnos(id);
   if (refnos.length === 0) {
-    emitToast({ message: '该节点下没有构件', level: 'info' });
+    if (!tree.nodeError(id)) emitToast({ message: '该节点下没有构件', level: 'info' });
     return;
   }
   if (refnos.length > LARGE_BATCH_LOAD_CONFIRM_THRESHOLD) {
     const ok = await confirmDialog.open({
       title: '加载数量较多',
-      message: `「加载模型」（${label}）将加载 ${refnos.length} 个模型（超过 ${LARGE_BATCH_LOAD_CONFIRM_THRESHOLD} 个），可能要等一会儿。继续吗？`,
+      message: `将加载 ${label} 下的 ${refnos.length} 个模型，可能需要几分钟。继续加载吗？`,
       confirmText: `加载 ${refnos.length} 个`,
     });
     if (!ok) return;
   }
   const result = await showModelByRefnosWithAck({ refnos, flyTo: true, timeoutMs: 120_000, ensureViewerReady: true });
   if (result.error) {
-    emitToast({ message: result.error, level: 'error' });
+    emitToast({ message: modelOperationError(result.error, '模型加载失败'), level: 'error' });
   } else if (result.fail.length > 0) {
-    emitToast({ message: `${result.ok.length} 个已加载，${result.fail.length} 个失败：${result.fail[0]?.error ?? ''}`, level: 'warning' });
+    emitToast({ message: `已加载 ${result.ok.length} 个，失败 ${result.fail.length} 个。${modelOperationError(result.fail[0]?.error, '请重试')}`, level: 'warning' });
   }
 }
 
@@ -344,7 +347,8 @@ defineExpose({ revealRoom });
       <div class="relative flex items-center gap-1">
         <Search class="pointer-events-none absolute left-2 h-3.5 w-3.5 text-muted-foreground" />
         <input class="h-8 w-full rounded-md border border-input bg-background pl-7 pr-7 text-sm"
-          :placeholder="searchPlaceholder"
+          placeholder="搜索厂房、楼层或房间"
+          aria-label="搜索厂房、楼层、房间号或名称"
           :value="tree.filterText.value"
           data-testid="room-tree-search"
           @input="onSearchInput" />
@@ -357,7 +361,7 @@ defineExpose({ revealRoom });
         </button>
         <button type="button"
           class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-          title="重新拉取在册房间"
+          title="刷新房间列表"
           data-testid="room-tree-refresh"
           @click="refreshRoots">
           <RefreshCw class="h-3.5 w-3.5" />
@@ -365,13 +369,13 @@ defineExpose({ revealRoom });
       </div>
       <div class="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]" data-testid="room-tree-filters">
         <label class="inline-flex cursor-pointer select-none items-center gap-1 text-muted-foreground hover:text-foreground"
-          title="隐藏无边界面板或 0 构件的空房间">
+          title="隐藏无边界面板或无构件的房间">
           <input type="checkbox"
             class="h-3.5 w-3.5 rounded border-input accent-primary"
             :checked="tree.hideEmpty.value"
             data-testid="room-tree-hide-empty"
             @change="onHideEmptyChange" />
-          <span>过滤空房间</span>
+          <span>隐藏空房间</span>
         </label>
         <template v-if="tree.availableBuildings.value.length > 0">
           <select class="h-6 rounded border border-input bg-background px-1.5 text-[11px] text-foreground"
@@ -404,18 +408,22 @@ defineExpose({ revealRoom });
         </button>
       </div>
       <div class="mt-1 text-[11px] text-muted-foreground" data-testid="room-tree-status">
-        <span v-if="status.status === 'loading'" class="inline-flex items-center gap-1"><LoaderCircle class="h-3 w-3 animate-spin" /> 正在拉取在册房间…</span>
+        <span v-if="status.status === 'loading'" class="inline-flex items-center gap-1"><LoaderCircle class="h-3 w-3 animate-spin" /> 正在加载房间…</span>
         <span v-else-if="status.status === 'ready'">
           {{ filteredCount === status.total ? `在册 ${status.total} 间房` : `匹配 ${filteredCount} / ${status.total} 间房` }}
           <span v-if="status.reason" class="text-warning"> · {{ status.reason }}</span>
-          · 厂房 → 楼层 → 房间 → 专业 → 最小交付单元 → 构件
         </span>
         <span v-else-if="status.status === 'unavailable'" class="text-warning">{{ status.reason }}</span>
         <span v-else-if="status.status === 'error'" class="text-destructive">{{ status.reason }}</span>
       </div>
-      <div v-if="nodeErrors.length > 0" class="mt-1 space-y-0.5" data-testid="room-tree-node-errors">
-        <div v-for="item in nodeErrors" :key="item.id" class="truncate text-[11px] text-destructive" :title="`${item.label}：${item.message}`">
-          {{ item.label }}：{{ item.message }}
+      <div v-if="nodeErrors.length" class="mt-1 max-h-28 space-y-1 overflow-auto" role="alert" data-testid="room-tree-node-errors">
+        <div v-for="item in nodeErrors" :key="item.id" class="flex items-start gap-2 text-xs leading-5">
+          <span class="min-w-0 flex-1 break-words text-destructive">{{ item.label }}：{{ item.message }}</span>
+          <button type="button" class="shrink-0 rounded px-1 text-brand hover:underline focus-visible:ring-2"
+            :disabled="tree.isNodeLoading(item.id)" :aria-label="`重新读取 ${item.label} 的明细`"
+            data-testid="room-tree-retry" @click="tree.collectRefnos(item.id)">
+            重试
+          </button>
         </div>
       </div>
     </div>
@@ -461,10 +469,10 @@ defineExpose({ revealRoom });
           </button>
         </template>
         <template v-else>
-          <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" @click="focusNode">聚焦飞行</button>
+          <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" @click="focusNode">聚焦</button>
           <!-- 直段行（方案 B）：聚焦 + 逐段显 / 隐（T4，只动那一段直管对象）+ 查看所属 BRAN 的属性；隔离 / 加载是单元级的事，去单元行 -->
           <template v-if="!contextIsTube">
-            <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" @click="isolateNode">隔离（XRAY 其它）</button>
+            <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" @click="isolateNode">隔离（淡化其他构件）</button>
             <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" @click="clearXray">取消隔离</button>
           </template>
           <div class="my-1 h-px bg-border" />

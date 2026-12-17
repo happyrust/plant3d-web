@@ -43,7 +43,7 @@ import {
 
 type ToolsApi = {
   ready: Ref<boolean>;
-  statusText: Ref<string>;
+  stepText: Ref<string>;
   removeMeasurement: (id: string) => void;
   deactivate: () => void;
 };
@@ -80,22 +80,17 @@ const activeMeasurement = computed(() => {
 
 const modeLabel = computed(() => {
   const labels: Record<string, string> = {
-    xeokit_measure_distance: '距离',
-    xeokit_measure_angle: '角度',
+    xeokit_measure_distance: measurementStyle.state.distanceMeasureVariant === 'shortest'
+      ? '最短距离'
+      : measurementStyle.state.perpendicularTo ? '垂距' : '距离',
+    xeokit_measure_angle: measurementStyle.state.angleMeasureVariant === 'two-line' ? '两线夹角' : '角度',
     xeokit_measure_elevation_point: '点标高',
     xeokit_measure_elevation_delta: '高差',
   };
   return labels[store.toolMode.value] ?? '测量';
 });
 
-const compactStatusText = computed(() => {
-  if (!props.tools.ready.value) return '未就绪';
-  const status = props.tools.statusText.value;
-  // E3D 分步命令提示：`第 1/2 步 选择起点 · Snap: <目标>`（r5 P0-1）。
-  const stepText = status.match(/第 \d\/\d 步[^；]*/)?.[0];
-  if (stepText) return stepText.trim();
-  return status.match(/捕捉[^（，；]+/)?.[0] ?? '等待取点';
-});
+const compactStatusText = computed(() => props.tools.stepText.value);
 
 const pointSetSourceEnabled = computed(() => {
   return measurementStyle.state.measurementPickSources.ptset.snap;
@@ -106,10 +101,11 @@ const centerPointSourceEnabled = computed(() => {
 const meshPointSourceEnabled = computed(() => {
   return measurementStyle.state.measurementPickSources.mesh_pick_point.snap;
 });
-const isDistanceMode = computed(() => store.toolMode.value === 'xeokit_measure_distance');
+const supportsContinuousMeasure = computed(() => store.toolMode.value === 'xeokit_measure_distance'
+  && measurementStyle.state.distanceMeasureVariant === 'point-to-point');
 const continuousMeasureEnabled = computed(() => store.continuousDistanceMeasureEnabled.value);
 const pickMode = computed(() => measurementStyle.state.measurementPickMode);
-const pickModeLabel = computed(() => pickMode.value === 'e3d' ? 'E3D' : '自由表面');
+const pickModeLabel = computed(() => pickMode.value === 'e3d' ? '设计捕捉' : '自由表面');
 const freeSurfaceWithoutMeshSnap = computed(() => (
   pickMode.value === 'free_surface' && !meshPointSourceEnabled.value
 ));
@@ -150,7 +146,7 @@ const PICK_TYPE_VALUE_FIELD: Readonly<Record<keyof MeasurementPickTypeValues, {
   step: number;
 }>> = {
   distanceMm: { label: '距离 (mm)', min: -1e9, step: 1 },
-  fraction: { label: '等分数 n', min: 1, step: 1 },
+  fraction: { label: '等分段数', min: 1, step: 1 },
   proportion: { label: '比例 0–1', min: 0, max: 1, step: 0.05 },
 };
 const pickTypeValueField = computed(() => (
@@ -164,6 +160,23 @@ const pickTypeValue = computed(() => (
  * （`edgnewpositioning.pmlfrm` 199–201 `active = not inset(5,6)`），类型本身不动、提示照旧带 token；浮条同。
  */
 const pickTypeSelectable = computed(() => measurementPickTypeSelectable(pickLayer.value.filter));
+
+const statusTitle = computed(() => {
+  const step = props.tools.ready.value && store.toolMode.value === 'xeokit_measure_distance'
+      && measurementStyle.state.distanceMeasureVariant === 'shortest'
+    ? compactStatusText.value + '（点、线或面）'
+    : compactStatusText.value;
+  if (!props.tools.ready.value) return step;
+  if (store.toolMode.value === 'xeokit_measure_angle' && measurementStyle.state.angleMeasureVariant === 'two-line') {
+    return step;
+  }
+  const { filter, pickType } = pickLayer.value;
+  const method = pickTypeSelectable.value ? MEASUREMENT_PICK_TYPE_LABELS[pickType] : '';
+  const value = method && pickTypeValue.value != null
+    ? ` ${pickTypeValue.value}${pickType === 'distance' ? ' mm' : ''}`
+    : '';
+  return [step, MEASUREMENT_PICK_FILTER_LABELS[filter], method + value].filter(Boolean).join(' · ');
+});
 
 function pickFilterTitle(id: MeasurementPickFilterId): string {
   const availability = MEASUREMENT_PICK_FILTER_AVAILABILITY[id];
@@ -204,19 +217,19 @@ function setSignificantSnaps(checked: boolean): void {
   measurementStyle.updateMeasurementPickLayer({ significantSnaps: checked });
 }
 
-// ── E3D Pick Settings → Sections & Walls：Pline End Position（EDGPLINE.cut）+ Significant Snap Points ──
+// ── E3D Pick Settings → Sections & Walls：型材线端点（EDGPLINE.cut）+ Significant Snap Points ──
 const PLINE_END_OPTIONS: readonly Readonly<{ id: 'uncut' | 'cut'; cut: boolean; label: string; hint: string }>[] = [
   {
     id: 'uncut',
     cut: false,
-    label: 'Uncut',
-    hint: 'Uncut (Intersect with cutplane)：p-line 取 POSS / POSE 截面平面上的两端（E3D PLSTART → PLEND，缺省）',
+    label: '原始端点',
+    hint: '取型材线与两端截面的交点',
   },
   {
     id: 'cut',
     cut: true,
-    label: 'Cut',
-    hint: 'Cut (Use end preparation)：p-line 取按 DRNS / DRNE 斜切后的两端（E3D PLSTCUT → PLENCUT）；平头端不变',
+    label: '切割端点',
+    hint: '取斜切后的端点，平头端不变',
   },
 ];
 
@@ -281,7 +294,7 @@ watch(isVisible, (visible) => {
     return;
   }
   // E3D 口径：测量命令激活时结果窗体随命令打开（Result Inspector 常驻）。
-  ensurePanelAndActivate('measurement');
+  if (window.innerWidth >= 820) ensurePanelAndActivate('measurement');
 }, { immediate: true });
 
 onMounted(() => {
@@ -296,77 +309,71 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="isVisible"
-    ref="rootEl"
-    data-testid="measurement-overlay-root"
-    class="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2"
-    style="z-index: 940">
-    <div class="pointer-events-auto relative"
-      @pointerdown.stop
-      @wheel.stop>
-      <div data-testid="measurement-overlay-bar"
-        class="flex h-12 max-w-[440px] flex-nowrap items-center gap-1 rounded-xl border border-border bg-background/90 p-1 shadow-lg backdrop-blur">
+  <div v-if="isVisible" ref="rootEl" class="measure-pane measure-overlay" data-testid="measurement-overlay-root">
+    <div class="strip-anchor" @pointerdown.stop @wheel.stop>
+      <div data-testid="measurement-overlay-bar" class="measure-strip">
         <div data-testid="measurement-overlay-status"
-          class="flex h-10 min-w-0 max-w-52 items-center gap-1 truncate rounded-lg bg-muted/60 px-2 text-xs"
+          class="strip-status"
           role="status"
           aria-live="polite"
-          :title="props.tools.statusText.value">
-          <span class="shrink-0 font-semibold text-foreground">{{ modeLabel }}</span>
-          <span class="truncate text-muted-foreground">· {{ compactStatusText }}</span>
+          :title="statusTitle">
+          <strong>{{ modeLabel }}</strong>
+          <span class="truncate">{{ compactStatusText }}</span>
         </div>
 
         <button ref="settingsTriggerEl"
           type="button"
           data-testid="measurement-overlay-settings-trigger"
-          class="relative inline-flex h-10 shrink-0 items-center justify-center gap-1 rounded-lg border border-input bg-background px-2 text-xs font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          :class="settingsOpen ? 'bg-muted' : ''"
+          class="m-plain relative"
           :aria-expanded="settingsOpen"
           aria-controls="measurement-overlay-settings"
           aria-haspopup="dialog"
-          :aria-label="freeSurfaceWithoutMeshSnap
-            ? `${pickModeLabel}设置，表面点捕捉已关闭`
-            : surfaceNotAdmitted
-              ? `${pickModeLabel}设置，当前过滤器 × 类型不放行表面点`
-              : `${pickModeLabel}设置`"
-          :title="`${pickMode === 'e3d' ? 'E3D 捕捉' : '自由表面'}设置`"
+          :aria-label="
+            freeSurfaceWithoutMeshSnap
+              ? `${pickModeLabel}设置，表面点捕捉已关闭`
+              : surfaceNotAdmitted
+                ? `${pickModeLabel}设置，当前设置无法捕捉表面点`
+                : `${pickModeLabel}设置`
+          "
+          :title="`${pickModeLabel}设置`"
           @click="toggleSettings">
           <span>{{ pickModeLabel }}</span>
-          <ChevronDown class="h-3.5 w-3.5" />
+          <ChevronDown />
           <span v-if="freeSurfaceWithoutMeshSnap || surfaceNotAdmitted"
             data-testid="measurement-overlay-warning-dot"
-            class="absolute right-1 top-1 h-2 w-2 rounded-full bg-amber-500"
+            class="warning-dot"
             aria-hidden="true" />
         </button>
 
         <button type="button"
           data-testid="measurement-overlay-delete-current"
-          class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-input bg-background text-destructive hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+          class="m-icon"
           :disabled="currentActionDisabled"
           title="删除当前测量"
           aria-label="删除当前测量"
           @click="deleteCurrent">
-          <Trash2 class="h-4 w-4" />
+          <Trash2 />
         </button>
 
         <button type="button"
           data-testid="measurement-overlay-details-toggle"
-          class="relative inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-input bg-background hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          class="m-plain"
           :title="`打开测量列表（${sorted.length} 条）`"
           :aria-label="`打开测量列表，共 ${sorted.length} 条`"
           @click="openMeasurementPanel">
-          <ListChecks class="h-4 w-4" />
-          <span class="absolute -right-1 -top-1 inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] leading-4 text-primary-foreground">
+          <ListChecks />
+          <span>
             {{ sorted.length }}
           </span>
         </button>
 
         <button type="button"
           data-testid="measurement-overlay-exit"
-          class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-input bg-background hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          class="m-icon"
           title="退出测量"
           aria-label="退出测量"
           @click="exitMeasurement">
-          <X class="h-4 w-4" />
+          <X />
         </button>
       </div>
 
@@ -374,91 +381,74 @@ onBeforeUnmount(() => {
         id="measurement-overlay-settings"
         ref="settingsPopoverEl"
         data-testid="measurement-overlay-settings-popover"
-        class="absolute right-0 top-[calc(100%+0.5rem)] w-64 rounded-xl border border-border bg-background/95 p-3 text-xs shadow-xl backdrop-blur"
+        class="pick-popover m-scroll"
         role="dialog"
         aria-label="测量捕捉设置">
-        <div data-testid="measurement-overlay-pick-mode"
-          class="grid grid-cols-2 overflow-hidden rounded-lg border border-border">
+        <div data-testid="measurement-overlay-pick-mode" class="m-switch">
           <button type="button"
             data-testid="measurement-overlay-mode-e3d"
-            class="h-10 px-2"
-            :class="pickMode === 'e3d' ? 'bg-primary text-primary-foreground' : 'bg-background text-muted-foreground hover:bg-muted'"
-            title="E3D 设计点捕捉：P-Point / Item 原点"
+            :aria-pressed="pickMode === 'e3d'"
+            title="捕捉连接点和构件原点"
             @click="setPickMode('e3d')">
-            E3D 捕捉
+            设计捕捉
           </button>
           <button type="button"
             data-testid="measurement-overlay-mode-free"
-            class="h-10 px-2"
-            :class="pickMode === 'free_surface' ? 'bg-primary text-primary-foreground' : 'bg-background text-muted-foreground hover:bg-muted'"
-            title="自由表面测量：模型表面点参与捕捉"
+            :aria-pressed="pickMode === 'free_surface'"
+            title="捕捉模型表面点"
             @click="setPickMode('free_surface')">
             自由表面
           </button>
         </div>
 
-        <div data-testid="measurement-overlay-source-picker"
-          class="mt-3 flex flex-col gap-1 rounded-lg border border-border bg-muted/30 p-1">
-          <label class="flex h-10 cursor-pointer items-center gap-2 rounded-md px-2 hover:bg-background/70">
+        <div data-testid="measurement-overlay-source-picker" class="m-row m-between">
+          <label class="m-check">
             <input type="checkbox"
               data-testid="measurement-overlay-source-ptset"
-              class="h-3.5 w-3.5 accent-primary"
               :checked="pointSetSourceEnabled"
-              aria-label="启用 P-Point 捕捉"
+              aria-label="捕捉连接点"
               @change="setMeasurementSource('ptset', ($event.target as HTMLInputElement).checked)" />
-            <span>P-Point</span>
+            <span>连接点</span>
           </label>
-          <label class="flex h-10 cursor-pointer items-center gap-2 rounded-md px-2 hover:bg-background/70">
+          <label class="m-check">
             <input type="checkbox"
               data-testid="measurement-overlay-source-position"
-              class="h-3.5 w-3.5 accent-primary"
               :checked="centerPointSourceEnabled"
-              aria-label="启用 Item 原点捕捉"
+              aria-label="捕捉构件原点"
               @change="setMeasurementSource('position', ($event.target as HTMLInputElement).checked)" />
-            <span>Item 原点</span>
+            <span>构件原点</span>
           </label>
-          <label class="flex h-10 cursor-pointer items-center gap-2 rounded-md px-2 hover:bg-background/70">
+          <label class="m-check">
             <input type="checkbox"
               data-testid="measurement-overlay-source-mesh"
-              class="h-3.5 w-3.5 accent-primary"
               :checked="meshPointSourceEnabled"
-              aria-label="启用模型表面点测量"
+              aria-label="捕捉模型表面点"
               @change="setMeasurementSource('mesh_pick_point', ($event.target as HTMLInputElement).checked)" />
             <span>模型表面点</span>
           </label>
         </div>
 
-        <div v-if="freeSurfaceWithoutMeshSnap"
-          data-testid="measurement-overlay-free-surface-hint"
-          class="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-amber-700">
-          自由表面模式下表面点捕捉已关闭。
+        <div v-if="freeSurfaceWithoutMeshSnap" data-testid="measurement-overlay-free-surface-hint" class="m-warning">
+          请勾选“模型表面点”。
         </div>
 
-        <div v-if="surfaceNotAdmitted"
-          data-testid="measurement-overlay-surface-not-admitted-hint"
-          class="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-amber-700">
-          当前过滤器 {{ MEASUREMENT_PICK_FILTER_LABELS[pickLayer.filter] }} × 类型 {{ MEASUREMENT_PICK_TYPE_LABELS[pickLayer.pickType] }} 不放行模型表面点：要表面点切 Cursor 类型或 Screen 过滤器（E3D Any / Element 只在 Cursor 下取元素上的点）。
+        <div v-if="surfaceNotAdmitted" data-testid="measurement-overlay-surface-not-admitted-hint" class="m-warning">
+          要捕捉表面点，请将拾取对象改为“屏幕”。
         </div>
 
-        <!-- E3D Positioning Control：拾取过滤器 × 拾取类型 + Significant Snaps -->
-        <div data-testid="measurement-overlay-pick-layer"
-          class="mt-3 rounded-lg border border-border bg-muted/30 p-2">
-          <div class="mb-1 flex items-center justify-between text-[11px] text-muted-foreground">
-            <span>拾取过滤器</span>
-            <span data-testid="measurement-overlay-pick-layer-summary">
-              {{ MEASUREMENT_PICK_FILTER_LABELS[pickLayer.filter] }} · {{ MEASUREMENT_PICK_TYPE_LABELS[pickLayer.pickType] }}
+        <div data-testid="measurement-overlay-pick-layer" class="m-stack pick-group">
+          <div class="m-row m-between">
+            <strong>拾取对象</strong>
+            <span data-testid="measurement-overlay-pick-layer-summary" class="m-subtle">
+              {{ MEASUREMENT_PICK_FILTER_LABELS[pickLayer.filter] }}<template v-if="pickTypeSelectable"> · {{ MEASUREMENT_PICK_TYPE_LABELS[pickLayer.pickType] }}</template>
             </span>
           </div>
-          <div role="radiogroup" aria-label="拾取过滤器" class="grid grid-cols-4 gap-1">
+          <div class="pick-options" role="radiogroup" aria-label="拾取对象">
             <button v-for="id in MEASUREMENT_PICK_FILTER_IDS"
               :key="id"
               type="button"
               role="radio"
               :data-testid="`measurement-overlay-pick-filter-${id}`"
-              class="h-8 rounded-md border px-1 text-[11px] leading-none disabled:cursor-not-allowed disabled:opacity-40"
-              :class="pickLayer.filter === id
-                ? 'border-primary bg-primary text-primary-foreground'
-                : 'border-border bg-background text-muted-foreground hover:bg-muted'"
               :aria-checked="pickLayer.filter === id"
               :disabled="!MEASUREMENT_PICK_FILTER_AVAILABILITY[id].available"
               :title="pickFilterTitle(id)"
@@ -467,28 +457,25 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <div class="mb-1 mt-2 flex items-center justify-between text-[11px] text-muted-foreground">
-            <span>拾取类型</span>
-            <!-- D8：Ppoint / Screen 下整排置灰（E3D pad 同），类型不动、提示照旧带 token -->
+          <div class="m-row m-between">
+            <strong>拾取方式</strong>
+
             <span v-if="!pickTypeSelectable"
               data-testid="measurement-overlay-pick-type-inert-hint"
+              class="m-help"
               :title="MEASUREMENT_PICK_TYPE_INERT_REASON">
-              {{ MEASUREMENT_PICK_FILTER_LABELS[pickLayer.filter] }} 下不起作用（E3D 同）
+              选择“{{ MEASUREMENT_PICK_FILTER_LABELS[pickLayer.filter] }}”时无需设置
             </span>
           </div>
-          <div role="radiogroup"
-            aria-label="拾取类型"
-            :aria-disabled="!pickTypeSelectable || undefined"
-            class="grid grid-cols-4 gap-1">
+          <div class="pick-options"
+            role="radiogroup"
+            aria-label="拾取方式"
+            :aria-disabled="!pickTypeSelectable || undefined">
             <button v-for="id in MEASUREMENT_PICK_TYPE_IDS"
               :key="id"
               type="button"
               role="radio"
               :data-testid="`measurement-overlay-pick-type-${id}`"
-              class="h-8 rounded-md border px-1 text-[11px] leading-none disabled:cursor-not-allowed disabled:opacity-40"
-              :class="pickLayer.pickType === id
-                ? 'border-primary bg-primary text-primary-foreground'
-                : 'border-border bg-background text-muted-foreground hover:bg-muted'"
               :aria-checked="pickLayer.pickType === id"
               :disabled="!MEASUREMENT_PICK_TYPE_AVAILABILITY[id].available || !pickTypeSelectable"
               :title="pickTypeTitle(id)"
@@ -497,12 +484,10 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <label v-if="pickTypeValueField && pickTypeValueKey"
-            class="mt-2 flex h-9 items-center justify-between gap-2 rounded-md border border-border bg-background px-2">
-            <span class="text-[11px] text-muted-foreground">{{ pickTypeValueField.label }}</span>
+          <label v-if="pickTypeSelectable && pickTypeValueField && pickTypeValueKey" class="m-field">
+            <span>{{ pickTypeValueField.label }}</span>
             <input type="number"
               :data-testid="`measurement-overlay-pick-type-value-${pickTypeValueKey}`"
-              class="h-7 w-24 rounded border border-input bg-background px-1 text-right text-xs"
               :value="pickTypeValue"
               :min="pickTypeValueField.min"
               :max="pickTypeValueField.max"
@@ -511,33 +496,27 @@ onBeforeUnmount(() => {
               @change="setPickTypeValue($event.target as HTMLInputElement)" />
           </label>
 
-          <label class="mt-2 flex h-9 cursor-pointer items-center gap-2 rounded-md px-1 hover:bg-background/70">
+          <label class="m-check">
             <input type="checkbox"
               data-testid="measurement-overlay-significant-snaps"
-              class="h-3.5 w-3.5 accent-primary"
               :checked="pickLayer.significantSnaps"
-              aria-label="Significant Snaps：吸到显著点 / 分段"
+              aria-label="捕捉显著点"
               @change="setSignificantSnaps(($event.target as HTMLInputElement).checked)" />
-            <span>Significant snaps</span>
-            <span class="text-[11px] text-muted-foreground">（提示条尾巴的 Snap）</span>
+            <span>捕捉显著点</span>
           </label>
 
-          <!-- E3D Pick Settings → Sections & Walls：Pline End Position + Significant Snap Points -->
-          <div data-testid="measurement-overlay-pick-settings-sections"
-            class="mt-2 rounded-md border border-border/70 bg-background/60 p-2">
-            <div class="mb-1 text-[11px] text-muted-foreground">Pick Settings · Sections &amp; Walls</div>
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-[11px] text-muted-foreground" title="E3D Pick Settings「Pline End Position」：Pline 过滤器拾中的 p-line 用哪一对端点">Pline 端点</span>
-              <div role="radiogroup" aria-label="Pline End Position" class="grid grid-cols-2 gap-1">
+          <div data-testid="measurement-overlay-pick-settings-sections" class="m-stack pick-group">
+            <strong>型材与墙板</strong>
+            <div class="m-field">
+              <span title="选择型材线的端点位置">
+                型材线端点
+              </span>
+              <div class="pick-options" role="radiogroup" aria-label="型材线端点">
                 <button v-for="option in PLINE_END_OPTIONS"
                   :key="option.id"
                   type="button"
                   role="radio"
                   :data-testid="`measurement-overlay-pline-end-${option.id}`"
-                  class="h-7 rounded-md border px-2 text-[11px] leading-none"
-                  :class="pickLayer.plineCut === option.cut
-                    ? 'border-primary bg-primary text-primary-foreground'
-                    : 'border-border bg-background text-muted-foreground hover:bg-muted'"
                   :aria-checked="pickLayer.plineCut === option.cut"
                   :title="option.hint"
                   @click="setPlineCut(option.cut)">
@@ -545,49 +524,123 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </div>
-            <div class="mt-2 flex items-center justify-between gap-2">
-              <span class="text-[11px] text-muted-foreground"
-                :class="{ 'opacity-50': !pickLayer.significantSnaps }"
-                title="E3D Pick Settings「Significant Snap Points」：型材上的哪些成员把 p-line 分段（只在 Significant snaps 开着时起作用）">
-                Significant snap points
+            <div class="point-kinds">
+              <span class="m-subtle"
+                title="开启显著点捕捉后，按所选类型划分型材线">
+                显著点类型
               </span>
-              <div class="flex items-center gap-2">
+              <div class="m-row m-between">
                 <label v-for="id in MEASUREMENT_SIGNIFICANT_SNAP_POINT_IDS"
                   :key="id"
-                  class="flex h-7 cursor-pointer items-center gap-1 rounded-md px-1 hover:bg-muted"
-                  :class="{ 'opacity-50': !pickLayer.significantSnaps }"
+                  class="m-check"
                   :title="MEASUREMENT_SIGNIFICANT_SNAP_POINT_HINTS[id]">
                   <input type="checkbox"
                     :data-testid="`measurement-overlay-significant-snap-point-${id}`"
-                    class="h-3.5 w-3.5 accent-primary"
                     :checked="pickLayer.significantSnapPoints[id]"
-                    :aria-label="`Significant Snap Points：${MEASUREMENT_SIGNIFICANT_SNAP_POINT_LABELS[id]}`"
+                    :aria-label="`显著点类型：${MEASUREMENT_SIGNIFICANT_SNAP_POINT_LABELS[id]}`"
                     @change="setSignificantSnapPoint(id, ($event.target as HTMLInputElement).checked)" />
-                  <span class="text-[11px]">{{ MEASUREMENT_SIGNIFICANT_SNAP_POINT_LABELS[id] }}</span>
+                  <span>{{ MEASUREMENT_SIGNIFICANT_SNAP_POINT_LABELS[id] }}</span>
                 </label>
               </div>
             </div>
           </div>
         </div>
 
-        <label v-if="isDistanceMode"
-          class="mt-2 flex h-10 cursor-pointer items-center gap-2 rounded-lg border border-border px-2 hover:bg-muted">
-          <input type="checkbox"
-            data-testid="measurement-overlay-continuous"
-            class="h-3.5 w-3.5 accent-primary"
-            :checked="continuousMeasureEnabled"
-            aria-label="启用连续距离测量"
-            @change="setContinuousMeasure(($event.target as HTMLInputElement).checked)" />
-          <span>连续测量</span>
-        </label>
+        <div class="m-row m-between pick-group">
+          <label v-if="supportsContinuousMeasure" class="m-check">
+            <input type="checkbox"
+              data-testid="measurement-overlay-continuous"
+              :checked="continuousMeasureEnabled"
+              aria-label="启用连续距离测量"
+              @change="setContinuousMeasure(($event.target as HTMLInputElement).checked)" />
+            <span>连续测量</span>
+          </label>
 
-        <button type="button"
-          data-testid="measurement-overlay-more-settings"
-          class="mt-3 h-10 w-full rounded-lg border border-input bg-background px-3 text-left hover:bg-muted"
-          @click="openMeasurementPanel">
-          更多测量设置…
-        </button>
+          <button type="button"
+            data-testid="measurement-overlay-more-settings"
+            class="m-link"
+            @click="openMeasurementPanel">
+            打开测量面板
+          </button>
+        </div>
       </div>
     </div>
   </div>
 </template>
+
+<style scoped lang="scss">
+.measure-overlay {
+  position: absolute;
+  inset: 8px;
+  z-index: 940;
+  pointer-events: none;
+  background: transparent;
+}
+.strip-anchor {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 394px);
+  max-height: 100%;
+  margin-inline: auto;
+  align-items: flex-end;
+}
+.measure-strip, .pick-popover {
+  width: 100%;
+  padding: 4px;
+  background: white;
+  border-radius: 3px;
+  box-shadow: 0 2px 9px rgb(21 40 59 / 22%);
+  pointer-events: auto;
+}
+.measure-strip, .strip-status {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.measure-strip {
+  flex: none;
+  button { flex: none; }
+  button[aria-expanded='true'] { background: var(--workbench-selected); color: var(--m-blue); }
+}
+.strip-status {
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+  padding-left: 5px;
+  color: var(--m-muted);
+  strong { flex: none; color: var(--workbench-ink); }
+}
+.warning-dot {
+  position: absolute;
+  right: 0;
+  top: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #b85d00;
+}
+.pick-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(100%, 328px);
+  padding: 10px;
+  margin-top: 5px;
+  > * { flex: none; }
+}
+.pick-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(68px, 100%), 1fr));
+  gap: 3px;
+  button { padding-inline: 1px; }
+}
+.pick-group { border-top: 1px solid var(--m-line); padding-top: 8px; }
+.point-kinds > span { display: block; margin-bottom: 4px; }
+@container measure (max-width: 530px) {
+  .strip-anchor { margin-inline: 0; width: min(100%, 350px); }
+}
+@container measure (max-width: 335px) {
+  .measure-strip { flex-wrap: wrap; }
+  .strip-status { flex-basis: 100%; }
+}
+</style>

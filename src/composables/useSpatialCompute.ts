@@ -1,4 +1,4 @@
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, reactive, ref, shallowRef, watch } from 'vue';
 
 import type {
   BranNearestClearanceCandidate,
@@ -11,6 +11,7 @@ import { genModelV1SpatialNearestClearance, genModelV1SurfaceClearance } from '@
 import {
   BRAN_ACCURACY,
   BRAN_COORDINATE_SPACE,
+  isApproximateBranClearance,
   isConfirmedIntersection,
   surfaceMethod,
   validBranPoint,
@@ -21,6 +22,7 @@ import { clearanceVersionRegressed, type ClearanceModelVersion } from '@/clearan
 import {
   assertNearestClearanceResponse,
   assertSurfaceClearanceResponse,
+  assertSurfacePair,
   ClearanceContractError,
   enforceClearanceContract,
   summarizeClearanceWarnings,
@@ -28,12 +30,14 @@ import {
 import { createClearanceRequestGate } from '@/clearance/services/clearanceRequestGate';
 import { cloneResultSnapshot } from '@/clearance/services/resultSnapshot';
 import { createScopedResultPersistence } from '@/clearance/services/scopedResultPersistence';
+import { checkCandidateWitness } from '@/clearance/services/surfaceWitness';
 import { isSpatialComputeRefnoMissing, resetMeasurementScene } from '@/clearance/stores/measurementSceneState';
 import { useSelectionStore } from '@/composables/useSelectionStore';
 import { useViewerContext } from '@/composables/useViewerContext';
+import { modelOperationError } from '@/utils/modelOperationError';
 
 /**
- * 「空间计算」Dock 只剩 BRAN 中心线最近清距一个场景。旧后端 `/api/space/*` 的六个支架场景
+ * 「空间计算」Dock 只剩 管道与结构净距一个场景。旧后端 `/api/space/*` 的六个支架场景
  * （预埋板偏移 / 对应预埋板 / 距墙 / 钢结构相对定位 / 对应桥架 / 桥架跨度）gen-model 没有对应接口，
  * 2026-09-20 随 legacy 退役一并拨掉（D1）。
  */
@@ -43,6 +47,7 @@ export type SpatialComputeResultRow = {
   refno: string;
   noun: string;
   distanceMm: number | null;
+  /** 量距方式与定位说明。相交状态由 intersects 和 confirmedIntersection 单独显示。 */
   label: string;
   targetGroup?: string;
   sourceSegmentRefno?: string | null;
@@ -101,6 +106,11 @@ type SpatialComputeScenarioState = {
   refiningKeys: string[];
   queriedSourceRefno: string;
   queriedRadius: number | null;
+  querySignature: string;
+  coverageUnknown: boolean;
+  candidateCount: number;
+  limitedGroups: string[];
+  failedKeys: string[];
   suppoRefno: string;
   tolerance: string;
   suppoType: string;
@@ -171,12 +181,12 @@ export const BRAN_CLEARANCE_DEFAULT_VERTICAL_NOUNS = 'FLOOR';
 const SCENARIO_META: SpatialComputeScenarioMeta[] = [
   {
     key: 'branNearestClearance',
-    title: 'BRAN 中心线最近清距',
-    description: '按墙、柱、梁、板或指定类型集合（target_nouns，默认结构类）查找候选；先显示管表面到包围盒估算，可逐条精算实体外表面净距。',
+    title: '管道与结构净距',
+    description: '按结构类型查找候选。先按包围盒估算，再逐项精算外表面净距。',
     endpoint: BRAN_NEAREST_CLEARANCE_ENDPOINT,
     exampleRefno: '24381_145018',
-    sourceLabel: 'BRAN Refno',
-    sourceHelp: 'BRAN 格式示例：24381_145018 或 24381/145018',
+    sourceLabel: '管道编号',
+    sourceHelp: '管道编号，如 24381_145018 或 24381/145018',
     fields: ['searchRadius', 'targetNouns', 'verticalNouns', 'excludeNouns'],
   },
 ];
@@ -199,6 +209,7 @@ const DEFAULT_STATE_BY_SCENARIO: Record<
     | 'refiningKeys'
     | 'queriedSourceRefno'
     | 'queriedRadius'
+    | 'querySignature' | 'candidateCount' | 'coverageUnknown' | 'limitedGroups' | 'failedKeys'
   >
 > = {
   branNearestClearance: {
@@ -241,6 +252,7 @@ function createScenarioState(key: SpatialComputeScenarioKey): SpatialComputeScen
     refiningKeys: [],
     queriedSourceRefno: '',
     queriedRadius: null,
+    querySignature: '', candidateCount: 0, coverageUnknown: true, limitedGroups: [], failedKeys: [],
   };
 }
 
@@ -257,6 +269,11 @@ function clearScenarioResults(state: SpatialComputeScenarioState): void {
   state.refiningKeys = [];
   state.queriedSourceRefno = '';
   state.queriedRadius = null;
+  state.querySignature = '';
+  state.candidateCount = 0;
+  state.coverageUnknown = true;
+  state.limitedGroups = [];
+  state.failedKeys = [];
 }
 
 /**
@@ -290,6 +307,20 @@ export function normalizeBranNearestGroups(
   return Object.entries(nearestByGroup).map(([group, candidates]) => ({ group, candidates: candidates ?? [] }));
 }
 
+function groupNouns(group: BranNearestClearanceGroupResult): string[] {
+  const nouns = group.nouns?.length ? group.nouns : group.candidates.map(c => c.noun);
+  return [...new Set(nouns.length ? nouns : [group.group])];
+}
+
+function countByNoun(nouns: Iterable<string>, counts?: Record<string, number>) {
+  let sum = 0;
+  for (const noun of nouns) {
+    const count = counts?.[noun];
+    if (count !== undefined && Number.isSafeInteger(count) && count >= 0) sum += count;
+  }
+  return sum;
+}
+
 /**
  * 由分桶派生类型 facet：桶序就是服务端的最近距离序；`count` 取截断前计数 `noun_counts`，老响应没有这一格就按桶内条数。
  * 全部默认勾选（用户要看的是「周围都有什么」，再把不关心的关掉）。
@@ -302,7 +333,7 @@ export function buildBranNounFacets(
     .filter((group) => group.candidates.length > 0)
     .map((group) => ({
       noun: group.group,
-      count: Math.max(nounCounts?.[group.group] ?? 0, group.candidates.length),
+      count: Math.max(group.candidates.length, countByNoun(groupNouns(group), nounCounts)),
       selected: true,
     }));
 }
@@ -358,7 +389,7 @@ function toBranResultRow(
   const segment = candidate.parallel
     ? ''
     : candidate.nearest?.source_segment_refno
-      ? `${provenance?.method === 'sampled-object' ? '点选' : 'segment'} ${candidate.nearest.source_segment_refno}${candidate.nearest.source_segment_order != null ? `#${candidate.nearest.source_segment_order}` : ''}`
+      ? `${provenance?.method === 'sampled-object' ? '点选' : '管段'} ${candidate.nearest.source_segment_refno}${candidate.nearest.source_segment_order != null ? `#${candidate.nearest.source_segment_order}` : ''}`
       : '';
   const exceedsRadius = queriedRadius !== null
     && Number.isFinite(queriedRadius)
@@ -366,7 +397,7 @@ function toBranResultRow(
     && candidate.distance_mm > queriedRadius + 1e-3;
   const fallback = verticalFallbackLabel(candidate, provenance);
   const confirmedIntersection = isConfirmedIntersection(candidate, provenance);
-  const approximate = !!fallback || !provenance || provenance.accuracyClass.startsWith('approximate-');
+  const approximate = isApproximateBranClearance(candidate, provenance);
   return {
     refno: candidate.refno,
     noun: candidate.noun,
@@ -383,7 +414,6 @@ function toBranResultRow(
     warnings: provenance?.warnings,
     exceedsRadius,
     label: [
-      candidate.intersects ? (confirmedIntersection ? '相交' : '可能相交') : '',
       candidate.vertical === true ? '垂直高差' : '',
       `${provenance?.status === 'stale' ? '（过期，待重算）' : ''}${fallback || provenanceMethodLabel(provenance)}`,
       confirmedIntersection && provenance?.witness === 'aabb-overlap-center' ? '按包围盒重叠中心近似定位' : '',
@@ -443,7 +473,7 @@ type BranNearestClearanceQuery = {
  * （负几何服务端默认剔）、`max_per_group` 每类多取几条供列表勾选、`scope=all_loaded`、`surface=1`（2026-10-17 拍板：
  * 距离从管外表面起算、标注起点推到管表面——比中心线起算少报一个管半径；BRAN 无外径时服务端出 warning 退回中心线起算）。
  */
-async function fetchBranNearestClearance(query: BranNearestClearanceQuery, signal?: AbortSignal): Promise<BranNearestClearanceResponse> {
+async function fetchBranNearestClearance(query: BranNearestClearanceQuery, signal?: AbortSignal, limit = BRAN_CLEARANCE_MAX_PER_NOUN): Promise<BranNearestClearanceResponse> {
   const usesPresetGroup = query.structureCategory === 'wall' || query.structureCategory === 'column';
   const resolvedTargetNouns = query.structureCategory === 'beam'
     ? [...BRAN_CLEARANCE_BEAM_TARGET_NOUNS]
@@ -463,7 +493,7 @@ async function fetchBranNearestClearance(query: BranNearestClearanceQuery, signa
     structuralAngleDeg: query.structuralAngleDeg,
     excludeNouns: query.excludeNouns,
     radius: query.radius,
-    maxPerGroup: BRAN_CLEARANCE_MAX_PER_NOUN,
+    maxPerGroup: limit,
     scope: 'all_loaded',
     surface: true,
   }, signal ? { signal } : undefined);
@@ -488,6 +518,30 @@ function parseOptionalNumber(raw: string | number | null | undefined, fieldLabel
     throw new Error(`${fieldLabel} 必须是数字`);
   }
   return value;
+}
+
+const EXPANDED_LIMIT = 100;
+
+function querySignature(state: SpatialComputeScenarioState) {
+  const nouns = (raw: string) => [...new Set(splitCsv(raw).map(noun => noun.toUpperCase()))].sort();
+  return JSON.stringify([normalizeBranComputeRefno(state.suppoRefno), Number(String(state.searchRadius).trim() || 5000),
+    state.structureCategory, Number(String(state.structuralAngleDeg).trim() || 5), state.structureCategory === 'all' ? nouns(state.targetNouns) : [],
+    nouns(state.verticalNouns), nouns(state.excludeNouns)]);
+}
+
+function updateCoverage(state: SpatialComputeScenarioState, response: BranNearestClearanceResponse) {
+  const selected = new Map(state.nounFacets.map(facet => [facet.noun, facet.selected]));
+  const facets = buildBranNounFacets(state.branGroups, response.noun_counts);
+  for (const facet of facets) facet.selected = selected.get(facet.noun) ?? true;
+  state.nounFacets = facets;
+  const counts = response.noun_counts;
+  const nouns = new Set(state.branGroups.flatMap(groupNouns));
+  const listed = new Set(state.branGroups.flatMap(group => group.candidates.map(c => normalizeBranComputeRefno(c.refno))));
+  const total = countByNoun(nouns, counts);
+  state.candidateCount = Math.max(total, listed.size);
+  state.coverageUnknown = response.truncated_candidates === true || total < listed.size || !counts
+    || [...nouns].some(noun => !Number.isSafeInteger(counts[noun]) || counts[noun]! < 0);
+  state.limitedGroups = facets.filter(facet => facet.count > EXPANDED_LIMIT).map(facet => facet.noun);
 }
 
 export type SpatialComputeStoreOptions = Readonly<{
@@ -530,11 +584,29 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
   /** 「范围显示」半径输入（mm 字符串，与面板输入框同形）；随快照持久化（D7 随 scope）。 */
   const branRangeDistance = ref('5000');
   let savedRangeMm = 5000;
+  const expanding = ref(false);
+  const queried = shallowRef<{ query: BranNearestClearanceQuery; version: BranNearestClearanceResponse['model_version'] } | null>(null);
+  const queryChanged = computed(() => {
+    const state = scenarios.branNearestClearance;
+    return !!state.querySignature && state.querySignature !== querySignature(state);
+  });
+  const canExpand = computed(() => {
+    const state = scenarios.branNearestClearance;
+    return !!state.queriedSourceRefno && !!queried.value && !queryChanged.value && !state.loading
+      && !expanding.value && !refiningAll.value && !state.refiningKeys.length && state.nounFacets.some(f => f.selected);
+  });
+
+  const queryEpoch = ref(0);
+  const draftSignature = computed(() => querySignature(scenarios.branNearestClearance));
 
   function invalidateRequests() {
+    queryEpoch.value++;
+    queried.value = null;
+    expanding.value = false;
     clearAutoFollowTimer();
     requestTokens.branNearestClearance = ++nextRequestToken;
     requestGate.cancel();
+    if (pendingSourceRefno && autoQueriedBranRefno === pendingSourceRefno) autoQueriedBranRefno = '';
     pendingSourceRefno = '';
     refiningAll.value = false;
     refinements.clear();
@@ -549,6 +621,7 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
     return cloneResultSnapshot({ coordinateSpace: BRAN_COORDINATE_SPACE,
       inputs: { suppoRefno: state.suppoRefno, structureCategory: state.structureCategory, structuralAngleDeg: String(state.structuralAngleDeg),
         searchRadius: String(state.searchRadius), targetNouns: state.targetNouns, verticalNouns: state.verticalNouns, excludeNouns: state.excludeNouns },
+      querySignature: state.querySignature, candidateCount: state.candidateCount, coverageUnknown: state.coverageUnknown, limitedGroups: state.limitedGroups,
       queriedSourceRefno: state.queriedSourceRefno, queriedRadius: state.queriedRadius, branGroups: state.branGroups, nounFacets: state.nounFacets,
       drawnCandidateKeys: state.drawnCandidateKeys, candidateProvenance: state.candidateProvenance,
       excludedSelfMembers: state.excludedSelfMembers, warnings: state.warnings,
@@ -578,15 +651,15 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
         || typeof data.queriedSourceRefno !== 'string' || !Array.isArray(data.branGroups) || !Array.isArray(data.nounFacets)
         || !Array.isArray(data.drawnCandidateKeys) || !data.drawnCandidateKeys.every(key => typeof key === 'string')
         || !Array.isArray(data.warnings) || !data.warnings.every(warning => typeof warning === 'string')
-        || typeof data.excludedSelfMembers !== 'number' || !Number.isInteger(data.excludedSelfMembers) || data.excludedSelfMembers < 0) throw new Error('BRAN净距保存格式无效');
+        || typeof data.excludedSelfMembers !== 'number' || !Number.isInteger(data.excludedSelfMembers) || data.excludedSelfMembers < 0) throw new Error('管道净距保存格式无效');
     // 2026-10-17 新增两格：旧快照没有按缺省读，有就必须合型（开关布尔 / 半径 1–100000 mm）
-    if (data.autoFollowSelection !== undefined && typeof data.autoFollowSelection !== 'boolean') throw new Error('BRAN净距保存格式无效');
-    if (data.rangeDistanceMm !== undefined && (!Number.isFinite(data.rangeDistanceMm) || (data.rangeDistanceMm as number) < 1 || (data.rangeDistanceMm as number) > 100000)) throw new Error('BRAN净距保存格式无效');
-    if (data.queriedRadius !== undefined && data.queriedRadius !== null && (typeof data.queriedRadius !== 'number' || !Number.isFinite(data.queriedRadius) || data.queriedRadius < 0)) throw new Error('BRAN净距保存格式无效');
+    if (data.autoFollowSelection !== undefined && typeof data.autoFollowSelection !== 'boolean') throw new Error('管道净距保存格式无效');
+    if (data.rangeDistanceMm !== undefined && (!Number.isFinite(data.rangeDistanceMm) || (data.rangeDistanceMm as number) < 1 || (data.rangeDistanceMm as number) > 100000)) throw new Error('管道净距保存格式无效');
+    if (data.queriedRadius !== undefined && data.queriedRadius !== null && (typeof data.queriedRadius !== 'number' || !Number.isFinite(data.queriedRadius) || data.queriedRadius < 0)) throw new Error('管道净距保存格式无效');
     const groups = normalizeBranNearestGroups(data.branGroups as BranNearestClearanceGroupResult[]);
     const keys = new Set<string>();
     for (const group of groups) {
-      if (typeof group.group !== 'string' || !group.group) throw new Error('BRAN净距分组无效');
+      if (typeof group.group !== 'string' || !group.group) throw new Error('管道净距分组无效');
       for (const candidate of group.candidates) {
         if (!candidate || typeof candidate.refno !== 'string' || !candidate.refno || typeof candidate.noun !== 'string'
             || !Number.isFinite(candidate.distance_mm) || candidate.distance_mm < 0 || typeof candidate.intersects !== 'boolean'
@@ -595,39 +668,44 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
             || Math.abs(candidate.annotation.label_mm - candidate.distance_mm) > 1e-3
             || !validBranPoint(candidate.annotation.start_point) || !validBranPoint(candidate.annotation.end_point)
             || (candidate.variant !== undefined && typeof candidate.variant !== 'string')
-            || (candidate.vertical !== undefined && typeof candidate.vertical !== 'boolean')) throw new Error('BRAN净距结果或世界坐标无效');
+            || (candidate.vertical !== undefined && typeof candidate.vertical !== 'boolean')) throw new Error('管道净距结果或世界坐标无效');
         const key = branCandidateKey(group.group, candidate);
-        if (keys.has(key)) throw new Error('BRAN净距标识重复');
+        if (keys.has(key)) throw new Error('管道净距标识重复');
         keys.add(key);
       }
     }
     const provenance = data.candidateProvenance as Record<string, BranClearanceProvenance>;
-    if (!provenance || typeof provenance !== 'object' || Array.isArray(provenance)) throw new Error('BRAN净距来源无效');
+    if (!provenance || typeof provenance !== 'object' || Array.isArray(provenance)) throw new Error('管道净距来源无效');
     for (const [key, item] of Object.entries(provenance)) {
       if (!item || typeof item.method !== 'string' || !Object.prototype.hasOwnProperty.call(BRAN_ACCURACY, item.method)
-          || BRAN_ACCURACY[item.method] !== item.accuracyClass) throw new Error('BRAN净距精度口径无效');
+          || BRAN_ACCURACY[item.method] !== item.accuracyClass) throw new Error('管道净距精度口径无效');
       const candidate = findBranCandidateByKey(groups, key)?.item;
-      if (!candidate) throw new Error('BRAN净距来源与候选不匹配');
+      if (!candidate) throw new Error('管道净距来源与候选不匹配');
       const vertical = candidate?.vertical === true;
       if ((item.warnings !== undefined && (!Array.isArray(item.warnings) || !item.warnings.every(text => typeof text === 'string')))
         || (item.witness !== undefined && (
           !(vertical ? ['vertical-ray', 'vertical-ray-miss', 'vertical-aabb'] : ['closest-points', 'aabb-overlap-center']).includes(item.witness)
           || surfaceMethod(item.witness) !== item.method
           || (item.witness === 'aabb-overlap-center' && (!candidate?.intersects || candidate.distance_mm !== 0))))
-        || (item.method.startsWith('vertical-') && item.witness !== item.method)) throw new Error('BRAN净距见证或告警无效');
+        || (item.method.startsWith('vertical-') && item.witness !== item.method)) throw new Error('管道净距见证或告警无效');
+      if ((item.method === 'surface-to-surface' && candidate.intersects && candidate.distance_mm !== 0)
+        || (item.errorBoundM !== undefined && (!Number.isFinite(item.errorBoundM) || item.errorBoundM < 0 || item.errorBoundM > 0.01))
+        || [item.sourceLeafRefno, item.targetLeafRefno].some(id => id !== undefined && (typeof id !== 'string' || !id.trim()))) {
+        throw new Error('管道净距精算证据无效');
+      }
       if (item.modelVersion) {
         // 校审服务会省略 null 字段，未知版本按单侧恢复。
         const { sourceSesno = null, targetSesno = null } = item.modelVersion;
         if (typeof item.modelVersion !== 'object' || Array.isArray(item.modelVersion)
           || [sourceSesno, targetSesno].some(sesno => sesno !== null && (!Number.isInteger(sesno) || sesno < 0))) {
-          throw new Error('BRAN模型版本无效');
+          throw new Error('管道模型版本无效');
         }
         item.modelVersion = { sourceSesno, targetSesno };
       }
     }
     const facets = data.nounFacets as BranNounFacet[];
     if (facets.some(facet => !facet || typeof facet.noun !== 'string' || typeof facet.selected !== 'boolean'
-        || !Number.isFinite(facet.count) || facet.count < 0 || !groups.some(group => group.group === facet.noun))) throw new Error('BRAN净距类型筛选无效');
+        || !Number.isFinite(facet.count) || facet.count < 0 || !groups.some(group => group.group === facet.noun))) throw new Error('管道净距类型筛选无效');
     // 只恢复查询表单。加载状态、在途精算和错误信息必须来自当前场景。
     for (const key of ['suppoRefno', 'structuralAngleDeg', 'searchRadius', 'excludeNouns', 'targetNouns', 'verticalNouns'] as const) {
       const field = inputs[key];
@@ -635,6 +713,11 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
     }
     state.structureCategory = inputs.structureCategory as SpatialComputeScenarioState['structureCategory'];
     state.queriedSourceRefno = data.queriedSourceRefno;
+    state.querySignature = typeof data.querySignature === 'string' ? data.querySignature : '';
+    state.coverageUnknown = data.coverageUnknown !== false;
+    state.candidateCount = typeof data.candidateCount === 'number' && Number.isSafeInteger(data.candidateCount) && data.candidateCount >= 0
+      ? data.candidateCount : facets.reduce((sum, facet) => sum + facet.count, 0);
+    state.limitedGroups = Array.isArray(data.limitedGroups) ? data.limitedGroups.filter(n => typeof n === 'string') : [];
     const trimmedLegacyRadius = String(inputs.searchRadius).trim();
     const legacyRadius = trimmedLegacyRadius === '' ? NaN : Number(trimmedLegacyRadius);
     state.queriedRadius = data.queriedRadius !== undefined
@@ -645,11 +728,10 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
     state.drawnCandidateKeys = (data.drawnCandidateKeys as string[]).filter(key => keys.has(key));
     state.candidateProvenance = Object.fromEntries([...keys].map(key => [key, { ...(provenance[key] ?? SERVER_BRAN_CLEARANCE_PROVENANCE), status: 'stale' }]));
     state.excludedSelfMembers = data.excludedSelfMembers;
-    const restoredWarning = '已恢复本机结果，模型版本未核实；请重新查询或精算后验收。';
-    const rawWarnings = data.warnings as string[];
-    state.warnings = rawWarnings.includes(restoredWarning)
-      ? [...rawWarnings]
-      : [...rawWarnings, restoredWarning];
+    const restoredWarning = '已恢复本机结果，模型版本未核实，验收前请重查或精算。';
+    // 恢复提示不属于计算结果。旧版快照可能带有相同前缀的长提示。
+    const rawWarnings = (data.warnings as string[]).filter(warning => !warning.startsWith('已恢复本机结果，'));
+    state.warnings = [...rawWarnings, restoredWarning];
     state.responseText = '已恢复本机结果，待重算';
     applyBranSelection(state);
     const restoredAutoFollow = data.autoFollowSelection === true;
@@ -695,7 +777,7 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
     const state = currentScenarioState.value;
     if (state.error) return state.error;
     if (state.responseText) return '已返回结果';
-    return `${currentScenarioMeta.value.endpoint} · 只需完整 Refno`;
+    return '请输入管道编号';
   });
   /** 降级告警（包围盒近似 / 候选截断 / 版本未知 / 契约降级）单独成条醒目显示，其余 warning 原文列出。 */
   const currentWarningSummary = computed(() => summarizeClearanceWarnings(currentScenarioState.value.warnings));
@@ -719,7 +801,7 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
     const viewer = viewerContext.viewerRef.value;
     const selectedRefno = selection.selectedRefno.value || viewer?.scene.selectedObjectIds[0] || null;
     if (!selectedRefno) {
-      currentScenarioState.value.error = '请先在三维里选中一个 BRAN';
+      currentScenarioState.value.error = '请先在视图中选择管道';
       return;
     }
     currentScenarioState.value.suppoRefno = normalizeBranComputeRefno(selectedRefno);
@@ -728,18 +810,19 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
 
   async function submitScenario(key: SpatialComputeScenarioKey = activeScenario.value) {
     const state = scenarios[key];
-    if (!calculationsAllowed) { state.error = '历史版本对比中不能使用当前模型查询净距，请退出对比后重算。'; return; }
+    if (!calculationsAllowed) { state.error = '请退出版本对比后查询净距。'; return; }
     invalidateRequests();
     const token = requestTokens[key];
     const refno = normalizeBranComputeRefno(state.suppoRefno);
     if (!refno) {
       state.loading = false;
-      state.error = '请输入完整 BRAN refno';
+      state.error = '请输入完整的管道编号';
       state.responseText = '';
       clearScenarioResults(state);
       return;
     }
 
+    const signature = querySignature(state);
     pendingSourceRefno = refno;
     state.loading = true;
     state.error = '';
@@ -751,7 +834,7 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
       if (structuralAngleDeg < 0 || structuralAngleDeg > 45) throw new Error('分类角度必须在 0 到 45 度之间');
       const radius = parseOptionalNumber(state.searchRadius, 'radius') ?? 5000;
       const requestedVerticalNouns = [...new Set(splitCsv(state.verticalNouns).map((noun) => noun.toUpperCase()))];
-      const outcome = await requestGate.run(`query:${key}`, signal => fetchBranNearestClearance({
+      const query: BranNearestClearanceQuery = {
         structureCategory: state.structureCategory,
         structuralAngleDeg,
         sourceRefno: refno,
@@ -759,12 +842,17 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
         verticalNouns: splitCsv(state.verticalNouns),
         excludeNouns: splitCsv(state.excludeNouns),
         radius,
-      }, signal));
+      };
+      const outcome = await requestGate.run(`query:${key}`, signal => fetchBranNearestClearance(query, signal));
       if (outcome.status === 'superseded' || requestTokens[key] !== token) return;
+      if (signature !== querySignature(state)) {
+        state.error = '查询条件已变，请重新计算。';
+        return;
+      }
       const branResponse = outcome.value;
       state.responseText = JSON.stringify(branResponse, null, 2);
       if (!branResponse.success) {
-        state.error = branResponse.error || branResponse.message || '请求失败';
+        state.error = modelOperationError(branResponse.error || branResponse.message, '无法获取净距数据');
         clearScenarioResults(state);
         return;
       }
@@ -773,7 +861,7 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
         ? []
         : contractWarningTexts(() => assertNearestClearanceResponse(branResponse));
       if (!requestGate.acceptModelVersion(`bran:${refno}`, branResponse.model_version)) {
-        state.error = `响应来自更早的模型版本（会话 ${branResponse.model_version?.sesno}），已丢弃；请重新查询。`;
+        state.error = `已忽略旧版结果（版本 ${branResponse.model_version?.sesno}），请重新查询。`;
         clearScenarioResults(state);
         return;
       }
@@ -785,7 +873,7 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
         const missingVertical = requestedVerticalNouns.filter((noun) => !echoedVertical.has(noun));
         if (missingVertical.length > 0) {
           unappliedVerticalWarnings.push(
-            `垂直距未生效：当前后端未回显 vertical_nouns（${missingVertical.join(', ')}），该类候选仍按三维最近距计算`,
+            `${missingVertical.join('、')} 未按高差计算，仍采用三维最近距`,
           );
         }
       }
@@ -794,18 +882,21 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
       const resolvedRadius = branResponse.resolved_filters?.radius;
       state.queriedRadius = typeof resolvedRadius === 'number' && Number.isFinite(resolvedRadius) ? resolvedRadius : radius;
       state.warnings = [...(branResponse.warnings ?? []), ...contractWarnings, ...unappliedVerticalWarnings];
-      state.nounFacets = buildBranNounFacets(state.branGroups, branResponse.noun_counts);
+      queried.value = { query, version: branResponse.model_version };
+      state.querySignature = signature;
+      updateCoverage(state, branResponse);
       state.drawnCandidateKeys = defaultDrawnCandidateKeys(state.branGroups);
       state.excludedSelfMembers = branResponse.excluded_self_members ?? 0;
       applyBranSelection(state);
     } catch (error) {
       if (requestTokens[key] !== token) return;
-      state.error = error instanceof Error ? error.message : String(error);
+      state.error = modelOperationError(error, '无法计算净距，请稍后重试');
       state.responseText = '';
       clearScenarioResults(state);
     } finally {
       if (requestTokens[key] === token) {
         pendingSourceRefno = '';
+        if (!state.queriedSourceRefno && autoQueriedBranRefno === refno) autoQueriedBranRefno = '';
         state.loading = false;
       }
     }
@@ -826,10 +917,10 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
   function canRefineCandidate(key: string, batch = false): boolean {
     const state = scenarios.branNearestClearance;
     const item = findBranCandidateByKey(state.branGroups, key)?.item;
-    if (!calculationsAllowed || state.loading || !state.queriedSourceRefno || !item || item.parallel
+    if (!calculationsAllowed || expanding.value || state.loading || !state.queriedSourceRefno || !item || item.parallel
       || state.refiningKeys.includes(key) || isBranTargetMissing(item.refno)) return false;
     const provenance = state.candidateProvenance[key];
-    return !batch || provenance?.status === 'stale' || provenance?.method !== 'surface-to-surface'
+    return !batch || state.failedKeys.includes(key) || provenance?.status === 'stale' || provenance?.method !== 'surface-to-surface'
       || !!verticalFallbackLabel(item, provenance);
   }
 
@@ -842,13 +933,14 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
 
   async function refineBranCandidate(candidateKey: string, batch = false) {
     const state = scenarios.branNearestClearance;
-    if (!calculationsAllowed) { state.error = '历史版本对比中不能使用当前模型精算净距，请退出对比后重算。'; return; }
+    if (!calculationsAllowed) { state.error = '请退出版本对比后精算净距。'; return; }
     const matched = findBranCandidateByKey(state.branGroups, candidateKey);
     const candidate = matched?.item;
     const ownerGroup = matched?.group;
     if (!candidate || !ownerGroup || !canRefineCandidate(candidateKey, batch)) return;
     const token = requestTokens.branNearestClearance;
     const sourceRefno = state.queriedSourceRefno;
+    const signature = querySignature(state);
     const pairKey = `${sourceRefno}:${candidateKey}`;
     const request = Symbol();
     refinements.set(candidateKey, request);
@@ -863,34 +955,39 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
         targetKind: 'any',
         vertical: candidate.vertical === true ? true : undefined,
       }, { signal }));
-      if (outcome.status === 'superseded' || !current() || isBranTargetMissing(candidate.refno)) return;
+      if (outcome.status === 'superseded' || !current() || signature !== querySignature(state) || isBranTargetMissing(candidate.refno)) return;
       const response = outcome.value;
       // 先校验接口口径，再按见证类型区分射线命中和回退。
       try {
+        assertSurfacePair(response, { sourceRefno, targetRefno: candidate.refno });
         assertSurfaceClearanceResponse(response, { vertical: candidate.vertical === true, requireResult: true });
       } catch (error) {
         if (!(error instanceof ClearanceContractError)) throw error;
-        throw new Error(`未取得可靠的外表面最近点，保留包围盒估算；请检查网格或相交状态。（${error.field}）`);
+        throw new Error('无法精算，已保留包围盒估算。请检查网格或相交状态。');
       }
+      checkCandidateWitness(response, candidate.aabb);
       const result = response.result!;
       const modelVersion = {
         sourceSesno: response.model?.source_sesno ?? null,
         targetSesno: response.model?.target_sesno ?? null,
       };
       const previous = state.candidateProvenance[candidateKey]?.modelVersion;
-      const known = pairVersions.get(pairKey);
+      const versionKey = [sourceRefno, candidate.refno, candidate.vertical === true].join(':');
+      const known = pairVersions.get(versionKey);
       // 粗查的数据库会话号与精算的两侧几何版本口径不同，只与同一对的精算历史比较。
       if (clearanceVersionRegressed(modelVersion, previous) || clearanceVersionRegressed(modelVersion, known)) {
-        state.error = `${candidate.refno} 的精算响应来自更早的模型版本，已保留原结果，请重测。`;
-        return;
+        throw new Error(`${candidate.refno} 精算版本过旧，已保留原结果，请重测。`);
       }
-      pairVersions.set(pairKey, {
+      pairVersions.set(versionKey, {
         sourceSesno: modelVersion.sourceSesno ?? known?.sourceSesno ?? previous?.sourceSesno ?? null,
         targetSesno: modelVersion.targetSesno ?? known?.targetSesno ?? previous?.targetSesno ?? null,
       });
       const method = surfaceMethod(result.witness);
       const provenance: BranClearanceProvenance = {
         method, accuracyClass: BRAN_ACCURACY[method], witness: result.witness, status: 'current', modelVersion,
+        ...(result.source_leaf_refno && { sourceLeafRefno: normalizeBranComputeRefno(result.source_leaf_refno) }),
+        ...(result.target_leaf_refno && { targetLeafRefno: normalizeBranComputeRefno(result.target_leaf_refno) }),
+        errorBoundM: response.error_bound_mm / 1000,
       };
       const fallback = verticalFallbackLabel(candidate, provenance);
       const warnings = [...new Set([...(response.warnings ?? []), ...(fallback ? [fallback] : [])])];
@@ -904,10 +1001,19 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
       };
       candidate.annotation = { start_point: { ...result.source_point }, end_point: { ...result.target_point }, label_mm: result.distance_mm };
       ownerGroup.candidates.sort((a, b) => a.distance_mm - b.distance_mm);
+      state.failedKeys = state.failedKeys.filter(key => key !== candidateKey);
       state.candidateProvenance[candidateKey] = provenance;
       applyBranSelection(state);
     } catch (error) {
-      if (current()) state.error = error instanceof Error ? error.message : String(error);
+      if (current() && signature === querySignature(state)) {
+        if (!state.failedKeys.includes(candidateKey)) state.failedKeys.push(candidateKey);
+        const prior = state.candidateProvenance[candidateKey];
+        if (prior) {
+          prior.status = 'stale';
+          applyBranSelection(state);
+        }
+        state.error = modelOperationError(error, '无法计算净距，请稍后重试');
+      }
     } finally {
       if (current()) {
         refinements.delete(candidateKey);
@@ -930,6 +1036,7 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
     if (keys.length === 0) return;
     const token = requestTokens.branNearestClearance;
     const batch = ++batchSequence;
+    const signature = querySignature(state);
     state.error = '';
     refiningAll.value = true;
     refineAllCancelRequested = false;
@@ -938,7 +1045,7 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
     const queue = [...keys];
     const worker = async () => {
       for (let key = queue.shift(); key !== undefined; key = queue.shift()) {
-        if (refineAllCancelRequested || requestTokens.branNearestClearance !== token) return;
+        if (refineAllCancelRequested || signature !== querySignature(state) || requestTokens.branNearestClearance !== token) return;
         await refineBranCandidate(key, true);
         if (batch === batchSequence) refineAllProgress.done += 1;
       }
@@ -950,6 +1057,53 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
     }
   }
 
+  async function expandAndRefine() {
+    const state = scenarios.branNearestClearance;
+    const original = queried.value;
+    if (!original || !canExpand.value || !calculationsAllowed) return;
+    const { query, version } = original;
+    expanding.value = true;
+    state.error = '';
+    try {
+      const outcome = await requestGate.run('expand', signal => fetchBranNearestClearance(query, signal, EXPANDED_LIMIT));
+      if (outcome.status === 'superseded' || !expanding.value || original !== queried.value || queryChanged.value) return;
+      const response = outcome.value;
+      if (!response.success) throw new Error('扩展查询失败，请重试。');
+      if (response.unit !== undefined) assertNearestClearanceResponse(response);
+      const current = response.model_version;
+      if ((response.source?.refno && normalizeBranComputeRefno(response.source.refno) !== query.sourceRefno)
+        || version?.dbnum !== current?.dbnum || version?.sesno !== current?.sesno
+        || (response.resolved_filters?.radius != null && response.resolved_filters.radius !== state.queriedRadius)) {
+        state.error = '候选来源、模型版本或半径已变，请重新计算。';
+        return;
+      }
+      const expanded = normalizeBranNearestGroups(response.nearest_by_group);
+      const next = state.branGroups.map(group => ({ ...group, candidates: [...group.candidates] }));
+      const identity = (c: BranNearestClearanceCandidate) => normalizeBranComputeRefno(c.refno) + ':' + !!c.vertical;
+      const seen = new Set(next.flatMap(group => group.candidates.map(identity)));
+      for (const bucket of expanded) {
+        const group = next.find(existing => existing.group === bucket.group);
+        if (!group || !state.nounFacets.some(f => f.noun === bucket.group && f.selected)) continue;
+        for (const candidate of bucket.candidates) {
+          if (candidate.distance_mm !== 0 || seen.has(identity(candidate))) continue;
+          seen.add(identity(candidate));
+          group.candidates.push(candidate);
+        }
+        group.candidates.sort((a, b) => a.distance_mm - b.distance_mm);
+      }
+      state.branGroups = next;
+      updateCoverage(state, response);
+      state.warnings = [...new Set([...state.warnings, ...(response.warnings ?? [])])];
+      applyBranSelection(state);
+    } catch (error) {
+      if (original === queried.value) state.error = modelOperationError(error, '扩展核查失败，请重试。');
+      return;
+    } finally {
+      if (original === queried.value) expanding.value = false;
+    }
+    if (original === queried.value && !queryChanged.value) await refineAllListedCandidates();
+  }
+
   function refineAllDrawnCandidates(concurrency = 3) {
     return refineCandidates('drawn', concurrency);
   }
@@ -959,6 +1113,7 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
   }
 
   function cancelRefineAllDrawn() {
+    requestGate.cancel('expand');
     refineAllCancelRequested = true;
   }
 
@@ -1010,7 +1165,15 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
   async function autoSubmitForSelection(rawRefno: string | null): Promise<void> {
     const generation = followGeneration;
     const refno = rawRefno ? normalizeBranComputeRefno(rawRefno) : '';
-    const branRefno = refno ? await resolveOwnerBranRefno(refno) : null;
+    let branRefno: string | null;
+    try {
+      branRefno = refno ? await resolveOwnerBranRefno(refno) : null;
+    } catch (error) {
+      if (generation === followGeneration && autoFollowSelection.value) {
+        scenarios.branNearestClearance.error = modelOperationError(error, '无法读取管道归属，请重新选择。');
+      }
+      return;
+    }
     if (generation !== followGeneration || !calculationsAllowed || !autoFollowSelection.value
       || !branRefno || branRefno === autoQueriedBranRefno) return;
     autoQueriedBranRefno = branRefno;
@@ -1094,7 +1257,7 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
     const state = scenarios.branNearestClearance;
     const hasResults = Boolean(state.queriedSourceRefno);
     const hasRefined = Object.keys(state.candidateProvenance).length > 0;
-    if (state.loading || state.refiningKeys.length || (hasResults && (hasRefined || !autoFollowSelection.value))) return true;
+    if (state.loading || expanding.value || state.refiningKeys.length || (hasResults && (hasRefined || !autoFollowSelection.value))) return true;
     const anchorRefno = state.queriedSourceRefno || queuedReloadSource;
     invalidateRequests();
     clearScenarioResults(state);
@@ -1141,6 +1304,11 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
     const state = scenarios.branNearestClearance;
     if (!state.queriedSourceRefno || state.branGroups.length === 0) return [];
     const marked: string[] = [];
+    if (queried.value) {
+      queried.value = null;
+      expanding.value = false;
+      requestGate.cancel('expand');
+    }
     const nextProvenance: Record<string, BranClearanceProvenance> = { ...state.candidateProvenance };
     for (const group of state.branGroups) {
       for (const candidate of group.candidates) {
@@ -1222,6 +1390,12 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
     isBranTargetMissing,
     refinableKeys,
     refineAllListedCandidates,
+    expandAndRefine,
+    expanding,
+    canExpand,
+    queryChanged,
+    draftSignature,
+    queryEpoch,
     refineBranCandidate,
     refiningAll,
     refineAllProgress,

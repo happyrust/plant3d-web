@@ -202,6 +202,7 @@ function defaultGetMatrix(refno: string): number[] | null {
 }
 
 function captureBeforeGetWork(probe: GetWorkMeasurementProbe = {}): void {
+  useClearanceStore().invalidateInteractions();
   reconciliationId += 1;
   const isLoaded = probe.isLoaded ?? defaultIsLoaded;
   const getSignature = probe.getSignature ?? defaultGetSignature;
@@ -713,6 +714,7 @@ async function remeasureClearance(
   if (!updated) {
     return { ok: false, reason: clearanceStore.lastError.value || '重测失败' };
   }
+  usePipeDistanceStore().resolvePairFailure(updated);
   return { ok: true };
 }
 

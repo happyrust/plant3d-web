@@ -49,6 +49,8 @@ import { cn } from '@/lib/utils';
 import { emitToast } from '@/ribbon/toastBus';
 import { appendMbdRefno, formatMbdRefnos, parseMbdRefnos } from '@/utils/mbdRefnoParam';
 import { MODEL_UNIT_VERSION_COMPARE_EVENT, requestModelVersionInspect } from '@/utils/modelUnitVersionCompare';
+import { nounLabel } from '@/utils/propertyDisplay';
+import { parseTreeSearchRefno } from '@/utils/refnoKey';
 
 const props = defineProps<{
   viewer: DtxCompatViewer | null;
@@ -129,7 +131,7 @@ watch(
     await nextTick();
     const ok = await roomPanelRef.value?.revealRoom(request.refno);
     if (ok === false) {
-      emitToast({ message: `房间 ${request.refno} 不在在册清单，或它的层级树取数失败`, level: 'warning' });
+      emitToast({ message: `房间 ${request.refno} 未登记或加载失败`, level: 'warning' });
     }
   },
   { immediate: true },
@@ -156,7 +158,7 @@ const activeTreeDataSource = computed(() => modelTreeSourceStore.source.value);
 function switchTreeDataSource(source: ModelTreeDataSource) {
   if (modelTreeSourceStore.setSource(source)) {
     const label = MODEL_TREE_SOURCE_PRESETS.find((preset) => preset.source === source)?.fullLabel ?? source;
-    emitToast({ message: `模型树数据源已切换为「${label}」`, level: 'info' });
+    emitToast({ message: `模型树已切换到${label}`, level: 'info' });
   }
 }
 
@@ -171,7 +173,7 @@ const diffResolveTotal = treeDiff.resolveTotal;
 const diffUnplacedCount = treeDiff.unplacedCount;
 const diffSelectedModel = treeDiff.selectedModel;
 const diffContext = treeDiff.context;
-const diffDbLabel = computed(() => (diffContext.value?.dbnum ? `DB ${diffContext.value.dbnum}` : ''));
+const diffDbLabel = computed(() => (diffContext.value?.dbnum ? `数据库 ${diffContext.value.dbnum}` : ''));
 
 const DIFF_FILTER_CHIPS: { key: TreeDiffFilter; label: string; activeCls: string }[] = [
   { key: 'all', label: '全部', activeCls: 'border-brand bg-brand-subtle text-brand' },
@@ -238,13 +240,22 @@ const typeOptions = computed<{ noun: string; count: number | null }[]>(() => {
     : NOUN_TYPES.map((noun) => ({ noun: noun as string, count: null }));
   const custom = pdmsTree.customTypes.value;
   const q = typeQuery.value.trim().toUpperCase();
-  return base.filter((row) => !custom.has(row.noun) && (!q || row.noun.includes(q)));
+  return base.filter(({ noun }) => !custom.has(noun) && (!q || noun.includes(q) || nounLabel(noun).includes(q)));
 });
 
-function onTypeQueryEnter() {
-  const typed = typeQuery.value.trim();
-  if (!typed) return;
-  if (pdmsTree.addCustomType(typed)) setTypeQuery('');
+function onTypeQueryEnter(event: KeyboardEvent) {
+  const typed = typeQuery.value.trim().toUpperCase();
+  if (!typed || event.isComposing) return;
+  event.preventDefault();
+  let code = typed;
+  // 保留多项匹配，避免将中文搜索词作为自定义代码提交。
+  if (/[\u4e00-\u9fff]/.test(typed) && typeOptions.value.length) {
+    const exact = typeOptions.value.filter(({ noun }) => nounLabel(noun) === typed);
+    const matches = exact.length ? exact : typeOptions.value;
+    if (matches.length !== 1) return;
+    code = matches[0]!.noun;
+  }
+  if (pdmsTree.addCustomType(code)) setTypeQuery('');
 }
 
 const loadingVisibleIds = ref<Set<string>>(new Set());
@@ -871,7 +882,7 @@ const typesButtonLabel = computed(() => {
   if (size === 0) return '类型：全部';
   if (size === 1) {
     const only = Array.from(pdmsTree.selectedTypes.value)[0];
-    return `类型：${only}`;
+    return `类型：${nounLabel(only)}`;
   }
   return `类型：已选 ${size} 个`;
 });
@@ -925,7 +936,7 @@ function getSearchItemId(item: unknown): string {
 function getSearchItemSubtitle(item: unknown): string {
   const noun = String((item as { noun?: unknown }).noun ?? '');
   const id = getSearchItemId(item);
-  return `${noun} · ${id}`;
+  return [nounLabel(noun), id].filter(Boolean).join(' · ');
 }
 
 let pickClickTimer: number | null = null;
@@ -1020,13 +1031,13 @@ function locateModelVersionCompareRefno(refno: string): void {
   window.dispatchEvent(new CustomEvent(MODEL_UNIT_VERSION_COMPARE_EVENT, { detail: { action: 'focus', refno: target } }));
 }
 
-async function focusAndCenterInTree(id: string) {
+async function focusAndCenterInTree(id: string, syncScene = false) {
   const seq = ++focusAndCenterSeq;
   const targetId = normalizeRefnoKeyLike(id);
 
   try {
-    // “搜索结果定位”仅需在树里展开/选中并滚动到居中；避免触发三维飞行与场景选中同步。
-    await pdmsTree.focusNodeById(targetId, { flyTo: false, syncSceneSelection: false, clearSearch: false });
+    // 双击只在树内定位并保留筛选。单击和回车同时定位已加载的模型。
+    await pdmsTree.focusNodeById(targetId, { flyTo: syncScene, syncSceneSelection: syncScene, clearSearch: syncScene });
   } catch (e) {
     if (import.meta.env.DEV) {
       console.warn('[model-tree] focusAndCenterInTree failed', e);
@@ -1065,17 +1076,6 @@ async function focusAndCenterInTree(id: string) {
   }
 }
 
-async function onPickSearchItem(refno: string) {
-  const targetId = normalizeRefnoKeyLike(refno);
-  try {
-    await pdmsTree.focusNodeById(targetId);
-  } catch (e) {
-    if (import.meta.env.DEV) {
-      console.warn('[model-tree] focusNodeById failed', e);
-    }
-  }
-}
-
 function onPickSearchItemClick(refno: string) {
   // 区分单击/双击：避免双击触发两次后端查询与 focus。
   if (pickClickTimer !== null) {
@@ -1084,7 +1084,7 @@ function onPickSearchItemClick(refno: string) {
   pickClickTimer = window.setTimeout(() => {
     pickClickTimer = null;
     closeTreePopovers();
-    void onPickSearchItem(refno);
+    void focusAndCenterInTree(refno, true);
   }, 220);
 }
 
@@ -1187,7 +1187,7 @@ async function regenerateNode() {
   const id = normalizeRefnoKeyLike(contextNodeId.value);
   if (!isRefnoLike(id)) return;
   closeContextMenu();
-  if (!window.confirm(`对 ${id} 重新生成模型？范围内已有的产物会被重算替换`)) return;
+  if (!window.confirm(`重新生成 ${id} 的模型？将替换该节点下的已有模型。`)) return;
 
   setNodeLoading(id, true);
   try {
@@ -1231,9 +1231,9 @@ async function updateLoadedNodeToLatest(rowId: string) {
   const dbnum = loadedNodeEntry(id)?.dbnum;
   if (typeof dbnum !== 'number') return;
   const confirmed = window.confirm(
-    `让后端把库 ${dbnum} 更新到最新？\n`
-    + '这个库还没入库的会话会全部入库，受影响的模型重新生成——是整个库的这一段，不只是这个节点。\n'
-    + '做完之后会提示；真被改到的节点点「重载」才换到场景里。',
+    `更新整个库 ${dbnum}？\n`
+    + '将导入全库所有新会话，重新生成受影响的模型。\n'
+    + '更新完成后，点击“重载”刷新对应节点。',
   );
   if (!confirmed) return;
   await requestUpdateToLatest(dbnum);
@@ -1372,7 +1372,7 @@ async function checkRvm() {
   const ok = await rvmCheck.ensureLogin();
   if (!ok) return;
   const added = rvmCheck.enqueue([{ refno, name: node?.shortName || node?.name || '', noun: node?.type || '' }]);
-  if (added === 0) emitToast({ message: '这个节点已经在核对队列里了', level: 'info' });
+  if (added === 0) emitToast({ message: '该节点已在核对队列中', level: 'info' });
   ensurePanelAndActivate('rvmCheck');
 }
 
@@ -1473,15 +1473,10 @@ function addMbdDimensionsToView() {
 }
 
 function onSearchEnter(value: string) {
-  const trimmed = value.trim();
-  if (!trimmed) return;
-
-  // 如果输入的是 RefNo 格式，直接尝试定位，无需等待搜索结果
-  if (isRefnoLike(trimmed)) {
-    console.log(`[ModelTreePanel] Enter pressed with RefNo-like input: ${trimmed}, triggering direct focus`);
-    void onPickSearchItem(trimmed);
-    closeTreePopovers();
-  }
+  const refno = parseTreeSearchRefno(value);
+  if (!refno) return;
+  closeTreePopovers();
+  void focusAndCenterInTree(refno, true);
 }
 
 </script>
@@ -1495,8 +1490,9 @@ function onSearchEnter(value: string) {
     <div class="tree-header">
       <div class="tree-tabs" data-testid="model-tree-tabs" role="group" aria-label="模型树视图">
         <button type="button" :aria-pressed="isPdmsTab"
+          title="按设计层级浏览构件（PDMS）"
           data-testid="model-tree-tab-pdms" @click="switchTab('pdms')">
-          PDMS
+          设计层级
         </button>
         <button type="button" :aria-pressed="isRoomTab"
           title="按房间、专业、交付单元浏览构件"
@@ -1504,12 +1500,12 @@ function onSearchEnter(value: string) {
           房间
         </button>
         <button type="button" :aria-pressed="isPbsTab"
-          title="按 PBS 层级浏览房间、专业和构件"
+          title="按工程结构浏览房间、专业和构件（PBS）"
           data-testid="model-tree-tab-pbs" @click="switchTab('pbs')">
-          PBS
+          工程结构
         </button>
         <button type="button" :aria-pressed="isDeletesTab"
-          title="已发布到数据中台、之后被删或改了位号的交付单元"
+          title="查看已删除或改名的交付单元原位号"
           data-testid="model-tree-tab-deletes" @click="switchTab('deletes')">
           待删除
         </button>
@@ -1518,8 +1514,8 @@ function onSearchEnter(value: string) {
         <div class="tree-search" data-model-tree-popover-trigger="true">
           <Search aria-hidden="true" :size="14" />
           <input type="text" autocomplete="off" spellcheck="false"
-            aria-label="搜索名称或 RefNo" placeholder="名称或 RefNo"
-            title="输入至少两个字符搜索，输入 RefNo 后按回车定位"
+            aria-label="搜索名称或编号" placeholder="名称或编号"
+            title="输入至少两个字符搜索，输入编号后按回车定位"
             data-testid="model-tree-name-input" :value="filterText"
             @focus="showSearchResults"
             @click="showSearchResults"
@@ -1539,7 +1535,7 @@ function onSearchEnter(value: string) {
         <button type="button" class="tree-command" data-model-tree-popover-trigger="true"
           :class="{ 'tree-command--filtered': hasTypeFilter }"
           :aria-expanded="typePopoverOpen" :title="`按类型筛选 · ${typesButtonLabel}`"
-          data-testid="model-tree-filter-trigger" @click="toggleTypePopover">
+          aria-label="按类型筛选" data-testid="model-tree-filter-trigger" @click="toggleTypePopover">
           <Filter :size="15" />
         </button>
         <button v-if="filterText || hasTypeFilter || typeQuery"
@@ -1579,32 +1575,33 @@ function onSearchEnter(value: string) {
             </div>
           </div>
           <input class="mb-2 h-7 w-full rounded-sm border border-input bg-background px-2 text-xs"
-            aria-label="筛选构件类型" placeholder="筛选类型，回车添加自定义类型"
+            aria-label="筛选构件类型" placeholder="输入类型名称或代码"
             data-testid="model-tree-type-input"
             :value="typeQuery"
             @input="setTypeQuery(($event.target as HTMLInputElement).value)"
-            @keydown.enter.prevent="onTypeQueryEnter" />
+            @keydown.enter="onTypeQueryEnter" />
 
           <div class="max-h-56 overflow-auto pr-1">
-            <div class="mb-1 text-xs text-muted-foreground">{{ hasServerNouns ? '工程里的类型' : '常用类型' }}</div>
-            <div v-if="availableNounsLoading" class="px-2 py-1 text-xs text-muted-foreground">类型加载中...</div>
+            <div class="mb-1 text-xs text-muted-foreground">{{ hasServerNouns ? '工程类型' : '常用类型' }}</div>
+            <div v-if="availableNounsLoading" class="px-2 py-1 text-xs text-muted-foreground">正在加载类型…</div>
             <div v-else-if="availableNounsError" class="px-2 py-1 text-xs text-destructive"
               :title="availableNounsError">
-              类型清单加载失败，先用常用类型
+              加载失败，已显示常用类型
             </div>
             <label v-for="opt in typeOptions" :key="opt.noun"
               class="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm hover:bg-muted"
-              data-testid="model-tree-type-option">
+              data-testid="model-tree-type-option" :title="opt.noun">
               <input type="checkbox"
                 class="h-4 w-4"
                 :checked="isTypeSelected(opt.noun)"
                 @change="toggleType(opt.noun)" />
-              <span class="min-w-0 flex-1 truncate">{{ opt.noun }}</span>
+              <span class="min-w-0 flex-1 truncate">{{ nounLabel(opt.noun) }}</span>
+              <span v-if="nounLabel(opt.noun) !== opt.noun" class="shrink-0 text-xs text-muted-foreground">{{ opt.noun }}</span>
               <span v-if="opt.count !== null" class="shrink-0 text-xs text-muted-foreground">{{ opt.count }}</span>
             </label>
             <div v-if="!availableNounsLoading && typeOptions.length === 0 && typeQuery.trim()"
               class="px-2 py-1 text-xs text-muted-foreground">
-              没有匹配的类型，回车添加「{{ typeQuery.trim().toUpperCase() }}」
+              回车添加自定义类型“{{ typeQuery.trim().toUpperCase() }}”
             </div>
 
             <!-- 自定义类型 -->
@@ -1620,7 +1617,7 @@ function onSearchEnter(value: string) {
                 </label>
                 <button type="button"
                   class="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                  @click="removeCustomType(t)">
+                  :aria-label="`移除类型 ${t}`" @click="removeCustomType(t)">
                   <X class="h-3 w-3" />
                 </button>
               </div>
@@ -1630,7 +1627,7 @@ function onSearchEnter(value: string) {
           <!-- 无名构件的名字：默认短名（ZONE 4），勾上显示 E3D 整条默认全名（ZONE 4 of SITE 2） -->
           <div class="mt-2 border-t border-border pt-2">
             <label class="flex items-center gap-2 text-xs text-muted-foreground"
-              title="没有名字的构件按 E3D 规则起名：默认显示短名，勾上显示整条（含所属层级）；整条一直挂在行的悬停提示上">
+              title="显示含上级名称的全称，悬停也可查看">
               <input v-model="showFullNames"
                 type="checkbox"
                 class="h-4 w-4"
@@ -1679,7 +1676,7 @@ function onSearchEnter(value: string) {
         正在定位变更节点 {{ diffResolveDone }}/{{ diffResolveTotal }}…
       </div>
       <div v-else-if="diffUnplacedCount > 0" class="mt-1 text-[10px] text-warning" data-testid="model-tree-diff-unplaced">
-        {{ diffUnplacedCount }} 个变更未能定位到树（已计入统计）
+        {{ diffUnplacedCount }} 项变更未定位，已计入统计
       </div>
     </div>
 
@@ -1699,7 +1696,7 @@ function onSearchEnter(value: string) {
           class="mt-2 rounded border border-border bg-background px-2 py-1 text-xs text-foreground hover:bg-muted"
           data-testid="model-tree-fallback-direct"
           @click="switchTreeDataSource('direct')">
-          切回 E3D 直读
+          切回项目文件
         </button>
       </div>
       <div class="relative w-full"
@@ -1778,12 +1775,12 @@ function onSearchEnter(value: string) {
         <button type="button"
           class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted"
           @click="focus">
-          聚焦飞行
+          聚焦
         </button>
         <button type="button"
           class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted"
           @click="isolate">
-          隔离（XRAY 其它）
+          隔离（淡化其他构件）
         </button>
         <button type="button"
           class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted"
@@ -1961,8 +1958,9 @@ function onSearchEnter(value: string) {
 
 .tree-source button {
   height: 100%;
-  padding: 0 6px;
+  padding: 0 5px;
   font-size: 11px;
+  white-space: nowrap;
 }
 
 .tree-command {
@@ -2015,7 +2013,11 @@ function onSearchEnter(value: string) {
   color: var(--workbench-blue);
 }
 
-@container (max-width: 226px) {
+@container (max-width: 225px) {
+  .tree-tabs button { padding: 0 3px; }
+}
+
+@container (max-width: 245px) {
   .tree-tools { flex-wrap: wrap; }
   .tree-search { flex-basis: 100%; }
   .tree-popup { max-height: calc(100cqh - 112px); }

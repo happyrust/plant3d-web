@@ -91,7 +91,7 @@ describe('MeasurementOverlayBar', () => {
 
     const tools = {
       ready: ref(true),
-      statusText: ref('距离测量：第一击创建测量，随后 hover 预览'),
+      stepText: ref('1/2 选择起点'),
       removeMeasurement: vi.fn((id: string) => {
         store.removeXeokitMeasurement(id);
       }),
@@ -106,9 +106,8 @@ describe('MeasurementOverlayBar', () => {
 
     const bar = host.querySelector('[data-testid="measurement-overlay-bar"]');
     expect(bar).toBeTruthy();
-    expect(bar?.getAttribute('class')).toContain('flex-nowrap');
-    expect(bar?.getAttribute('class')).toContain('h-12');
-    expect(bar?.getAttribute('class')).toContain('max-w-[440px]');
+    expect(bar?.querySelectorAll('button')).toHaveLength(4);
+    expect(bar?.querySelector('[role="status"]')?.getAttribute('aria-live')).toBe('polite');
     expect(host.querySelector('[data-testid="measurement-overlay-status"]')?.textContent).toContain('距离');
     expect(host.querySelector('[data-testid="measurement-overlay-fly-current"]')).toBeNull();
     expect(host.querySelector('[data-testid="measurement-overlay-current-visibility"]')).toBeNull();
@@ -127,8 +126,8 @@ describe('MeasurementOverlayBar', () => {
     const exitButton = host.querySelector('[data-testid="measurement-overlay-exit"]') as HTMLButtonElement | null;
     expect(exitButton?.textContent?.trim()).toBe('');
     expect(exitButton?.title).toBe('退出测量');
-    expect(host.querySelector('[data-testid="measurement-overlay-source-picker"]')?.textContent).toContain('P-Point');
-    expect(host.querySelector('[data-testid="measurement-overlay-source-picker"]')?.textContent).toContain('Item 原点');
+    expect(host.querySelector('[data-testid="measurement-overlay-source-picker"]')?.textContent).toContain('连接点');
+    expect(host.querySelector('[data-testid="measurement-overlay-source-picker"]')?.textContent).toContain('构件原点');
     expect(host.querySelector('[data-testid="measurement-overlay-source-picker"]')?.textContent).toContain('模型表面点');
 
     const pointSetInput = host.querySelector('[data-testid="measurement-overlay-source-ptset"]') as HTMLInputElement | null;
@@ -216,7 +215,7 @@ describe('MeasurementOverlayBar', () => {
     const app = createApp(MeasurementOverlayBar, {
       tools: {
         ready: ref(true),
-        statusText: ref('ready'),
+        stepText: ref('ready'),
         removeMeasurement: vi.fn(),
         deactivate,
       },
@@ -265,7 +264,7 @@ describe('MeasurementOverlayBar', () => {
     const app = createApp(MeasurementOverlayBar, {
       tools: {
         ready: ref(true),
-        statusText: ref('距离测量：捕捉起点'),
+        stepText: ref('距离测量：捕捉起点'),
         removeMeasurement: vi.fn(),
         deactivate: vi.fn(),
       },
@@ -337,7 +336,7 @@ describe('MeasurementOverlayBar', () => {
     const app = createApp(MeasurementOverlayBar, {
       tools: {
         ready: ref(true),
-        statusText: ref('ready'),
+        stepText: ref('ready'),
         removeMeasurement: vi.fn(),
         deactivate: vi.fn(),
       },
@@ -395,7 +394,7 @@ describe('MeasurementOverlayBar', () => {
     const app = createApp(MeasurementOverlayBar, {
       tools: {
         ready: ref(true),
-        statusText: ref('ready'),
+        stepText: ref('ready'),
         removeMeasurement: vi.fn(),
         deactivate: vi.fn(),
       },
@@ -422,10 +421,10 @@ describe('MeasurementOverlayBar', () => {
     (host.querySelector('[data-testid="measurement-overlay-pick-type-snap"]') as HTMLButtonElement | null)?.click();
     await nextTick();
     const notAdmitted = host.querySelector('[data-testid="measurement-overlay-surface-not-admitted-hint"]');
-    expect(notAdmitted?.textContent).toContain('Any × 类型 Snap 不放行模型表面点');
-    expect(notAdmitted?.textContent).toContain('切 Cursor 类型或 Screen 过滤器');
+    expect(notAdmitted?.textContent).toContain('要捕捉表面点');
+    expect(notAdmitted?.textContent).toContain('请将拾取对象改为“屏幕”');
     expect(host.querySelector('[data-testid="measurement-overlay-warning-dot"]')).toBeTruthy();
-    expect(host.querySelector('[data-testid="measurement-overlay-settings-trigger"]')?.getAttribute('aria-label')).toContain('不放行表面点');
+    expect(host.querySelector('[data-testid="measurement-overlay-settings-trigger"]')?.getAttribute('aria-label')).toContain('无法捕捉表面点');
     // Screen 过滤器任何类型都放行表面点 → 提示消失；换回 Any 再点 Cursor 同样消失。
     (host.querySelector('[data-testid="measurement-overlay-pick-filter-screen"]') as HTMLButtonElement | null)?.click();
     await nextTick();
@@ -512,7 +511,7 @@ describe('MeasurementOverlayBar', () => {
     const app = createApp(MeasurementOverlayBar, {
       tools: {
         ready: ref(true),
-        statusText: ref('ready'),
+        stepText: ref('ready'),
         removeMeasurement: vi.fn(),
         deactivate: vi.fn(),
       },
@@ -523,7 +522,7 @@ describe('MeasurementOverlayBar', () => {
     (host.querySelector('[data-testid="measurement-overlay-settings-trigger"]') as HTMLButtonElement | null)?.click();
     await nextTick();
     expect(host.querySelector('[data-testid="measurement-overlay-pick-layer"]')).toBeTruthy();
-    expect(host.querySelector('[data-testid="measurement-overlay-pick-layer-summary"]')?.textContent?.trim()).toBe('Any · Snap');
+    expect(host.querySelector('[data-testid="measurement-overlay-pick-layer-summary"]')?.textContent?.trim()).toBe('常用 · 就近捕捉');
 
     // E3D 缺省 Any × Snap；External 灰掉（Aid 自会话辅助系统起可用），7 种拾取类型全部可用。
     const filterButton = (id: string) => host!.querySelector(`[data-testid="measurement-overlay-pick-filter-${id}"]`) as HTMLButtonElement | null;
@@ -552,7 +551,7 @@ describe('MeasurementOverlayBar', () => {
     }
     await nextTick();
     expect(measurementStyle.state.measurementPickLayer.values.fraction).toBe(4);
-    expect(host.querySelector('[data-testid="measurement-overlay-pick-layer-summary"]')?.textContent?.trim()).toBe('Graphics · Fraction');
+    expect(host.querySelector('[data-testid="measurement-overlay-pick-layer-summary"]')?.textContent?.trim()).toBe('网格 · 等分');
 
     // 提示矩阵 D2 (a)（2026-09-17 实机，golden MD §40）：输入即按 E3D pad 输入框的 dp 0 四舍五入——填 2.5 落库 3、
     // 输入框重显 '3'（E3D 填 2.5 也是提示 Fraction[3] / 输入框 3 / 落三分点），提示 / 回显 / 内核同一个整数。
@@ -578,7 +577,7 @@ describe('MeasurementOverlayBar', () => {
     expect(measurementStyle.state.measurementPickLayer.filter).toBe('graphics');
 
     // 提示矩阵 D8（2026-09-17 实机 golden MD §40.8）：Ppoint / Screen 过滤器下整排拾取类型置灰（E3D pad `setPickGadgets` 199–201
-    // `active = not inset(5,6)`），类型本身不动、摘要照旧带类型、取值输入还在；点灰掉的类型不生效；换回别的过滤器整排复活。
+    // `active = not inset(5,6)`），类型和参数保留，摘要和参数输入仅在可用时显示；点灰掉的类型不生效；换回别的过滤器整排复活。
     filterButton('ppoint')?.click();
     await nextTick();
     expect(measurementStyle.state.measurementPickLayer.filter).toBe('ppoint');
@@ -587,9 +586,9 @@ describe('MeasurementOverlayBar', () => {
       expect(typeButton(id)?.disabled, `ppoint × ${id}`).toBe(true);
     }
     expect(typeButton('fraction')?.getAttribute('aria-checked')).toBe('true');
-    expect(host.querySelector('[data-testid="measurement-overlay-pick-type-inert-hint"]')?.textContent).toContain('Ppoint 下不起作用');
-    expect(host.querySelector('[data-testid="measurement-overlay-pick-layer-summary"]')?.textContent?.trim()).toBe('Ppoint · Fraction');
-    expect(host.querySelector('[data-testid="measurement-overlay-pick-type-value-fraction"]')).toBeTruthy();
+    expect(host.querySelector('[data-testid="measurement-overlay-pick-type-inert-hint"]')?.textContent).toContain('选择“连接点”时无需设置');
+    expect(host.querySelector('[data-testid="measurement-overlay-pick-layer-summary"]')?.textContent?.trim()).toBe('连接点');
+    expect(host.querySelector('[data-testid="measurement-overlay-pick-type-value-fraction"]')).toBeNull();
     typeButton('snap')?.click();
     await nextTick();
     expect(measurementStyle.state.measurementPickLayer.pickType).toBe('fraction');
@@ -598,12 +597,13 @@ describe('MeasurementOverlayBar', () => {
     await nextTick();
     expect(typeButton('exact')?.disabled).toBe(true);
     expect(typeButton('snap')?.disabled).toBe(true);
-    expect(host.querySelector('[data-testid="measurement-overlay-pick-type-inert-hint"]')?.textContent).toContain('Screen 下不起作用');
+    expect(host.querySelector('[data-testid="measurement-overlay-pick-type-inert-hint"]')?.textContent).toContain('选择“屏幕”时无需设置');
 
     filterButton('graphics')?.click();
     await nextTick();
     expect(typeButton('snap')?.disabled).toBe(false);
     expect(typeButton('exact')?.disabled).toBe(false);
+    expect(host.querySelector<HTMLInputElement>('[data-testid="measurement-overlay-pick-type-value-fraction"]')?.value).toBe('3');
     expect(host.querySelector('[data-testid="measurement-overlay-pick-type-inert-hint"]')).toBeNull();
     typeButton('snap')?.click();
     await nextTick();
@@ -690,12 +690,12 @@ describe('MeasurementOverlayBar', () => {
     store.clearXeokitMeasurements();
     store.continuousDistanceMeasureEnabled.value = false;
     store.setToolMode('xeokit_measure_distance');
-    const statusText = ref('距离测量：捕捉起点（E3D）');
+    const stepText = ref('1/2 选择起点');
 
     const app = createApp(MeasurementOverlayBar, {
       tools: {
         ready: ref(true),
-        statusText,
+        stepText,
         removeMeasurement: vi.fn(),
         deactivate: vi.fn(),
       },
@@ -715,27 +715,43 @@ describe('MeasurementOverlayBar', () => {
     }
     await nextTick();
     expect(store.continuousDistanceMeasureEnabled.value).toBe(true);
+    const { useXeokitMeasurementStyleStore } = await import('@/composables/useXeokitMeasurementStyleStore');
+    const style = useXeokitMeasurementStyleStore();
+    style.updateStyle({ perpendicularTo: true });
+    await nextTick();
+    const status = host.querySelector('[data-testid="measurement-overlay-status"]')!;
+    expect(status.querySelector('strong')?.textContent).toBe('垂距');
+    style.updateStyle({ distanceMeasureVariant: 'shortest' });
+    stepText.value = '2/2 选择第二项';
+    await nextTick();
+    expect(host.querySelector('[data-testid="measurement-overlay-continuous"]')).toBeNull();
+    expect(status.querySelector('strong')?.textContent).toBe('最短距离');
+    expect(status.querySelector('span')?.textContent).toBe('2/2 选择第二项');
+    expect(status.getAttribute('title')).toBe('2/2 选择第二项（点、线或面） · 常用 · 就近捕捉');
+    style.updateStyle({ distanceMeasureVariant: 'point-to-point', perpendicularTo: false });
+    await nextTick();
+    expect(host.querySelector<HTMLInputElement>('[data-testid="measurement-overlay-continuous"]')?.checked).toBe(true);
 
     store.setToolMode('xeokit_measure_angle');
-    statusText.value = '角度测量：捕捉第一边点（E3D）；点空白取消当前点选';
+    stepText.value = '2/3 选择第一边点';
     await nextTick();
     expect(host.querySelector('[data-testid="measurement-overlay-continuous"]')).toBeNull();
     expect(host.querySelector('[data-testid="measurement-overlay-status"]')?.textContent)
-      .toContain('捕捉第一边点');
+      .toContain('选择第一边点');
 
     store.setToolMode('xeokit_measure_elevation_point');
-    statusText.value = '位置/标高：捕捉测量点（E3D），单击完成';
+    stepText.value = '1/1 选择测量点';
     await nextTick();
     expect(host.querySelector('[data-testid="measurement-overlay-bar"]')).toBeTruthy();
     expect(host.querySelector('[data-testid="measurement-overlay-status"]')?.textContent)
-      .toContain('捕捉测量点');
+      .toContain('选择测量点');
 
     store.setToolMode('xeokit_measure_elevation_delta');
-    statusText.value = '高差测量：捕捉终点（E3D）；点空白取消当前点选';
+    stepText.value = '2/2 选择终点';
     await nextTick();
     expect(host.querySelector('[data-testid="measurement-overlay-bar"]')).toBeTruthy();
     expect(host.querySelector('[data-testid="measurement-overlay-status"]')?.textContent)
-      .toContain('捕捉终点');
+      .toContain('选择终点');
 
     store.setToolMode('none');
     await nextTick();
@@ -767,7 +783,7 @@ describe('MeasurementOverlayBar', () => {
     store.setToolMode('none');
     const tools = {
       ready: ref(true),
-      statusText: ref('当前非测量模式'),
+      stepText: ref('当前非测量模式'),
       removeMeasurement: vi.fn(),
       deactivate: vi.fn(),
     };

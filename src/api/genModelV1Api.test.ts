@@ -14,6 +14,7 @@ import {
   genModelV1SpatialNearby,
   genModelV1SpatialCenterline,
   genModelV1SpatialNearbyRefnos,
+  genModelV1SpatialNearbyTree,
   genModelV1SpatialNearestClearance,
   genModelV1SpatialNegativeNouns,
   genModelV1SpatialRooms,
@@ -379,17 +380,40 @@ describe('spatial/*（spec §4.13：GET，参数进 query）', () => {
 
   it('nearby 点模式：x/y/z 逐个进 query（0 也要发），refno 不出现', async () => {
     const fetchImpl = fetchMockReturning(jsonResponse(200, { results: [] }));
-    await genModelV1SpatialNearby({ position: { x: 0, y: -12.5, z: 3000 }, radius: 100, includeNegative: true }, { baseUrl: BASE, fetchImpl });
+    await genModelV1SpatialNearby({ position: { x: 0, y: -12.5, z: 3000 }, radius: 100, includeNegative: true, dedupRefno: true }, { baseUrl: BASE, fetchImpl });
     const parsed = new URL(String(fetchImpl.mock.calls[0]![0]));
-    expect(Object.fromEntries(parsed.searchParams)).toEqual({ x: '0', y: '-12.5', z: '3000', radius: '100', include_negative: 'true' });
+    expect(Object.fromEntries(parsed.searchParams)).toEqual({ x: '0', y: '-12.5', z: '3000', radius: '100', include_negative: 'true', dedup_refno: 'true' });
+  });
+
+  it('相交房间仅随房间层级请求发送，翻页时保留', async () => {
+    const fetchImpl = fetchMockReturning(jsonResponse(200, { rooms: [], room_intersections: 'complete' }));
+    const req = { position: { x: 1, y: 2, z: 3 }, radius: 2500, includeIntersectingRooms: true };
+    await genModelV1SpatialNearbyTree(req, { leafPage: 2 }, { baseUrl: BASE, fetchImpl });
+    expect(Object.fromEntries(new URL(String(fetchImpl.mock.calls[0]![0])).searchParams)).toEqual({
+      x: '1', y: '2', z: '3', radius: '2500', tubes: '1', leaf_page: '2', include_intersecting_rooms: '1',
+    });
+    const list = fetchMockReturning(jsonResponse(200, {}));
+    await genModelV1SpatialNearby(req, { baseUrl: BASE, fetchImpl: list });
+    expect(new URL(String(list.mock.calls[0]![0])).searchParams.has('include_intersecting_rooms')).toBe(false);
+  });
+
+  it('nearby/tree 分批读取与列表分页相互独立，未指定房间时不带 rooms', async () => {
+    const fetchImpl = fetchMockReturning(jsonResponse(200, { leaf_pages: 3 }));
+    const tree = await genModelV1SpatialNearbyTree(
+      { refno: '24381_35580', radius: 3500, page: 6, perPage: 100 }, { leafPage: 2 }, { baseUrl: BASE, fetchImpl },
+    );
+    const parsed = new URL(String(fetchImpl.mock.calls[0]![0]));
+    expect(parsed.pathname).toBe('/api/v1/spatial/nearby/tree');
+    expect(Object.fromEntries(parsed.searchParams)).toEqual({ refno: '24381/35580', radius: '3500', tubes: '1', leaf_page: '2' });
+    expect(tree.leaf_pages).toBe(3);
   });
 
   it('nearby/refnos 同参但不发 page / per_page；negative-nouns 不带参数', async () => {
     const refnos = fetchMockReturning(jsonResponse(200, { refnos: [], by_dbnum: {}, total_count: 0, truncated_results: false, result_cap: 100000 }));
-    await genModelV1SpatialNearbyRefnos({ refno: '24381/145018', radius: 800, includeSelf: false, page: 3, perPage: 50 }, { baseUrl: BASE, fetchImpl: refnos });
+    await genModelV1SpatialNearbyRefnos({ refno: '24381/145018', radius: 800, includeSelf: false, dedupRefno: true, page: 3, perPage: 50 }, { baseUrl: BASE, fetchImpl: refnos });
     const parsed = new URL(String(refnos.mock.calls[0]![0]));
     expect(parsed.pathname).toBe('/api/v1/spatial/nearby/refnos');
-    expect(Object.fromEntries(parsed.searchParams)).toEqual({ refno: '24381/145018', radius: '800', include_self: 'false' });
+    expect(Object.fromEntries(parsed.searchParams)).toEqual({ refno: '24381/145018', radius: '800', include_self: 'false', dedup_refno: 'true' });
 
     const negative = fetchMockReturning(jsonResponse(200, { nouns: ['NBOX'] }));
     const resp = await genModelV1SpatialNegativeNouns({ baseUrl: BASE, fetchImpl: negative });

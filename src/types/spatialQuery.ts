@@ -1,6 +1,7 @@
-import type { SpatialTreeResult } from '@/api/genModelSpatialApi';
+import type { SpatialTreeLeafSelector, SpatialTreeResult } from '@/api/genModelSpatialApi';
 
 export type SpatialQueryMode = 'range' | 'distance';
+export type SpatialResultView = 'tree' | 'list';
 
 /**
  * 查询中心 / 源几何从哪来。`bran_centerline` 只在距离查询里出现：源仍是一个 refno（BRAN），
@@ -80,7 +81,7 @@ export type SpatialQueryRoomsStatus = {
   reason: string | null;
 };
 
-/** 服务端给的房间过滤状态（`room_status`）；只在请求带了房间时有。 */
+/** 服务端给的房间过滤状态（`room_status`）；树查询或显式筛选房间时有。 */
 export type SpatialQueryRoomStatus = {
   rooms: { refno: string; roomNum: string }[];
   source: string;
@@ -95,6 +96,10 @@ export type SpatialQueryGroupDimension = 'spec' | 'dbnum';
 
 export type SpatialQueryRequest = {
   mode: SpatialQueryMode;
+  /** 有层级能力的源默认展示房间树。分页与分组排序只作用于列表。 */
+  resultView?: SpatialResultView;
+  /** 房间层级可补充与查询范围相交、没有命中构件的房间。 */
+  includeIntersectingRooms?: boolean;
   centerSource: SpatialQueryCenterSource;
   center: SpatialQueryPoint;
   radius: number;
@@ -144,13 +149,13 @@ export type SpatialQueryCapabilities = {
   specValues: boolean;
   /** 源认不认房间过滤（gen-model-v1 true / legacy false）；服务端此刻能不能看 `roomsStatus` */
   rooms: boolean;
-  /** 距离查询能否「沿 BRAN 中心线」：legacy 有（`/query?mode=bran_centerline`），gen-model-v1 没有，抽屉据此收起那一档 */
+  /** 距离查询能否「沿 BRAN 中心线」：由当前数据源声明支持情况 */
   branCenterline: boolean;
   /** 服务端关键字匹不匹配构件名称：legacy 匹配 refno / noun / name，gen-model-v1 只匹配 refno / noun；抽屉据此切关键字文案 */
   keywordMatchesName: boolean;
   /** 「按名称」是不是真按名称排整个命中集合：legacy 是；gen-model-v1 按 noun / refno 近似排、只为本页补名字，抽屉与结果区据此提示 */
   nameSortExact: boolean;
-  /** 源有没有房间层级树（ADR 0068）：gen-model-v1 有，选了房间的查询以树代替平铺分组；legacy 没有 */
+  /** 源有没有房间层级树（ADR 0068）：gen-model-v1 有，默认按命中构件归房，显式选房仅收窄范围；legacy 没有 */
   tree: boolean;
 };
 
@@ -175,6 +180,7 @@ export type SpatialQueryFilterOptions = {
  * 只用当前页会让这些操作静默地只作用于一页。
  */
 export type SpatialQueryFullMatchSet = {
+  matchRevision?: string;
   refnos: string[];
   byDbnum: Record<string, string[]>;
   bySpecValue: Record<string, string[]>;
@@ -184,7 +190,16 @@ export type SpatialQueryFullMatchSet = {
   cap?: number | null;
 };
 
+/** 同一选择器可能跨房间，只恢复用户实际展开的那条路径。 */
+export type SpatialTreeExpansion = {
+  selector: SpatialTreeLeafSelector;
+  roomRefno?: string;
+  specValue?: number;
+};
+
 export type SpatialQueryResultSet = {
+  resumeExpansion?: SpatialTreeExpansion;
+  matchRevision?: string;
   request: SpatialQueryRequest;
   items: SpatialQueryResultItem[];
   /** 完整命中集合；未取到时批量操作回退到当前页 */
@@ -214,7 +229,7 @@ export type SpatialQueryResultSet = {
   dbnumGroups?: SpatialQueryDbnumGroupCount[] | null;
   /** gen-model-v1：结果覆盖的索引层（`global-tree` = 只含已生成过模型的构件）；legacy 为 null */
   coverage?: string | null;
-  /** 请求带了房间时服务端给的房间过滤状态（ADR 0067）；没带 / legacy 为 null */
+  /** 树查询或显式筛选房间时服务端给的归属状态 */
   roomStatus?: SpatialQueryRoomStatus | null;
   /**
    * 结果只来自查看器已加载构件的本地扫描，没打服务端：「仅看已加载 / 仅看当前可见」的点模式查询走这里
@@ -222,14 +237,18 @@ export type SpatialQueryResultSet = {
    */
   localOnly?: boolean;
   /**
-   * 房间层级树（ADR 0068）：选了房间且源支持时由服务端一次聚合，结果区以它代替平铺分组。`items` 是它的叶子摊平
-   * （按 refno 去重，叶子未内联时为空）、`total` = 它的 `total_count`、不分页。没选房间 / legacy 为 null。
+   * 房间层级树（ADR 0068）：由服务端按命中构件的归属一次聚合，结果区以它代替平铺分组。`items` 是它的叶子摊平
+   * （按 refno 去重，叶子未内联时为空）、`total` = 它的 `total_count`、不分页。构件列表模式下为空。
    */
   tree?: SpatialTreeResult | null;
 };
 
 export type SpatialQueryDraft = {
   mode: SpatialQueryMode;
+  /** 有层级能力的源默认展示房间树。分页与分组排序只作用于列表。 */
+  resultView?: SpatialResultView;
+  /** 房间层级可补充与查询范围相交、没有命中构件的房间。 */
+  includeIntersectingRooms?: boolean;
   rangeCenterSource: Exclude<SpatialQueryCenterSource, 'refno' | 'bran_centerline'>;
   distanceCenterSource: Extract<SpatialQueryCenterSource, 'coordinates' | 'refno' | 'bran_centerline'>;
   refno: string;

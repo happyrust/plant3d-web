@@ -4,12 +4,14 @@ import type {
   LineAngleMeasurementInfo,
   MeasurementPoint,
   MeasurementRecord,
+  PerpendicularMeasurementInfo,
   ShortestMeasurementInfo,
   Vec3,
   XeokitMeasurementRecord,
 } from '@/composables/useToolStore';
 import type { LengthUnit } from '@/composables/useUnitSettingsStore';
 
+import { measurementDisplayLabel } from '@/composables/measurementSnapLabel';
 import { MEASUREMENT_PICK_SOURCE_LABELS } from '@/composables/useMeasurementPickSources';
 import { buildThreePointAngle } from '@/measurement/kernel/threePointAngle';
 import {
@@ -54,18 +56,29 @@ export function formatMeasurementKindLabel(kind: MeasurementLike['kind']): strin
     case 'angle':
       return '角度测量';
     case 'elevation_point':
-      return '位置/标高';
+      return '点标高';
     case 'elevation_delta':
       return '高差';
   }
+}
+
+export function formatMeasurementRecordLabel(record: MeasurementLike): string {
+  if (record.kind === 'distance') {
+    if ('shortest' in record && record.shortest) return '最短距离';
+    if ('perpendicular' in record && record.perpendicular) return '垂距测量';
+  }
+  if (record.kind === 'angle' && 'lineAngle' in record && record.lineAngle) return '两线夹角';
+  return formatMeasurementKindLabel(record.kind);
 }
 
 function formatMeasurementPointSource(point: MeasurementPoint): string {
   const source = point.sourceInfo?.source;
   if (!source) return formatMeasurementEntityId(point.entityId);
   const label = MEASUREMENT_PICK_SOURCE_LABELS[source] ?? source;
-  const pointLabel = point.sourceInfo?.label;
-  if (pointLabel === label || pointLabel?.startsWith(`${label} `)) return pointLabel;
+  const pointLabel = measurementDisplayLabel(point.sourceInfo?.label);
+  if (pointLabel === label || pointLabel.startsWith(`${label} `)) return pointLabel;
+  if (source === 'mesh_graphics' && /^网格[边面]/.test(pointLabel)) return pointLabel;
+  if (source === 'primitive_key_point' && pointLabel.startsWith('型材线')) return pointLabel;
   return pointLabel ? `${label} ${pointLabel}` : label;
 }
 
@@ -96,78 +109,161 @@ const SHORTEST_PAIR_LABELS: Readonly<Record<ShortestMeasurementInfo['kind'], str
  */
 export function formatShortestMeasurementInfo(info: ShortestMeasurementInfo): string {
   const pair = SHORTEST_PAIR_LABELS[info.kind] ?? '两项';
-  const items = `${info.firstLabel || '第一项'} × ${info.secondLabel || '第二项'}`;
+  const first = measurementDisplayLabel(info.firstLabel).replace(/（[点线面]）$/, '');
+  const second = measurementDisplayLabel(info.secondLabel).replace(/（[点线面]）$/, '');
+  if (info.kind === 'line-line' && first === '直管轴线' && second === first) {
+    if (info.parallel) return '平行直管轴线，起点取首次拾取位置';
+    if (info.skew) return '异面直管轴线，取公垂线段';
+    return '两条直管轴线';
+  }
+  const surfacePair = info.kind === 'point-point' && first === '模型表面点' && second === first;
+  const items = surfacePair ? '两个模型表面点' : `${first || '第一项'} × ${second || '第二项'}`;
   const witness = info.parallel
-    ? '平行：起点取第一项上的拾中处'
+    ? '平行，起点取首次拾取位置'
     : info.skew
-      ? '异面：两端是公垂线的两端'
-      : '两项上的最近点对';
-  return `${pair} · ${items} · ${witness}`;
+      ? '异面，取公垂线段'
+      : '';
+  return [surfacePair ? '' : pair, items, witness].filter(Boolean).join(' · ');
+}
+
+// 按行标识显示中文，保留原始轴名与导出格式。
+export function measurementResultLabel(row: { key: string; label: string }): string {
+  switch (row.key) {
+    case 'distance': return '距离';
+    case 'vertical': return '垂直距离';
+    case 'horizontal': return '水平距离';
+    case 'direction': return '方向';
+    case 'angle': return '角度';
+    case 'dms': return '度分秒';
+    case 'direction1': return '第一边方向';
+    case 'direction2': return '第二边方向';
+    default: return row.label.replace(/^Offset (.+)$/, '$1 分量');
+  }
+}
+
+function formatResultEntry(row: PerpendicularMeasurementResultRow): string {
+  return `${measurementResultLabel(row)} ${row.valueText}`;
+}
+
+export function formatPerpendicularMeasurementInfo(info: PerpendicularMeasurementInfo): string {
+  const geometry = info.targetKind === 'line'
+    ? '点→无限线'
+    : info.targetKind === 'plane'
+      ? '点→无限面'
+      : '无轴线或平面，按两点距离计算';
+  return [geometry, measurementDisplayLabel(info.targetLabel)].filter(Boolean).join(' · ');
+}
+
+type MeasurementSummaryOptions = {
+  showAxisBreakdown?: boolean;
+  referenceFrame?: ResolvedReferenceFrame;
+  angleUnits?: MeasurementAngleUnitSelection;
+  distanceFormat?: MeasurementDistanceFormat;
+};
+
+type MeasurementSummary = {
+  value: string | null;
+  components: { label: string; valueText: string }[];
+  sources: string[];
+};
+
+/** 保留未换算的端点信息，缺设计坐标的旧记录不补零。 */
+export function buildDistanceSummary(
+  measurement: Extract<MeasurementLike, { kind: 'distance' }>,
+  unit: LengthUnit,
+  precision: number,
+  opts?: MeasurementSummaryOptions,
+): MeasurementSummary {
+  const { origin, target } = measurement;
+  const perpendicular = 'perpendicular' in measurement ? measurement.perpendicular : null;
+  const shortest = 'shortest' in measurement ? measurement.shortest : null;
+  // 最短距离记录的两端是最近点，来源应显示实际拾取的两个对象。
+  const sources = perpendicular
+    ? [
+      `垂距 · ${formatPerpendicularMeasurementInfo(perpendicular)}`,
+      `源点 ${formatMeasurementPoint(origin)} · ${perpendicular.targetKind === 'point' ? '目标点' : '垂足'} ${formatMeasurementPoint(target)}`,
+    ]
+    : [shortest
+      ? `最短距离 ${formatShortestMeasurementInfo(shortest)}`
+      : `起点 ${formatMeasurementPoint(origin)} -> 终点 ${formatMeasurementPoint(target)}`];
+  if (!origin.designWorldPos || !target.designWorldPos) return { value: null, components: [], sources };
+  let rows: (DistanceMeasurementResultRow | PerpendicularMeasurementResultRow)[];
+  if (perpendicular) {
+    rows = buildPerpendicularMeasurementResultRows(origin, target, unit, precision, opts?.distanceFormat);
+  } else {
+    const interpreted = opts?.referenceFrame && computeDistanceMeasurementResultInFrame(origin, target, opts.referenceFrame);
+    const result = interpreted ?? computeDistanceMeasurementResult(origin, target);
+    rows = result ? buildDistanceMeasurementResultRows(result, unit, precision, opts?.distanceFormat) : [];
+  }
+  return {
+    value: rows.find(row => row.key === 'distance')?.valueText ?? null,
+    components: opts?.showAxisBreakdown === false ? [] : rows
+      .filter(row => row.key !== 'distance' && row.key !== 'direction')
+      .map(row => ({
+        label: row.key.startsWith('offset-') ? row.label.replace(/^Offset /, '') : measurementResultLabel(row),
+        valueText: row.valueText,
+      })),
+    sources,
+  };
+}
+
+type AngleRecord = Extract<MeasurementLike, { kind: 'angle' }>;
+
+function angleResult(
+  measurement: AngleRecord,
+  opts: MeasurementSummaryOptions | undefined,
+  display: 'word' | 'symbol',
+) {
+  const lineAngle = 'lineAngle' in measurement ? measurement.lineAngle ?? null : null;
+  // E3D Angle 2 Lines：两条臂来自拾中的线 / 面，摘要里写的是那两项而不是三个点。
+  const points = lineAngle
+    ? `两线夹角 ${lineAngle.kind === 'line-plane' ? '线 × 面' : '线 × 线'} · ${measurementDisplayLabel(lineAngle.firstLabel) || '第一条线'} × ${measurementDisplayLabel(lineAngle.secondLabel) || (lineAngle.kind === 'line-plane' ? '面' : '第二条线')}`
+    : `起点 ${formatMeasurementPoint(measurement.origin)} -> 顶点 ${formatMeasurementPoint(measurement.corner)} -> 终点 ${formatMeasurementPoint(measurement.target)}`;
+  const rows = opts?.referenceFrame
+    ? buildAngleMeasurementResultRows(
+      measurement.corner,
+      measurement.origin,
+      measurement.target,
+      opts.referenceFrame,
+      opts.angleUnits,
+      lineAngle,
+      display,
+    )
+    : [];
+  return { rows, points };
+}
+
+export function buildAngleSummary(measurement: AngleRecord, opts: MeasurementSummaryOptions): MeasurementSummary {
+  const { rows, points } = angleResult(measurement, opts, 'symbol');
+  return {
+    value: rows.find(row => row.key === 'angle')?.valueText ?? null,
+    components: rows.filter(row => row.key !== 'angle').map(row => ({
+      label: measurementResultLabel(row),
+      valueText: row.valueText,
+    })),
+    sources: [points],
+  };
 }
 
 export function formatMeasurementSummary(
   measurement: MeasurementLike,
   unit: LengthUnit,
   precision: number,
-  opts?: {
-    showAxisBreakdown?: boolean;
-    referenceFrame?: ResolvedReferenceFrame;
-    /** 角度摘要按测量会话的 Units 框出；不给就用 E3D 缺省（Default / 2 位）。 */
-    angleUnits?: MeasurementAngleUnitSelection;
-  },
+  opts?: MeasurementSummaryOptions,
 ): string {
   switch (measurement.kind) {
     case 'distance': {
-      const origin = measurement.origin.designWorldPos;
-      const target = measurement.target.designWorldPos;
-      // 最短距离（Web 增强）：两端是 witness 而不是用户拾的两个点，摘要里写拾中的那两项。
-      const shortest = 'shortest' in measurement ? measurement.shortest ?? null : null;
-      const points = shortest
-        ? `最短距离 ${formatShortestMeasurementInfo(shortest)}`
-        : `起点 ${formatMeasurementPoint(measurement.origin)} -> 终点 ${formatMeasurementPoint(measurement.target)}`;
-      if (!origin || !target) return points;
-      const worldDeltas: Vec3 = [
-        target[0] - origin[0],
-        target[1] - origin[1],
-        target[2] - origin[2],
-      ];
-      const interpreted = opts?.referenceFrame
-        ? computeDistanceMeasurementResultInFrame(
-          measurement.origin,
-          measurement.target,
-          opts.referenceFrame,
-        )
-        : null;
-      const deltas = interpreted?.offsets.components ?? worldDeltas;
-      const labels = interpreted?.axisLabels ?? DISTANCE_AXIS_LABELS;
-      const total = `距离 ${formatLengthMeters(Math.hypot(...worldDeltas), unit, precision)}`;
-      if (opts?.showAxisBreakdown === false) return `${total} · ${points}`;
-      const deltaText = interpreted?.offsetMode === 'magnitude'
-        ? (delta: number) => formatLengthMeters(Math.abs(delta), unit, precision)
-        : (delta: number) => formatSignedLengthMeters(delta, unit, precision);
-      const axisParts = deltas
-        .map((delta, index) => `${labels[index]} ${deltaText(delta)}`)
-        .join(' · ');
-      return `${total} · ${axisParts} · ${points}`;
+      const { value, components, sources } = buildDistanceSummary(measurement, unit, precision, opts);
+      return [
+        ...(value ? [`距离 ${value}`] : []),
+        ...components.map(row => `${row.label} ${row.valueText}`),
+        ...sources,
+      ].join(' · ');
     }
     case 'angle': {
-      const lineAngle = 'lineAngle' in measurement ? measurement.lineAngle ?? null : null;
-      // E3D Angle 2 Lines：两条臂来自拾中的线 / 面，摘要里写的是那两项而不是三个点。
-      const points = lineAngle
-        ? `两线夹角 ${lineAngle.kind === 'line-plane' ? '线 × 面' : '线 × 线'} · ${lineAngle.firstLabel || '第一条线'} × ${lineAngle.secondLabel || (lineAngle.kind === 'line-plane' ? '面' : '第二条线')}`
-        : `起点 ${formatMeasurementPoint(measurement.origin)} -> 拐点 ${formatMeasurementPoint(measurement.corner)} -> 终点 ${formatMeasurementPoint(measurement.target)}`;
-      const rows = opts?.referenceFrame
-        ? buildAngleMeasurementResultRows(
-          measurement.corner,
-          measurement.origin,
-          measurement.target,
-          opts.referenceFrame,
-          opts.angleUnits,
-          lineAngle,
-        )
-        : [];
+      const { rows, points } = angleResult(measurement, opts, 'symbol');
       if (rows.length === 0) return points;
-      return `${rows.map((row) => `${row.label} ${row.valueText}`).join(' · ')} · ${points}`;
+      return `${rows.map((row) => `${measurementResultLabel(row)} ${row.valueText}`).join(' · ')} · ${points}`;
     }
     case 'elevation_point': {
       const datumElevation = Number.isFinite(measurement.datumElevation)
@@ -552,6 +648,7 @@ export function buildAngleMeasurementResultRows(
   angleUnits: MeasurementAngleUnitSelection = DEFAULT_MEASUREMENT_ANGLE_UNIT_SELECTION,
   /** 两线夹角（E3D Angle 2 Lines）：给了就用记录里的角度与臂方向，不再从三点反推（0° 弧三点内核造不出）。 */
   lineAngle: LineAngleMeasurementInfo | null = null,
+  display: 'word' | 'symbol' = 'word',
 ): AngleMeasurementResultRow[] {
   const values = lineAngle
     ? computeLineAngleInFrame(lineAngle, frame)
@@ -566,7 +663,7 @@ export function buildAngleMeasurementResultRows(
     {
       key: 'angle',
       label: 'Decimal Angle',
-      valueText: formatMeasurementAngle(values.angleDeg, angleUnits),
+      valueText: formatMeasurementAngle(values.angleDeg, angleUnits, display),
     },
     { key: 'dms', label: 'DMS', valueText: formatMeasurementAngleDms(values.angleDeg) },
     { key: 'direction1', label: 'Direction1', valueText: directionText(values.direction1) },
@@ -638,6 +735,18 @@ function computeAngleDegrees(
   return built.ok ? built.value.angleDeg : null;
 }
 
+export function angleMeasurementText(
+  measurement: AngleRecord,
+  angleUnits: MeasurementAngleUnitSelection,
+  display: 'word' | 'symbol' = 'symbol',
+): string | null {
+  const info = 'lineAngle' in measurement ? measurement.lineAngle : null;
+  const degrees = info && Number.isFinite(info.angleDeg)
+    ? info.angleDeg
+    : computeAngleDegrees(measurement.origin, measurement.corner, measurement.target);
+  return degrees === null ? null : formatMeasurementAngle(degrees, angleUnits, display);
+}
+
 /** 右键菜单「复制值」文本：距离/角度/标高/高差的当前显示值。 */
 export function buildMeasurementValueText(
   measurement: MeasurementLike,
@@ -645,6 +754,7 @@ export function buildMeasurementValueText(
   precision: number,
   referenceFrame?: ResolvedReferenceFrame,
   angleUnits: MeasurementAngleUnitSelection = DEFAULT_MEASUREMENT_ANGLE_UNIT_SELECTION,
+  distanceFormat?: MeasurementDistanceFormat,
 ): string | null {
   switch (measurement.kind) {
     case 'distance': {
@@ -654,19 +764,10 @@ export function buildMeasurementValueText(
       const dx = target[0] - origin[0];
       const dy = target[1] - origin[1];
       const dz = target[2] - origin[2];
-      return formatLengthMeters(Math.hypot(dx, dy, dz), unit, precision);
+      return lengthFormatters(unit, precision, distanceFormat).plain(Math.hypot(dx, dy, dz));
     }
-    case 'angle': {
-      const lineAngle = 'lineAngle' in measurement ? measurement.lineAngle ?? null : null;
-      const degrees = lineAngle && Number.isFinite(lineAngle.angleDeg)
-        ? lineAngle.angleDeg
-        : computeAngleDegrees(
-          measurement.origin,
-          measurement.corner,
-          measurement.target,
-        );
-      return degrees === null ? null : formatMeasurementAngle(degrees, angleUnits);
-    }
+    case 'angle':
+      return angleMeasurementText(measurement, angleUnits, 'word');
     case 'elevation_point': {
       const interpreted = referenceFrame
         ? computeElevationPointMeasurementResultInFrame(
@@ -704,8 +805,15 @@ export function buildMeasurementComponentsText(
   unit: LengthUnit,
   precision: number,
   referenceFrame?: ResolvedReferenceFrame,
+  distanceFormat?: MeasurementDistanceFormat,
 ): string | null {
   if (measurement.kind !== 'distance') return null;
+  if ('perpendicular' in measurement && measurement.perpendicular) {
+    return buildPerpendicularMeasurementResultRows(
+      measurement.origin, measurement.target, unit, precision, distanceFormat,
+    ).filter(row => row.key === 'vertical' || row.key === 'horizontal')
+      .map(formatResultEntry).join('\n') || null;
+  }
   const origin = measurement.origin.designWorldPos;
   const target = measurement.target.designWorldPos;
   if (!origin || !target) return null;
@@ -722,16 +830,17 @@ export function buildMeasurementComponentsText(
     target[2] - origin[2],
   ];
   const labels = interpreted?.axisLabels ?? DISTANCE_AXIS_LABELS;
+  const fmt = lengthFormatters(unit, precision, distanceFormat);
   const deltaText = interpreted?.offsetMode === 'magnitude'
-    ? (delta: number) => formatLengthMeters(Math.abs(delta), unit, precision)
-    : (delta: number) => formatSignedLengthMeters(delta, unit, precision);
+    ? (delta: number) => fmt.plain(Math.abs(delta))
+    : fmt.signed;
   return deltas
     .map((delta, index) => `${labels[index]} ${deltaText(delta)}`)
     .join('\n');
 }
 
 function formatFrameName(frame: ResolvedReferenceFrame): string {
-  return frame.kind === 'world' ? 'World' : `WRT ${formatPdmsRef(frame.refno)}`;
+  return frame.kind === 'world' ? '世界坐标系' : `参考构件 ${formatPdmsRef(frame.refno)}`;
 }
 
 function formatFramePosition(

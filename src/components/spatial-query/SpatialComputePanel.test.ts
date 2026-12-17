@@ -3,6 +3,7 @@ import { createApp, h, nextTick } from 'vue';
 
 import SpatialComputePanel from './SpatialComputePanel.vue';
 
+import { useClearanceStore } from '@/clearance/stores/useClearanceStore';
 import { resetSpatialComputeStore, useSpatialCompute } from '@/composables/useSpatialCompute';
 
 /** viewerContext 桩：行悬停/跳转测试往里塞 viewport 与场景间谍。 */
@@ -28,6 +29,7 @@ vi.mock('@/composables/useSelectionStore', () => ({
 const spatialQueryStub = vi.hoisted(() => {
   const draft = {
     mode: '',
+    resultView: 'list',
     distanceCenterSource: '',
     refno: '',
     radius: 0,
@@ -41,11 +43,13 @@ const spatialQueryStub = vi.hoisted(() => {
   };
   return {
     draft,
-    resultSet: { value: { items: [{ refno: '24381_9' }] } },
+    resultSet: { value: { items: [{ refno: '24381_9' }] } as { items: { refno: string }[]; request?: { refno: string }; fullMatches?: { refnos: string[] } } },
     error: { value: '' },
     setMode: vi.fn((mode: string) => { draft.mode = mode; }),
     submitQuery: vi.fn(async () => {}),
-    loadResults: vi.fn(async () => {}),
+    loadResults: vi.fn(async (_options: { signal: AbortSignal }) => {}),
+    countLoadTargets: vi.fn(() => 1),
+    currentQuerySignal: () => undefined,
     isolateResults: vi.fn(),
     isolateRefnos: vi.fn(),
     showOnlySceneObjects: vi.fn(),
@@ -130,6 +134,31 @@ describe('SpatialComputePanel · BRAN 净距的类型 facet', () => {
     resetSpatialComputeStore();
   });
 
+  it('扩展核查按预置组内的 NOUN 去重计数，保留截断提示', async () => {
+    const response = {
+      success: true, truncated_candidates: true, noun_counts: { WALL: 4, PANE: 6 },
+      nearest_by_group: [{
+        group: 'wall', nouns: ['WALL', 'PANE', 'WALL'],
+        candidates: [candidate('24381_1', 'WALL', 10), candidate('24381_2', 'PANE', 20), candidate('24381_3', 'PANE', 30)],
+      }],
+    };
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => Response.json(response)));
+    mounted = mountPanel();
+    const store = useSpatialCompute();
+    store.currentScenarioState.value.structureCategory = 'wall';
+    await store.submitScenario();
+    await nextTick();
+    const coverage = mounted.host.querySelector('[data-testid="bran-clearance-coverage"]')!;
+    expect(coverage.textContent).toContain('7 项未列出');
+    expect(coverage.textContent).toContain('候选总量未知');
+    expect(mounted.host.querySelector<HTMLButtonElement>('[data-testid="bran-expand-refine"]')!.disabled).toBe(false);
+    response.nearest_by_group.push({ group: 'extra', nouns: ['PANE'], candidates: [candidate('24381_4', 'PANE', 60)] });
+    await store.submitScenario();
+    await nextTick();
+    expect(mounted.host.querySelector('[data-testid="bran-clearance-coverage"]')!.textContent).toContain('6 项未列出');
+    expect(store.currentScenarioState.value.candidateCount).toBe(10);
+  });
+
   it('offers wall/column/beam/slab choices and shows classification and query warnings', async () => {
     mounted = mountPanel();
     const select = mounted.host.querySelector<HTMLSelectElement>('[data-testid="structure-category"]')!;
@@ -160,8 +189,8 @@ describe('SpatialComputePanel · BRAN 净距的类型 facet', () => {
     await nextTick();
 
     expect(host.querySelector('[data-testid="bran-noun-facet"]')?.textContent).toContain('半径内 2 类 / 10 个候选');
-    expect(host.querySelector('[data-testid="bran-noun-facet"]')?.textContent).toContain('已排除自身成员 37 个');
-    expect(chipTexts(host)).toEqual(['WALL 3|true', 'SCTN 7|true']);
+    expect(host.querySelector('[data-testid="bran-noun-facet"]')?.textContent).toContain('已排除自身构件 37 个');
+    expect(chipTexts(host)).toEqual(['墙体 3|true', '型钢 7|true']);
     expect(rowStates(host)).toEqual(['24381_1|true', '24381_11|false', '24381_3|true']);
     expect(host.querySelector('[data-testid="bran-draw-toggle-WALL:24381_1"]')?.textContent?.trim()).toBe('已标注');
     expect(host.querySelector('[data-testid="bran-draw-toggle-WALL:24381_11"]')?.textContent?.trim()).toBe('标注');
@@ -178,6 +207,7 @@ describe('SpatialComputePanel · BRAN 净距的类型 facet', () => {
       const hit = new URL(url, 'http://localhost').searchParams.get('target_refno') === '24381/11';
       return Response.json({
         success: true, unit: 'mm', method: 'surface_to_surface', accuracy_class: 'exact-surface', error_bound_mm: 0.5,
+        source: { refno: '24381/145018' }, target: { refno: new URL(url, 'http://localhost').searchParams.get('target_refno') },
         warnings: hit ? ['按重叠中心定位'] : [],
         result: {
           distance_mm: hit ? 0 : 200, intersects: hit, witness: hit ? 'aabb-overlap-center' : 'closest-points',
@@ -195,15 +225,15 @@ describe('SpatialComputePanel · BRAN 净距的类型 facet', () => {
     const listed = host.querySelector<HTMLButtonElement>('[data-testid="bran-refine-listed"]')!;
     expect(listed.textContent).toContain('精算列表 (3)');
     const coverage = host.querySelector('[data-testid="bran-clearance-coverage"]')!;
-    expect(coverage.textContent).toContain('3 项净距待核实');
-    expect(coverage.textContent).toContain('7 个候选未返回');
+    expect(coverage.textContent).toContain('3 项待核实');
+    expect(coverage.textContent).toContain('7 项未列出');
     listed.click();
-    await vi.waitFor(() => expect(coverage.textContent).toContain('0 项净距待核实'));
+    await vi.waitFor(() => expect(coverage.textContent).toContain('0 项待核实'));
     expect(fetchMock).toHaveBeenCalledTimes(4);
     expect(rowStates(host)[0]).toBe('24381_11|false');
     const first = host.querySelector<HTMLElement>('[data-testid="bran-result-row"]')!;
     expect(first.textContent).toContain('相交');
-    expect(first.textContent).not.toContain('相交?');
+    expect(first.textContent).not.toContain('可能相交');
     expect(first.textContent).toContain('近似定位');
     expect(host.querySelector('[data-testid="clearance-warnings"]')?.textContent).toContain('24381_11 · 按重叠中心定位');
     first.querySelectorAll('button')[2]!.click();
@@ -225,7 +255,7 @@ describe('SpatialComputePanel · BRAN 净距的类型 facet', () => {
 
     host.querySelector<HTMLButtonElement>('[data-testid="bran-noun-chip-WALL"]')!.click();
     await nextTick();
-    expect(chipTexts(host)).toEqual(['WALL 3|false', 'SCTN 7|true']);
+    expect(chipTexts(host)).toEqual(['墙体 3|false', '型钢 7|true']);
     expect(rowStates(host)).toEqual(['24381_3|true']);
     expect(store.scenarios.branNearestClearance.annotationCandidates.map((item) => item.candidate.refno)).toEqual(['24381_3']);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -233,7 +263,7 @@ describe('SpatialComputePanel · BRAN 净距的类型 facet', () => {
     host.querySelector<HTMLButtonElement>('[data-testid="bran-noun-facet-none"]')!.click();
     await nextTick();
     expect(rowStates(host)).toEqual([]);
-    expect(host.textContent).toContain('所有类型都已取消勾选');
+    expect(host.textContent).toContain('勾选类型查看候选');
 
     host.querySelector<HTMLButtonElement>('[data-testid="bran-noun-facet-all"]')!.click();
     await nextTick();
@@ -288,8 +318,32 @@ describe('SpatialComputePanel · BRAN 中心线范围显示', () => {
     expect(spatialQueryStub.draft.specValues).toEqual([]);
     expect(spatialQueryStub.draft.onlyLoaded).toBe(false);
     expect(spatialQueryStub.submitQuery).toHaveBeenCalledTimes(1);
-    expect(spatialQueryStub.loadResults).toHaveBeenCalledWith({ onlyUnloaded: true, flyTo: true });
+    expect(spatialQueryStub.loadResults).toHaveBeenCalledWith(expect.objectContaining({ onlyUnloaded: true, flyTo: true, signal: expect.anything() }));
     expect(spatialQueryStub.isolateResults).toHaveBeenCalledWith(['24381_145018']);
+  });
+
+  it('中心线范围等待加载时已切换结果，不能把新结果隔离', async () => {
+    let resolve!: () => void;
+    spatialQueryStub.loadResults.mockImplementationOnce(() => new Promise<void>(done => { resolve = done; }));
+    mounted = mountPanel();
+    useSpatialCompute().scenarios.branNearestClearance.suppoRefno = '24381_145018';
+    mounted.host.querySelector<HTMLButtonElement>('[data-testid="bran-range-show"]')!.click();
+    await vi.waitFor(() => expect(spatialQueryStub.loadResults).toHaveBeenCalled());
+    spatialQueryStub.resultSet.value = { items: [{ refno: '24381_11' }], request: { refno: '24381_12' } };
+    resolve();
+    await vi.waitFor(() => expect(mounted!.host.querySelector<HTMLButtonElement>('[data-testid="bran-range-show"]')!.disabled).toBe(false));
+    expect(spatialQueryStub.isolateResults).not.toHaveBeenCalled();
+  });
+
+  it('大范围仅返回层级和去重全集时仍加载并隔离命中模型', async () => {
+    spatialQueryStub.resultSet.value = { items: [], fullMatches: { refnos: ['24381_9'] } };
+    spatialQueryStub.draft.resultView = 'list';
+    mounted = mountPanel();
+    useSpatialCompute().scenarios.branNearestClearance.suppoRefno = '24381_145018';
+    mounted.host.querySelector<HTMLButtonElement>('[data-testid="bran-range-show"]')!.click();
+    await vi.waitFor(() => expect(spatialQueryStub.isolateResults).toHaveBeenCalledWith(['24381_145018']));
+    expect(spatialQueryStub.draft.resultView).toBe('tree');
+    expect(spatialQueryStub.loadResults).toHaveBeenCalledOnce();
   });
 
   it('没有 BRAN / 非法范围：内联报错且不发查询', async () => {
@@ -301,7 +355,7 @@ describe('SpatialComputePanel · BRAN 中心线范围显示', () => {
 
     host.querySelector<HTMLButtonElement>('[data-testid="bran-range-show"]')!.click();
     await nextTick();
-    expect(host.querySelector('[data-testid="bran-range-error"]')?.textContent).toContain('先选中一个 BRAN');
+    expect(host.querySelector('[data-testid="bran-range-error"]')?.textContent).toContain('请先选择管道');
     expect(spatialQueryStub.submitQuery).not.toHaveBeenCalled();
 
     store.scenarios.branNearestClearance.suppoRefno = '24381_145018';
@@ -333,7 +387,7 @@ describe('SpatialComputePanel · BRAN 中心线范围显示', () => {
   });
 });
 
-describe('SpatialComputePanel · BRAN 净距 X 光查看', () => {
+describe('SpatialComputePanel · BRAN 净距 淡化其他', () => {
   let mounted: ReturnType<typeof mountPanel> | null = null;
 
   beforeEach(() => {
@@ -361,12 +415,12 @@ describe('SpatialComputePanel · BRAN 净距 X 光查看', () => {
 
     // 默认每类标注最近 1 条：24381_1(WALL) + 24381_3(SCTN)
     const toggle = host.querySelector<HTMLButtonElement>('[data-testid="bran-xray-toggle"]')!;
-    expect(toggle.textContent?.trim()).toBe('X 光查看');
+    expect(toggle.textContent?.trim()).toBe('淡化其他');
     toggle.click();
     await vi.waitFor(() => expect(spatialQueryStub.isolateRefnos).toHaveBeenCalledTimes(1));
     expect(spatialQueryStub.isolateRefnos).toHaveBeenLastCalledWith(['24381_145018', '24381_1', '24381_3']);
     await nextTick();
-    expect(toggle.textContent?.trim()).toBe('退出 X 光');
+    expect(toggle.textContent?.trim()).toBe('取消淡化');
     expect(toggle.getAttribute('aria-pressed')).toBe('true');
 
     // 取消 SCTN chip → 标注集变小 → 自动按新集重隔离
@@ -378,7 +432,7 @@ describe('SpatialComputePanel · BRAN 净距 X 光查看', () => {
     toggle.click();
     await vi.waitFor(() => expect(spatialQueryStub.restoreScene).toHaveBeenCalledTimes(1));
     await nextTick();
-    expect(toggle.textContent?.trim()).toBe('X 光查看');
+    expect(toggle.textContent?.trim()).toBe('淡化其他');
   });
 
   it('X 光开着时标注集清空 → 恢复场景但保留模式；候选回填自动重放；无候选且无模式时按钮禁用', async () => {
@@ -492,6 +546,71 @@ describe('SpatialComputePanel · 行与三维标注联动', () => {
     expect(setHover).toHaveBeenNthCalledWith(2, null);
   });
 
+  it.each(['再跳转', '清空', '换管', '卸载'])('加载第一行时%s，迟到的补装不会再选中或移动镜头', async action => {
+    const flyTo = vi.fn();
+    const scene = { ensureRefnos: vi.fn(), setObjectsVisible: vi.fn(), setObjectsSelected: vi.fn(), getAABB: vi.fn() };
+    viewerContextStub.viewerRef.value = { scene, cameraFlight: { flyTo } };
+    mounted = mountPanel();
+    const store = useSpatialCompute();
+    await store.submitScenario();
+    await nextTick();
+    let resolve!: () => void;
+    spatialQueryStub.ensureRefnosLoaded.mockImplementationOnce(() => new Promise(done => {
+      resolve = () => done({ ok: [], fail: [] });
+    }));
+    const rows = mounted.host.querySelectorAll<HTMLElement>('[data-testid="bran-result-row"]');
+    rows[0]!.querySelectorAll('button')[2]!.click();
+    if (action === '再跳转') {
+      rows[1]!.querySelectorAll('button')[2]!.click();
+      await vi.waitFor(() => expect(flyTo).toHaveBeenCalledOnce());
+      expect(scene.setObjectsSelected).toHaveBeenCalledWith(['24381_11'], true);
+    }
+    if (action === '清空') store.resetScenario();
+    if (action === '换管') store.currentScenarioState.value.suppoRefno = '24381_9999';
+    if (action === '卸载') {
+      mounted.unmount();
+      mounted = null;
+    }
+    resolve();
+    await new Promise(done => setTimeout(done, 0));
+    expect(flyTo).toHaveBeenCalledTimes(action === '再跳转' ? 1 : 0);
+    expect(scene.setObjectsSelected).not.toHaveBeenCalledWith(['24381_1'], true);
+  });
+
+  it.each(['恢复', '换管', '重算'])('范围显示等待补装时%s，旧查询不能飞行或隔离', async action => {
+    let resolve!: () => void;
+    spatialQueryStub.loadResults.mockImplementationOnce(() => new Promise<void>(done => { resolve = done; }));
+    mounted = mountPanel();
+    const store = useSpatialCompute();
+    mounted.host.querySelector<HTMLButtonElement>('[data-testid="bran-range-show"]')!.click();
+    await vi.waitFor(() => expect(spatialQueryStub.loadResults).toHaveBeenCalled());
+    const [options] = spatialQueryStub.loadResults.mock.calls.at(-1)!;
+    expect(options.signal.aborted).toBe(false);
+    if (action === '恢复') mounted.host.querySelector<HTMLButtonElement>('[data-testid="bran-range-restore"]')!.click();
+    if (action === '换管') store.currentScenarioState.value.suppoRefno = '24381_8888';
+    if (action === '重算') await store.submitScenario();
+    expect(options.signal.aborted).toBe(true);
+    resolve();
+    await new Promise(done => setTimeout(done, 0));
+    expect(spatialQueryStub.isolateResults).not.toHaveBeenCalled();
+  });
+
+  it.each(['structureCategory', 'verticalNouns', 'excludeNouns', 'targetNouns', 'structuralAngleDeg'] as const)(
+    '修改 %s 后提示重算并禁用旧列表的精算与标注', async field => {
+      mounted = mountPanel();
+      const store = useSpatialCompute();
+      await store.submitScenario();
+      const state = store.currentScenarioState.value;
+      if (field === 'structureCategory') state.structureCategory = 'slab';
+      else state[field] = field === 'structuralAngleDeg' ? '6' : 'COLU';
+      await nextTick();
+      expect(mounted.host.textContent).toContain('查询条件已变');
+      for (const id of ['bran-refine-all', 'bran-refine-WALL:24381_1', 'bran-expand-refine', 'bran-draw-toggle-WALL:24381_1']) {
+        expect(mounted.host.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.disabled).toBe(true);
+      }
+    },
+  );
+
   it('「跳转」选中目标并飞到整条净距段（两端留 500mm）而不是构件包围盒', async () => {
     const flyTo = vi.fn();
     const scene = {
@@ -573,7 +692,8 @@ describe('SpatialComputePanel · 行与三维标注联动', () => {
     expect(spatialQueryStub.ensureRefnosLoaded).toHaveBeenCalled();
     });
 
-    it('算完自动隔离：源管 + 最近目标实体、其余半透明（按钮变「退出 X 光」，可再点退出）', async () => {
+    it('算完自动隔离：源管 + 最近目标实体、其余半透明（按钮变「取消淡化」，可再点退出）', async () => {
+      useClearanceStore().setXrayUnrelatedModels(true);
       viewerContextStub.viewerRef.value = { scene: { ensureRefnos, getAABB }, cameraFlight: { flyTo } };
       mounted = mountPanel();
       const { host } = mounted;
@@ -586,12 +706,23 @@ describe('SpatialComputePanel · 行与三维标注联动', () => {
     // 源 BRAN 整根 + 本次画出的最近目标（未画出的 24381_11 不在内）
     expect(spatialQueryStub.isolateRefnos).toHaveBeenCalledWith(['24381_145018', '24381_1', '24381_3']);
     await nextTick();
-    expect(host.querySelector('[data-testid="bran-xray-toggle"]')?.textContent?.trim()).toBe('退出 X 光');
+    expect(host.querySelector('[data-testid="bran-xray-toggle"]')?.textContent?.trim()).toBe('取消淡化');
 
-    // 再点一次退出 → 还原场景、按钮回到「X 光查看」
+    // 再点一次退出 → 还原场景、按钮回到「淡化其他」
     host.querySelector<HTMLButtonElement>('[data-testid="bran-xray-toggle"]')!.click();
     await vi.waitFor(() => expect(spatialQueryStub.restoreScene).toHaveBeenCalled());
-    expect(host.querySelector('[data-testid="bran-xray-toggle"]')?.textContent?.trim()).toBe('X 光查看');
+    expect(host.querySelector('[data-testid="bran-xray-toggle"]')?.textContent?.trim()).toBe('淡化其他');
+    });
+
+    it('关闭全局淡化时只定位，仍可手动切换局部淡化', async () => {
+      useClearanceStore().setXrayUnrelatedModels(false);
+      viewerContextStub.viewerRef.value = { scene: { ensureRefnos, getAABB }, cameraFlight: { flyTo } };
+      mounted = mountPanel();
+      mounted.host.querySelector<HTMLButtonElement>('[data-testid="bran-compute-run"]')!.click();
+      await vi.waitFor(() => expect(flyTo).toHaveBeenCalledTimes(1));
+      expect(spatialQueryStub.isolateRefnos).not.toHaveBeenCalled();
+      mounted.host.querySelector<HTMLButtonElement>('[data-testid="bran-xray-toggle"]')!.click();
+      await vi.waitFor(() => expect(spatialQueryStub.isolateRefnos).toHaveBeenCalledTimes(1));
     });
 
     it('查询失败时不乱动相机', async () => {
@@ -628,8 +759,8 @@ describe('SpatialComputePanel · 行与三维标注联动', () => {
 
     expect(store.currentScenarioState.value.resultRows[0]?.intersects).toBe(true);
     const row = host.querySelector<HTMLElement>('[data-testid="bran-result-row"]')!;
-    expect(row.textContent).toContain('相交?');
-    expect(row.querySelector('.text-amber-600')).not.toBeNull();
+    expect(row.textContent).toContain('可能相交');
+    expect(row.querySelector('.m-warning')?.textContent).toContain('≈');
   });
 
   it('D5 双向跳转：点击「去查周边管道净距 →」把当前 BRAN 带入 usePipeDistanceStore 并触发 panel.pipeDistance.open', async () => {
@@ -653,6 +784,16 @@ describe('SpatialComputePanel · 行与三维标注联动', () => {
       expect(pipeStore.detectionMode.value).toBe('all-pairs');
       expect(pipeStore.selectedBranRefnos.value).toEqual(['24381_146830']);
       expect(commands).toContain('panel.pipeDistance.open');
+
+      const scenario = store.scenarios.branNearestClearance;
+      scenario.queriedSourceRefno = '24381_146830';
+      scenario.suppoRefno = '24381/146831';
+      await nextTick();
+      expect(jumpBtn!.title).toContain('24381_146831');
+      expect(host.textContent).toContain('编号或半径已变');
+      jumpBtn!.click();
+      expect(pipeStore.selectedBranRefnos.value).toEqual(['24381_146831']);
+      expect(scenario.queriedSourceRefno).toBe('24381_146830');
     } finally {
       off();
     }
@@ -683,7 +824,7 @@ describe('SpatialComputePanel · 行与三维标注联动', () => {
 
     const warningsEl = host.querySelector<HTMLElement>('[data-testid="clearance-warnings"]');
     expect(warningsEl).not.toBeNull();
-    expect(warningsEl!.textContent).toContain('vertical_nouns');
+    expect(warningsEl!.textContent).toContain('未按高差计算');
     expect(warningsEl!.textContent).toContain('FLOOR');
   });
 

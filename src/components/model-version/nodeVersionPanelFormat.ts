@@ -1,6 +1,8 @@
 import type { ModelNodeDiffRow, ModelVersionImpactKind } from '@/model-source';
 import type { AttributeNetDiffView } from '@/utils/nodeVersionTimeline';
 
+import { propertyValue } from '@/utils/propertyDisplay';
+
 /** 差异摘要里有变的一行 + 它所属的单元（面板 `changedElementRows` 拼的，属性对比 tab 列的） */
 export type ChangedElementRow = ModelNodeDiffRow & { unitRefno: string | null; unitNoun: string | null };
 
@@ -30,7 +32,7 @@ export const STATUS_CLASS: Record<string, string> = {
 };
 
 /** 属性净差的去向（服务端 `kind`）：created = A 侧不存在，deleted = B 侧不存在 */
-export const DIFF_KIND_LABEL: Record<string, string> = { created: 'A 侧不存在 · 新建', modified: '修改', deleted: 'B 侧不存在 · 已删', unchanged: '无变化' };
+export const DIFF_KIND_LABEL: Record<string, string> = { created: '新增', modified: '修改', deleted: '已删除', unchanged: '无变化' };
 
 /** 成员表两端真差的一句话：`新增 n · 移除 m · 重排` */
 export function membersText(members: NonNullable<AttributeNetDiffView['members']>): string {
@@ -42,10 +44,10 @@ export function membersText(members: NonNullable<AttributeNetDiffView['members']
 }
 
 /** 服务端的变化记录没有 unset 位。保留空字符串，避免把它同缺值混淆。 */
-export function historyValueText(value: string | null, absent: boolean): string {
+export function historyValueText(name: string, value: string | null, absent: boolean): string {
   if (absent) return '该版不存在';
   if (value === null) return '未设置或无此属性';
-  return value || '空字符串';
+  return value ? propertyValue(name, value) : '空字符串';
 }
 
 /** 一格净差的取数口径，写在表底：服务端两端直接读终态，还是旧服务端下折出来的 */

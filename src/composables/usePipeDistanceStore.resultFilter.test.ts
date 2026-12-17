@@ -47,6 +47,44 @@ describe('usePipeDistanceStore · 结果筛选与单条切换', () => {
     return store.pipeResults.value.map(record => record.id);
   }
 
+  it('仅标当前随选中项切换，不改隐藏集、列表或其他构件的净距', () => {
+    const store = usePipeDistanceStore();
+    const clearance = useClearanceStore();
+    const [first, second, third] = ids(store);
+    const wall = { ...store.pipeResults.value[0]!, id: 'wall', targetNoun: 'WALL' };
+    clearance.upsertRecord(wall);
+    store.toggleResultHidden(third!);
+    store.setActiveResult(second!);
+    store.onlyActiveAnnotation.value = true;
+    const drawn = () => store.annotationRecords.value.map(item => item.id);
+    expect(drawn()).toEqual([second, wall.id]);
+    store.setActiveResult(third!);
+    expect(drawn()).toEqual([wall.id]);
+    store.setActiveResult(first!);
+    expect(drawn()).toEqual([first, wall.id]);
+    expect(store.visibleResults.value).toHaveLength(3);
+    store.setResultMinDistance(100);
+    expect(drawn()).toEqual([second, wall.id]);
+    store.setResultMinDistance(700);
+    expect(drawn()).toEqual([wall.id]);
+    store.onlyActiveAnnotation.value = false;
+    expect(drawn()).toEqual([wall.id]);
+    store.setResultMinDistance(null);
+    expect(store.annotationRecords.value).toEqual(clearance.visibleRecords.value);
+    expect([...store.hiddenResultIds.value]).toEqual([third]);
+    store.resetResultFilters();
+  });
+
+  it('仅标当前在清空当前模式或重置筛选后恢复', () => {
+    const store = usePipeDistanceStore();
+    store.onlyActiveAnnotation.value = true;
+    store.resetResultFilters();
+    expect(store.onlyActiveAnnotation.value).toBe(false);
+    store.onlyActiveAnnotation.value = true;
+    store.clearModeResults();
+    expect(store.onlyActiveAnnotation.value).toBe(false);
+  });
+
   it('初始 visibleResults = 全部记录', () => {
     const store = usePipeDistanceStore();
     expect(store.pipeResults.value).toHaveLength(4);

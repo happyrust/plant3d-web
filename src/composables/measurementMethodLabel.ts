@@ -40,7 +40,7 @@ export function computationMethodLabel(method: ComputationMethod): string {
     case 'pipe-capsule-bound':
       return '管端胶囊体下界（真实净距更大）';
     case 'legacy-unknown':
-      return '近似（口径未知）';
+      return '近似（精度未知）';
     default: {
       const _exhaustive: never = method;
       throw new Error(`unhandled computation method: ${String(_exhaustive)}`);
@@ -64,6 +64,12 @@ export function measurementMethodBadge(provenance: ComputationProvenance | undef
 export function computationWarningsText(warnings: readonly ComputationWarning[] | undefined | null): string {
   if (!warnings || warnings.length === 0) return '';
   return warnings
-    .map(warning => (warning.message?.trim() ? warning.message.trim() : warning.code))
+    .map(({ code, message }) => {
+      const text = message?.trim();
+      if (code === 'LEGACY_PROVENANCE_UNKNOWN' && (!text || text === 'Legacy measurement did not record its computation method or accuracy.')) {
+        return '未记录计算方法';
+      }
+      return text || '请核实测量精度';
+    })
     .join('；');
 }

@@ -14,12 +14,12 @@ export const DISPLAY_THEMES: readonly DisplayTheme[] = Object.freeze(['default',
  * 与 ribbon「设置 → 模型显示」的切换项共用同一份定义。
  */
 export const DISPLAY_THEME_PRESETS: { mode: DisplayTheme; label: string; colorHint: string; title?: string }[] = [
-  { mode: 'e3d', label: 'E3D 专业色', colorHint: '#4682B4', title: 'web 自定的 E3D 风格：类型基色 + 专业着色 + 重点构件强调' },
+  { mode: 'e3d', label: 'E3D 专业色', colorHint: '#4682B4', title: '按专业配色，突出阀门、法兰和仪表' },
   {
     mode: 'e3dFactory',
     label: 'E3D 出厂',
     colorHint: '#bdbdbd',
-    title: '出厂 E3D 3.1：autocolour 关，所有元素 Add element colour = lightgrey #bdbdbd（PDMS 颜色表）',
+    title: '使用出厂配色，所有构件显示为浅灰色',
   },
   { mode: 'default', label: '默认', colorHint: '#90a4ae' },
   { mode: 'design3d', label: '三维设计', colorHint: '#4CAF50' },

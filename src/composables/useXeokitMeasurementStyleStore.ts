@@ -69,6 +69,7 @@ export type XeokitMeasurementStyleConfig = {
   distanceShowTotalLabel: boolean;
   distanceShowMarkers: boolean;
   distanceShowAxisBreakdown: boolean;
+  shortestShowAxisBreakdown: boolean;
   /**
    * E3D「Show linear dimension」：是否显示两点间的直接斜线尺寸。
    * 它是显示选项，不决定测量结果是否保留。
@@ -148,6 +149,7 @@ export const DEFAULT_XEOKIT_MEASUREMENT_STYLE: Readonly<XeokitMeasurementStyleCo
   distanceShowMarkers: true,
   // 当前 World 笛卡尔坐标下默认显示三个轴向分量。
   distanceShowAxisBreakdown: true,
+  shortestShowAxisBreakdown: false,
   showDirectLinearDimension: true,
   perpendicularTo: false,
   angleMeasureVariant: 'three-point',
@@ -287,6 +289,9 @@ function loadPersisted(scope = getCurrentStorageScope()): XeokitMeasurementStyle
       distanceShowTotalLabel: parsed.distanceShowTotalLabel ?? DEFAULT_XEOKIT_MEASUREMENT_STYLE.distanceShowTotalLabel,
       distanceShowMarkers: parsed.distanceShowMarkers ?? DEFAULT_XEOKIT_MEASUREMENT_STYLE.distanceShowMarkers,
       distanceShowAxisBreakdown,
+      shortestShowAxisBreakdown: typeof parsed.shortestShowAxisBreakdown === 'boolean'
+        ? parsed.shortestShowAxisBreakdown
+        : !showDirectLinearDimension && distanceShowAxisBreakdown,
       showDirectLinearDimension,
       perpendicularTo: parsed.perpendicularTo === true,
       // 没有这一格就是三点角（E3D 两个按钮里 Web 原本只有这一个）。

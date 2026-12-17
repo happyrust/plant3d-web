@@ -8,12 +8,12 @@
  * 非模态卡片（不挡画布），标题栏可拖；状态在 `useRoomInfo`，打开入口：PDMS 树 / 房间树 / 三维视口
  * 右键「查看关联房间」、属性面板「房间」钮。
  */
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 import { DoorOpen, ListTree, LoaderCircle, X } from 'lucide-vue-next';
 
 import { useRoomClip } from '@/composables/useRoomClip';
-import { MEMBER_PREVIEW_LIMIT, useRoomInfo } from '@/composables/useRoomInfo';
+import { useRoomInfo } from '@/composables/useRoomInfo';
 import { cn } from '@/lib/utils';
 
 const roomInfo = useRoomInfo();
@@ -56,21 +56,41 @@ const focusedPanelCount = computed(() => roomInfo.roomOptionOf(focusedRoom.value
 const cardPos = ref<{ left: number; top: number } | null>(null);
 const cardEl = ref<HTMLElement | null>(null);
 
+function keepInView(el: HTMLElement, left: number, top: number) {
+  const inset = 8;
+  return {
+    left: Math.max(inset, Math.min(left, window.innerWidth - el.offsetWidth - inset)),
+    top: Math.max(inset, Math.min(top, window.innerHeight - el.offsetHeight - inset)),
+  };
+}
+
+// 拖动后展开成员或缩小窗口时，标题栏和操作区仍留在视口内。
+watch(cardEl, (el, _prev, onCleanup) => {
+  if (!el) return;
+  const fit = () => {
+    const pos = cardPos.value;
+    if (pos) cardPos.value = keepInView(el, pos.left, pos.top);
+  };
+  const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
+  observer?.observe(el);
+  window.addEventListener('resize', fit);
+  onCleanup(() => {
+    observer?.disconnect();
+    window.removeEventListener('resize', fit);
+  });
+}, { flush: 'post' });
+
 function onHeaderPointerDown(e: PointerEvent) {
   if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
   const el = cardEl.value;
   if (!el) return;
-  const rect = el.getBoundingClientRect();
-  const start = cardPos.value ?? { left: rect.left, top: rect.top };
+  const start = el.getBoundingClientRect();
   const startX = e.clientX;
   const startY = e.clientY;
   const header = e.currentTarget as HTMLElement;
   header.setPointerCapture(e.pointerId);
   const move = (ev: PointerEvent) => {
-    cardPos.value = {
-      left: Math.min(Math.max(0, start.left + ev.clientX - startX), Math.max(0, window.innerWidth - 120)),
-      top: Math.min(Math.max(0, start.top + ev.clientY - startY), Math.max(0, window.innerHeight - 60)),
-    };
+    cardPos.value = keepInView(el, start.left + ev.clientX - startX, start.top + ev.clientY - startY);
   };
   const stop = (ev: PointerEvent) => {
     header.removeEventListener('pointermove', move);
@@ -89,12 +109,14 @@ function onHeaderPointerDown(e: PointerEvent) {
     <div v-if="roomInfo.open.value"
       ref="cardEl"
       data-testid="room-info-dialog"
-      class="fixed z-[9998] flex w-[380px] flex-col overflow-hidden rounded-md border border-border bg-background shadow-lg"
+      class="room-info fixed z-[9998] flex flex-col overflow-hidden border border-border bg-background"
+      role="dialog"
+      aria-label="关联房间"
       :style="cardPos
         ? { left: `${cardPos.left}px`, top: `${cardPos.top}px`, right: 'auto' }
-        : { right: '16px', top: '140px' }">
+        : undefined">
       <!-- 标题栏（拖拽把手） -->
-      <div class="flex cursor-move select-none items-center gap-1.5 border-b border-border bg-muted/50 px-3 py-2"
+      <div class="flex shrink-0 cursor-move touch-none select-none items-center gap-1.5 border-b border-border bg-muted/50 px-3 py-1.5"
         @pointerdown="onHeaderPointerDown">
         <DoorOpen class="h-3.5 w-3.5 text-muted-foreground" />
         <span class="text-xs font-medium text-foreground">关联房间</span>
@@ -103,20 +125,21 @@ function onHeaderPointerDown(e: PointerEvent) {
         </span>
         <button type="button"
           class="inline-flex h-5 w-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground"
-          title="关闭"
+          title="关闭关联房间"
+          aria-label="关闭关联房间"
           @click="roomInfo.close">
           <X class="h-3.5 w-3.5" />
         </button>
       </div>
 
-      <div class="max-h-[70vh] min-h-0 overflow-y-auto">
+      <div class="min-h-0 overflow-y-auto overscroll-contain">
         <!-- 归属查询四态 -->
         <div v-if="roomInfo.phase.value === 'loading'" class="flex items-center gap-2 px-3 py-4 text-xs text-muted-foreground">
           <LoaderCircle class="h-3.5 w-3.5 animate-spin" /> 归属加载中…
         </div>
         <div v-else-if="roomInfo.phase.value === 'error'" class="px-3 py-3">
           <div class="rounded bg-destructive/10 px-2 py-1.5 text-xs text-destructive">
-            房间归属查询失败：{{ roomInfo.errorMessage.value }}
+            {{ roomInfo.errorMessage.value }}
           </div>
           <button type="button" class="mt-2 rounded border border-border px-2 py-0.5 text-xs hover:bg-muted" @click="roomInfo.retry">重试</button>
         </div>
@@ -138,14 +161,14 @@ function onHeaderPointerDown(e: PointerEvent) {
                   m.roomRefno ? 'hover:bg-muted' : 'cursor-default opacity-60',
                   focusedRoom === m.roomRefno && 'bg-accent/60',
                 )"
-                :title="m.roomRefno ? `${m.roomRefno} · 面板 ${m.panelRefno}` : `面板 ${m.panelRefno} 不在在册房间名下`"
+                :title="m.roomRefno ? `${m.roomRefno} · 面板 ${m.panelRefno}` : `面板 ${m.panelRefno} 未关联在册房间`"
                 @click="m.roomRefno && roomInfo.focusRoom(m.roomRefno)">
                 <DoorOpen :class="cn('h-3.5 w-3.5 shrink-0', focusedRoom === m.roomRefno ? 'text-primary' : 'text-muted-foreground')" />
                 <span class="shrink-0 font-medium text-foreground">{{ m.roomNum ?? '—' }}</span>
                 <span v-if="i === 0" class="shrink-0 rounded bg-success-subtle px-1 text-[10px] text-success">主归属</span>
                 <span v-if="m.viaMember" class="shrink-0 rounded bg-muted px-1 text-[10px] text-muted-foreground">经子件</span>
                 <span class="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">
-                  {{ m.roomRefno ? (roomInfo.roomOptionOf(m.roomRefno)?.name ?? '') : '面板不在册（陈旧边）' }}
+                  {{ m.roomRefno ? (roomInfo.roomOptionOf(m.roomRefno)?.name ?? '') : '面板关联已失效' }}
                 </span>
                 <span class="shrink-0 font-mono text-[10px] text-muted-foreground">
                   {{ m.insideCount !== null ? `顶点 ${m.insideCount}/8` : '' }}{{ m.centerDist !== null ? ` · ${formatDist(m.centerDist)}` : '' }}
@@ -165,7 +188,7 @@ function onHeaderPointerDown(e: PointerEvent) {
             <button type="button" class="mt-2 rounded border border-border px-2 py-0.5 text-xs hover:bg-muted" @click="roomInfo.focusRoom(focusedRoom)">重试</button>
           </div>
           <template v-else-if="roomInfo.detailPhase.value === 'ready' && focusedNode">
-            <div class="mx-3 mt-2 rounded-md border border-border bg-muted/30 px-2.5 py-2">
+            <div class="border-b border-border bg-muted/30 px-3 py-2">
               <div class="flex items-baseline gap-2">
                 <span class="text-sm font-semibold text-foreground">{{ focusedNode.room_num || '—' }}</span>
                 <span class="min-w-0 flex-1 truncate text-[11px] text-muted-foreground" :title="focusedNode.name ?? ''">
@@ -188,7 +211,7 @@ function onHeaderPointerDown(e: PointerEvent) {
                   class="rounded border border-border bg-background px-2 py-0.5 text-[11px] hover:bg-muted"
                   data-testid="room-info-fly-to"
                   @click="roomInfo.flyToRoom">
-                  聚焦飞行
+                  定位房间
                 </button>
                 <button type="button"
                   class="rounded border border-border bg-background px-2 py-0.5 text-[11px] hover:bg-muted"
@@ -204,7 +227,8 @@ function onHeaderPointerDown(e: PointerEvent) {
                       : 'border-border bg-background text-muted-foreground hover:bg-muted',
                   )"
                   data-testid="room-info-truncate-toggle"
-                  title="切换房间视图穿墙直段截断（开启时穿墙直段在墙面截断并贴洋红断口）"
+                  :aria-pressed="roomClip.truncateEnabled.value"
+                  title="在墙面截断直管，用洋红色标出断口"
                   @click="roomClip.toggleRoomTubeTruncation()">
                   截断直段：{{ roomClip.truncateEnabled.value ? '开' : '关' }}
                 </button>
@@ -212,7 +236,7 @@ function onHeaderPointerDown(e: PointerEvent) {
                   class="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 text-[11px] hover:bg-muted"
                   data-testid="room-info-view-in-tree"
                   @click="roomInfo.viewInRoomTab(focusedRoom)">
-                  <ListTree class="h-3 w-3" />在「房间」页签查看全部
+                  <ListTree class="h-3 w-3" />在房间树中查看
                 </button>
               </div>
             </div>
@@ -234,10 +258,10 @@ function onHeaderPointerDown(e: PointerEvent) {
                 <span class="shrink-0 font-mono text-[10px] text-muted-foreground">{{ formatDist(member.distance) }}</span>
               </button>
               <div v-if="memberTotal > memberPreview.length" class="px-1.5 py-1 text-[11px] text-muted-foreground">
-                共 {{ memberTotal }} 个成员，此处预览前 {{ MEMBER_PREVIEW_LIMIT }} 个——全量层级去「房间」页签
+                已显示 {{ memberPreview.length }} 个，全部成员见房间树。
               </div>
               <div v-else-if="memberPreview.length === 0" class="px-1.5 py-1 text-[11px] text-muted-foreground">
-                这间房没有成员
+                暂无成员
               </div>
             </div>
           </template>
@@ -246,3 +270,16 @@ function onHeaderPointerDown(e: PointerEvent) {
     </div>
   </Teleport>
 </template>
+
+<style scoped>
+.room-info {
+  right: min(16px, 2.5vw);
+  top: min(140px, 16dvh);
+  width: min(380px, calc(100vw - 16px));
+  max-height: calc(84dvh - 8px);
+  border-radius: 3px;
+  box-shadow: 0 3px 13px rgb(23 45 67 / 24%);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+</style>

@@ -76,16 +76,15 @@ export function formatDimensionLabel(
   if (policy.locale !== undefined && policy.locale !== 'en-US') {
     return { ok: false, reason: 'unsupported-locale' };
   }
-  if (
-    input.authoritativeText !== undefined &&
-    input.role !== 'external' &&
-    input.role !== 'external-reference'
-  ) {
-    return { ok: false, reason: 'authoritative-text-for-user-dimension' };
-  }
-
   let text: string;
   if (input.authoritativeText !== undefined) {
+    // 净距的线型由精度决定，来源提供的整条文字已经含有 ≈ 或过期说明。
+    if (input.textSource === 'external' && (input.role === 'approximate' || input.role === 'invalid')) {
+      return { ok: true, text: input.authoritativeText };
+    }
+    if (input.role !== 'external' && input.role !== 'external-reference') {
+      return { ok: false, reason: 'authoritative-text-for-user-dimension' };
+    }
     text = input.authoritativeText;
   } else {
     if (!value.ok) return { ok: false, reason: 'invalid-value' };

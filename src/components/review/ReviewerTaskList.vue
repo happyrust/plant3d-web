@@ -525,7 +525,7 @@ onMounted(() => {
               </div>
               <div>
                 <label class="text-sm text-gray-500">编校审包编号</label>
-                <p class="font-medium">{{ selectedTask.formId || '未绑定 formId' }}</p>
+                <p class="font-medium">{{ selectedTask.formId || '未绑定单据' }}</p>
               </div>
               <div>
                 <label class="text-sm text-gray-500">状态</label>

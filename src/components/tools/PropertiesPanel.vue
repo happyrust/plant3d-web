@@ -9,7 +9,9 @@ import { openRoomInfo } from '@/composables/useRoomInfo';
 import { useSelectionStore } from '@/composables/useSelectionStore';
 import { useToolStore } from '@/composables/useToolStore';
 import { getModelSource } from '@/model-source';
+import { modelOperationError } from '@/utils/modelOperationError';
 import { requestModelVersionInspect } from '@/utils/modelUnitVersionCompare';
+import { propertyLabel, propertyValue } from '@/utils/propertyDisplay';
 
 const sel = useSelectionStore();
 const toolStore = useToolStore();
@@ -43,7 +45,7 @@ type PropertyType = 'string' | 'number' | 'boolean' | 'object' | 'null';
 
 type PropertyRow = {
   key: string;
-  value: unknown;
+  label: string;
   type: PropertyType;
   displayValue: string;
   /** 鼠标悬停展示的原始值（引用属性解析为 full_name 后，tooltip 仍保留参考号） */
@@ -98,21 +100,8 @@ function getPropertyType(v: unknown): PropertyType {
   return 'object';
 }
 
-function formatValue(v: unknown): string {
-  if (v === null) return 'null';
-  if (v === undefined) return 'undefined';
-  if (typeof v === 'string') return v;
-  if (typeof v === 'number') return String(v);
-  if (typeof v === 'boolean') return v ? 'true' : 'false';
-  try {
-    return JSON.stringify(v);
-  } catch {
-    return String(v);
-  }
-}
-
 function formatRefnoDisplay(v: unknown): string {
-  if (typeof v !== 'string') return formatValue(v);
+  if (typeof v !== 'string') return propertyValue('REFNO', v);
 
   const raw = v.trim();
   if (!raw) return raw;
@@ -197,7 +186,7 @@ const groupMembershipRows = computed<PropertyRow[]>(() => {
     seen.add(key);
     return {
       key,
-      value: item.group,
+      label: key,
       type: 'string',
       displayValue: item.direct ? `GPITEM ${slashRefno(item.via)}` : `经祖先 ${slashRefno(item.member)}`,
       title: `${item.groupNoun} ${slashRefno(item.group)} 经 GPITEM ${slashRefno(item.via)} 收录 ${slashRefno(item.member)}`,
@@ -222,21 +211,17 @@ const groups = computed<PropertyGroup[]>(() => {
       const isRefno = key.toUpperCase() === 'REFNO';
       const rawValue = data[key];
       const resolvedFullName = refFullNames.value?.[key];
-      const baseDisplay = isRefno ? formatRefnoDisplay(rawValue) : formatValue(rawValue);
+      const displayValue = resolvedFullName ?? (isRefno ? formatRefnoDisplay(rawValue) : propertyValue(key, rawValue));
+      const raw = rawValue == null || typeof rawValue === 'object' ? '' : String(rawValue);
       const row: PropertyRow = {
         key,
-        value: rawValue,
+        label: propertyLabel(key),
         type: getPropertyType(rawValue),
-        displayValue: resolvedFullName ?? baseDisplay,
-        title: resolvedFullName ? `${resolvedFullName}\n${formatValue(rawValue)}` : undefined,
+        displayValue,
+        title: raw && raw !== displayValue ? `${displayValue}\n${raw}` : undefined,
       };
 
-      // 搜索过滤
-      if (query) {
-        const matchKey = row.key.toLowerCase().includes(query);
-        const matchValue = row.displayValue.toLowerCase().includes(query);
-        if (!matchKey && !matchValue) return;
-      }
+      if (query && ![key, row.label, displayValue, raw].some((text) => text.toLowerCase().includes(query))) return;
 
       const category = classifyProperty(key);
       if (category === 'general') {
@@ -263,7 +248,7 @@ const groups = computed<PropertyGroup[]>(() => {
   }
   if (displayMode === 'all' || displayMode === 'uda') {
     if (uda.length > 0) {
-      result.push({ id: 'uda', name: 'UDA属性', rows: uda });
+      result.push({ id: 'uda', name: '自定义属性', rows: uda });
     }
   }
   if (displayMode === 'all' || displayMode === 'general') {
@@ -295,14 +280,13 @@ const diagnosticsHint = computed<{ text: string; title: string } | null>(() => {
   if (undecoded.length === 0 && conflicts.length === 0 && d.complete !== false) return null;
   const parts: string[] = [];
   if (undecoded.length > 0) parts.push(`${undecoded.length} 个属性未解码`);
-  if (conflicts.length > 0) parts.push(`${conflicts.length} 个属性形状与声明不符`);
+  if (conflicts.length > 0) parts.push(`${conflicts.length} 个属性格式不符`);
   if (d.complete === false && parts.length === 0) parts.push('属性表不完整');
-  const source = d.source ? `${d.source} 直读` : '直读';
   return {
-    text: `${source}：${parts.join('，')}`,
+    text: parts.join('，'),
     title: [
       undecoded.length > 0 ? `未解码：${undecoded.join(', ')}` : '',
-      conflicts.length > 0 ? `形状冲突：${conflicts.join(', ')}` : '',
+      conflicts.length > 0 ? `格式不符：${conflicts.join(', ')}` : '',
     ].filter(Boolean).join('\n'),
   };
 });
@@ -334,12 +318,12 @@ function isGroupCollapsed(groupId: string): boolean {
         <span v-if="sel.fullName.value" class="mr-auto truncate text-xs tabular-nums text-slate-600"
           :title="sel.selectedRefno.value">{{ sel.selectedRefno.value }}</span>
         <button type="button"
-          :title="`查看 ${sel.selectedRefno.value} 归属的全部房间`"
+          :title="`查看 ${sel.selectedRefno.value} 的关联房间`"
           data-testid="properties-rooms" @click="inspectSelectedRooms">
           <DoorOpen :size="14" />房间
         </button>
         <button type="button"
-          :title="`查看 ${sel.selectedRefno.value} 的版本历史（属性变化时间线 + 模型对比）`"
+          :title="`查看 ${sel.selectedRefno.value} 的版本历史`"
           data-testid="properties-history" @click="inspectSelectedHistory">
           <History :size="14" />历史
         </button>
@@ -351,7 +335,7 @@ function isGroupCollapsed(groupId: string): boolean {
       class="flex-shrink-0 border-b border-amber-200 bg-amber-50/80 px-3 py-1.5 text-[11px] text-amber-900"
       :data-sesno="sel.selectedVersionPin.value.sesno"
       data-testid="properties-version-pin-notice">
-      属性来自版本 <span class="font-semibold">{{ sel.selectedVersionPin.value.label }} · sesno {{ sel.selectedVersionPin.value.sesno }}</span>
+      属性来自版本 <span class="font-semibold">{{ sel.selectedVersionPin.value.label }} · {{ sel.selectedVersionPin.value.sesno }}</span>
       <span v-if="sel.selectedVersionPin.value.label === '浏览'">（随时间轴更新）</span>
     </div>
 
@@ -366,7 +350,7 @@ function isGroupCollapsed(groupId: string): boolean {
       class="flex flex-1 items-center justify-center p-3"
       data-testid="properties-deleted-notice">
       <div class="rounded bg-muted px-3 py-2 text-xs text-muted-foreground">
-        该构件已删除，属性见底部属性历史对比
+        该构件已删除，请查看属性历史对比
       </div>
     </div>
 
@@ -374,7 +358,7 @@ function isGroupCollapsed(groupId: string): boolean {
     <div v-else-if="sel.propertiesLoading.value" class="flex flex-1 items-center justify-center">
       <div class="flex items-center gap-2 text-xs text-muted-foreground">
         <div class="h-3.5 w-3.5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-        <span>加载中...</span>
+        <span>加载中…</span>
       </div>
     </div>
 
@@ -382,12 +366,11 @@ function isGroupCollapsed(groupId: string): boolean {
       {{ sel.propertiesMissing.value }}
     </div>
     <!-- 错误状态 -->
-    <details v-else-if="sel.propertiesError.value" class="p-3 text-xs leading-5 text-slate-600 [overflow-wrap:anywhere]">
-      <summary class="cursor-pointer text-red-800">属性加载失败，查看详情</summary>
-      {{ sel.propertiesError.value }}
-    </details>
+    <div v-else-if="sel.propertiesError.value" role="alert" class="p-3 text-xs leading-5 text-red-800 [overflow-wrap:anywhere]">
+      {{ modelOperationError(sel.propertiesError.value, '属性加载失败，请稍后重试') }}
+    </div>
     <div v-else-if="!sel.propertiesData.value || groups.length === 0" class="inspector-empty">
-      {{ !sel.selectedRefno.value ? '在模型树或三维视图中点击选择对象' : searchQuery ? '无匹配属性' : '暂无属性' }}
+      {{ !sel.selectedRefno.value ? '选择构件查看属性' : searchQuery ? '无匹配属性' : '暂无属性' }}
     </div>
 
     <!-- 分组属性列表 -->
@@ -402,8 +385,8 @@ function isGroupCollapsed(groupId: string): boolean {
           </button>
           <table v-if="!isGroupCollapsed(group.id)" class="w-full table-fixed" :aria-label="group.name">
             <tbody>
-              <tr v-for="row in group.rows" :key="row.key">
-                <th scope="row" class="w-[40%] truncate" :title="row.key">{{ row.key }}</th>
+              <tr v-for="row in group.rows" :key="row.key" :data-attr-key="row.key">
+                <th scope="row" class="w-[40%] truncate" :title="row.key">{{ row.label }}</th>
                 <td :title="row.title ?? row.displayValue" :class="{ 'text-slate-500': row.type === 'null' }">
                   {{ row.displayValue }}
                 </td>

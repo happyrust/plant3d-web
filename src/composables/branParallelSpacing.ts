@@ -14,6 +14,8 @@
  */
 import type { SpatialCenterlineSegment } from '@/api/genModelV1Api';
 
+export const PIPE_JOINT_TOLERANCE_MM = 1;
+
 export type Vec3Mm = { x: number; y: number; z: number };
 
 /**
@@ -402,6 +404,7 @@ export function findParallelRunPairs(
       const mid = (overlapStart + overlapEnd) / 2;
       const sourcePoint = add(source.start, scale(source.direction, mid));
       const foot = dot(sub(sourcePoint, target.start), target.direction);
+      if (foot < 0 || foot > target.lengthMm) continue;
       const targetPoint = add(target.start, scale(target.direction, foot));
       const axisDistance = length(sub(targetPoint, sourcePoint));
       const clearance = source.outsideDiameterMm != null && target.outsideDiameterMm != null

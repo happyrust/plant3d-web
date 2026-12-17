@@ -192,7 +192,7 @@ async function handleInstancesFileSelect(event: Event) {
         source: file.name,
         format: 'json',
         reason: '文件为空',
-        expected: '非空 instances manifest',
+        expected: '非空实例文件',
         actual: '0 字节',
         byteOffset: 0,
       });
@@ -222,7 +222,7 @@ async function handleInstancesFileSelect(event: Event) {
       }
     }
 
-    instancesStatus.value = `已读取: ${file.name}`;
+    instancesStatus.value = `已读取 ${file.name}`;
   } catch (e) {
     instancesImportError.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -236,24 +236,24 @@ async function importInstancesAndLoadDtx() {
 
   const viewer = ctx.viewerRef.value;
   if (!viewer) {
-    instancesImportError.value = 'Viewer 未就绪，请先等待三维查看器初始化完成';
+    instancesImportError.value = '三维视图尚未就绪，请稍后重试';
     return;
   }
   const manifest = instancesManifest.value;
   if (!manifest) {
-    instancesImportError.value = '请先选择 instances_*.json 文件';
+    instancesImportError.value = '请先选择实例文件';
     return;
   }
 
   const dbno = Number(instancesDbno.value);
   if (!Number.isFinite(dbno) || dbno <= 0) {
-    instancesImportError.value = '请输入有效的 dbno（例如 1112）';
+    instancesImportError.value = '请输入数据库编号，如 1112';
     return;
   }
 
   const rootRefno = toRefnoKey(instancesRootRefno.value);
   if (!rootRefno) {
-    instancesImportError.value = '请输入要加载的 root refno（例如 17496_106028）';
+    instancesImportError.value = '请输入根构件编号，如 17496_106028';
     return;
   }
 
@@ -261,7 +261,7 @@ async function importInstancesAndLoadDtx() {
   try {
     const gen = useModelGeneration({ viewer, db_num: dbno });
     const ok = await gen.showModelByRefno(rootRefno);
-    instancesStatus.value = ok ? 'DTX 加载完成' : (gen.error.value || 'DTX 加载失败');
+    instancesStatus.value = ok ? '模型加载完成' : (gen.error.value || '模型加载失败');
     if (ok) {
       try {
         const layer = (viewer as any).__dtxLayer as any;
@@ -325,192 +325,119 @@ function clearAll() {
 </script>
 
 <template>
-  <div class="flex flex-col gap-3">
-    <div class="rounded-md border border-border bg-background p-3">
-      <div class="flex items-center justify-between gap-2">
-        <div class="text-sm font-semibold">总览</div>
-        <div class="text-xs text-muted-foreground">
-          测量 {{ store.measurementCount }} 条 / 批注 {{ store.annotationCount }} 条
-        </div>
+  <section class="measure-pane m-dock" data-testid="tool-manager-panel" aria-label="工具管理">
+    <div class="m-heading">
+      <span>测量与批注</span>
+      <span class="m-subtle">测量 {{ store.measurementCount }} 条 · 批注 {{ store.annotationCount }} 条</span>
+    </div>
+    <div class="m-section">
+      <div class="m-row">
+        <span class="m-help m-grow">将删除场景标记和本机记录。</span>
+        <button type="button" class="clear-data" @click="clearAll">清空全部</button>
       </div>
+    </div>
 
-      <div class="mt-3 flex flex-wrap gap-2">
-        <button type="button"
-          class="h-9 rounded-md border border-input bg-background px-3 text-sm text-destructive hover:bg-muted"
-          @click="clearAll">
-          清空全部
+    <div class="m-heading">单位</div>
+    <div class="m-section">
+      <label class="m-field" title="模型单位影响拾取、裁剪和视角">
+        <span>模型单位</span>
+        <select v-model="modelUnitModel">
+          <option value="mm">毫米（转为米）</option>
+          <option value="m">米（不转换）</option>
+          <option value="raw">保留原单位</option>
+        </select>
+      </label>
+      <label class="m-field">
+        <span>显示单位</span>
+        <select v-model="displayUnitModel">
+          <option value="m">米 m</option>
+          <option value="cm">厘米 cm</option>
+          <option value="mm">毫米 mm</option>
+        </select>
+      </label>
+      <label class="m-field">
+        <span>小数位数</span>
+        <input v-model.number="precisionModel" type="number" min="0" max="6" step="1" />
+      </label>
+      <label class="m-field">
+        <span>点集单位</span>
+        <select v-model="ptsetPolicyModel">
+          <option value="use_display_unit">跟随显示单位</option>
+          <option value="follow_backend">使用数据源单位</option>
+        </select>
+      </label>
+      <p class="m-help">显示单位只影响读数。更改模型单位后，可能需清空测量、批注和点集。</p>
+    </div>
+
+    <div class="m-heading">视角</div>
+    <div class="m-section">
+      <div class="m-row">
+        <label class="m-check"><input v-model="recenterModel" type="checkbox" />重心归位</label>
+        <label class="m-check"><input v-model="clipModel" type="checkbox" />自动调整裁剪面</label>
+        <label class="m-check"><input v-model="autoFitOnLoadModel" type="checkbox" />加载后适配视角</label>
+      </div>
+      <div class="m-actions">
+        <button type="button" @click="fitToScene">适配视角</button>
+        <button type="button" @click="refreshCameraSnapshot">刷新视角</button>
+        <button type="button" :disabled="!cameraSnapshot" @click="copyCameraSnapshot">复制视角</button>
+      </div>
+      <dl v-if="cameraSnapshot" class="camera-fields" aria-label="视角参数">
+        <dt>相机位置</dt><dd>{{ formatVec3Meters(cameraSnapshot.position, unitSettings.displayUnit.value, unitSettings.precision.value) }}</dd>
+        <dt>目标位置</dt><dd>{{ formatVec3Meters(cameraSnapshot.target, unitSettings.displayUnit.value, unitSettings.precision.value) }}</dd>
+        <dt>距离</dt><dd>{{ formatLengthMeters(cameraSnapshot.distance, unitSettings.displayUnit.value, unitSettings.precision.value) }}</dd>
+        <dt>裁剪范围</dt><dd>{{ cameraSnapshot.near.toFixed(3) }} – {{ cameraSnapshot.far.toFixed(3) }}</dd>
+      </dl>
+      <p v-else class="m-help">刷新视角可查看相机参数。</p>
+    </div>
+
+    <details class="m-fold">
+      <summary>导出测量与批注</summary>
+      <div class="m-section">
+        <textarea rows="6" aria-label="导出内容" readonly :value="exportText" />
+        <button type="button" @click="copyExport">复制数据</button>
+      </div>
+    </details>
+    <details class="m-fold">
+      <summary>导入测量与批注</summary>
+      <div class="m-section">
+        <textarea v-model="importText" rows="6" aria-label="导入内容" placeholder="粘贴 JSON 数据" />
+        <p v-if="importError" class="m-error" role="alert">{{ importError }}</p>
+        <p class="m-help">导入将覆盖本机数据并更新场景。</p>
+        <button type="button" @click="doImport">导入并同步</button>
+      </div>
+    </details>
+
+    <details v-if="showDebugUi" class="m-fold">
+      <summary>导入模型实例（开发用）</summary>
+      <div class="m-section">
+        <p class="m-help">仅在本机加载，不修改服务器数据。</p>
+        <input type="file" accept="application/json" aria-label="选择实例文件" @change="handleInstancesFileSelect" />
+        <label class="m-field">
+          <span>数据库编号</span>
+          <input v-model="instancesDbno" placeholder="如 1112" />
+        </label>
+        <label class="m-field">
+          <span>根构件编号</span>
+          <input v-model="instancesRootRefno" placeholder="如 1112_12345" />
+        </label>
+        <button type="button" :disabled="instancesLoading" @click="importInstancesAndLoadDtx">
+          {{ instancesLoading ? '加载中…' : '导入并加载' }}
         </button>
+        <p v-if="instancesImportError" class="m-error" role="alert">{{ instancesImportError }}</p>
+        <p v-else-if="instancesStatus" class="m-help" role="status">{{ instancesStatus }}</p>
       </div>
-
-      <div class="mt-2 text-xs text-muted-foreground">
-        清空会同时删除场景中的标记，并清除本地存储。
-      </div>
-    </div>
-
-    <div class="rounded-md border border-border bg-background p-3">
-      <div class="flex items-center justify-between gap-2">
-        <div class="text-sm font-semibold">单位与视角</div>
-        <div class="flex items-center gap-2">
-          <button type="button"
-            class="h-8 rounded-md border border-input bg-background px-2 text-xs hover:bg-muted"
-            @click="fitToScene">
-            重新适配视角
-          </button>
-          <button type="button"
-            class="h-8 rounded-md border border-input bg-background px-2 text-xs hover:bg-muted"
-            @click="refreshCameraSnapshot">
-            刷新视角
-          </button>
-          <button type="button"
-            class="h-8 rounded-md border border-input bg-background px-2 text-xs hover:bg-muted disabled:opacity-50"
-            :disabled="!cameraSnapshot"
-            @click="copyCameraSnapshot">
-            复制
-          </button>
-        </div>
-      </div>
-
-      <div class="mt-3 grid grid-cols-1 gap-2 text-sm">
-        <label class="flex items-center justify-between gap-3">
-          <span class="text-xs text-muted-foreground">模型单位（DTX 源数据）</span>
-          <select v-model="modelUnitModel"
-            class="h-9 w-44 rounded-md border border-input bg-background px-2 text-sm">
-            <option value="mm">毫米(mm) → 归一化到米</option>
-            <option value="m">米(m) → 原样</option>
-            <option value="raw">原始(raw) → 原样</option>
-          </select>
-        </label>
-
-        <label class="flex items-center justify-between gap-3">
-          <span class="text-xs text-muted-foreground">显示单位</span>
-          <select v-model="displayUnitModel"
-            class="h-9 w-44 rounded-md border border-input bg-background px-2 text-sm">
-            <option value="m">米(m)</option>
-            <option value="cm">厘米(cm)</option>
-            <option value="mm">毫米(mm)</option>
-          </select>
-        </label>
-
-        <label class="flex items-center justify-between gap-3">
-          <span class="text-xs text-muted-foreground">小数位</span>
-          <input v-model.number="precisionModel"
-            type="number"
-            class="h-9 w-44 rounded-md border border-input bg-background px-3 text-sm" min="0" max="6"
-            step="1" />
-        </label>
-
-        <div class="flex flex-wrap items-center gap-4 pt-1 text-xs">
-          <label class="inline-flex items-center gap-2">
-            <input v-model="recenterModel" type="checkbox" />
-            <span>重心归位(recenter)</span>
-          </label>
-          <label class="inline-flex items-center gap-2">
-            <input v-model="clipModel" type="checkbox" />
-            <span>裁剪面自适应(clip)</span>
-          </label>
-          <label class="inline-flex items-center gap-2">
-            <input v-model="autoFitOnLoadModel" type="checkbox" />
-            <span>加载后自动适配(auto-fit)</span>
-          </label>
-        </div>
-
-        <label class="flex items-center justify-between gap-3">
-          <span class="text-xs text-muted-foreground">点集显示策略</span>
-          <select v-model="ptsetPolicyModel"
-            class="h-9 w-44 rounded-md border border-input bg-background px-2 text-sm">
-            <option value="use_display_unit">使用显示单位</option>
-            <option value="follow_backend">跟随后端 unit_info</option>
-          </select>
-        </label>
-
-        <div class="mt-2 rounded-md border border-border bg-muted/30 p-2 text-xs text-muted-foreground">
-          <div v-if="cameraSnapshot">
-            <div>position: {{ formatVec3Meters(cameraSnapshot.position, unitSettings.displayUnit.value, unitSettings.precision.value) }}</div>
-            <div>target: {{ formatVec3Meters(cameraSnapshot.target, unitSettings.displayUnit.value, unitSettings.precision.value) }}</div>
-            <div>distance: {{ formatLengthMeters(cameraSnapshot.distance, unitSettings.displayUnit.value, unitSettings.precision.value) }}</div>
-            <div>clip: {{ cameraSnapshot.near.toFixed(3) }} .. {{ cameraSnapshot.far.toFixed(3) }}</div>
-          </div>
-          <div v-else>未获取到视角信息（请先打开三维查看器并点击“刷新视角”）</div>
-        </div>
-
-        <div class="mt-1 text-xs text-muted-foreground">
-          说明：显示单位仅影响数值展示；模型单位会影响 bbox/auto-fit/拾取/裁剪。变更模型单位可能需要清空现有测量/批注/点集。
-        </div>
-      </div>
-    </div>
-
-    <div class="rounded-md border border-border bg-background p-3">
-      <div class="flex items-center justify-between gap-2">
-        <div class="text-sm font-semibold">导出</div>
-        <button type="button"
-          class="h-8 rounded-md border border-input bg-background px-2 text-xs hover:bg-muted"
-          @click="copyExport">
-          复制
-        </button>
-      </div>
-
-      <textarea class="mt-2 min-h-40 w-full rounded-md border border-input bg-background px-3 py-2 text-xs"
-        readonly
-        :value="exportText" />
-    </div>
-
-    <div class="rounded-md border border-border bg-background p-3">
-      <div class="text-sm font-semibold">导入</div>
-      <textarea v-model="importText"
-        class="mt-2 min-h-40 w-full rounded-md border border-input bg-background px-3 py-2 text-xs"
-        placeholder="粘贴 JSON 后点击导入" />
-
-      <div v-if="importError" class="mt-2 text-sm text-destructive">
-        {{ importError }}
-      </div>
-
-      <div class="mt-3 flex flex-wrap gap-2">
-        <button type="button"
-          class="h-9 rounded-md border border-input bg-background px-3 text-sm hover:bg-muted"
-          @click="doImport">
-          导入并同步
-        </button>
-      </div>
-
-      <div class="mt-2 text-xs text-muted-foreground">
-        导入后会覆盖当前本地数据，并尝试同步到当前场景。
-      </div>
-    </div>
-
-    <div v-if="showDebugUi" class="rounded-md border border-border bg-background p-3">
-      <div class="text-sm font-semibold">DTX / Instances 导入（开发用）</div>
-      <div class="mt-2 text-xs text-muted-foreground">
-        说明：把本地 instances_*.json 注入到前端缓存，然后复用现有 DTX 加载链路渲染（不写回后端）。
-      </div>
-
-      <div class="mt-3 flex flex-wrap items-center gap-2">
-        <label class="h-9 cursor-pointer rounded-md border border-input bg-background px-3 text-sm hover:bg-muted flex items-center">
-          选择 JSON 文件
-          <input type="file" accept="application/json" class="hidden" @change="handleInstancesFileSelect" />
-        </label>
-
-        <input v-model="instancesDbno"
-          class="h-9 w-28 rounded-md border border-input bg-background px-3 text-sm"
-          placeholder="dbno" />
-
-        <input v-model="instancesRootRefno"
-          class="h-9 min-w-[220px] flex-1 rounded-md border border-input bg-background px-3 text-sm"
-          placeholder="root refno（如 1112_12345）" />
-
-        <button type="button"
-          class="h-9 rounded-md border border-input bg-background px-3 text-sm hover:bg-muted disabled:opacity-50"
-          :disabled="instancesLoading"
-          @click="importInstancesAndLoadDtx">
-          导入并加载
-        </button>
-      </div>
-
-      <div v-if="instancesImportError" class="mt-2 text-sm text-destructive">
-        {{ instancesImportError }}
-      </div>
-      <div v-else-if="instancesStatus" class="mt-2 text-xs text-muted-foreground">
-        {{ instancesStatus }}
-      </div>
-    </div>
-  </div>
+    </details>
+  </section>
 </template>
+
+<style scoped>
+.measure-pane .clear-data { color: #ae2731; }
+.camera-fields {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 5px 8px;
+  margin: 0;
+}
+.camera-fields dt { color: var(--m-muted); }
+.camera-fields dd { margin: 0; text-align: right; }
+</style>

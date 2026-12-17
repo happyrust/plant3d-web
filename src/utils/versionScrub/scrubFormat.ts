@@ -103,10 +103,10 @@ export function tickTip(input: {
     const prev = versions.get(prevSesno);
     lines.push({
       label: TIME_ANOMALY_TEXT,
-      value: `早于前一个带时间版本 sesno ${prevSesno} · ${hoverTimeText(prev?.sessionTime)}`,
+      value: `早于上一条有时间记录的版本 ${prevSesno} · ${hoverTimeText(prev?.sessionTime)}`,
     });
   }
-  return tipOf(`sesno ${version.sesno}`, lines, anomaly);
+  return tipOf(`版本 ${version.sesno}`, lines, anomaly);
 }
 
 /**
@@ -117,8 +117,8 @@ export function clusterTip(cluster: TickCluster, versions: ScrubVersionIndex): S
   const first = Math.min(cluster.first, cluster.last);
   const last = Math.max(cluster.first, cluster.last);
   const lines: TipLine[] = [
-    { label: '最早', value: `sesno ${first} · ${hoverTimeText(versions.get(first)?.sessionTime)}` },
-    { label: '最晚', value: `sesno ${last} · ${hoverTimeText(versions.get(last)?.sessionTime)}` },
+    { label: '最早', value: `版本 ${first} · ${hoverTimeText(versions.get(first)?.sessionTime)}` },
+    { label: '最晚', value: `版本 ${last} · ${hoverTimeText(versions.get(last)?.sessionTime)}` },
   ];
   if (cluster.anomaly) lines.push({ label: '', value: `含${TIME_ANOMALY_TEXT}版本` });
   return tipOf(`${cluster.sesnos.length} 个版本`, lines, cluster.anomaly);
@@ -134,7 +134,7 @@ export function cursorLabel(input: {
   scope?: ScrubScope;
 }): string {
   const { version, anomalies } = input;
-  const parts = [`sesno ${version.sesno}`, sessionTimeText(version.sessionTime)];
+  const parts = [`版本 ${version.sesno}`, sessionTimeText(version.sessionTime)];
   if (anomalies.has(version.sesno)) parts.push(TIME_ANOMALY_TEXT);
   if (input.scope === 'subtree') parts.push(unitsText(version));
   return parts.join(' · ');
@@ -172,21 +172,21 @@ export type BrowseBadgeState =
 export function browseBadgeText(state: BrowseBadgeState): string {
   switch (state.kind) {
     case 'shown': {
-      const parts = ['浏览', `sesno ${state.sesno}`, sessionTimeText(state.sessionTime)];
-      if (state.pin) parts.push(`对照 ${state.pin.side.toUpperCase()}`, `sesno ${state.pin.sesno}`);
+      const parts = ['浏览', `版本 ${state.sesno}`, sessionTimeText(state.sessionTime)];
+      if (state.pin) parts.push(`对照 ${state.pin.side.toUpperCase()}`, `版本 ${state.pin.sesno}`);
       const failed = state.failedUnits ?? 0;
       if (failed > 0) parts.push(`${failed} 个单元加载失败`);
       return parts.join(' · ');
     }
     case 'loading':
-      return `正在加载 sesno ${state.sesno}`;
+      return `正在加载版本 ${state.sesno}`;
     case 'missing':
-      return `浏览 · sesno ${state.sesno} · ${state.reason === 'deleted' ? '该版本单元已删除' : '该版本没有这个单元'}`;
+      return `浏览 · 版本 ${state.sesno} · ${state.reason === 'deleted' ? '该版本单元已删除' : '该版本没有这个单元'}`;
     case 'awaiting-confirm':
-      return `浏览 · sesno ${state.sesno} · 等待确认`;
+      return `浏览 · 版本 ${state.sesno} · 等待确认`;
     case 'cancelled':
-      return `sesno ${state.sesno} 未加载（已取消）`;
+      return `版本 ${state.sesno} 未加载（已取消）`;
     case 'latest':
-      return `浏览 · sesno ${state.sesno} · 最新版本，无历史差异`;
+      return `浏览 · 版本 ${state.sesno} · 最新版本，无历史差异`;
   }
 }

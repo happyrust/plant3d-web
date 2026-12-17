@@ -375,7 +375,7 @@ describe('showModelByRefno（gen-model-v1）', () => {
     expect(planLoadBatchSizes(800)).toEqual([800]);
     expect(planLoadBatchSizes(0)).toEqual([]);
     expect(gen.lastLoadDebug.value?.result).toEqual({ loadedRefnos: 2500, skippedRefnos: 0, loadedObjects: 2500 });
-    expect(emitToastMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'success', message: expect.stringContaining('2500 个几何实例') }));
+    expect(emitToastMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'success', message: expect.stringContaining('2500 个模型对象') }));
   });
 
   it('显示先按祖先查 records；查空走一次默认重新生成，未产出仍是提示、不装载', async () => {
@@ -1258,7 +1258,7 @@ describe('showModelByRefno 边取边画（方案 2026-11-10 A3）', () => {
       [[SITE, '24381_6'], true],
     ]);
     expect(gen.lastLoadDebug.value?.result).toEqual({ loadedRefnos: 6, skippedRefnos: 0, loadedObjects: 12 });
-    expect(emitToastMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'success', message: expect.stringContaining('12 个几何实例') }));
+    expect(emitToastMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'success', message: expect.stringContaining('12 个模型对象') }));
     expect(gen.isModelActuallyLoaded(SITE)).toBe(true);
     expect(memberListeners.size).toBe(0);
   });
@@ -2785,7 +2785,7 @@ describe('showModelByRefno 模型资产补齐：预检、确认、分块生成�
     // 新生成的构件置为可见、不替换已有对象
     expect(viewer.scene.setObjectsVisible).toHaveBeenCalledWith([SITE, ...NEW_536], true);
     expect(loadInstancesMock.mock.calls[1]![3]).toMatchObject({ dataSource: 'gen-model-v1', replaceExistingObjects: false });
-    expect(emitToastMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'success', message: expect.stringContaining('已从 gen-model 加载 6 个几何实例') }));
+    expect(emitToastMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'success', message: expect.stringContaining('已加载 6 个模型对象') }));
     expect(emitToastMock).toHaveBeenLastCalledWith(expect.objectContaining({
       level: 'success', message: `[成功] ${SITE}：已生成并显示 2 块（3 个构件）`,
     }));
@@ -2963,7 +2963,7 @@ describe('showModelByRefno 模型资产补齐：预检、确认、分块生成�
     expect(noteLoadedNodeMock).toHaveBeenCalledWith(SITE, 7997, expect.anything());
     expect(gen.lastLoadDebug.value?.result).toEqual({ loadedRefnos: 3, skippedRefnos: 0, loadedObjects: 6 });
     expect(emitToastMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'success', message: `[成功] ${SITE}：已生成并显示 2 块（3 个构件）` }));
-    expect(emitToastMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'success', message: expect.stringContaining('已从 gen-model 加载 6 个几何实例') }));
+    expect(emitToastMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'success', message: expect.stringContaining('已加载 6 个模型对象') }));
   });
 
   it('生成到一半这个节点被隐藏了（人不要它了）：和叫停一样——不再发后面的块，这一次画出来的收回去；行上留「生成」', async () => {
@@ -4052,7 +4052,7 @@ describe('showModelByRefno 节点一级的更新到最新（方案第 12 节；�
 
     expect(openChoiceMock).toHaveBeenCalledWith(expect.objectContaining({
       title: '更新到最新', choices: [{ id: 'update', text: '更新' }], cancelText: '取消',
-      message: expect.stringContaining('后端把这个节点下的 30 个单元逐个核对'),
+      message: expect.stringContaining('将核对当前节点下的 30 个单元'),
     }));
     expect(v1Source.records.generateThenCollect).not.toHaveBeenCalled();
     expect(v1Source.records.invalidateRoot).not.toHaveBeenCalled();
@@ -4061,7 +4061,7 @@ describe('showModelByRefno 节点一级的更新到最新（方案第 12 节；�
     expect(emitToastMock).toHaveBeenLastCalledWith(expect.objectContaining({ level: 'info', message: expect.stringContaining('已取消更新') }));
   });
 
-  it('有单元被删、后端没声明清几何不再带走别人共用的东西：先确认，话里说清楚可能连带删掉别的构件的模型数据；取消就什么都不发', async () => {
+  it('删除单元后重新生成时提示误删共享模型的风险，取消后不发请求', async () => {
     nodeFactsMock.mockResolvedValue(LAGGING_WITH_REMOVED);
     openChoiceMock.mockResolvedValue(null);
     const { useModelGeneration } = await import('./useModelGeneration');
@@ -4072,7 +4072,7 @@ describe('showModelByRefno 节点一级的更新到最新（方案第 12 节；�
     expect(openChoiceMock).toHaveBeenCalledTimes(1);
     expect(openChoiceMock).toHaveBeenCalledWith(expect.objectContaining({
       title: '更新到最新', choices: [{ id: 'update', text: '知道风险，继续' }], cancelText: '取消',
-      message: expect.stringContaining('这个后端版本上，重新生成可能连带删掉别的构件、别的库共用的模型数据'),
+      message: expect.stringContaining('当前服务可能误删其他构件或库共用的模型数据'),
     }));
     expect(v1Source.records.generateThenCollect).not.toHaveBeenCalled();
     expect(loadInstancesMock).not.toHaveBeenCalled();
@@ -4159,7 +4159,7 @@ describe('showModelByRefno 节点一级的更新到最新（方案第 12 节；�
     expect(loadInstancesMock).toHaveBeenCalledWith(expect.anything(), 7997, MEMBERS, expect.objectContaining({ replaceExistingObjects: true }));
     // 后端没有被叫去重新生成：不用记「屏幕上还没换上」
     expect(markLoadedNodeStaleMock).not.toHaveBeenCalled();
-    expect(emitToastMock).toHaveBeenLastCalledWith(expect.objectContaining({ level: 'info', message: expect.stringContaining('后端说这个节点已经是最新') }));
+    expect(emitToastMock).toHaveBeenLastCalledWith(expect.objectContaining({ level: 'info', message: expect.stringContaining('节点已是最新') }));
   });
 
   it('不该动的时候不动：节点模型状态没问到、服务端没有那个接口、库正在更新——都不生成、不重载', async () => {
@@ -4172,11 +4172,11 @@ describe('showModelByRefno 节点一级的更新到最新（方案第 12 节；�
 
     nodeFactsMock.mockResolvedValueOnce(null);
     expect(await gen.showModelByRefno(UPDATE_ZONE, { update: true, flyTo: false })).toBe(false);
-    expect(emitToastMock).toHaveBeenLastCalledWith(expect.objectContaining({ level: 'warning', message: expect.stringContaining('后端没有节点模型状态接口') }));
+    expect(emitToastMock).toHaveBeenLastCalledWith(expect.objectContaining({ level: 'warning', message: expect.stringContaining('当前服务无法核对节点状态') }));
 
     nodeFactsMock.mockResolvedValueOnce({ ...LAGGING, verdict: 'updating', verdictReason: 'data_batch_running' });
     expect(await gen.showModelByRefno(UPDATE_ZONE, { update: true, flyTo: false })).toBe(false);
-    expect(emitToastMock).toHaveBeenLastCalledWith(expect.objectContaining({ level: 'info', message: expect.stringContaining('这个库正在更新') }));
+    expect(emitToastMock).toHaveBeenLastCalledWith(expect.objectContaining({ level: 'info', message: expect.stringContaining('库正在更新') }));
     // 行上的状态和后端此刻说的对不上了：叫它重问
     expect(recheckLoadedNodeMock).toHaveBeenCalledWith(UPDATE_ZONE);
 
@@ -6163,7 +6163,7 @@ describe('这一次显示不弹提示（quiet）：「取最新」一轮重载�
     return gen;
   }
 
-  it('重载做成了：不弹「已从 gen-model 加载…」，控制台照记', async () => {
+  it('重载做成了：不弹「已加载…」，控制台照记', async () => {
     const gen = await loaded();
     visibleInstsMock.mockResolvedValueOnce({ success: true, refno: ROOT, refnos: MEMBERS });
 
@@ -6180,7 +6180,7 @@ describe('这一次显示不弹提示（quiet）：「取最新」一轮重载�
     expect(await gen.showModelByRefno(ROOT, { refresh: true, flyTo: false })).toBe(true);
 
     expect(emitToastMock).toHaveBeenCalledTimes(1);
-    expect(emitToastMock).toHaveBeenCalledWith({ message: '[成功] 已从 gen-model 加载 4 个几何实例', level: 'success' });
+    expect(emitToastMock).toHaveBeenCalledWith({ message: '已加载 4 个模型对象', level: 'success' });
   });
 
   it('查空撤下：不弹「已从场景撤下」，控制台照记', async () => {
@@ -6285,7 +6285,7 @@ describe('这一次显示不弹提示（quiet）：「取最新」一轮重载�
     await everyOutcome(gen, false);
 
     expect(emitToastMock.mock.calls.map(([payload]) => [payload.level, payload.message])).toEqual([
-      ['success', '[成功] 已从 gen-model 加载 4 个几何实例'],
+      ['success', '已加载 4 个模型对象'],
       ['warning', expect.stringContaining(`${ROOT} 重载未完成`)],
       ['error', '[错误] 模型加载失败：网格解不开'],
       ['info', `[提示] ${ROOT}：已停止重载，场景保持原样`],

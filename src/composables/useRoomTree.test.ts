@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { SpatialRoomsResult, SpatialTreeLeafSelector, SpatialTreeResult } from '@/api/genModelSpatialApi';
+import type { SpatialRoomsResult, SpatialTreeRead, SpatialTreeResult } from '@/api/genModelSpatialApi';
 import type { SpatialSource } from '@/model-source/ports';
 import type { DtxCompatViewer } from '@/viewer/dtx/DtxCompatViewer';
 
@@ -56,7 +56,7 @@ function roomsResult(overrides: Partial<SpatialRoomsResult> = {}): SpatialRoomsR
 }
 
 /** R432 的树：BRAN b1 内联两条；EQUI e1 未内联（count 3）。 */
-function r432Tree(selector?: SpatialTreeLeafSelector): SpatialTreeResult {
+function r432Tree(selector?: SpatialTreeRead): SpatialTreeResult {
   const equiElements = selector && 'unit' in selector && selector.unit === '24381_7000'
     ? { elements: [{ refno: '24381_7001', noun: 'NOZZ', distance: 1500 }, { refno: '24381_7002', noun: 'NOZZ', distance: 1600 }, { refno: '24381_1241', noun: 'ELBO', distance: 1700 }] }
     : {};
@@ -69,7 +69,7 @@ function r432Tree(selector?: SpatialTreeLeafSelector): SpatialTreeResult {
     leaves_inline: false,
     leaf_cap: 5000,
     leaf_count: 5,
-    inlined: selector ? 'unit:24381_7000' : null,
+    inlined: selector && 'unit' in selector ? 'unit:' + selector.unit : null,
     delivery_unit_types: ['BRAN', 'HANG', 'SUPPO', 'EQUI'],
     center: { x: 1, y: 2, z: 3, source: 'refno_aabb_center' },
     radius: 0,
@@ -97,7 +97,7 @@ function r432Tree(selector?: SpatialTreeLeafSelector): SpatialTreeResult {
 
 function makeSource(overrides: Partial<SpatialSource> = {}) {
   const rooms = vi.fn(async () => roomsResult());
-  const roomTree = vi.fn(async (_refno: string, _options?: unknown, only?: SpatialTreeLeafSelector) => r432Tree(only));
+  const roomTree = vi.fn(async (_refno: string, _options?: unknown, only?: SpatialTreeRead) => r432Tree(only));
   const source = {
     rooms,
     roomTree,
@@ -176,14 +176,14 @@ describe('useRoomTree', () => {
     const disabled = makeSource({ rooms: vi.fn(async () => roomsResult({ status: 'disabled', reason: 'room_membership=false', rooms: [] })) as unknown as SpatialSource['rooms'] });
     const t1 = useRoomTree({ value: null }, { source: () => disabled.source });
     await t1.loadRoots();
-    expect(t1.rootsStatus.value).toEqual({ status: 'unavailable', reason: 'room_membership=false', total: 0 });
+    expect(t1.rootsStatus.value).toEqual({ status: 'unavailable', reason: '未启用房间归属计算', total: 0 });
     expect(t1.flatRows.value).toEqual([]);
 
     const unsupported = makeSource({ rooms: vi.fn(async () => roomsResult({ status: 'unsupported', reason: null, rooms: [] })) as unknown as SpatialSource['rooms'] });
     const t2 = useRoomTree({ value: null }, { source: () => unsupported.source });
     await t2.loadRoots();
     expect(t2.rootsStatus.value.status).toBe('unavailable');
-    expect(t2.rootsStatus.value.reason).toContain('没有房间接口');
+    expect(t2.rootsStatus.value.reason).toBe('暂不支持房间查询');
 
     const degraded = makeSource({ rooms: vi.fn(async () => roomsResult({ status: 'degraded', reason: '2 块面板无几何' })) as unknown as SpatialSource['rooms'] });
     const t3 = useRoomTree({ value: null }, { source: () => degraded.source });
@@ -193,7 +193,7 @@ describe('useRoomTree', () => {
     const failing = makeSource({ rooms: vi.fn(async () => { throw new Error('boom'); }) as unknown as SpatialSource['rooms'] });
     const t4 = useRoomTree({ value: null }, { source: () => failing.source });
     await t4.loadRoots();
-    expect(t4.rootsStatus.value).toEqual({ status: 'error', reason: 'boom', total: 0 });
+    expect(t4.rootsStatus.value).toEqual({ status: 'error', reason: '无法获取房间清单', total: 0 });
   });
 
   it('搜索：无点号房间仍按 未知厂房 → 未知楼层 分组并按房间号 / 名字 / refno（a_b 或 a/b）过滤', async () => {
@@ -356,7 +356,7 @@ describe('useRoomTree', () => {
     tree.toggleExpand('room:24381_35580');
     await flush();
     expect(roomTree).toHaveBeenCalledTimes(1);
-    expect(roomTree).toHaveBeenCalledWith('24381_35580');
+    expect(roomTree).toHaveBeenCalledWith('24381_35580', { signal: expect.any(AbortSignal) }, { leafPage: 1 });
     expect(tree.isNodeLoading('room:24381_35580')).toBe(false);
     const rows = tree.flatRows.value;
     expect(rows.find((row) => row.id === 'room:24381_35580')!.name).toBe('R432 · 5 个构件');
@@ -369,12 +369,12 @@ describe('useRoomTree', () => {
     const equiUnit = tree.flatRows.value.find((row) => row.id === 'unit:24381_35580:24381_7000')!;
     expect(equiUnit).toMatchObject({ refno: '24381_7000', name: '/E1 · 3', type: 'EQUI', depth: 5, hasChildren: true });
 
-    // 展开未内联的单元 → roomTree(room, undefined, { unit }) 补叶子；合进树后三条构件挂在它下面
+    // 展开未内联的单元 → roomTree(room, { signal }, { unit }) 补叶子；合进树后三条构件挂在它下面
     tree.toggleExpand('unit:24381_35580:24381_7000');
     expect(tree.isNodeLoading('unit:24381_35580:24381_7000')).toBe(true);
     await flush();
     expect(roomTree).toHaveBeenCalledTimes(2);
-    expect(roomTree).toHaveBeenLastCalledWith('24381_35580', undefined, { unit: '24381_7000' });
+    expect(roomTree).toHaveBeenLastCalledWith('24381_35580', { signal: expect.any(AbortSignal) }, { unit: '24381_7000' });
     expect(tree.isNodeLoading('unit:24381_35580:24381_7000')).toBe(false);
     const leaves = tree.flatRows.value.filter((row) => row.depth === 6);
     expect(leaves.map((row) => row.refno)).toEqual(['24381_7001', '24381_7002', '24381_1241']);
@@ -471,7 +471,7 @@ describe('useRoomTree', () => {
     // 隐藏整间房：EQUI 单元的叶子未内联 → 先按 unit= 补，再把四个构件 + BRAN 整体（自己 + 房间外的 1242）都写进去；全树 unchecked
     await tree.setVisible('room:24381_35580', false);
     await flush();
-    expect(roomTree).toHaveBeenLastCalledWith('24381_35580', undefined, { unit: '24381_7000' });
+    expect(roomTree).toHaveBeenLastCalledWith('24381_35580', { signal: expect.any(AbortSignal) }, { unit: '24381_7000' });
     const lastCall = (viewer.scene.setObjectsVisible as ReturnType<typeof vi.fn>).mock.calls.at(-1)!;
     expect([...(lastCall[0] as string[])].sort()).toEqual(['24381_1200', '24381_1240', '24381_1241', '24381_1242', '24381_7001', '24381_7002']);
     expect(lastCall[1]).toBe(false);
@@ -503,7 +503,7 @@ describe('useRoomTree', () => {
     await tree.setVisible('room:24381_35580', true);
     await flush();
     expect(roomTree).toHaveBeenCalledTimes(2);
-    expect(roomTree).toHaveBeenLastCalledWith('24381_35580', undefined, { unit: '24381_7000' });
+    expect(roomTree).toHaveBeenLastCalledWith('24381_35580', { signal: expect.any(AbortSignal) }, { unit: '24381_7000' });
     expect(showModels).toHaveBeenCalledTimes(1);
     expect(showModels).toHaveBeenLastCalledWith(['24381_1240', '24381_1241', '24381_7001', '24381_7002']);
     expect(tree.getCheckState('room:24381_35580')).toBe('checked');
@@ -600,7 +600,7 @@ describe('useRoomTree', () => {
       'tube:24381_35580:24381_1200#24381_1240-24381_1241#0',
     ]);
     const tubeRow = rows.find((row) => row.id === tubeId)!;
-    expect(tubeRow).toMatchObject({ type: 'TUBI', name: 'BRAN → TUBI · 142 mm', hasChildren: false, depth: 6 });
+    expect(tubeRow).toMatchObject({ type: 'TUBI', name: '管道分支 → 直管 · 142 mm', hasChildren: false, depth: 6 });
     expect(tubeRow.refno).toBeUndefined();
     expect(rows.find((row) => row.id === 'unit:24381_35580:24381_1200')!.name).toBe('/B1 · 2 · 2 段直管');
 
@@ -817,5 +817,435 @@ describe('useRoomTree', () => {
     expect(tree.filterText.value).toBe('');
     expect(tree.hideEmpty.value).toBe(false);
     expect(tree.hasActiveFilters.value).toBe(false);
+  });
+});
+
+describe('房间明细', () => {
+  const roomRefno = '24381_35580';
+  const room = 'room:24381_35580';
+  const bran = 'unit:24381_35580:24381_1200';
+  const equi = 'unit:24381_35580:24381_7000';
+
+  it('同时展开不同组时，每次返回都保留其他组已加载的明细，重复展开共用请求', async () => {
+    const replies = new Map<string, () => void>();
+    const roomTree = vi.fn(async (_room: string, _options?: unknown, only?: SpatialTreeRead) => {
+      const result = r432Tree(only);
+      const unit = only && 'unit' in only ? only.unit : undefined;
+      if (unit !== '24381_1200') delete result.rooms[0]!.specs[0]!.unit_types[0]!.units[0]!.elements;
+      if (unit) {
+        result.inlined = 'unit:' + unit;
+        await new Promise<void>((resolve) => replies.set(unit, resolve));
+      }
+      return result;
+    });
+    const { source } = makeSource({ roomTree });
+    const tree = useRoomTree({ value: null }, { source: () => source });
+    await tree.loadRoots();
+    await tree.ensureRoomTree(roomRefno);
+    const first = tree.ensureLeaves(bran);
+    const second = tree.ensureLeaves(equi);
+    const repeated = tree.ensureLeaves(equi);
+    expect(roomTree).toHaveBeenCalledTimes(3);
+    replies.get('24381_1200')!();
+    expect(await first).toBe(true);
+    expect(tree.nodesById.value[bran]!.leavesInline).toBe(true);
+    expect(tree.nodesById.value[equi]!.leavesInline).toBe(false);
+    replies.get('24381_7000')!();
+    expect(await second).toBe(true);
+    expect(tree.nodesById.value[bran]!.leavesInline).toBe(true);
+    expect(tree.nodesById.value[equi]!.leavesInline).toBe(true);
+    expect(await repeated).toBe(true);
+  });
+
+  it('旧服务的 65 组明细全部返回后才显示整房', async () => {
+    const roomTree = vi.fn(async (_room: string, _options?: unknown, only?: SpatialTreeRead) => {
+      const result = r432Tree();
+      const root = result.rooms[0]!;
+      const spec = root.specs[0]!;
+      const type = spec.unit_types[1]!;
+      result.total_count = result.leaf_count = root.count = spec.count = type.count = 5200;
+      spec.unit_types = [type];
+      const selected = only && 'unit' in only ? only.unit : undefined;
+      result.inlined = selected ? 'unit:' + selected : null;
+      type.units = Array.from({ length: 65 }, (_, i) => {
+        const refno = '24381_' + (8000 + i);
+        return {
+          refno, noun: 'EQUI', name: null, count: 80, min_distance: 0,
+          ...(selected === refno ? { elements: Array.from({ length: 80 }, (_, j) => ({
+            refno: '24381_' + (90000 + i * 80 + j), noun: 'NOZZ', distance: 0,
+          })) } : {}),
+        };
+      });
+      return result;
+    });
+    const { source } = makeSource({ roomTree });
+    const showModels = vi.fn(async (ids: string[]) => ({ ok: ids, fail: [], error: null }));
+    const tree = useRoomTree({ value: makeViewer([]) }, { source: () => source, showModels });
+    await tree.loadRoots();
+    expect(await tree.setVisible(room, true)).toBe('applied');
+    expect(showModels).toHaveBeenCalledTimes(1);
+    expect(showModels.mock.calls[0]![0]).toHaveLength(5200);
+    expect(tree.nodesById.value[room]!.leavesInline).toBe(true);
+  });
+
+  it('明细取数失败时不操作部分构件，保留已加载的明细，下一次允许重试', async () => {
+    let failed = true;
+    const roomTree = vi.fn(async (_room: string, _options?: unknown, only?: SpatialTreeRead) =>
+      only && 'unit' in only && failed ? { ...r432Tree(), success: false, error: '未读取该组' } : r432Tree(only));
+    const { source } = makeSource({ roomTree });
+    const viewer = makeViewer(['24381_1240', '24381_7001']);
+    const showModels = vi.fn(async (ids: string[]) => ({ ok: ids, fail: [], error: null }));
+    const tree = useRoomTree({ value: viewer }, { source: () => source, showModels });
+    await tree.loadRoots();
+    expect(await tree.setVisible(room, true)).toBe('incomplete');
+    expect(await tree.setVisible(room, false)).toBe('incomplete');
+    expect(await tree.setVisible('spec:24381_35580:3', false)).toBe('incomplete');
+    expect(await tree.flyTo(room)).toBe(false);
+    await tree.isolateXray(room);
+    await flush();
+    expect(tree.nodeError(room)).toContain('未读取该组');
+    expect(tree.nodeError(equi)).toContain('未读取该组');
+    expect(tree.nodesById.value[bran]!.leavesInline).toBe(true);
+    expect(tree.getCheckState(room)).toBe('indeterminate');
+    expect(showModels).not.toHaveBeenCalled();
+    expect(viewer.scene.setObjectsVisible).not.toHaveBeenCalled();
+    expect(viewer.cameraFlight.flyTo).not.toHaveBeenCalled();
+    expect(viewer.scene.setObjectsXRayed).not.toHaveBeenCalled();
+    failed = false;
+    expect(await tree.setVisible(room, true)).toBe('applied');
+    expect(showModels).toHaveBeenCalledWith(['24381_1240', '24381_1241', '24381_7001', '24381_7002']);
+    expect(tree.getCheckState(room)).toBe('checked');
+    expect(tree.nodeError(equi)).toBeNull();
+    expect(tree.nodeError('spec:24381_35580:3')).toBeNull();
+    expect(tree.nodeError(room)).toBeNull();
+  });
+
+  it.each(['tree', 'leaves'])('reset 后旧 %s 请求不能覆盖新树、取消新请求或执行旧动作', async (phase) => {
+    const releases: (() => void)[] = [];
+    const roomTree = vi.fn(async (_room: string, _options?: unknown, only?: SpatialTreeRead) => {
+      if ((phase === 'leaves') === Boolean(only && 'unit' in only)) {
+        await new Promise<void>((resolve) => releases.push(resolve));
+      }
+      return r432Tree(only);
+    });
+    const { source } = makeSource({ roomTree });
+    const viewer = makeViewer(['24381_1240']);
+    const tree = useRoomTree({ value: viewer }, { source: () => source });
+    await tree.loadRoots();
+    const old = tree.setVisible(room, false);
+    await flush();
+    tree.reset();
+    await tree.loadRoots();
+    const current = tree.setVisible(room, false);
+    await flush();
+    expect(releases).toHaveLength(2);
+    const signals = roomTree.mock.calls.map(call => (call[1] as { signal?: AbortSignal } | undefined)?.signal);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals.at(-1)?.aborted).toBe(false);
+    releases[0]!();
+    expect(await old).toBe('incomplete');
+    await flush();
+    expect(tree.isNodeLoading(phase === 'tree' ? room : equi)).toBe(true);
+    expect(tree.nodesById.value[equi]?.leavesInline).toBe(phase === 'tree' ? undefined : false);
+    expect(viewer.scene.setObjectsVisible).not.toHaveBeenCalled();
+    releases[1]!();
+    expect(await current).toBe('applied');
+    await flush();
+    expect(viewer.scene.setObjectsVisible).toHaveBeenCalledTimes(1);
+  });
+
+  function pagedTree(page: number, pages: number): SpatialTreeResult {
+    const result = r432Tree();
+    const root = result.rooms[0]!;
+    const spec = root.specs[0]!;
+    const type = spec.unit_types[1]!;
+    result.total_count = result.leaf_count = root.count = spec.count = type.count = pages;
+    result.leaf_cap = 1;
+    result.leaf_pages = pages;
+    result.inlined = 'leaf_page:' + page;
+    spec.unit_types = [type];
+    type.units = Array.from({ length: pages }, (_, i) => ({
+      refno: '24381_' + (8001 + i), noun: 'EQUI', name: null, count: 1, min_distance: 0,
+      ...(page === i + 1 ? { elements: [{ refno: '24381_' + (9001 + i), noun: 'NOZZ', distance: 0 }] } : {}),
+    }));
+    return result;
+  }
+
+  it.each(['truncated_candidates', 'tubes_truncated'] as const)('服务端标明 %s 时保留已取到的分组，禁止整房显隐和隔离', async (flag) => {
+    const { source, roomTree } = makeSource();
+    const partial = pagedTree(1, 1);
+    partial[flag] = true;
+    roomTree.mockResolvedValue(partial);
+    const viewer = makeViewer(['24381_9001']);
+    const tree = useRoomTree({ value: viewer }, { source: () => source });
+    await tree.loadRoots();
+    expect(await tree.setVisible(room, false)).toBe('incomplete');
+    expect(tree.nodesById.value['unit:24381_35580:24381_8001']?.leavesInline).toBe(true);
+    expect(tree.nodeError(room)).toContain('仅返回部分');
+    expect(tree.getCheckState(room)).toBe('indeterminate');
+    await tree.isolateXray(room);
+    expect(viewer.scene.setObjectsXRayed).not.toHaveBeenCalled();
+    expect(viewer.scene.setObjectsVisible).not.toHaveBeenCalled();
+    roomTree.mockResolvedValue(pagedTree(1, 1));
+    expect(await tree.collectRefnos(room)).toEqual(['24381_9001']);
+    expect(tree.nodeError(room)).toBeNull();
+  });
+
+  it('单房树与清单定义不一致时只自动重试一次，不能借旧清单执行场景操作', async () => {
+    const { source, roomTree } = makeSource();
+    const mismatch = pagedTree(1, 1);
+    mismatch.room_status = { rooms: [], source: 'memory', matched: 1, unresolved: 0,
+      definition_version: 'g2', library_alignment_current: true };
+    roomTree.mockResolvedValue(mismatch);
+    const viewer = makeViewer(['24381_9001']);
+    const tree = useRoomTree({ value: viewer }, { source: () => source });
+    await tree.loadRoots();
+    expect(await tree.setVisible(room, true)).toBe('incomplete');
+    expect(roomTree).toHaveBeenCalledTimes(2);
+    expect(tree.nodeError(room)).toContain('刷新房间清单');
+    expect(tree.nodesById.value[room]?.childrenIds).toEqual([]);
+    expect(viewer.scene.setObjectsVisible).not.toHaveBeenCalled();
+  });
+
+  it('单房请求收到其他房间的响应，不发布错误归属，重试后可用', async () => {
+    const { source, roomTree } = makeSource();
+    const wrong = pagedTree(1, 1);
+    wrong.rooms[0]!.refno = '24381_1407';
+    roomTree.mockResolvedValueOnce(wrong).mockResolvedValueOnce(pagedTree(1, 1));
+    const viewer = makeViewer([]);
+    const tree = useRoomTree({ value: viewer }, { source: () => source });
+    await tree.loadRoots();
+    expect(await tree.setVisible(room, false)).toBe('incomplete');
+    expect(tree.nodeError(room)).toContain('房间');
+    expect(viewer.scene.setObjectsVisible).not.toHaveBeenCalled();
+    expect(await tree.collectRefnos(room)).toEqual(['24381_9001']);
+  });
+
+  it('房间清单定义版本更新时丢弃已加载的旧分组及在途动作', async () => {
+    const { source, roomTree, rooms } = makeSource();
+    let release!: (page: SpatialTreeResult) => void;
+    roomTree.mockResolvedValueOnce(pagedTree(1, 2))
+      .mockImplementationOnce(async () => new Promise<SpatialTreeResult>(done => { release = done; }));
+    const viewer = makeViewer([]);
+    const tree = useRoomTree({ value: viewer }, { source: () => source });
+    await tree.loadRoots();
+    const hiding = tree.setVisible(room, false);
+    await vi.waitFor(() => expect(roomTree).toHaveBeenCalledTimes(2));
+    rooms.mockResolvedValueOnce(roomsResult({ definition_version: 'g2' }));
+    await tree.loadRoots(true);
+    release(pagedTree(2, 2));
+    expect(await hiding).toBe('incomplete');
+    expect(tree.nodesById.value[room]!.childrenIds).toHaveLength(0);
+    expect(viewer.scene.setObjectsVisible).not.toHaveBeenCalled();
+    const next = pagedTree(1, 1);
+    next.rooms[0]!.specs[0]!.unit_types[0]!.units[0]!.elements![0]!.refno = '24381_9999';
+    roomTree.mockResolvedValueOnce(next);
+    expect(await tree.collectRefnos(room)).toEqual(['24381_9999']);
+  });
+
+  it('整房操作拒绝同一单元的明细在多个批次重复，即使其他分组已到齐', async () => {
+    const { source, roomTree } = makeSource();
+    const repeated = pagedTree(2, 2);
+    repeated.rooms[0]!.specs[0]!.unit_types[0]!.units[0]!.elements = [{ refno: '24381_9001', noun: 'NOZZ', distance: 0 }];
+    roomTree.mockResolvedValueOnce(pagedTree(1, 2)).mockResolvedValueOnce(repeated).mockResolvedValueOnce(pagedTree(2, 2));
+    const viewer = makeViewer([]);
+    const tree = useRoomTree({ value: viewer }, { source: () => source });
+    await tree.loadRoots();
+    expect(await tree.setVisible(room, false)).toBe('incomplete');
+    expect(viewer.scene.setObjectsVisible).not.toHaveBeenCalled();
+    expect(await tree.setVisible(room, false)).toBe('applied');
+    expect(roomTree).toHaveBeenCalledTimes(3);
+  });
+
+  it('同房整房操作共用批次，最多并发 3 批，失败后只重试缺失批次', async () => {
+    const requested: number[] = [];
+    let active = 0;
+    let peak = 0;
+    let fail = true;
+    const roomTree = vi.fn(async (_room: string, _options?: unknown, only?: SpatialTreeRead) => {
+      if (!only || !('leafPage' in only)) throw new Error('需要按批次取数');
+      requested.push(only.leafPage);
+      active++;
+      peak = Math.max(peak, active);
+      await flush();
+      active--;
+      if (only.leafPage === 2 && fail) throw new Error('第二批取数失败');
+      return pagedTree(only.leafPage, 5);
+    });
+    const { source } = makeSource({ roomTree });
+    const showModels = vi.fn(async (ids: string[]) => ({ ok: ids, fail: [], error: null }));
+    const tree = useRoomTree({ value: makeViewer([]) }, { source: () => source, showModels });
+    await tree.loadRoots();
+    const [status, ids] = await Promise.all([tree.setVisible(room, true), tree.collectRefnos(room)]);
+    expect(status).toBe('incomplete');
+    expect(ids).toEqual([]);
+    expect(showModels).not.toHaveBeenCalled();
+    expect(peak).toBe(3);
+    expect(requested.sort()).toEqual([1, 2, 3, 4, 5]);
+    expect(tree.nodeError(room)).toContain('第二批取数失败');
+    expect(tree.nodesById.value['unit:24381_35580:24381_8003']!.leavesInline).toBe(true);
+    fail = false;
+    expect(await tree.setVisible(room, true)).toBe('applied');
+    expect(requested).toEqual([1, 2, 3, 4, 5, 2]);
+    expect(showModels).toHaveBeenCalledWith(['24381_9001', '24381_9002', '24381_9003', '24381_9004', '24381_9005']);
+    expect(tree.nodeError(room)).toBeNull();
+  });
+
+  it.each([false, true])('批次版本冲突后整房重取一次，持续冲突时中止，持续冲突=%s', async (persistent) => {
+    const requested: number[] = [];
+    let revision = 0;
+    const roomTree = vi.fn(async (_room: string, _options?: unknown, only?: SpatialTreeRead) => {
+      if (!only || !('leafPage' in only)) throw new Error('需要按批次取数');
+      const page = only.leafPage;
+      requested.push(page);
+      if (page === 1) revision++;
+      const version = page === 2 && (persistent || revision === 1) ? revision + 1 : revision;
+      const tree = pagedTree(page, 2);
+      tree.tree_revision = 'rev' + version;
+      tree.rooms[0]!.specs[0]!.unit_types[0]!.units[page - 1]!.elements![0]!.refno = '24381_' + (version * 100 + page);
+      return tree;
+    });
+    const { source } = makeSource({ roomTree });
+    const showModels = vi.fn(async (ids: string[]) => ({ ok: ids, fail: [], error: null }));
+    const tree = useRoomTree({ value: makeViewer([]) }, { source: () => source, showModels });
+    await tree.loadRoots();
+    const status = await tree.setVisible(room, true);
+    expect(requested).toEqual([1, 2, 1, 2]);
+    if (persistent) {
+      expect(status).toBe('incomplete');
+      expect(tree.nodeError(room)).toMatch(/变化|版本|变更/);
+      expect(showModels).not.toHaveBeenCalled();
+    } else {
+      expect(status).toBe('applied');
+      expect(showModels).toHaveBeenCalledWith(['24381_201', '24381_202']);
+    }
+  });
+
+  it('缺批不视作旧版本，不能回退或执行部分操作', async () => {
+    const roomTree = vi.fn<SpatialSource['roomTree']>(async () => pagedTree(1, 2));
+    const { source } = makeSource({ roomTree });
+    const viewer = makeViewer(['24381_9001']);
+    const tree = useRoomTree({ value: viewer }, { source: () => source });
+    await tree.loadRoots();
+    expect(await tree.flyTo(room)).toBe(false);
+    expect(roomTree.mock.calls.map((call) => call[2])).toEqual([{ leafPage: 1 }, { leafPage: 2 }]);
+    expect(tree.nodeError(room)).toBeTruthy();
+    expect(viewer.cameraFlight.flyTo).not.toHaveBeenCalled();
+  });
+
+  it('两个专业的同名其他构件共用选择器，明细同时回填到对应专业', async () => {
+    const roomTree = vi.fn(async (_room: string, _options?: unknown, only?: SpatialTreeRead) => {
+      const tree = r432Tree();
+      tree.total_count = tree.leaf_count = tree.rooms[0]!.count = 2;
+      const selected = only && 'otherNoun' in only;
+      tree.inlined = selected ? 'other_noun:PANE' : null;
+      tree.rooms[0]!.specs = [1, 2].map((spec) => ({
+        spec_value: spec, count: 1, unit_types: [],
+        others: { count: 1, by_noun: [{
+          noun: 'PANE', count: 1, min_distance: 0,
+          ...(selected ? { elements: [{ refno: '24381_' + spec, noun: 'PANE', distance: 0 }] } : {}),
+        }] },
+      }));
+      return tree;
+    });
+    const { source } = makeSource({ roomTree });
+    const tree = useRoomTree({ value: null }, { source: () => source });
+    await tree.loadRoots();
+    await tree.ensureRoomTree(roomRefno);
+    const first = tree.ensureLeaves('onoun:24381_35580:1:PANE');
+    const second = tree.ensureLeaves('onoun:24381_35580:2:PANE');
+    expect(await Promise.all([first, second])).toEqual([true, true]);
+    expect(await tree.collectRefnos(room)).toEqual(['24381_1', '24381_2']);
+    expect(roomTree.mock.calls.map((call) => call[2])).toEqual([{ leafPage: 1 }, { otherNoun: 'PANE' }]);
+  });
+
+  it('内联数组少于分组计数时不能执行整房动作，后续可重试', async () => {
+    let complete = false;
+    const roomTree = vi.fn(async () => {
+      const result = r432Tree({ unit: '24381_7000' });
+      result.inlined = null;
+      result.leaves_inline = true;
+      if (!complete) result.rooms[0]!.specs[0]!.unit_types[1]!.units[0]!.elements!.pop();
+      return result;
+    });
+    const { source } = makeSource({ roomTree });
+    const showModels = vi.fn(async (ids: string[]) => ({ ok: ids, fail: [], error: null }));
+    const tree = useRoomTree({ value: makeViewer([]) }, { source: () => source, showModels });
+    await tree.loadRoots();
+    expect(await tree.setVisible(room, true)).toBe('incomplete');
+    expect(showModels).not.toHaveBeenCalled();
+    expect(tree.nodeError(room)).toBeTruthy();
+    complete = true;
+    expect(await tree.setVisible(room, true)).toBe('applied');
+    expect(showModels).toHaveBeenCalledWith(['24381_1240', '24381_1241', '24381_7001', '24381_7002']);
+  });
+
+  it('只有计数而无分组的房间可以浏览，不能按空房执行操作', async () => {
+    const root = r432Tree();
+    root.leaves_inline = true;
+    root.rooms[0]!.specs[0]!.unit_types = [];
+    const roomTree = vi.fn<SpatialSource['roomTree']>(async () => ({ ...r432Tree({ unit: '24381_7000' }), inlined: null, leaves_inline: true }));
+    roomTree.mockResolvedValueOnce(root);
+    const { source } = makeSource({ roomTree });
+    const tree = useRoomTree({ value: makeViewer([]) }, { source: () => source });
+    await tree.loadRoots();
+    expect(await tree.ensureRoomTree(roomRefno)).toBe(true);
+    expect(tree.nodesById.value[room]!.count).toBe(5);
+    expect(await tree.setVisible(room, false)).toBe('incomplete');
+    expect(tree.getCheckState(room)).toBe('indeterminate');
+    expect(tree.nodeError(room)).toBeTruthy();
+    expect(await tree.setVisible(room, false)).toBe('applied');
+  });
+
+  it('同一页重复返回组时不把未收到的组记成完成，下一次仍能重试', async () => {
+    let failed = true;
+    const roomTree = vi.fn(async (_r: string, _opts?: unknown, only?: SpatialTreeRead) => {
+      const page = only && 'leafPage' in only ? only.leafPage : 0;
+      const result = pagedTree(failed && page === 2 ? 1 : page, 2);
+      result.inlined = 'leaf_page:' + page;
+      return result;
+    });
+    const { source } = makeSource({ roomTree });
+    const tree = useRoomTree({ value: makeViewer([]) }, { source: () => source });
+    await tree.loadRoots();
+    expect(await tree.setVisible(room, false)).toBe('incomplete');
+    expect(tree.getCheckState(room)).toBe('indeterminate');
+    failed = false;
+    expect(await tree.setVisible(room, false)).toBe('applied');
+    expect(await tree.collectRefnos(room)).toEqual(['24381_9001', '24381_9002']);
+  });
+
+  it('浏览房间时共用整房操作的首批请求，整房动作仍在补明细时不能提前结束加载状态', async () => {
+    let release!: () => void;
+    const roomTree = vi.fn(async (_room: string, _options?: unknown, only?: SpatialTreeRead) => {
+      if (only && 'unit' in only) await new Promise<void>((resolve) => { release = resolve; });
+      return r432Tree(only);
+    });
+    const { source } = makeSource({ roomTree });
+    const tree = useRoomTree({ value: null }, { source: () => source });
+    await tree.loadRoots();
+    const hiding = tree.setVisible(room, false);
+    expect(await tree.ensureRoomTree(roomRefno)).toBe(true);
+    expect(tree.isNodeLoading(room)).toBe(true);
+    expect(tree.isNodeLoading(equi)).toBe(true);
+    release();
+    expect(await hiding).toBe('applied');
+    expect(tree.isNodeLoading(room)).toBe(false);
+    expect(tree.isNodeLoading(equi)).toBe(false);
+    expect(roomTree).toHaveBeenCalledTimes(2);
+  });
+
+  it('专业动作可按批次取齐明细，定位时只使用该专业的全部构件', async () => {
+    const roomTree = vi.fn(async (_room: string, _options?: unknown, only?: SpatialTreeRead) => {
+      if (!only || !('leafPage' in only)) throw new Error('需要按批次取数');
+      return pagedTree(only.leafPage, 3);
+    });
+    const { source } = makeSource({ roomTree });
+    const viewer = makeViewer(['24381_9001', '24381_9002', '24381_9003', '24381_9004']);
+    const tree = useRoomTree({ value: viewer }, { source: () => source });
+    await tree.loadRoots();
+    await tree.ensureRoomTree(roomRefno);
+    expect(await tree.flyTo('spec:24381_35580:3')).toBe(true);
+    expect(viewer.scene.getAABB).toHaveBeenCalledWith(['24381_9001', '24381_9002', '24381_9003']);
   });
 });

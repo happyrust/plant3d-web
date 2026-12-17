@@ -7,6 +7,7 @@ import { STATUS_CLASS, STATUS_LABEL } from './nodeVersionPanelFormat';
 
 import type { ModelNodeDiffGroup, ModelNodeDiffScope, ModelNodeDiffSummary } from '@/model-source';
 
+import { modelOperationError } from '@/utils/modelOperationError';
 import {
   countGroupProjections,
   formatModelUnitVersionTime,
@@ -18,6 +19,7 @@ import {
   type ModelUnitGeometryStatus,
   type ModelUnitVersionCompareRuntimeState,
 } from '@/utils/modelUnitVersionCompare';
+import { nounLabel } from '@/utils/propertyDisplay';
 
 /**
  * 节点版本面板的「模型对比」tab（版本对比审核计划 P2-2 从 `ModelUnitVersionComparePanel` 拆出）：差异摘要卡、「在三维中对比」、
@@ -120,7 +122,7 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
     <div v-if="diffSummary && pairReady" class="model-summary" data-testid="model-unit-compare-diff-summary">
       <div class="font-semibold">A {{ beforeSesno }} → B {{ afterSesno }} · 差异摘要</div>
       <div class="model-counts">
-        <span class="history-a">变了的单元 {{ diffSummary.units.changed }}</span>
+        <span class="history-a">变更单元 {{ diffSummary.units.changed }}</span>
         <span class="history-secondary">未变单元 {{ diffSummary.units.unchanged }}<template v-if="!diffSummary.units.complete">+</template></span>
         <span class="history-added">新增 {{ diffSummary.elements.added }}</span>
         <span class="history-removed">删除 {{ diffSummary.elements.deleted }}</span>
@@ -166,15 +168,15 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
       </div>
     </div>
 
-    <!-- 阈值确认（P2-b，设计稿 S2b ②）：超过一次装载上限或服务端说要确认时先问；「先装变化最大的 N 个」按组内变更数排 -->
+    <!-- 阈值确认（P2-b，设计稿 S2b ②）：超过单次加载上限或服务端说要确认时先问；「仅加载变化最大的 N 个」按组内变更数排 -->
     <div v-if="pendingGroupsConfirm"
       class="history-message" aria-label="确认加载历史单元"
       data-testid="model-unit-compare-confirm"
       role="alertdialog">
       <div class="font-semibold">
-        一次要装 {{ pendingGroupsConfirm.length }} 个单元、约 {{ countGroupProjections(pendingGroupsConfirm) }} 份历史投影
-        <template v-if="pendingGroupsConfirm.length > MODEL_UNIT_COMPARE_MAX_UNITS">，超过一次装载上限 {{ MODEL_UNIT_COMPARE_MAX_UNITS }} 个</template>
-        <template v-else-if="diffSummary?.needsConfirm">，服务端提示超过阈值 {{ diffSummary.confirmThresholdUnits }} 个</template>
+        将加载 {{ pendingGroupsConfirm.length }} 个单元，约 {{ countGroupProjections(pendingGroupsConfirm) }} 份历史投影
+        <template v-if="pendingGroupsConfirm.length > MODEL_UNIT_COMPARE_MAX_UNITS">，超过单次加载上限 {{ MODEL_UNIT_COMPARE_MAX_UNITS }} 个</template>
+        <template v-else-if="diffSummary?.needsConfirm">，超过确认阈值 {{ diffSummary.confirmThresholdUnits }} 个</template>
       </div>
       <div class="mt-0.5 opacity-80">单元较多时生成需要更长时间，可分组查看。</div>
       <div class="mt-1.5 flex flex-wrap gap-1.5">
@@ -189,7 +191,7 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
           class="history-action"
           data-testid="model-unit-compare-confirm-top"
           @click="confirmGroups('top')">
-          先装变化最大的 {{ MODEL_UNIT_COMPARE_MAX_UNITS }} 个
+          仅加载变化最大的 {{ MODEL_UNIT_COMPARE_MAX_UNITS }} 个
         </button>
         <button type="button"
           class="history-action"
@@ -206,7 +208,7 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
       data-testid="model-unit-compare-run-groups-row">
       <div class="min-w-0 flex-1">
         <div class="font-semibold text-foreground">对比全部变更单元</div>
-        <div class="history-secondary">{{ groupsProjectionText }}<template v-if="geometryGroups.length > MODEL_UNIT_COMPARE_MAX_UNITS">（超过一次装载上限 {{ MODEL_UNIT_COMPARE_MAX_UNITS }}，会先问）</template></div>
+        <div class="history-secondary">{{ groupsProjectionText }}<template v-if="geometryGroups.length > MODEL_UNIT_COMPARE_MAX_UNITS">（超过单次加载上限 {{ MODEL_UNIT_COMPARE_MAX_UNITS }}，需确认）</template></div>
       </div>
       <button type="button"
         class="history-primary shrink-0"
@@ -222,7 +224,7 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
         class="model-group"
         :class="{ 'is-visible': group.unitRefno && comparedInViewer.includes(group.unitRefno) }">
         <div class="min-w-0 flex-1">
-          <div class="truncate font-mono font-semibold">{{ group.unitNoun }} {{ group.unitRefno }}<span v-if="group.unitName" class="ml-1 font-sans text-[11px] font-normal text-muted-foreground">{{ group.unitName }}</span></div>
+          <div class="truncate font-mono font-semibold">{{ nounLabel(group.unitNoun) }} {{ group.unitRefno }}<span v-if="group.unitName" class="ml-1 font-sans text-[11px] font-normal text-muted-foreground">{{ group.unitName }}</span></div>
           <div class="model-counts">
             <span v-if="group.counts.added" class="history-added">新增 {{ group.counts.added }}</span>
             <span v-if="group.counts.deleted" class="history-removed">删除 {{ group.counts.deleted }}</span>
@@ -248,7 +250,7 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
           <div class="text-xs font-semibold text-foreground">三维查看</div>
           <div class="truncate font-mono text-[11px] text-muted-foreground" data-testid="model-unit-compare-runtime-title">
             <template v-if="compareRuntime.detail.units?.length">{{ compareRuntime.detail.units.length }} 个单元 · {{ compareRuntime.detail.unitRefno }} 下 · </template>
-            <template v-else>{{ compareRuntime.detail.unitRefno }} · </template>DB {{ compareRuntime.detail.dbnum }}
+            <template v-else>{{ compareRuntime.detail.unitRefno }} · </template>数据库 {{ compareRuntime.detail.dbnum }}
           </div>
         </div>
         <button v-if="compareCompleted && hasUnit" type="button"
@@ -265,11 +267,11 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
       </div>
 
       <div v-if="compareRuntime.status === 'loading'" class="mt-2 text-xs text-muted-foreground">
-        正在加载两个精确版本…
+        正在加载所选版本…
       </div>
       <div v-else-if="compareRuntime.status === 'error'"
         class="history-message history-error" role="alert">
-        {{ compareRuntime.error }}
+        {{ modelOperationError(compareRuntime.error, '版本加载失败，请重试') }}
       </div>
       <template v-else>
         <div class="history-switch model-modes" role="group" aria-label="三维查看方式">
@@ -290,7 +292,7 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
             <span class="history-secondary">{{ formatModelUnitVersionTime(compareRuntime.detail[side].version.sessionTime ?? '') }}</span>
             <span v-if="compareRuntime.detail[side].version.impactKind === 'tombstone'">{{ modelUnitVersionAbsentNote(side) }}</span>
             <span v-else-if="absentUnits(compareRuntime.detail, side).length" :data-testid="'model-unit-compare-absent-' + side">
-              {{ absentUnits(compareRuntime.detail, side).length }} 个单元{{ modelUnitVersionAbsentNote(side) }}：{{ absentUnits(compareRuntime.detail, side).join('、') }}
+              {{ absentUnits(compareRuntime.detail, side).length }} 个单元{{ side === 'before' ? '在 A 版中不存在' : '在 B 版中已删除' }}，{{ absentUnits(compareRuntime.detail, side).join('、') }}
             </span>
           </button>
         </div>
@@ -302,7 +304,7 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
             class="history-message"
             :title="compareRuntime.splitOutline.renderer ?? ''"
             data-testid="model-unit-compare-split-direct-render">
-            当前使用软渲染，选中构件仅以颜色标识，不显示描边。
+            当前使用软件渲染，分屏选中构件时仅高亮，不描边。
           </div>
         </div>
         <label class="history-secondary"
@@ -328,7 +330,7 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
             {{ compareRuntime.environment.refreshing ? '刷新中' : '刷新' }}
           </button>
         </div>
-        <p v-if="compareRuntime.environment.error" class="history-error" role="alert">{{ compareRuntime.environment.error }}</p>
+        <p v-if="compareRuntime.environment.error" class="history-error" role="alert">{{ modelOperationError(compareRuntime.environment.error, '请稍后刷新') }}</p>
         <p v-else>仅目标单元显示历史版本，周边环境保持当前模型。</p>
       </div>
     </section>
@@ -346,7 +348,7 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
           <span class="history-secondary">未变 {{ summary.unchanged }}</span>
         </div>
         <p v-if="noGeometryDifference" class="history-added" data-testid="model-unit-compare-noop">
-          无几何差异<span v-if="sameGeometry">，两版模型只加载了一次</span>
+          无几何差异<span v-if="sameGeometry">，已复用同一模型</span>
         </p>
       </div>
 
@@ -358,7 +360,7 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
           {{ { all: '全部差异', added: '新增', deleted: '删除', modified: '修改' }[filter] }}
         </button>
         <label class="ml-auto flex items-center gap-1 text-[11px] text-muted-foreground">
-          <input v-model="includeUnchanged" type="checkbox" />包含未变化
+          <input v-model="includeUnchanged" type="checkbox" />显示未变项
         </label>
       </div>
 
@@ -373,9 +375,9 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
           </span>
           <span class="min-w-0 flex-1 truncate font-mono">{{ row.refno }}</span>
           <span v-if="row.refno === queriedElementRefno" class="history-a">本构件</span>
-          <span class="history-secondary">{{ row.noun }}</span>
+          <span class="history-secondary">{{ nounLabel(row.noun) }}</span>
         </button>
-        <p v-if="visibleRows.length === 0" class="py-4 text-center text-xs text-muted-foreground">当前筛选没有差异项</p>
+        <p v-if="visibleRows.length === 0" class="py-4 text-center text-xs text-muted-foreground">未找到差异项</p>
       </div>
     </template>
   </section>

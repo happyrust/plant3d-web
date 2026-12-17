@@ -25,7 +25,7 @@ import type {
   SpatialQueryResultItem,
   SpatialRoomsResult,
   SpatialTreeLeafNode,
-  SpatialTreeLeafSelector,
+  SpatialTreeRead,
   SpatialTreeResult,
   SpatialTreeTubeNode,
 } from '@/api/genModelSpatialApi';
@@ -39,6 +39,7 @@ import {
   genModelV1SpatialRoomTree,
   genModelV1SpatialRooms,
   isGenModelV1ApiError,
+  isGenModelV1RouteMissing,
   type GenModelV1SpatialNearbyRequest,
   type SpatialNearbyItem,
   type SpatialNearbyRefnosResponse,
@@ -49,6 +50,7 @@ import {
   type SpatialTreeTube,
 } from '@/api/genModelV1Api';
 import { genModelV1RoomLookup, roomRefnosOf } from '@/api/genModelV1RoomApi';
+import { roomStatusMessage } from '@/utils/modelOperationError';
 
 export type SpatialApi = {
   nearby: typeof genModelV1SpatialNearby;
@@ -179,6 +181,7 @@ export function spatialNearbyToLegacyResult(params: SpatialNearbyParams, resp: S
   const specGroups = resp.spec_groups;
   return {
     success: true,
+    ...(resp.match_revision ? { match_revision: resp.match_revision } : {}),
     results: (resp.results ?? []).map(toLegacyItem),
     center: {
       x: resp.center.x,
@@ -229,6 +232,7 @@ function normalizeBuckets(raw: Record<string, string[]> | undefined): Record<str
 export function spatialNearbyRefnosToLegacyResult(resp: SpatialNearbyRefnosResponse): SpatialNearbyRefnosResult {
   return {
     success: true,
+    ...(resp.match_revision ? { match_revision: resp.match_revision } : {}),
     refnos: (resp.refnos ?? []).map(fromV1Refno),
     by_dbnum: normalizeBuckets(resp.by_dbnum),
     by_spec_value: normalizeBuckets(resp.by_spec_value),
@@ -297,6 +301,9 @@ function tubeCountOf(node: { tube_count?: number }): { tube_count: number } | Re
 export function spatialTreeToLegacyResult(resp: SpatialTreeResponse): SpatialTreeResult {
   return {
     success: true,
+    ...(resp.match_revision ? { match_revision: resp.match_revision } : {}),
+    ...(resp.tree_revision ? { tree_revision: resp.tree_revision } : {}),
+    ...(resp.room_intersections ? { room_intersections: resp.room_intersections } : {}),
     total_count: resp.total_count,
     ...(typeof resp.total_tube_count === 'number' ? { total_tube_count: resp.total_tube_count } : {}),
     ...(typeof resp.tubes_truncated === 'boolean' ? { tubes_truncated: resp.tubes_truncated } : {}),
@@ -306,6 +313,7 @@ export function spatialTreeToLegacyResult(resp: SpatialTreeResponse): SpatialTre
     leaves_inline: Boolean(resp.leaves_inline),
     leaf_cap: resp.leaf_cap,
     leaf_count: resp.leaf_count,
+    ...(typeof resp.leaf_pages === 'number' ? { leaf_pages: resp.leaf_pages } : {}),
     inlined: resp.inlined ?? null,
     delivery_unit_types: resp.delivery_unit_types ?? [],
     rooms: (resp.rooms ?? []).map((room) => ({
@@ -314,6 +322,7 @@ export function spatialTreeToLegacyResult(resp: SpatialTreeResponse): SpatialTre
       name: room.name ?? null,
       count: room.count,
       ...tubeCountOf(room),
+      ...(room.intersects_range === true ? { intersects_range: true } : {}),
       specs: (room.specs ?? []).map((spec) => ({
         spec_value: spec.spec_value,
         count: spec.count,
@@ -362,7 +371,7 @@ export function spatialTreeToLegacyResult(resp: SpatialTreeResponse): SpatialTre
 }
 
 /** 树路由拿不到时（旧构建 404 / 服务端没这条）的一句话；store 据此退回平铺分组。 */
-export const SPATIAL_TREE_UNSUPPORTED_MESSAGE = '当前服务端构建没有 /api/v1/spatial/nearby/tree（旧版），房间层级树不可用';
+export const SPATIAL_TREE_UNSUPPORTED_MESSAGE = '暂不支持按房间分组，请切换到构件列表';
 
 function emptyTreeFailure(error: string, unsupported = false): SpatialTreeResult {
   return {
@@ -383,13 +392,12 @@ function emptyTreeFailure(error: string, unsupported = false): SpatialTreeResult
 
 /** refno 模式的中心构件在投影与空间树里都没有盒：还没生成过模型，先显示它（§5-3 按 (a)）。 */
 export function spatialCenterNotFoundMessage(refno: string): string {
-  return `构件 ${fromV1Refno(refno)} 还没有生成过模型，空间索引里没有它的包围盒；请先显示该构件，再按距离查询`;
+  return `构件 ${fromV1Refno(refno)} 尚未生成模型，请先显示该构件。`;
 }
 
 /** `rooms=` 给了而服务端房间体制此刻答不出来（422 `rooms_unavailable`）：一句能看懂的话，`status` 是 `/spatial/rooms` 那一套字面值。 */
 export function spatialRoomsUnavailableMessage(status: string | undefined, reason: string | undefined): string {
-  const head = `房间过滤此刻不可用${status ? `（${status}）` : ''}`;
-  return reason ? `${head}：${reason}` : `${head}；先去掉房间条件再查`;
+  return roomStatusMessage(status, reason);
 }
 
 function roomsUnavailableDetail(error: unknown): { status?: string; reason?: string } | null {
@@ -414,9 +422,11 @@ export function createGenModelV1SpatialSource(options: GenModelV1SpatialSourceOp
     async nearby(params): Promise<SpatialNearbyResult> {
       const request = toV1SpatialNearbyRequest(params);
       try {
-        const resp = await api.nearby(request);
+        const req = { ...request, dedupRefno: true };
+        const resp = await (params.signal ? api.nearby(req, { signal: params.signal }) : api.nearby(req));
         return spatialNearbyToLegacyResult(params, resp);
       } catch (error) {
+        if (isGenModelV1RouteMissing(error)) return { success: false, results: [], error: '当前服务端版本不支持空间查询，请升级服务端。' };
         if (request.refno && isGenModelV1ApiError(error) && error.isNotFound) {
           return { success: false, results: [], error: spatialCenterNotFoundMessage(request.refno) };
         }
@@ -428,7 +438,8 @@ export function createGenModelV1SpatialSource(options: GenModelV1SpatialSourceOp
       }
     },
     async nearbyRefnos(params): Promise<SpatialNearbyRefnosResult> {
-      const resp = await api.nearbyRefnos(toV1SpatialNearbyRequest(params));
+      const req = { ...toV1SpatialNearbyRequest(params), dedupRefno: true };
+      const resp = await (params.signal ? api.nearbyRefnos(req, { signal: params.signal }) : api.nearbyRefnos(req));
       return spatialNearbyRefnosToLegacyResult(resp);
     },
     async negativeNouns(): Promise<NegativeNounsResult> {
@@ -437,17 +448,17 @@ export function createGenModelV1SpatialSource(options: GenModelV1SpatialSourceOp
     },
     async rooms(options?: SpatialRoomsRequestOptions): Promise<SpatialRoomsResult> {
       if (!api.rooms) {
-        return { success: true, status: 'unsupported', reason: '当前服务端没有 /api/v1/spatial/rooms', definition_version: null, rooms: [] };
+        return { success: true, status: 'unsupported', reason: roomStatusMessage('unsupported'), definition_version: null, rooms: [] };
       }
       try {
         return spatialRoomsToLegacyResult(await api.rooms(options?.memberCounts ? { memberCounts: true } : undefined));
       } catch (error) {
         // 旧构建没有这条路由（404）：房间块收起、写一句话，不当查询失败
-        if (isGenModelV1ApiError(error) && error.isNotFound) {
+        if (isGenModelV1RouteMissing(error)) {
           return {
             success: true,
             status: 'unsupported',
-            reason: '当前服务端构建没有 /api/v1/spatial/rooms（旧版），房间过滤不可用',
+            reason: roomStatusMessage('unsupported'),
             definition_version: null,
             rooms: [],
           };
@@ -459,17 +470,19 @@ export function createGenModelV1SpatialSource(options: GenModelV1SpatialSourceOp
       if (!api.roomLookup) return [];
       return roomRefnosOf(await api.roomLookup(refno));
     },
-    async tree(params, only?: SpatialTreeLeafSelector): Promise<SpatialTreeResult> {
+    async tree(params, only?: SpatialTreeRead): Promise<SpatialTreeResult> {
       if (!api.nearbyTree) return emptyTreeFailure(SPATIAL_TREE_UNSUPPORTED_MESSAGE, true);
-      const request = toV1SpatialNearbyRequest(params);
+      const request = {
+        ...toV1SpatialNearbyRequest(params),
+        ...(params.include_intersecting_rooms ? { includeIntersectingRooms: true } : {}),
+      };
       try {
-        return spatialTreeToLegacyResult(await api.nearbyTree(request, only));
+        const resp = await (params.signal ? api.nearbyTree(request, only, { signal: params.signal }) : api.nearbyTree(request, only));
+        return spatialTreeToLegacyResult(resp);
       } catch (error) {
-        if (isGenModelV1ApiError(error) && error.isNotFound) {
-          // refno 模式中心没盒 vs 旧构建没有这条路由：前者有 refno、消息同 nearby；后者退回平铺分组
-          return request.refno
-            ? emptyTreeFailure(spatialCenterNotFoundMessage(request.refno))
-            : emptyTreeFailure(SPATIAL_TREE_UNSUPPORTED_MESSAGE, true);
+        if (isGenModelV1RouteMissing(error)) return emptyTreeFailure(SPATIAL_TREE_UNSUPPORTED_MESSAGE, true);
+        if (request.refno && isGenModelV1ApiError(error) && error.isNotFound) {
+          return emptyTreeFailure(spatialCenterNotFoundMessage(request.refno));
         }
         const unavailable = roomsUnavailableDetail(error);
         if (unavailable) {
@@ -478,18 +491,24 @@ export function createGenModelV1SpatialSource(options: GenModelV1SpatialSourceOp
         throw error;
       }
     },
-    async roomTree(roomRefno, options?: SpatialRoomTreeOptions, only?: SpatialTreeLeafSelector): Promise<SpatialTreeResult> {
-      if (!api.roomTree) return emptyTreeFailure(SPATIAL_TREE_UNSUPPORTED_MESSAGE, true);
+    async roomTree(roomRefno, options?: SpatialRoomTreeOptions, only?: SpatialTreeRead): Promise<SpatialTreeResult> {
+      const unsupported = '当前服务端版本不支持房间浏览，请升级服务端。';
+      if (!api.roomTree) return emptyTreeFailure(unsupported, true);
       try {
-        return spatialTreeToLegacyResult(await api.roomTree(roomRefno, {
+        const request = {
           margin: options?.margin,
           nouns: options?.nouns,
           keyword: options?.keyword,
           includeNegative: options?.includeNegative,
           dbnums: options?.dbnums,
           specValues: options?.specValues,
-        }, only));
+        };
+        const response = options?.signal
+          ? await api.roomTree(roomRefno, request, only, { signal: options.signal })
+          : await api.roomTree(roomRefno, request, only);
+        return spatialTreeToLegacyResult(response);
       } catch (error) {
+        if (isGenModelV1RouteMissing(error)) return emptyTreeFailure(unsupported, true);
         if (isGenModelV1ApiError(error)) {
           // 404：房间查不出空间范围（在册但面板几何未就绪 / 无任何面板数据）；400：不在册 / 路径坏——都折成一句原因，
           // 页签在房间行下显示。零面板空房由 `roomRootNode` / `ensureRoomTree` 在取数前标成叶子，根本到不了这里。

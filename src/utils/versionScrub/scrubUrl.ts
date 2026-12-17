@@ -138,7 +138,7 @@ export function reconcileScrubState(
     if (raw === null) return null;
     const value = parseIntegerText(raw);
     if (value === null || !has(value)) {
-      notices.push(`链接中的钉 ${raw} 不在本范围，已忽略`);
+      notices.push(`已忽略范围外的对比版本 ${raw}`);
       return null;
     }
     return value;

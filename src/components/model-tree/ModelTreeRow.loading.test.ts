@@ -1,6 +1,6 @@
 /**
  * 行尾的转圈点一下 = 停（加载中可以停，用户 2026-11-11 定）：这个节点的加载能停时，转圈中间有一个小方块、按钮可点，
- * 点了交出 `stop-loading`；不能停（重新生成、别的处理中）时照旧是禁用的转圈。
+ * 点了交出 `stop-loading`；无法停止（重新生成、别的处理中）时照旧是禁用的转圈。
  * 还在排队、没轮到的（#166）一律能停：点了就是取消。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -43,19 +43,30 @@ beforeEach(() => {
   __resetModelLoadSessionsForTests();
 });
 
-describe('ModelTreeRow 行尾：加载中点一下停', () => {
+describe('ModelTreeRow 行尾：加载中点击停止', () => {
   it('没有在加载：是眼睛，点了切换显示；它仍是这一行最后一个按钮', async () => {
     const { host, eye, stopIcon, onStopLoading, onToggleVisible, unmount } = await mountRow();
     try {
       expect(eye().disabled).toBe(false);
       expect(eye().getAttribute('data-loading')).toBeNull();
-      expect(eye().getAttribute('title')).toBeNull();
+      expect(eye().getAttribute('title')).toBe('显示模型');
+      expect(eye().getAttribute('aria-label')).toBe('显示模型');
       expect(stopIcon()).toBeNull();
       const buttons = host.querySelectorAll('button');
       expect(buttons[buttons.length - 1]).toBe(eye());
       eye().click();
       expect(onToggleVisible).toHaveBeenCalledWith('24383_80211', true);
       expect(onStopLoading).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+    }
+  });
+
+  it('模型已显示时，眼睛按钮说明隐藏操作', async () => {
+    const { eye, unmount } = await mountRow({ checkState: 'checked' });
+    try {
+      expect(eye().getAttribute('title')).toBe('隐藏模型');
+      expect(eye().getAttribute('aria-label')).toBe('隐藏模型');
     } finally {
       unmount();
     }
@@ -70,8 +81,8 @@ describe('ModelTreeRow 行尾：加载中点一下停', () => {
       expect(eye().getAttribute('data-stoppable')).toBe('true');
       expect(eye().querySelector('.animate-spin')).not.toBeNull();
       expect(stopIcon()).not.toBeNull();
-      expect(eye().getAttribute('title')).toContain('点一下停');
-      expect(eye().getAttribute('title')).toContain('再点眼睛会更快');
+      expect(eye().getAttribute('title')).toContain('点击停止');
+      expect(eye().getAttribute('title')).toContain('已下载的数据将保留');
       eye().click();
       expect(onStopLoading).toHaveBeenCalledWith('24383_80211');
       expect(onToggleVisible).not.toHaveBeenCalled();
@@ -99,14 +110,14 @@ describe('ModelTreeRow 行尾：加载中点一下停', () => {
     }
   });
 
-  it('加载中、不能停（重新生成）：照旧是禁用的转圈，提示说明不能停', async () => {
+  it('加载中、无法停止（重新生成）：照旧是禁用的转圈，提示说明无法停止', async () => {
     const session = beginModelLoadSession('24383_80211', { stoppable: false });
     const { eye, stopIcon, onStopLoading, onToggleVisible, unmount } = await mountRow({ loading: true });
     try {
       expect(eye().disabled).toBe(true);
       expect(eye().getAttribute('data-loading')).toBe('true');
       expect(stopIcon()).toBeNull();
-      expect(eye().getAttribute('title')).toContain('不能停');
+      expect(eye().getAttribute('title')).toContain('无法停止');
       eye().click();
       expect(onStopLoading).not.toHaveBeenCalled();
       expect(onToggleVisible).not.toHaveBeenCalled();
@@ -155,7 +166,7 @@ describe('ModelTreeRow 行尾：还在排队的节点（#166）', () => {
       expect(eye().getAttribute('data-stoppable')).toBe('true');
       expect(stopIcon()).not.toBeNull();
       expect(eye().getAttribute('title')).toContain('排队中');
-      expect(eye().getAttribute('title')).toContain('点一下取消');
+      expect(eye().getAttribute('title')).toContain('点击取消');
       eye().click();
       expect(onStopLoading).toHaveBeenCalledWith('24383_80211');
       expect(onToggleVisible).not.toHaveBeenCalled();
@@ -164,7 +175,7 @@ describe('ModelTreeRow 行尾：还在排队的节点（#166）', () => {
       await nextTick();
       expect(eye().disabled).toBe(false);
       expect(stopIcon()).not.toBeNull();
-      expect(eye().getAttribute('title')).toContain('加载中，点一下停');
+      expect(eye().getAttribute('title')).toContain('加载中，点击停止');
     } finally {
       unmount();
       session.end();
@@ -187,7 +198,7 @@ describe('ModelTreeRow 行尾：还在排队的节点（#166）', () => {
       await nextTick();
       expect(eye().disabled).toBe(true);
       expect(stopIcon()).toBeNull();
-      expect(eye().getAttribute('title')).toContain('不能停');
+      expect(eye().getAttribute('title')).toContain('无法停止');
       eye().click();
       expect(onStopLoading).not.toHaveBeenCalled();
     } finally {

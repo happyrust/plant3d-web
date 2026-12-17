@@ -14,6 +14,7 @@ import { normalizeTreeDiffStatus, type TreeDiffAttributesAt, type TreeDiffModel 
  * 一侧 `exists: false` = 该版本下构件不存在（还没建 / 已删），是正常态；取数失败才是「暂不可用」。
  * 2026-09-18 之前这块是钉在 legacy `/api/model-history/*` 上的 `ModelTreeAttrDiffPanel`，随 legacy 版本链退役（plan §7.2 第 6 组）。
  */
+
 const props = defineProps<{
   model: TreeDiffModel;
   fromSesno?: number;
@@ -21,7 +22,7 @@ const props = defineProps<{
   attributesAt?: TreeDiffAttributesAt;
 }>();
 
-/** 「在 3D 中定位」：交给模型树飞到该构件在版本对比 A / B 隔离图层里的位置（被删的构件在 A 层也找得到，所以幽灵节点也能定位）。 */
+/** 「三维定位」：交给模型树飞到该构件在版本对比 A / B 隔离图层里的位置（被删的构件在 A 层也找得到，所以幽灵节点也能定位）。 */
 const emit = defineEmits<(e: 'locate', refno: string) => void>();
 
 const status = computed(() => normalizeTreeDiffStatus(props.model.status));
@@ -35,7 +36,7 @@ const statusBadge = computed(() => {
 <template>
   <div class="flex min-h-0 flex-col border-t border-border bg-background"
     data-testid="model-version-attr-diff-panel">
-    <div class="flex items-center justify-between gap-2 px-3 pb-1 pt-2">
+    <div class="flex flex-wrap items-center justify-between gap-2 px-3 pb-1 pt-2">
       <div class="flex min-w-0 items-center gap-1.5">
         <span class="shrink-0 text-xs font-medium text-foreground">属性历史对比</span>
         <span class="truncate font-mono text-xs text-muted-foreground">{{ model.refno }}</span>
@@ -47,11 +48,11 @@ const statusBadge = computed(() => {
       <div class="flex shrink-0 items-center gap-2">
         <button type="button"
           class="inline-flex h-6 items-center gap-1 rounded border border-input px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-          title="飞到该构件在版本 A / B 图层里的位置"
+          title="在对比模型中定位构件"
           data-testid="attr-diff-locate"
           @click="emit('locate', model.refno)">
           <Crosshair class="h-3 w-3" />
-          在 3D 中定位
+          三维定位
         </button>
       </div>
     </div>

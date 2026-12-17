@@ -214,14 +214,14 @@ describe('useVersionScrubber：钉', () => {
 
     scrubber.pin('b');
     expect(scrubber.pins.value).toEqual({ a: 12, b: null });
-    expect(scrubber.notice.value).toContain('同一版不能同时做 A 和 B');
+    expect(scrubber.notice.value).toContain('请为 A、B 选择不同版本');
 
     scrubber.withLatest();
     expect(scrubber.pins.value).toEqual({ a: 12, b: 15 });
 
     scrubber.cursor.value = 15;
     scrubber.withLatest();
-    expect(scrubber.notice.value).toContain('已经是范围内最新版');
+    expect(scrubber.notice.value).toContain('已是最新版本');
 
     scrubber.withPrevious();
     expect(scrubber.pins.value).toEqual({ a: 12, b: 15 });
@@ -301,7 +301,7 @@ describe('useVersionScrubber：时间点解析（Requirement 8.8、8.9、10.2）
 
     await scrubber.resolveDate('2000-01-01T00:00:00Z');
 
-    expect(scrubber.dateError.value).toContain('早于全部有时间的版本');
+    expect(scrubber.dateError.value).toContain('早于最早版本');
     expect(scrubber.cursor.value).toBe(15);
   });
 
@@ -311,7 +311,7 @@ describe('useVersionScrubber：时间点解析（Requirement 8.8、8.9、10.2）
 
     await scrubber.resolveDate('2026-09-10T00:00:00Z');
 
-    expect(scrubber.dateError.value).toBe('NETWORK');
+    expect(scrubber.dateError.value).toBe('无法连接模型服务');
     expect(scrubber.cursor.value).toBe(10);
   });
 });

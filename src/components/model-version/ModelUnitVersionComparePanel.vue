@@ -30,6 +30,7 @@ import {
   type ModelVersionImpactKind,
 } from '@/model-source';
 import { readHistoryAttributes } from '@/utils/historyAttributes';
+import { modelOperationError } from '@/utils/modelOperationError';
 import {
   buildModelUnitCompareView,
   loadModelUnitComparePairs,
@@ -67,6 +68,7 @@ import {
   type AttributeNetDiffView,
   type NodeTimelineRow,
 } from '@/utils/nodeVersionTimeline';
+import { nounLabel } from '@/utils/propertyDisplay';
 import { toRefnoKey } from '@/utils/refnoKey';
 import { readScrubUrl, reconcileScrubState, writeScrubUrl } from '@/utils/versionScrub/scrubUrl';
 import {
@@ -87,7 +89,7 @@ import {
  *   （A→B 不生成几何的差异摘要，按单元分组）。
  * 三维对比是单元级的（几何只按单元生成）：`所有子节点` 下差异摘要按单元分组，每组一个「在三维中对比」装那一个单元；不止一组时
  * 还有一颗总按钮把变了的单元**一起**进三维（`runCompareGroups`，按份并发 ≤ 2、进度「n / m 份」、一发 `open` 带 `units[]`；
- * 超过 `MODEL_UNIT_COMPARE_MAX_UNITS` 或服务端 `needsConfirm` 先弹确认：全部 / 先装变化最大的 N 个 / 取消，见 ADR 0066、收口计划 P2-a / P2-b）。
+ * 超过 `MODEL_UNIT_COMPARE_MAX_UNITS` 或服务端 `needsConfirm` 先弹确认：全部 / 仅加载变化最大的 N 个 / 取消，见 ADR 0066、收口计划 P2-a / P2-b）。
  */
 
 // URL 入口（Q16）见 `readModelUnitVersionCompareUrl`；面板本身由 `DockLayout` 按同一个开关打开。
@@ -265,7 +267,7 @@ function dispatch(detail: ModelUnitVersionCompareEventDetail): boolean {
 }
 
 function messageOf(value: unknown): string {
-  return value instanceof Error ? value.message : String(value);
+  return modelOperationError(value, '版本查询失败，请稍后重试');
 }
 
 function releaseHeldGeometries(): void {
@@ -288,10 +290,9 @@ function updateNotice(): void {
   if (!timeline) return;
   const messages = [];
   if (!timeline.unitRefno) {
-    messages.push(`${timeline.refno}（${timeline.noun || '类型未知'}）不在任何最小交付单元下。`
-      + (nodeVersions.value ? `切到「所有子节点」可按单元对比几何，子树时间线 ${nodeVersions.value.versions.length} 版来自 node/versions。` : '可查看节点的属性变化。'));
+    if (nodeVersions.value) messages.push(`子节点共 ${nodeVersions.value.versions.length} 版，按交付单元分组对比。`);
   }
-  if (!timelineRows.value.length && !modelVersionsError.value && !historyUnavailable.value) messages.push('该节点暂无历史变化记录。');
+  if (!timelineRows.value.length && !historyUnavailable.value) messages.push(timeline.unitRefno ? '该节点暂无历史变化记录。' : '该节点自身暂无变更记录。');
   notice.value = messages.join(' ') || null;
 }
 
@@ -407,7 +408,7 @@ async function loadVersions(): Promise<void> {
   compareCompleted.value = false;
   const refno = normalizedRefno.value;
   if (!/^\d+_\d+$/.test(refno)) {
-    error.value = '请输入节点参考号（构件 / 单元根 / 容器），例如 24384_23262';
+    error.value = '请输入节点编号，如 24384_23262';
     return;
   }
   loadingVersions.value = true;
@@ -436,7 +437,7 @@ async function loadVersions(): Promise<void> {
       dbnum.value = null;
       // 旧构建（ADR-081 之前）连 `model/versions` 都没有：版本表本身取不到，整块都没法用；照实说要新版服务端，别露裸 404
       error.value = cause instanceof ModelVersionRouteUnavailableError
-        ? `服务端还没有 ${cause.route}：版本查询 / 对比要带该路由的新版服务端，当前站点接的后端还是旧构建；后端升级前这里查不出任何版本。`
+        ? '暂不支持版本查询，请升级模型服务'
         : messageOf(cause);
     }
   } finally {
@@ -511,7 +512,7 @@ async function netDiffOf(refno: string, a: number, b: number, knownHistory: Mode
   let history = knownHistory;
   if (!history) {
     const historyFetcher = source?.attributeHistory;
-    if (typeof historyFetcher !== 'function') throw new Error('当前模型来源既没有属性净差也没有属性变化时间线');
+    if (typeof historyFetcher !== 'function') throw new Error('暂无属性对比数据或历史记录');
     if (refno === queriedRefno.value && historyUnavailable.value) throw new Error(historyUnavailable.value);
     history = await historyFetcher.call(source, db, refno);
   }
@@ -538,7 +539,7 @@ async function loadSelfDiff(): Promise<void> {
     // 两条路都没有：服务端缺 attribute-diff、时间线也取不到（原因在 historyUnavailable）
     const routeMissing = cause instanceof ModelVersionRouteUnavailableError;
     selfDiffError.value = routeMissing && historyUnavailable.value
-      ? `服务端既没有 element/attribute-diff，${historyUnavailable.value}`
+      ? '属性对比与历史记录暂不可用'
       : messageOf(cause);
   } finally {
     if (run === selfDiffRequestId) loadingSelfDiff.value = false;
@@ -631,7 +632,7 @@ async function loadElementDiff(refno: string): Promise<void> {
   } catch (cause) {
     if (run !== summaryRequestId) return;
     const failed = new Map(elementDiffs.value);
-    failed.set(refno, cause instanceof ModelVersionRouteUnavailableError ? `服务端既没有 element/attribute-diff 也没有 ${cause.route}` : messageOf(cause));
+    failed.set(refno, cause instanceof ModelVersionRouteUnavailableError ? '属性对比与历史记录暂不可用' : messageOf(cause));
     elementDiffs.value = failed;
   }
 }
@@ -642,7 +643,7 @@ async function runCompare(): Promise<void> {
   const before = selectedBefore.value;
   const after = selectedAfter.value;
   if (dbnum.value === null || !before || !after || before.sesno >= after.sesno) {
-    error.value = hasUnit.value ? '请选择两个不同版本，A 必须早于 B' : '这个节点不在任何最小交付单元下，没有可对比的几何';
+    error.value = hasUnit.value ? '请选择两个不同版本，A 必须早于 B' : '未归入最小交付单元，无法对比几何';
     return;
   }
   await runCompareVersions(before, after, comparedUnitRefno.value);
@@ -674,7 +675,7 @@ async function runCompareGroup(group: ModelNodeDiffGroup): Promise<void> {
 
 /**
  * 设计稿 S2 那一颗总按钮：差异摘要里变了的单元**一起**进三维（P2-a）。超过上限 `MODEL_UNIT_COMPARE_MAX_UNITS` 或服务端说要确认
- * （`needsConfirm`）就先问（P2-b，`pendingGroupsConfirm`）：全部生成 / 先装变化最大的 N 个 / 取消。
+ * （`needsConfirm`）就先问（P2-b，`pendingGroupsConfirm`）：全部生成 / 仅加载变化最大的 N 个 / 取消。
  */
 function runCompareGroups(groups: readonly ModelNodeDiffGroup[]): void {
   const usable = groups.filter((group) => group.unitRefno);
@@ -686,7 +687,7 @@ function runCompareGroups(groups: readonly ModelNodeDiffGroup[]): void {
   void runCompareUnits(usable.map(groupVersions));
 }
 
-/** 确认框的三个答案：全部 / 先装变化最大的 N 个 / 取消 */
+/** 确认框的三个答案：全部 / 仅加载变化最大的 N 个 / 取消 */
 function confirmGroups(choice: 'all' | 'top' | 'cancel'): void {
   const groups = pendingGroupsConfirm.value;
   pendingGroupsConfirm.value = null;
@@ -958,7 +959,7 @@ async function enterBrowse(): Promise<void> {
     cursor: sesno,
     attempts,
   });
-  browseLayerNotice.value = `三维浏览图层没建起来（已重试 ${attempts} 次）：时间轴照常，视口不会随游标更新；退出浏览后重进可再试`;
+  browseLayerNotice.value = `三维视图未同步（已重试 ${attempts} 次），请退出后重新浏览`;
 }
 
 async function exitBrowse(): Promise<void> {
@@ -1020,12 +1021,13 @@ watch([scope, scrubber.cursor], () => {
  * 面板挂载时在 `loadVersions` 之后调一次；非法参数不进浏览并指明是哪一项。
  */
 const scrubUrlNotice = ref<string | null>(null);
+const scrubParamLabels = { unit_refno: '单元编号', scope: '对比范围', cursor: '版本号' } as const;
 
 async function restoreFromScrubUrl(): Promise<void> {
   const read = readScrubUrl(window.location.search);
   if (read.kind === 'none') return;
   if (read.kind === 'invalid') {
-    scrubUrlNotice.value = `链接中的 ${read.param} 无效（${read.raw}），未进入浏览`;
+    scrubUrlNotice.value = `链接中的${scrubParamLabels[read.param]}无效，未进入浏览`;
     return;
   }
   const run = requestId;
@@ -1092,7 +1094,7 @@ async function autorunFromUrl(): Promise<void> {
   // loadVersions 内部会推进 requestId；期间用户手动改了输入就不接着跑
   if (requestId !== run || timelineRows.value.length < 2) return;
   const wantPair = urlConfig.compareA !== null && urlConfig.compareB !== null && urlConfig.compareA !== urlConfig.compareB;
-  const fallbackText = `URL 指定的版本 compare_a=${urlConfig.compareA ?? '-'} / compare_b=${urlConfig.compareB ?? '-'} 不在该节点的时间线里，已回落到最近两版`;
+  const fallbackText = `未找到链接中的版本 ${urlConfig.compareA ?? '—'} / ${urlConfig.compareB ?? '—'}，已选择最近两版`;
   if (!hasUnit.value) {
     // 容器（几何按其下的单元分组对比）：面板已开、时间线已列；URL 那对要在本范围内才套，仅子树里有就切过去；没给就到此为止
     if (!wantPair) return;
@@ -1157,7 +1159,7 @@ onMounted(() => {
       unitRefno.value = scrub.unitRefno;
       await loadVersions();
       if (run !== requestId) return;
-      scrubUrlNotice.value = `链接中的 ${scrub.param} 无效（${scrub.raw}），未进入浏览`;
+      scrubUrlNotice.value = `链接中的${scrubParamLabels[scrub.param]}无效，未进入浏览`;
       return;
     }
     if (scrub.kind === 'ok') {
@@ -1208,10 +1210,10 @@ onBeforeUnmount(() => {
         </button>
       </form>
       <p v-if="dbnum !== null" class="history-metadata" data-testid="model-unit-compare-scope">
-        <strong>{{ queriedRefno }}<template v-if="nodeNoun"> · {{ nodeNoun }}</template></strong>
-        <span v-if="queriedElementRefno">所属单元 {{ comparedUnitRefno }} {{ elementTimeline?.unitNoun }}</span>
-        <span v-else>{{ hasUnit ? '最小交付单元根' : '容器' }}</span>
-        <span>DB {{ dbnum }}</span>
+        <strong>{{ queriedRefno }}<template v-if="nodeNoun"> · <span :title="nodeNoun">{{ nounLabel(nodeNoun) }}</span></template></strong>
+        <span v-if="queriedElementRefno">所属单元 {{ comparedUnitRefno }} {{ nounLabel(elementTimeline?.unitNoun) }}</span>
+        <span v-else>{{ hasUnit ? '最小交付单元根' : '容器，未归入最小交付单元' }}</span>
+        <span>数据库 {{ dbnum }}</span>
       </p>
       <p v-if="elementTimeline?.unitColumnOnly && queriedElementRefno" class="history-message" data-testid="model-unit-compare-element-column-missing">
         仅有单元版本记录，无法单独判断本构件的变化。
@@ -1221,7 +1223,7 @@ onBeforeUnmount(() => {
         <div class="history-switch">
           <button type="button" :aria-pressed="scope === 'self'" data-testid="model-unit-compare-scope-self" @click="setScope('self')">仅自身</button>
           <button type="button" :aria-pressed="scope === 'subtree'" :disabled="hasMembers === false"
-            :title="hasMembers === false ? '叶子节点没有成员' : undefined"
+            :title="hasMembers === false ? '此节点没有子节点' : undefined"
             data-testid="model-unit-compare-scope-subtree" @click="setScope('subtree')">
             所有子节点
           </button>
@@ -1289,7 +1291,7 @@ onBeforeUnmount(() => {
         <!-- 子树确认（Requirement 9.3、9.6） -->
         <div v-if="frames.pendingConfirm.value" class="history-message"
           data-testid="model-unit-compare-subtree-confirm">
-          <p>要加载 {{ frames.pendingConfirm.value.units.length }} 个单元（超过成本阈值或 20 个），先确认：</p>
+          <p>将加载 {{ frames.pendingConfirm.value.units.length }} 个单元，可能耗时较长。</p>
           <div class="mt-1.5 flex flex-wrap gap-1.5">
             <button type="button" class="history-action"
               data-testid="model-unit-compare-subtree-all" @click="answerConfirm('all')">
@@ -1297,7 +1299,7 @@ onBeforeUnmount(() => {
             </button>
             <button type="button" class="history-action"
               data-testid="model-unit-compare-subtree-top" @click="answerConfirm('top')">
-              先装变化最大的 {{ frames.pendingConfirm.value.top.length }} 个
+              仅加载变化最大的 {{ frames.pendingConfirm.value.top.length }} 个
             </button>
             <button type="button" class="history-action"
               data-testid="model-unit-compare-subtree-cancel" @click="answerConfirm('cancel')">
@@ -1309,8 +1311,8 @@ onBeforeUnmount(() => {
         <!-- 游标请求失败的错误码与消息（Requirement 3.12） -->
         <ul v-if="frames.errors.value.length > 0" class="history-message history-error" role="alert"
           data-testid="model-unit-compare-scrub-errors">
-          <li v-for="(item, i) in frames.errors.value" :key="`${item.sesno}-${item.unitRefno ?? ''}-${i}`">
-            版本 {{ item.sesno }}<template v-if="item.unitRefno"> · {{ item.unitRefno }}</template>：{{ item.code }} · {{ item.message }}
+          <li v-for="(item, i) in frames.errors.value" :key="`${item.sesno}-${item.unitRefno ?? ''}-${i}`" :data-error-code="item.code">
+            版本 {{ item.sesno }}<template v-if="item.unitRefno"> · {{ item.unitRefno }}</template> · {{ modelOperationError(item, '版本加载失败，请重试') }}
           </li>
         </ul>
 

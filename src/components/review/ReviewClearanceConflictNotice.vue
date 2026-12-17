@@ -21,7 +21,7 @@ function summarize(snapshot: ReviewClearanceSnapshot) {
 const rows = computed(() => {
   if (!props.conflict) return [];
   const local = summarize(props.conflict.local), cloud = summarize(props.conflict.cloud);
-  return ['构件净距', '管间净距', 'BRAN 净距'].map((label, index) => ({ label, local: local[index]!, cloud: cloud[index]! }));
+  return ['构件净距', '管间净距', '结构净距'].map((label, index) => ({ label, local: local[index]!, cloud: cloud[index]! }));
 });
 function downloadBackup() {
   if (!props.backup) return;
@@ -42,7 +42,7 @@ function downloadBackup() {
         <thead><tr><th>类型</th><th>本机：条数 / 最近距离</th><th>云端：条数 / 最近距离</th></tr></thead>
         <tbody><tr v-for="row in rows" :key="row.label"><td>{{ row.label }}</td><td>{{ row.local.count }} / {{ row.local.nearest }}</td><td>{{ row.cloud.count }} / {{ row.cloud.nearest }}</td></tr></tbody>
       </table>
-      <p>保留本机后可继续核对并保存；恢复云端前会备份本机三类结果。恢复结果仍需重算或专业核对。</p>
+      <p>恢复云端前会自动备份本机结果。恢复后请重算或核对净距。</p>
       <div class="mt-2 flex flex-wrap gap-2">
         <button type="button" class="rounded border border-slate-500 px-2 py-1 disabled:opacity-50" :disabled="busy" @click="emit('resolve', 'keep-local')">保留本机结果</button>
         <button type="button" class="rounded border border-slate-500 px-2 py-1 disabled:opacity-50" :disabled="busy" @click="emit('resolve', 'use-cloud')">备份本机并恢复云端</button>

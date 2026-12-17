@@ -139,12 +139,12 @@ const LATEST_AT_1663 = facts({
 const LATEST_QUIET_1660 = facts({ library: { fileLatestSesno: 1660, modelSesno: 1660, modelSesnoTime: null, inWatchScope: true } });
 
 const LAGGING_TITLE = [
-  '本节点：落后：生成之后有 2 个单元被改到',
-  '模型按会话 1660 生成；库文件最新 1663。会话 1660 之后到 1663，改到 2 个交付单元。点「更新」让后端把这个库更新到最新',
+  '本节点：落后：生成后 2 个单元有变更',
+  '模型按会话 1660 生成；库文件最新 1663。会话 1660 之后至 1663，共变更 2 个交付单元。“更新”将同步整库',
 ].join('\n');
-const RECHECKING_NOTE = '（这是上一次的结论，正在重新核对）';
-const LOADED_VS_LIBRARY = '本页装的是会话 1660 的模型，库里已到 1663。点「重载」换上';
-const STILL_CHECKING = '逐个会话的核对还在做，答复回来以它为准';
+const RECHECKING_NOTE = '（上次结果，正在复核）';
+const LOADED_VS_LIBRARY = '当前会话 1660，库内会话 1663。选择“重载”刷新视图';
+const STILL_CHECKING = '正在核对会话…';
 
 async function loadStore() {
   const mod = await import('./useLoadedNodeStatus');
@@ -203,7 +203,7 @@ describe('标着落后的行，库的模型水位追上之后：不等逐会话�
     expect(store.view(ZONE)).toEqual({
       verdict: 'reloadable', iconKind: 'reloadable', action: 'reload', checking: true, actionHolds: true,
       title: [
-        '本节点：有更新可重载：之前标着落后的改动库里已经生成了（会话 1660 之后到 1663，改到 2 个交付单元）',
+        '本节点：有更新可重载：变更已生成模型（会话 1660 之后至 1663，共变更 2 个交付单元）',
         LOADED_VS_LIBRARY,
         STILL_CHECKING,
       ].join('\n'),
@@ -213,7 +213,7 @@ describe('标着落后的行，库的模型水位追上之后：不等逐会话�
     await settled(store, ZONE);
     expect(store.view(ZONE)).toEqual({
       verdict: 'reloadable', iconKind: 'reloadable', action: 'reload', checking: false, actionHolds: true,
-      title: `本节点：有更新可重载：会话 1662（2 个单元）改到了本节点\n${LOADED_VS_LIBRARY}`,
+      title: `本节点：有更新可重载：会话 1662（2 个单元）涉及本节点\n${LOADED_VS_LIBRARY}`,
     });
     expect(store.entry(ZONE)!.reloadHint).toBeNull();
 
@@ -254,7 +254,7 @@ describe('标着落后的行，库的模型水位追上之后：不等逐会话�
     expect(store.entry(ZONE)!.status).toMatchObject({ verdict: 'unknown' });
     expect(store.view(ZONE)).toEqual({
       verdict: 'reloadable', iconKind: 'reloadable', action: 'reload', checking: false, actionHolds: true,
-      title: `本节点：有更新可重载：之前标着落后的改动库里已经生成了（会话 1660 之后到 1663，改到 2 个交付单元）\n${LOADED_VS_LIBRARY}`,
+      title: `本节点：有更新可重载：变更已生成模型（会话 1660 之后至 1663，共变更 2 个交付单元）\n${LOADED_VS_LIBRARY}`,
     });
   });
 
@@ -418,7 +418,7 @@ describe('标着落后的行，库的模型水位追上之后：不等逐会话�
     await vi.waitFor(() => expect(h.listNodeVersions).toHaveBeenCalledTimes(2));
     expect(store.view(ZONE)).toEqual({
       verdict: 'reloadable', iconKind: 'reloadable', action: 'reload', checking: true, actionHolds: true,
-      title: ['本节点：有更新可重载：之前标着落后的改动库里已经生成了', LOADED_VS_LIBRARY, STILL_CHECKING].join('\n'),
+      title: ['本节点：有更新可重载：变更已生成模型', LOADED_VS_LIBRARY, STILL_CHECKING].join('\n'),
     });
     slow.resolve(timeline([{ sesno: 1662, impact: 'mesh', unitsChanged: 2 }]));
     await settled(store, ZONE);
@@ -755,7 +755,7 @@ describe('后端跑完一批：被重新生成的单元在哪些已装节点下�
     await settled(store, ZONE);
     const before = store.view(ZONE)!;
     expect(before).toMatchObject({ verdict: 'reloadable', action: 'reload', actionHolds: true });
-    expect(before.title).toContain('库里已到 1662');
+    expect(before.title).toContain('库内会话 1662');
 
     finishBatch(batchOf());
     await vi.waitFor(() => expect(store.entry(ZONE)!.reloadHint).toEqual({ modelSesno: 1663, reason: BATCH_REASON }));

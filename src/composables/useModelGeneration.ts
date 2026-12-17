@@ -2901,7 +2901,7 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
             `[model-load] gen-model-v1 refno=${normalizedRoot} 收集未完成（${incompleteTail}），已画 ${v1Result.loadedObjects} 个实例，未记为已加载`,
           );
           toast({
-            message: `[提示] 已从 gen-model 加载 ${v1Result.loadedObjects} 个几何实例，但 ${incompleteTail}`,
+            message: `已加载 ${v1Result.loadedObjects} 个模型对象，${incompleteTail}`,
             level: 'warning',
           });
           return true;
@@ -2921,7 +2921,7 @@ export function useModelGeneration(options: ModelGenerationOptions): ModelGenera
             level: report.level,
           });
         } else {
-          toast({ message: `[成功] 已从 gen-model 加载 ${v1Result.loadedObjects} 个几何实例`, level: 'success' });
+          toast({ message: `已加载 ${v1Result.loadedObjects} 个模型对象`, level: 'success' });
         }
         // 已有的显示出来了，再把这个节点下没有模型的那几块补上（方案 B3）
         await fillAfterShown(loadRefnos[0] ?? null);

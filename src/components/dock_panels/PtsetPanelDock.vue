@@ -213,7 +213,7 @@ function closePanel() {
       @render-branch-child="renderBranchChild"
       @render-branch-all="renderAllBranchChildren"
       @fly-to="ptsetVis.flyToPtset" />
-    <div v-else class="text-muted-foreground p-4">等待 Viewer 初始化...</div>
+    <div v-else class="text-muted-foreground p-4">正在加载三维视图…</div>
   </div>
 </template>
 

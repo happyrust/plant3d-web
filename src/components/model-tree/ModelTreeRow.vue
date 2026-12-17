@@ -18,6 +18,7 @@ import { useLoadedNodeStatus } from '@/composables/useLoadedNodeStatus';
 import { type CheckState, type FlatRow } from '@/composables/useModelTree';
 import { getPdmsTypeIconUrl } from '@/lib/pdmsTypeIcon';
 import { cn } from '@/lib/utils';
+import { nounLabel } from '@/utils/propertyDisplay';
 
 const props = defineProps<{
   row: FlatRow;
@@ -88,10 +89,10 @@ const groupIcon = computed(() => {
   return null;
 });
 const secondaryTitle = computed(() => (props.row.via
-  ? `分组引用（经 GPITEM ${fallbackRefnoLabel(props.row.via)}），主位置不在这里；右键「定位到原位置」`
-  : '分组引用，主位置不在这里；右键「定位到原位置」'));
+  ? `分组引用 ${fallbackRefnoLabel(props.row.via)}，右键可定位到原位置`
+  : '分组引用，右键可定位到原位置'));
 /** 规则成员没有经由的 GPITEM，说明命中它的是一条分组规则（SCOSEL）。 */
-const ruleTitle = computed(() => '分组规则命中，主位置在别处；右键「定位到原位置」');
+const ruleTitle = computed(() => '匹配分组规则，右键可定位到原位置');
 
 function normalizePdmsName(value: string | undefined): string {
   return String(value || '').trim().replace(/^\/+/, '');
@@ -139,12 +140,12 @@ const ghostSuffix = computed(() => (ghostMissingOnly.value ? '(当前已不在)'
 const ghostTitle = computed(() => {
   if (!props.ghost) return undefined;
   const base = ghostMissingOnly.value
-    ? '该构件在版本 B 里还在、当前模型里已不在（之后被删）：仅展示，不可定位 3D'
-    : '已删除节点：仅展示，不可定位 3D';
-  return props.ghostUnplaced ? `${base}；原父节点未知，挂载于根节点下` : base;
+    ? '该构件在版本 B 中存在，当前已删除，无法在三维视图中定位。'
+    : '节点已删除，无法在三维视图中定位。';
+  return props.ghostUnplaced ? `${base}原父节点未知，显示在根节点下。` : base;
 });
 
-/** 显示名称：PDMS 节点显示为 "NOUN NAME"，为空时用 refno 兜底 */
+/** 只翻译界面补上的类型前缀，保留工程名称和 E3D 默认全称。 */
 const displayName = computed(() => {
   const name = rawDisplayName.value;
   const fallback = fallbackRefnoLabel(props.row.id);
@@ -153,9 +154,18 @@ const displayName = computed(() => {
   if (!name || nameLooksLikeRefno.value) return fallback;
   if (!type || type === 'WORL') return name;
   if (name.toUpperCase().startsWith(`${type.toUpperCase()} `)) return name;
-  return `${type} ${name}`;
+  return `${nounLabel(type)} ${name}`;
 });
 const isNameFallback = computed(() => !rawDisplayName.value || nameLooksLikeRefno.value);
+
+const nameTitle = computed(() => {
+  if (props.rowTitle || fullNameTitle.value) return props.rowTitle || fullNameTitle.value;
+  const type = props.row.type?.trim();
+  if (type && nounLabel(type) !== type && !displayName.value.toUpperCase().startsWith(`${type.toUpperCase()} `)) {
+    return `${type} ${isNameFallback.value ? displayName.value : rawDisplayName.value}`;
+  }
+  return displayName.value;
+});
 
 // hover 状态管理
 const isHovering = ref(false);
@@ -198,12 +208,12 @@ function onToggleExpand(ev: MouseEvent) {
  */
 const loadSession = computed(() => (props.loading ? modelLoadSessionView(props.row.id) : null));
 const canStopLoading = computed(() => props.loading === true && loadSession.value?.stoppable === true);
-const loadingTitle = computed(() => {
-  if (!props.loading) return undefined;
-  if (canStopLoading.value && loadSession.value?.queued) return '排队中：前面的节点加载完就轮到它。点一下取消，不用等前面的跑完';
-  if (canStopLoading.value) return '加载中，点一下停：停掉剩下的批次，把这次画出来的收起来；已取到的数据留着，再点眼睛会更快';
-  if (loadSession.value?.stopping) return '正在停…';
-  return '正在处理，这一步不能停';
+const visibilityTitle = computed(() => {
+  if (!props.loading) return isVisible.value ? '隐藏模型' : '显示模型';
+  if (canStopLoading.value && loadSession.value?.queued) return '排队中，点击取消';
+  if (canStopLoading.value) return '加载中，点击停止并隐藏本次加载的模型。已下载的数据将保留。';
+  if (loadSession.value?.stopping) return '正在停止…';
+  return '当前步骤无法停止';
 });
 
 function onToggleVisible(ev: MouseEvent) {
@@ -297,14 +307,13 @@ const nodeActionLabel = computed(() => {
 });
 const nodeActionTitle = computed(() => {
   if (nodeAction.value === 'generate') {
-    return '生成：把这个节点下没有模型的单元生成出来并显示（不重算已有的）；单元多时先问一声，做完一块显示一块';
+    return '补齐并显示缺失模型，保留已有模型。数量较多时需确认。';
   }
   if (nodeAction.value === 'update-node') {
-    return '更新：让后端把这个节点下的单元按库文件最新会话重新生成（已是最新的跳过），做完自动换到屏幕上；'
-      + '只动这个节点。单元多、或者有单元被删要先清后生成时，先说明再问';
+    return '仅更新当前节点。按最新会话重新生成有变化的模型，完成后自动刷新视图。';
   }
-  if (nodeAction.value !== 'update') return '重载：按库里最新的模型记录替换场景里的这个节点（不重新生成）';
-  const hint = '更新到最新：让后端把这个库的新会话入库并重新生成受影响的模型；做完会提示，点「重载」才换到场景里';
+  if (nodeAction.value !== 'update') return '加载该节点的最新模型，无需重新生成。';
+  const hint = '更新整个库，重新生成受影响的模型。完成后点“重载”刷新视图。';
   return updateState.value ? `${updateState.value.title}\n${hint}` : hint;
 });
 
@@ -354,14 +363,14 @@ onUnmounted(() => {
         v-else-if="groupIcon"
         class="h-4 w-4 shrink-0 text-muted-foreground"
         data-testid="model-tree-group-icon" />
-      <img v-else-if="typeIconUrl" :src="typeIconUrl" class="h-4 w-4 shrink-0 opacity-80" :alt="row.type" />
+      <img v-else-if="typeIconUrl" :src="typeIconUrl" class="h-4 w-4 shrink-0 opacity-80" alt="" :title="row.type" />
       <span v-else class="h-4 w-4 shrink-0" />
 
       <div class="min-w-0 flex-1 leading-none">
         <div v-if="ghost" class="truncate text-xs text-muted-foreground/70">
           <span class="line-through">{{ displayName }}</span> {{ ghostSuffix }}
         </div>
-        <div v-else class="truncate" :title="rowTitle ?? fullNameTitle ?? displayName" :class="{ 'text-muted-foreground text-xs': isNameFallback }">{{ displayName }}</div>
+        <div v-else class="truncate" :title="nameTitle" :class="{ 'text-muted-foreground text-xs': isNameFallback }">{{ displayName }}</div>
       </div>
 
       <span v-if="tag && !ghost"
@@ -388,15 +397,15 @@ onUnmounted(() => {
       <span v-if="(row.unresolvedCount ?? 0) > 0"
         class="inline-flex shrink-0 items-center rounded border border-amber-500/40 px-1 text-[10px] leading-4 text-amber-600 dark:text-amber-400"
         data-testid="model-tree-unresolved-badge"
-        :title="`${row.unresolvedCount} 个成员的 GPREF 解析不到（引用丢失 / 所在库不在本 MDB / 目标已删除），不在树里显示`">
+        :title="`${row.unresolvedCount} 个成员引用无效或超出当前数据库范围，已隐藏。`">
         {{ row.unresolvedCount }} 个成员不可解析
       </span>
 
       <span v-if="row.groupViewUnsupported"
         class="inline-flex shrink-0 items-center rounded border border-amber-500/40 px-1 text-[10px] leading-4 text-amber-600 dark:text-amber-400"
         data-testid="model-tree-group-view-unsupported-badge"
-        title="当前 gen-model 不支持分组解析视图（resolved=1）：下面列的是 GPITEM 槽本身，不是它引用的元素；升级 gen-model 后显示成员">
-        后端未支持分组解析
+        title="当前服务仅显示分组引用项，升级后可查看成员。">
+        暂不支持展开成员
       </span>
 
       <span v-if="diffBadge"
@@ -427,7 +436,7 @@ onUnmounted(() => {
       <span v-if="nodeStatus?.actionPending"
         class="inline-flex h-5 shrink-0 items-center rounded border border-border px-1 text-[10px] leading-4 text-muted-foreground"
         data-testid="model-tree-node-action-pending"
-        title="核对中：正在向后端核对这个节点在本页装上之后有没有被改到（会话多的库要十几秒到半分钟），答复回来再给动作">
+        title="正在核对加载后的变更，完成后显示可用操作。">
         核对中
       </span>
       <button v-if="!ghost && nodeAction" type="button"
@@ -467,7 +476,8 @@ onUnmounted(() => {
       <button v-if="!ghost && !hideEye" type="button" class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground focus:opacity-100 transition-opacity disabled:cursor-wait disabled:opacity-100"
         :class="!isVisible ? 'opacity-100 text-destructive/70' : showEyeIcon || props.loading ? 'opacity-100' : 'opacity-0'"
         :disabled="props.loading && !canStopLoading"
-        :title="loadingTitle"
+        :title="visibilityTitle"
+        :aria-label="visibilityTitle"
         data-testid="model-tree-eye"
         :data-loading="props.loading ? 'true' : undefined"
         :data-stoppable="canStopLoading ? 'true' : undefined"

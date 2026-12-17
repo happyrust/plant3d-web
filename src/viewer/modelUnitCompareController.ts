@@ -396,7 +396,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
         });
         if (run !== browseRun) return false;
         if (result.cancelled || !result.loadedObjects) throw new Error(`单元 ${root} 没有装入可显示的历史几何`);
-        checkMissing(result, `浏览 ${root}（sesno ${frame.sesno}）`);
+        checkMissing(result, `浏览 ${root}（版本 ${frame.sesno}）`);
       } catch (error) {
         if (run !== browseRun) return false;
         const message = error instanceof Error ? error.message : String(error);
@@ -536,7 +536,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     result: Awaited<ReturnType<ModelUnitCompareLoadInstances>> | null,
   ): number {
     if (version.version.impactKind === 'tombstone') return 0;
-    const label = `版本 ${side === 'before' ? 'A' : 'B'}（sesno ${version.sesno}）`;
+    const label = `版本 ${side === 'before' ? 'A' : 'B'}（${version.sesno}）`;
     if (result) checkMissing(result, label);
     if (!result?.loadedObjects) throw new Error(`${label}没有可显示的几何对象`);
     return result.loadedObjects;

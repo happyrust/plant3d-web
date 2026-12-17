@@ -2,7 +2,7 @@
 /**
  * 模型树「PBS」页签（gen-model 计划 `2026-11-25-pbs-tree` Phase 6）：服务端 PBS 树逐层懒加载，状态在 `usePbsTree`。
  * 行沿用 `ModelTreeRow`，交互与房间树同手势：眼睛显示 / 隐藏（点亮时把节点下的构件装进场景）、单击 / Ctrl / Shift 选中（场景高亮，
- * 构件行设全局选中）、右键（聚焦飞行 · 隔离 · 显示 / 隐藏 · 加载模型 · 查看关联房间 / 所属房间 · 查看属性）；
+ * 构件行设全局选中）、右键（聚焦 · 隔离 · 显示 / 隐藏 · 加载模型 · 查看关联房间 / 所属房间 · 查看属性）；
  * 行尾是子树里的构件数。别处选中构件时沿祖先链展开到它。
  */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
@@ -25,6 +25,7 @@ import { setGlobalSelectedRefno, useSelectionStore } from '@/composables/useSele
 import { showModelByRefnosWithAck } from '@/composables/useViewerContext';
 import { cn } from '@/lib/utils';
 import { emitToast } from '@/ribbon/toastBus';
+import { modelOperationError } from '@/utils/modelOperationError';
 
 const props = defineProps<{
   viewer?: DtxCompatViewer | null;
@@ -90,20 +91,21 @@ onUnmounted(() => tree.dispose());
 /** 树是空的时候说清楚为什么：搜不到 / 从没生成 / 上次重建没成（读最近一次 `/health.pbs`）。 */
 const emptyText = computed(() => {
   if (status.value !== 'ready' || rows.value.length > 0) return '';
-  if (tree.filter.value.trim()) return '已展开的层里没有匹配的节点';
+  if (tree.filter.value.trim()) return '已展开的节点中无匹配项';
   const receipt = health.state.raw?.pbs?.reinit ?? null;
-  if (!receipt) return 'PBS 树还没生成过：到「部署状态 → PBS 树」触发一次重建';
+  if (!receipt) return '请在“部署状态 → PBS 树”中重建。';
   if (receipt.status === 'failed') {
-    const stage = PBS_STAGE_LABELS[receipt.failed_stage ?? receipt.stage] ?? receipt.stage;
-    return `PBS 树是空的：上次重建停在「${stage}」${receipt.error ? `（${receipt.error}）` : ''}`;
+    const stage = PBS_STAGE_LABELS[receipt.failed_stage ?? receipt.stage];
+    const cause = modelOperationError(receipt.error, '');
+    return `上次重建失败${stage ? `（${stage}）` : ''}${cause ? `，${cause}` : ''}`;
   }
-  return 'PBS 树是空的';
+  return '暂无节点';
 });
 
 /** 展开过、取一层失败的节点：一句原因列在树上方（同房间树） */
 const nodeErrors = computed(() => rows.value
   .filter((row) => row.error)
-  .map((row) => ({ id: row.id, label: row.node.name || row.id, message: row.error! })));
+  .map((row) => ({ id: row.id, label: row.node.name || row.id, message: modelOperationError(row.error, '节点加载失败') })));
 
 function refresh(): void {
   void tree.loadRoots(true);
@@ -142,14 +144,14 @@ function labelOf(id: string): string {
 }
 
 function failureText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return modelOperationError(error, '无法获取构件清单');
 }
 
 async function confirmLargeLoad(count: number, action: string, label: string): Promise<boolean> {
   if (count <= LARGE_BATCH_LOAD_CONFIRM_THRESHOLD) return true;
   return confirmDialog.open({
     title: '加载数量较多',
-    message: `「${action}」（${label}）将加载 ${count} 个模型（超过 ${LARGE_BATCH_LOAD_CONFIRM_THRESHOLD} 个），可能要等一会儿。继续吗？`,
+    message: `${action}“${label}”将加载 ${count} 个模型，可能需要几分钟。继续吗？`,
     confirmText: `加载 ${count} 个`,
   });
 }
@@ -201,7 +203,7 @@ async function onToggleVisible(id: string, visible: boolean): Promise<void> {
     }
     await tree.setVisible(id, visible);
   } catch (error) {
-    emitToast({ message: `取构件清单失败：${failureText(error)}`, level: 'error' });
+    emitToast({ message: failureText(error), level: 'error' });
   }
 }
 
@@ -258,9 +260,9 @@ async function focusNode(): Promise<void> {
   if (!node) return;
   try {
     const ok = await tree.flyTo(node.id);
-    if (!ok) emitToast({ message: '该节点下还没有已加载几何的构件，先「加载模型」再定位', level: 'info' });
+    if (!ok) emitToast({ message: '请先加载模型，再定位', level: 'info' });
   } catch (error) {
-    emitToast({ message: `取构件清单失败：${failureText(error)}`, level: 'error' });
+    emitToast({ message: failureText(error), level: 'error' });
   }
 }
 
@@ -270,7 +272,7 @@ async function isolateNode(): Promise<void> {
   try {
     await tree.isolate(node.id);
   } catch (error) {
-    emitToast({ message: `取构件清单失败：${failureText(error)}`, level: 'error' });
+    emitToast({ message: failureText(error), level: 'error' });
   }
 }
 
@@ -297,7 +299,7 @@ async function loadNodeModels(): Promise<void> {
   try {
     refnos = await tree.collectRefnos(node.id);
   } catch (error) {
-    emitToast({ message: `取构件清单失败：${failureText(error)}`, level: 'error' });
+    emitToast({ message: failureText(error), level: 'error' });
     return;
   }
   if (refnos.length === 0) {
@@ -307,9 +309,9 @@ async function loadNodeModels(): Promise<void> {
   if (!(await confirmLargeLoad(refnos.length, '加载模型', node.name || node.id))) return;
   const result = await showModelByRefnosWithAck({ refnos, flyTo: true, timeoutMs: 120_000, ensureViewerReady: true });
   if (result.error) {
-    emitToast({ message: result.error, level: 'error' });
+    emitToast({ message: modelOperationError(result.error, '模型加载失败'), level: 'error' });
   } else if (result.fail.length > 0) {
-    emitToast({ message: `${result.ok.length} 个已加载，${result.fail.length} 个失败：${result.fail[0]?.error ?? ''}`, level: 'warning' });
+    emitToast({ message: `已加载 ${result.ok.length} 个，失败 ${result.fail.length} 个。${modelOperationError(result.fail[0]?.error, '请重试')}`, level: 'warning' });
   }
 }
 
@@ -341,7 +343,7 @@ function viewOwningRoom(): void {
       <div class="relative flex items-center gap-1">
         <Search class="pointer-events-none absolute left-2 h-3.5 w-3.5 text-muted-foreground" />
         <input class="h-8 w-full rounded-md border border-input bg-background pl-7 pr-7 text-sm"
-          placeholder="按名称过滤已展开的层"
+          placeholder="搜索已展开的节点"
           :value="tree.filter.value"
           data-testid="pbs-tree-search"
           @input="onSearchInput" />
@@ -354,19 +356,19 @@ function viewOwningRoom(): void {
         </button>
         <button type="button"
           class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-          title="重新拉取 PBS 树"
+          title="刷新工程结构"
           data-testid="pbs-tree-refresh"
           @click="refresh">
           <RefreshCw class="h-3.5 w-3.5" />
         </button>
       </div>
       <div class="mt-1 text-[11px] text-muted-foreground" data-testid="pbs-tree-status">
-        <span v-if="status === 'loading'" class="inline-flex items-center gap-1"><LoaderCircle class="h-3 w-3 animate-spin" /> 正在拉取 PBS 树…</span>
+        <span v-if="status === 'loading'" class="inline-flex items-center gap-1"><LoaderCircle class="h-3 w-3 animate-spin" /> 正在加载工程结构…</span>
         <span v-else-if="status === 'rebuilding'" class="inline-flex items-center gap-1 text-warning" data-testid="pbs-tree-rebuilding">
-          <LoaderCircle class="h-3 w-3 animate-spin" /> 重建中，暂无数据（重建完自动刷新）
+          <LoaderCircle class="h-3 w-3 animate-spin" /> 正在重建，完成后自动刷新
         </span>
-        <span v-else-if="status === 'error'" class="text-destructive">{{ tree.rootsError.value }}</span>
-        <span v-else-if="status === 'ready'">逐层展开；搜索只过滤已展开的层；眼睛显示 / 隐藏，右键聚焦、隔离、加载模型</span>
+        <span v-else-if="status === 'error'" class="text-destructive">{{ modelOperationError(tree.rootsError.value, '工程结构加载失败') }}</span>
+        <span v-else-if="status === 'ready'">右键可聚焦、隔离或加载模型</span>
       </div>
       <div v-if="nodeErrors.length > 0" class="mt-1 space-y-0.5" data-testid="pbs-tree-node-errors">
         <div v-for="item in nodeErrors" :key="item.id" class="truncate text-[11px] text-destructive" :title="`${item.label}：${item.message}`">
@@ -415,8 +417,8 @@ function viewOwningRoom(): void {
         data-pbs-tree-context-menu="true"
         :class="cn('fixed z-[9999] w-44 rounded-md border border-border bg-background p-1 shadow-md')"
         :style="{ left: `${contextMenuPos.x}px`, top: `${contextMenuPos.y}px` }">
-        <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" data-testid="pbs-tree-focus" @click="focusNode">聚焦飞行</button>
-        <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" data-testid="pbs-tree-isolate" @click="isolateNode">隔离（XRAY 其它）</button>
+        <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" data-testid="pbs-tree-focus" @click="focusNode">聚焦</button>
+        <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" data-testid="pbs-tree-isolate" @click="isolateNode">隔离（淡化其他构件）</button>
         <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" data-testid="pbs-tree-clear-isolation" @click="clearIsolation">取消隔离</button>
         <div class="my-1 h-px bg-border" />
         <button type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" data-testid="pbs-tree-show" @click="showNode">显示</button>

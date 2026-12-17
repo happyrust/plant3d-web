@@ -9,6 +9,7 @@ import { DIFF_KIND_LABEL, diffSourceText, historyValueText, membersText } from '
 import type { ModelUnitCompareAttributesAt } from '@/utils/modelUnitVersionCompare';
 
 import { emptyNetDiffText, type AttributeNetDiffView } from '@/utils/nodeVersionTimeline';
+import { propertyLabel } from '@/utils/propertyDisplay';
 
 const props = defineProps<{
   refno: string;
@@ -59,9 +60,9 @@ const visible = computed(() => includeStamps.value ? diff.value?.changes ?? [] :
         <p v-if="diff.attributesUnavailable" class="history-message">属性数据不完整 · {{ diff.attributesUnavailable }}</p>
         <div v-for="change in visible" :key="change.name"
           class="history-values" :class="{ 'history-secondary': change.stamp }">
-          <span :title="change.name">{{ change.name }}<span v-if="change.stamp"> · 系统标记</span><span v-if="change.hops > 1"> ×{{ change.hops }}</span></span>
-          <span class="whitespace-pre-wrap">{{ historyValueText(change.before, diff.kind === 'created') }}</span>
-          <span class="history-b-value font-medium">{{ historyValueText(change.after, diff.kind === 'deleted') }}</span>
+          <span :title="change.name">{{ propertyLabel(change.name) }}<span v-if="change.stamp"> · 系统标记</span><span v-if="change.hops > 1"> ×{{ change.hops }}</span></span>
+          <span class="whitespace-pre-wrap">{{ historyValueText(change.name, change.before, diff.kind === 'created') }}</span>
+          <span class="history-b-value font-medium">{{ historyValueText(change.name, change.after, diff.kind === 'deleted') }}</span>
         </div>
         <p v-if="!visible.length && !diff.attributesUnavailable" class="history-message">
           {{ emptyNetDiffText(diff, 0) }}

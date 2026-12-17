@@ -331,7 +331,7 @@ function formatDateTime(timestamp: number): string {
           <div class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-400"
             :class="isDockDensity ? 'items-center justify-between' : ''">
             <div class="flex min-w-0 flex-wrap gap-x-3 gap-y-1">
-              <span v-if="item.type !== 'cloud' && item.refnos.length">RefNo {{ item.refnos.join(', ') }}</span>
+              <span v-if="item.type !== 'cloud' && item.refnos.length">构件编号 {{ item.refnos.join(', ') }}</span>
               <span>{{ item.commentCount }} 条讨论</span>
               <span>{{ formatDateTime(item.activityAt) }}</span>
             </div>
@@ -387,7 +387,7 @@ function formatDateTime(timestamp: number): string {
                 data-testid="annotation-cloud-add-members"
                 type="button"
                 class="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 hover:border-brand/40 hover:text-brand"
-                title="添加元素：在三维视口中点选构件，Enter 确认后加入关联"
+                title="在三维视图点选构件，回车确认关联"
                 aria-label="添加元素"
                 @click="emit('pick-elements', item)">
                 <Plus class="h-3 w-3" />

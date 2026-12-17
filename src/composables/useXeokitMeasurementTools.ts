@@ -24,6 +24,7 @@ import {
 import { getCachedElementArcRadius, requestElementArcRadius } from './elementArcRadiusCache';
 import {
   formatMeasurementSnapLabel,
+  measurementDisplayLabel,
   getCachedNounForRefno,
   requestNounForRefno,
 } from './measurementSnapLabel';
@@ -66,6 +67,7 @@ import { getXeokitOverlayPalette } from './xeokitMeasurementUi';
 import type { UseAnnotationThreeReturn } from './useAnnotationThree';
 import type { PtsetChildrenResponse, PtsetResponse } from '@/api/genModelPdmsAttrApi';
 import type { DimensionSystem, ExternalDimensionRecord } from '@/dimension';
+import type { MeasurementAngleUnitSelection } from '@/measurement/units/measurementAngleUnits';
 import type { PlineSnapPointCandidate, PrimitiveKeyPointCandidate, PrimitiveKeypointsResult } from '@/model-source/ports';
 import type { DTXLayer, DTXSelectionController } from '@/utils/three/dtx';
 import type { DtxCompatViewer } from '@/viewer/dtx/DtxCompatViewer';
@@ -74,6 +76,7 @@ import type { DtxViewer } from '@/viewer/dtx/DtxViewer';
 import { getDbnumByRefno } from '@/composables/useDbMetaInfo';
 import {
   useToolStore,
+  type MeasurementDraftResult,
   type MeasurementPoint,
   type PerpendicularMeasurementInfo,
   type ShortestMeasurementInfo,
@@ -157,6 +160,7 @@ import {
   type MeasurementPickFeature,
   type MeasurementPickLayerConfig,
   type MeasurementPickTypeId,
+  type MeasurementPromptInput,
 } from '@/measurement/pick/pickLayerModel';
 import {
   isTubingPassThroughPoint,
@@ -171,6 +175,7 @@ import {
 } from '@/measurement/tubing/tubingAxis';
 import {
   formatMeasurementLengthMeters,
+  measurementDefaultDistanceFormat,
   resolveMeasurementDistanceFormat,
   type MeasurementDistanceFormat,
 } from '@/measurement/units/measurementUnits';
@@ -180,7 +185,9 @@ import { emitToast, type ToastLevel } from '@/ribbon/toastBus';
 import { worldPerPixelAt } from '@/utils/three/annotation/utils/solvespaceLike';
 import { DTXOverlayHighlighter } from '@/utils/three/dtx/selection/DTXOverlayHighlighter';
 import {
+  angleMeasurementText,
   computeDistanceMeasurementResult,
+  formatMeasurementRecordLabel,
   getMeasurementPointElevation,
 } from '@/utils/xeokitMeasurementFormat';
 import { resolvePickThroughCivilHit } from '@/viewer/dtx/civilTranslucency';
@@ -190,7 +197,7 @@ import { resolvePickThroughCivilHit } from '@/viewer/dtx/civilTranslucency';
  * Perpendicular distance is 0')`，尺寸重置、命令回 start（golden G4-04 / MD §36）。
  */
 export const PERPENDICULAR_ZERO_DISTANCE_MESSAGE =
-  'Perpendicular distance is 0：起点已落在目标线 / 面上，画不出垂距尺寸（E3D：Cannot draw dimension line. Perpendicular distance is 0）；已回到第 1 步';
+  '垂距为 0，请重选起点';
 
 type ClickTracker = {
   down: { x: number; y: number } | null;
@@ -240,6 +247,8 @@ export type MeasurementViewerSnapCandidate = Readonly<{
   arc?: Readonly<{ center: Vec3; rim: Vec3; normal: Vec3 }>;
 }>;
 type PtsetPickResult = {
+  /** 等待高优先级连接点或关键点时，当前命中的直管轴线。 */
+  pendingTubeAxis?: boolean;
   hit: PickHit | null;
   preview: PickHit | null;
   surfaceRefno: string | null;
@@ -333,15 +342,14 @@ function toDesignPoint(
 function xeokitMeasurementToExternalRecord(
   rec: XeokitMeasurementRecord,
   format: MeasurementDistanceFormat,
+  angleUnits: MeasurementAngleUnitSelection,
   sceneWorldToDesignMetres?: (point: Vec3) => readonly [number, number, number],
   isDraft = false,
   showDirectLinearDimension = true,
   stalePrefix = '',
 ): ExternalDimensionRecord | null {
-  const visible = isDraft || rec.visible !== false;
-  if (!visible) return null;
   const id = `${DIMENSION_XEOKIT_PREFIX}${rec.id}`;
-  const sourceLabel = isDraft ? 'Xeokit Measurement Draft' : 'Xeokit Measurement';
+  const sourceLabel = formatMeasurementRecordLabel(rec) + (isDraft ? '预览' : '');
 
   if (rec.kind === 'distance') {
     // Picking keeps its rubber-band preview regardless of the completed-result
@@ -369,6 +377,7 @@ function xeokitMeasurementToExternalRecord(
   }
 
   if (rec.kind === 'angle') {
+    const angle = angleMeasurementText(rec, angleUnits);
     return {
       id,
       source: 'xeokit-measurement',
@@ -379,6 +388,7 @@ function xeokitMeasurementToExternalRecord(
         kind: 'angular',
         role: 'external',
         labelPinned: false,
+        ...(angle ? { authoritativeText: stalePrefix + angle } : {}),
         vertex: toDesignPoint(rec.corner, sceneWorldToDesignMetres),
         rayA: toDesignPoint(rec.origin, sceneWorldToDesignMetres),
         rayB: toDesignPoint(rec.target, sceneWorldToDesignMetres),
@@ -451,7 +461,7 @@ function worldDistanceAidPartToExternalRecord(
   return {
     id: part.id,
     source: 'xeokit-measurement',
-    sourceLabel: `Xeokit Measurement World ${axisLabel}`,
+    sourceLabel: `世界坐标系 ${axisLabel} 分量`,
     role: 'external',
     category: 'annotation',
     layout: {
@@ -491,7 +501,7 @@ function perpendicularAidLegToExternalRecord(
   return {
     id: leg.id,
     source: 'xeokit-measurement',
-    sourceLabel: `Xeokit Measurement Perpendicular ${leg.kind}`,
+    sourceLabel: leg.kind === 'vertical' ? '垂距 · 垂直分量' : '垂距 · 水平分量',
     role: 'external',
     category: 'annotation',
     layout: {
@@ -567,14 +577,6 @@ export function useXeokitMeasurementTools(options: {
   const unitSettings = useUnitSettingsStore();
   /** 会话设计辅助（E3D `!!aidNumbers` 里的 GPHLINE / GPHPLANE）：Aid 过滤器的点源，画在场景里。 */
   const measurementAids = useMeasurementAidStore();
-  /**
-   * 当前测量会话的长度格式（E3D `gphMeasure.measureFormat`）：Units 框选了
-   * Metric / Imperial 就按那一档，Default 档回落到全局单位设置。
-   */
-  const distanceFormat = (): MeasurementDistanceFormat => resolveMeasurementDistanceFormat(
-    measurementStyle.state.measurementUnits,
-    { unit: unitSettings.displayUnit.value, precision: unitSettings.precision.value },
-  );
   /**
    * 测量关键点（P-Point / 成员 P-Point / 基本体关键点）一律经模型数据源端口取：
    * `legacy` 是 parquet + `:3100` API（与 2026-09-12 之前内联的取数逐字相同），`gen-model-v1` 是
@@ -968,7 +970,7 @@ export function useXeokitMeasurementTools(options: {
 
   function scheduleHoverPtsetFetch(refno: string | null): void {
     if (!sourceNeedsHoverData(measurementStyle.state.measurementPickSources.ptset) || !refno) return;
-    if (requestedPtsetRefnos.has(refno) || ptsetSnap.hasCandidates(refno)) return;
+    if (pendingHoverRefno === refno || requestedPtsetRefnos.has(refno) || ptsetSnap.hasCandidates(refno)) return;
     if (
       pendingHoverRefno
       && pendingHoverRefno !== refno
@@ -979,61 +981,65 @@ export function useXeokitMeasurementTools(options: {
     pendingHoverRefno = refno;
     ptsetLoadStateByRefno.set(refno, 'debouncing');
     if (hoverFetchTimer !== null) clearTimeout(hoverFetchTimer);
-    hoverFetchTimer = setTimeout(() => {
-      hoverFetchTimer = null;
-      const r = pendingHoverRefno;
-      pendingHoverRefno = null;
-      if (!r || requestedPtsetRefnos.has(r)) return;
-      if (ptsetSnap.hasCandidates(r)) {
-        ptsetLoadStateByRefno.set(r, 'ready');
-        return;
-      }
-      requestedPtsetRefnos.add(r);
-      ptsetLoadStateByRefno.set(r, 'loading');
-      // dbnum 仅 legacy parquet 路径需要；db_meta 不可用（如未导出 db_meta_info.json）
-      // 时回落 dbno=0 走后端 ptset API，不再静默放弃关键点显示。gen-model-v1 源不看它。
-      let dbno = 0;
-      try {
-        dbno = getDbnumByRefno(r);
-      } catch {
-        dbno = 0;
-      }
-      queryPtsetForMeasurement(dbno, r)
-        .then(async (resp) => {
-          if (resp?.success && resp.ptset.length > 0) {
-            ptsetResponseByRefno.set(r, resp);
-            ptsetErrorByRefno.delete(r);
-            ptsetSnap.upsertCandidates(r, resp);
-            ptsetLoadStateByRefno.set(r, 'ready');
-            if (currentHoverRefno === r || lockedMeasurementRefnos.has(r)) {
-              showHoverPtset(currentHoverRefno);
-            }
-            requestRender?.();
-            return;
+    hoverFetchTimer = setTimeout(fetchPendingPtset, 80);
+  }
+
+  function fetchPendingPtset(): void {
+    if (hoverFetchTimer !== null) clearTimeout(hoverFetchTimer);
+    hoverFetchTimer = null;
+    const r = pendingHoverRefno;
+    pendingHoverRefno = null;
+    if (!r || requestedPtsetRefnos.has(r)) return;
+    if (ptsetSnap.hasCandidates(r)) {
+      ptsetLoadStateByRefno.set(r, 'ready');
+      return;
+    }
+    requestedPtsetRefnos.add(r);
+    ptsetLoadStateByRefno.set(r, 'loading');
+    // dbnum 仅 legacy parquet 路径需要；db_meta 不可用（如未导出 db_meta_info.json）
+    // 时回落 dbno=0 走后端 ptset API，不再静默放弃关键点显示。gen-model-v1 源不看它。
+    let dbno = 0;
+    try {
+      dbno = getDbnumByRefno(r);
+    } catch {
+      dbno = 0;
+    }
+    queryPtsetForMeasurement(dbno, r)
+      .then(async (resp) => {
+        if (resp?.success && resp.ptset.length > 0) {
+          ptsetResponseByRefno.set(r, resp);
+          ptsetErrorByRefno.delete(r);
+          ptsetSnap.upsertCandidates(r, resp);
+          ptsetLoadStateByRefno.set(r, 'ready');
+          if (currentHoverRefno === r || lockedMeasurementRefnos.has(r)) {
+            showHoverPtset(currentHoverRefno);
           }
-          // 根级构件（如 BRAN）自身无 P-Point：回落直属子构件的点集，
-          // hover 分支即显示成员关键点（E3D 元素级捕捉的等价口径）。
-          const childRefnos = await fetchChildrenPtsets(r, dbno);
-          if (childRefnos.length > 0) {
-            ptsetChildRefnosByOwner.set(r, childRefnos);
-            ptsetErrorByRefno.delete(r);
-            ptsetLoadStateByRefno.set(r, 'ready');
-            if (currentHoverRefno === r || lockedMeasurementRefnos.has(r)) {
-              showHoverPtset(currentHoverRefno);
-            }
-            requestRender?.();
-            return;
+          requestRender?.();
+          return;
+        }
+        // 根级构件（如 BRAN）自身无 P-Point：回落直属子构件的点集，
+        // hover 分支即显示成员关键点（E3D 元素级捕捉的等价口径）。
+        const childRefnos = await fetchChildrenPtsets(r, dbno);
+        if (childRefnos.length > 0) {
+          ptsetChildRefnosByOwner.set(r, childRefnos);
+          ptsetErrorByRefno.delete(r);
+          ptsetLoadStateByRefno.set(r, 'ready');
+          if (currentHoverRefno === r || lockedMeasurementRefnos.has(r)) {
+            showHoverPtset(currentHoverRefno);
           }
-          ptsetErrorByRefno.set(r, resp?.error_message || '当前构件没有可用 ptset');
-          ptsetLoadStateByRefno.set(r, 'empty');
           requestRender?.();
-        })
-        .catch((error) => {
-          ptsetErrorByRefno.set(r, error instanceof Error ? error.message : String(error));
-          ptsetLoadStateByRefno.set(r, 'error');
-          requestRender?.();
-        });
-    }, 80);
+          return;
+        }
+        ptsetErrorByRefno.set(r, resp?.error_message || '此构件没有连接点');
+        ptsetLoadStateByRefno.set(r, 'empty');
+        requestRender?.();
+      })
+      .catch((error) => {
+        ptsetErrorByRefno.set(r, error instanceof Error ? error.message : String(error));
+        ptsetLoadStateByRefno.set(r, 'error');
+        requestRender?.();
+      })
+      .finally(resumeTubePicks);
   }
 
   /** 拉取直属子构件的 P-Point 并登记为吸附/显示候选；返回有点的子 refno。 */
@@ -1175,6 +1181,7 @@ export function useXeokitMeasurementTools(options: {
   }
 
   function clearMeasurementVisualAssists(): void {
+    cancelTubePicks();
     const compat = compatViewerRef.value;
     if (compat?.scene && temporaryXrayRefnos.size > 0) {
       compat.scene.setObjectsXRayed(Array.from(temporaryXrayRefnos), false);
@@ -1232,7 +1239,7 @@ export function useXeokitMeasurementTools(options: {
         } else {
           primitiveKeypointErrorByRefno.set(
             refno,
-            errors.join('；') || '当前构件没有基本体或 PLINE 关键点候选',
+            errors.join('；') || '此构件没有几何关键点',
           );
         }
         requestRender?.();
@@ -1242,38 +1249,39 @@ export function useXeokitMeasurementTools(options: {
       })
       .finally(() => {
         loadingPrimitiveKeypointRefnos.delete(refno);
+        resumeTubePicks();
       });
   }
 
   function ptsetMissReason(refno: string | null): string {
     if (!measurementStyle.state.measurementPickSources.ptset.snap) {
-      return 'P-Point 捕捉已关闭';
+      return '连接点捕捉已关闭';
     }
-    if (!refno) return '当前未命中模型实例，无法确定 P-Point 来源';
+    if (!refno) return '请将光标移到构件上';
     const error = ptsetErrorByRefno.get(refno);
     if (error) return error;
-    if (!requestedPtsetRefnos.has(refno)) return '正在读取该构件的 P-Point，请稍候再靠近关键点';
-    if (!ptsetSnap.hasCandidates(refno)) return '当前数据源未提供该构件的 P-Point，无法登记测量点';
-    return '请将光标靠近构件 P-Point 后再点击';
+    if (!requestedPtsetRefnos.has(refno)) return '正在读取连接点…';
+    if (!ptsetSnap.hasCandidates(refno)) return '此构件没有可用连接点';
+    return '请靠近连接点再单击';
   }
 
   function primitiveKeypointMissReason(refno: string | null): string {
     if (!measurementStyle.state.measurementPickSources.primitive_key_point.snap) {
-      return 'Primitive Key Point 捕捉已关闭';
+      return '几何关键点捕捉已关闭';
     }
-    if (!refno) return '当前未命中模型实例，无法确定 Primitive Key Point 来源';
+    if (!refno) return '请将光标移到构件上';
     if (loadingPrimitiveKeypointRefnos.has(refno)) {
-      return '正在读取基本体与 PLINE 关键点，请稍候';
+      return '正在读取几何关键点…';
     }
     const error = primitiveKeypointErrorByRefno.get(refno);
     if (error) return error;
     if (!requestedPrimitiveKeypointRefnos.has(refno)) {
-      return '正在读取该构件的基本体与 PLINE 关键点，请稍候再靠近关键点';
+      return '正在读取几何关键点…';
     }
     if ((primitiveKeypointsByRefno.get(refno)?.length ?? 0) === 0) {
-      return '当前数据源未提供该构件的 Primitive Key Point，无法登记测量点';
+      return '此构件没有可用的几何关键点';
     }
-    return '请将光标靠近 Primitive Key Point 后再点击';
+    return '请靠近几何关键点再单击';
   }
 
   /** E3D 特征类：每个点源可能给出的候选特征（拾取过滤器按它判断点源此刻能否参与）。 */
@@ -1319,7 +1327,7 @@ export function useXeokitMeasurementTools(options: {
       return `已启用的点源当前没有可用候选：${sourceLabels(unavailable)}`;
     }
 
-    return `当前未捕捉到已启用点源：${sourceLabels(sources)}`;
+    return `未捕捉到${sourceLabels(sources)}`;
   }
 
   function buildPtsetCandidates(): MeasurementPickCandidate[] {
@@ -2073,9 +2081,9 @@ export function useXeokitMeasurementTools(options: {
   function intersectPendingText(session: IntersectPickSession): string {
     const items = session.labels.map((label, index) => {
       const kind = session.operands[index]?.kind ?? 'line';
-      return `${index + 1}. ${label || '拾中项'}（${INTERSECT_OPERAND_KIND_TEXT[kind]}）`;
+      return `${index + 1}. ${measurementDisplayLabel(label) || '所选项'}（${INTERSECT_OPERAND_KIND_TEXT[kind]}）`;
     });
-    return `求交已选 ${items.join('；')}，再选一项（Intersection[${intersectPickOrdinal(session)}]）`;
+    return `求交已选 ${items.join('、')}，再选一项`;
   }
 
   /**
@@ -2125,10 +2133,9 @@ export function useXeokitMeasurementTools(options: {
   let lineAnglePending: Readonly<{ operand: LineAngleLineOperand; label: string; hit: PickHit }> | null = null;
   const lineAnglePendingLabel = ref<string | null>(null);
 
-  const LINE_ANGLE_E3D_ERROR = 'E3D：An angular dimension could not be constructed from the data selected';
   const LINE_ANGLE_MESSAGES = {
-    firstMustBeLine: '两线夹角的第一击要拾中一条线（Graphics 边 / p-line / 轴线），请改选（E3D Angle 2 Lines 第一击只拾 EDGE）',
-    secondNotConvertible: '两线夹角的第二击要拾中一条线或一个面，请改选（E3D Angle 2 Lines 第二击只拾 EDGE / FACET）',
+    firstMustBeLine: '请先选一条网格边、型材线或轴线',
+    secondNotConvertible: '请再选一条线或一个面',
   } as const;
 
   function isTwoLineAngleMode(): boolean {
@@ -2192,11 +2199,11 @@ export function useXeokitMeasurementTools(options: {
   function lineAngleFailureText(reason: string): string {
     switch (reason) {
       case 'parallel-lines':
-        return `两条线平行，画不出角度尺寸（${LINE_ANGLE_E3D_ERROR}）；已回到第 1 步`;
+        return '两线平行，请重选第一条线';
       case 'line-parallel-to-plane':
-        return `线与面平行且不在面内，画不出角度尺寸（${LINE_ANGLE_E3D_ERROR}）；已回到第 1 步`;
+        return '线与面平行且不相交，请重选第一条线';
       default:
-        return `所选几何退化，画不出角度尺寸（${LINE_ANGLE_E3D_ERROR}）；已回到第 1 步`;
+        return '无法计算夹角，请重选第一条线';
     }
   }
 
@@ -2231,7 +2238,7 @@ export function useXeokitMeasurementTools(options: {
       }
       lineAnglePending = { operand, label, hit };
       lineAnglePendingLabel.value = label;
-      pickPointMessage.value = `两线夹角：已选第一条线 ${label}，再选第二条线或面`;
+      pickPointMessage.value = null;
       updateHoverFeedback(canvas, e, hit);
       requestRender?.();
       return;
@@ -2343,13 +2350,13 @@ export function useXeokitMeasurementTools(options: {
   function shortestFailureText(reason: string): string {
     switch (reason) {
       case 'zero-distance':
-        return '两项相交（或重合），最短距离为 0，不落记录（E3D gmfLine.shortest 回 unset LINE、字段写 0）；已回到第 1 步';
+        return '两项相交或重合，最短距离为 0。请重新选择。';
       case 'zero-length-line':
-        return '拾中的线长度为 0，算不出最短距离；已回到第 1 步';
+        return '所选线段长度为 0，请重新选择。';
       case 'degenerate-plane':
-        return '拾中的面法向退化，算不出最短距离；已回到第 1 步';
+        return '无法确定面的法向，请重新选择。';
       default:
-        return '所选几何退化，算不出最短距离；已回到第 1 步';
+        return '无法计算最短距离，请重新选择。';
     }
   }
 
@@ -2377,7 +2384,7 @@ export function useXeokitMeasurementTools(options: {
     if (!shortestPending) {
       shortestPending = { operand, label, hit };
       shortestPendingLabel.value = label;
-      pickPointMessage.value = `最短距离：已选第一项 ${label}，再选第二项（点 / 线 / 面）`;
+      pickPointMessage.value = null;
       updateHoverFeedback(canvas, e, hit);
       requestRender?.();
       return;
@@ -2397,8 +2404,9 @@ export function useXeokitMeasurementTools(options: {
     const target = lineAngleMeasurementPoint(startOnSecond ? first.hit : hit, built.value.end, startOnSecond ? first.label : label);
     const resultValues = computeDistanceMeasurementResult(origin, target);
     if (!resultValues) {
-      pickPointMessage.value = '最短距离测量失败：witness 缺少有效的设计 World 坐标；已回到第 1 步';
+      pickPointMessage.value = '无法确定最近点的设计坐标，请重新选择。';
       clearShortestPending();
+      clearHoverFeedback();
       requestRender?.();
       return;
     }
@@ -2413,7 +2421,7 @@ export function useXeokitMeasurementTools(options: {
     const createdAt = Date.now();
     const approximate = hasApproximatePoint(origin, target);
     const keepMeasurementAnnotation = measurementStyle.state.keepMeasurementAnnotation;
-    store.setMeasurementDraftResult({
+    const result: MeasurementDraftResult = {
       id,
       kind: 'distance',
       origin,
@@ -2423,29 +2431,12 @@ export function useXeokitMeasurementTools(options: {
       createdAt,
       persistedMeasurementId: keepMeasurementAnnotation ? id : null,
       shortest,
-    });
-    if (keepMeasurementAnnotation) {
-      const provenance = distanceRecordProvenance(origin, target, approximate);
-      const rec: XeokitDistanceMeasurementRecord = {
-        id,
-        kind: 'distance',
-        origin,
-        target,
-        visible: true,
-        approximate,
-        createdAt,
-        sourceAnnotationId: store.activeAnnotationContext.value?.id,
-        sourceAnnotationType: store.activeAnnotationContext.value?.type,
-        shortest,
-        ...(provenance ? { provenance } : {}),
-      };
-      if (!measurementStyle.state.distanceKeepDimensions) {
-        hideKeptDistanceDimensions();
-      }
-      store.addXeokitDistanceMeasurement(rec);
-    }
+    };
+    store.setMeasurementDraftResult(result);
+    if (keepMeasurementAnnotation) saveDistanceResult(result);
     pickPointMessage.value = null;
     clearShortestPending();
+    clearHoverFeedback();
     clearMeasurementVisualAssists();
     syncFromStore();
     if (keepMeasurementAnnotation) updateSelectionBinding(id);
@@ -2650,7 +2641,7 @@ export function useXeokitMeasurementTools(options: {
    * 持久记录），再回落到 createdAt 最新一条持久记录。
    */
   function repeatLastDistanceMeasurement(): boolean {
-    if (suppressStoreMeasurements) return false;
+    if (suppressStoreMeasurements || isShortestDistanceMode()) return false;
     if (store.toolMode.value !== 'xeokit_measure_distance') return false;
     if (store.currentXeokitDistanceDraft.value) return false;
     const records = store.xeokitDistanceMeasurements.value;
@@ -2683,16 +2674,9 @@ export function useXeokitMeasurementTools(options: {
     }
   }
 
-  /**
-   * 把当前临时结果落地为持久测量记录（Result Inspector「落地标注」）。
-   * keepMeasurementAnnotation 开启时第二击已自动保留，此函数是显式补入口。
-   */
-  function persistDraftResult(): boolean {
-    if (suppressStoreMeasurements) return false;
-    const result = store.measurementDraftResult.value;
-    if (!result || result.persistedMeasurementId) return false;
-    const provenance = distanceRecordProvenance(result.origin, result.target, result.approximate);
-    const rec: XeokitDistanceMeasurementRecord = {
+  // 临时尺寸、手动保留和自动保留使用相同的几何依据，保持垂足和最近点的含义。
+  function distanceRecordFromResult(result: MeasurementDraftResult): XeokitDistanceMeasurementRecord {
+    return {
       id: result.id,
       kind: 'distance',
       origin: result.origin,
@@ -2700,17 +2684,38 @@ export function useXeokitMeasurementTools(options: {
       visible: true,
       approximate: result.approximate,
       createdAt: result.createdAt,
-      sourceAnnotationId: store.activeAnnotationContext.value?.id,
-      sourceAnnotationType: store.activeAnnotationContext.value?.type,
-      ...(provenance ? { provenance } : {}),
+      ...(result.perpendicular ? { perpendicular: result.perpendicular } : {}),
+      ...(result.shortest ? { shortest: result.shortest } : {}),
     };
+  }
+
+  function saveDistanceResult(result: MeasurementDraftResult): void {
+    const provenance = distanceRecordProvenance(result.origin, result.target, result.approximate);
     if (!measurementStyle.state.distanceKeepDimensions) {
       hideKeptDistanceDimensions();
     }
-    store.addXeokitDistanceMeasurement(rec);
-    store.setMeasurementDraftResult({ ...result, persistedMeasurementId: rec.id });
+    store.addXeokitDistanceMeasurement({
+      ...distanceRecordFromResult(result),
+      sourceAnnotationId: store.activeAnnotationContext.value?.id,
+      sourceAnnotationType: store.activeAnnotationContext.value?.type,
+      ...(provenance ? { provenance } : {}),
+    });
+  }
+
+  function currentDistanceResult(): MeasurementDraftResult | null {
+    const result = store.measurementDraftResult.value;
+    if (store.toolMode.value !== 'xeokit_measure_distance' || !result) return null;
+    return Boolean(result.shortest) === isShortestDistanceMode() ? result : null;
+  }
+
+  function persistDraftResult(): boolean {
+    if (suppressStoreMeasurements) return false;
+    const result = currentDistanceResult();
+    if (!result || result.persistedMeasurementId) return false;
+    saveDistanceResult(result);
+    store.setMeasurementDraftResult({ ...result, persistedMeasurementId: result.id });
     syncFromStore();
-    updateSelectionBinding(rec.id);
+    updateSelectionBinding(result.id);
     requestRender?.();
     return true;
   }
@@ -2775,7 +2780,8 @@ export function useXeokitMeasurementTools(options: {
     return `等待捕捉（${activeSnapSourceText()}）`;
   }
 
-  const statusText = computed(() => {
+  // E3D 命令提示和中文界面共用拾取状态。界面直接读步骤与目标，避免从命令文本反推状态。
+  const promptState = computed(() => {
     const mode = store.toolMode.value;
     if (
       mode !== 'xeokit_measure_distance' &&
@@ -2786,7 +2792,7 @@ export function useXeokitMeasurementTools(options: {
       return '当前非测量模式';
     }
     if (!dtxViewerRef.value) return '三维查看器未初始化';
-    if (!dtxLayerRef.value) return 'DTX 图层未初始化';
+    if (!dtxLayerRef.value) return '模型图层未就绪';
     if (!selectionRef.value) return '拾取控制器未就绪';
     if (!ready.value) return '等待测量所需模型就绪…';
 
@@ -2807,32 +2813,30 @@ export function useXeokitMeasurementTools(options: {
       stepIndex: number,
       stepTotal: number,
       stepHint: string,
-      trailer: string | null = null,
-      positioning = true,
-    ): string => formatMeasurementPrompt({
-      command,
-      stepIndex,
-      stepTotal,
-      stepHint,
-      pickTypeToken,
-      significantSnaps: layer.significantSnaps,
-      positioning,
-      target: snapText,
-      trailer,
-    });
+      options: { action?: string; previous?: string; positioning?: boolean } = {},
+    ) => {
+      const { action = stepHint, previous, positioning = true } = options;
+      const trailer = stepIndex > 1 ? CANCEL_TRAILER : mode === 'xeokit_measure_elevation_point' ? '，单击完成' : null;
+      const input: MeasurementPromptInput = {
+        command, stepIndex, stepTotal, stepHint, pickTypeToken,
+        significantSnaps: layer.significantSnaps, positioning, target: snapText, trailer,
+      };
+      return { input, action, previous };
+    };
 
     if (mode === 'xeokit_measure_distance') {
       // Web 增强「最短距离」：两击 `第一项` / `第二项`，点 / 线 / 面都收。
       if (measurementStyle.state.distanceMeasureVariant === 'shortest') {
         return shortestPendingLabel.value
-          ? prompt('最短距离', 2, 2, `选择第二项：点 / 线 / 面（第一项：${shortestPendingLabel.value}）`, CANCEL_TRAILER)
-          : prompt('最短距离', 1, 2, '选择第一项：点 / 线 / 面');
+          ? prompt('最短距离', 2, 2, `选择第二项：点 / 线 / 面（第一项：${shortestPendingLabel.value}）`,
+            { action: '选择第二项', previous: shortestPendingLabel.value })
+          : prompt('最短距离', 1, 2, '选择第一项：点 / 线 / 面', { action: '选择第一项' });
       }
       // E3D：Perpendicular to 时提示变为 "Measure perpendicular distance start / end"。
       const title = measurementStyle.state.perpendicularTo ? '垂距测量' : '距离测量';
       const endHint = measurementStyle.state.perpendicularTo ? '选择目标线 / 面上的点' : '选择终点';
       return store.currentXeokitDistanceDraft.value
-        ? prompt(title, 2, 2, endHint, CANCEL_TRAILER)
+        ? prompt(title, 2, 2, endHint)
         : prompt(title, 1, 2, '选择起点');
     }
 
@@ -2842,24 +2846,49 @@ export function useXeokitMeasurementTools(options: {
       // 尾巴——`Measure angle between lines first line :`（提示矩阵 D1，2026-09-16 拍板）。
       if (measurementStyle.state.angleMeasureVariant === 'two-line') {
         return lineAnglePendingLabel.value
-          ? prompt('两线夹角', 2, 2, `选择第二条线或面（第一条：${lineAnglePendingLabel.value}）`, CANCEL_TRAILER, false)
-          : prompt('两线夹角', 1, 2, '选择第一条线', null, false);
+          ? prompt('两线夹角', 2, 2, `选择第二条线或面（第一条：${lineAnglePendingLabel.value}）`,
+            { positioning: false, action: '选择第二条线或面', previous: lineAnglePendingLabel.value })
+          : prompt('两线夹角', 1, 2, '选择第一条线', { positioning: false });
       }
       const draft = store.currentXeokitAngleDraft.value;
       if (!draft) return prompt('角度测量', 1, 3, '选择角度顶点');
       if (draft.stage === 'finding_first_arm') {
-        return prompt('角度测量', 2, 3, '选择第一边点', CANCEL_TRAILER);
+        return prompt('角度测量', 2, 3, '选择第一边点');
       }
-      return prompt('角度测量', 3, 3, '选择第二边点', CANCEL_TRAILER);
+      return prompt('角度测量', 3, 3, '选择第二边点');
     }
 
     if (mode === 'xeokit_measure_elevation_point') {
-      return prompt('位置/标高', 1, 1, '选择测量点', '，单击完成');
+      return prompt('位置/标高', 1, 1, '选择测量点');
     }
 
     return store.currentXeokitElevationDeltaDraft.value
-      ? prompt('高差测量', 2, 2, '选择终点', CANCEL_TRAILER)
+      ? prompt('高差测量', 2, 2, '选择终点')
       : prompt('高差测量', 1, 2, '选择起点');
+  });
+
+  const statusText = computed(() => {
+    const state = promptState.value;
+    return typeof state === 'string' ? state : formatMeasurementPrompt(state.input);
+  });
+
+  const stepText = computed(() => {
+    const state = promptState.value;
+    if (typeof state === 'string') return ready.value ? '请开启捕捉' : '未就绪';
+    return `${state.input.stepIndex}/${state.input.stepTotal} ${state.action}`;
+  });
+
+  const canvasHint = computed(() => {
+    const state = promptState.value;
+    if (typeof state === 'string') return ready.value ? '' : state;
+    const { input, previous } = state;
+    const selected = measurementDisplayLabel(previous).replace(/([点线面])（\1）$/, '$1');
+    const target = hoverSnapTarget.value ? measurementDisplayLabel(input.target) : '';
+    return [
+      selected ? `已选 ${selected}` : '',
+      target && selected !== target && previous !== input.target ? target : '',
+      input.stepIndex > 1 ? '点空白取消' : '',
+    ].filter(Boolean).join(' · ');
   });
 
   function refreshReadyState() {
@@ -3040,30 +3069,19 @@ export function useXeokitMeasurementTools(options: {
     showHoverPickCandidates(resolution.visibleCandidates, resolution.hit);
 
     const ptsetPending = isPtsetPickPending(surfaceRefno);
-    if (ptsetPending) {
-      pickPointMessage.value = 'P-Point 正在加载，加载完成后再确认测量点';
-      return {
-        hit: null,
-        preview: base,
-        surfaceRefno,
-        source: null,
-        reason: pickPointMessage.value,
-      };
-    }
-
-    if (
-      surfaceRefno
+    const keypointPending = surfaceRefno
       && measurementStyle.state.measurementPickMode === 'e3d'
       && measurementStyle.state.measurementPickSources.primitive_key_point.snap
-      && loadingPrimitiveKeypointRefnos.has(surfaceRefno)
-    ) {
-      pickPointMessage.value = '基本体与 PLINE 关键点正在加载，加载完成后再确认测量点';
+      && loadingPrimitiveKeypointRefnos.has(surfaceRefno);
+    if (ptsetPending || keypointPending) {
+      pickPointMessage.value = ptsetPending ? '正在加载连接点…' : '正在加载几何关键点…';
       return {
         hit: null,
         preview: base,
         surfaceRefno,
         source: null,
         reason: pickPointMessage.value,
+        pendingTubeAxis: resolution.hit?.source === 'tubing_axis',
       };
     }
 
@@ -3084,8 +3102,9 @@ export function useXeokitMeasurementTools(options: {
     }
 
     if (!base) {
-      pickPointMessage.value = '当前未命中模型实例，无法捕捉测量点';
-      return { hit: null, preview: null, surfaceRefno: null, source: null, reason: pickPointMessage.value };
+      // 光标移入空白区是常规操作，保留拾取失败原因，但不在画布上持续显示警告。
+      pickPointMessage.value = null;
+      return { hit: null, preview: null, surfaceRefno: null, source: null, reason: '请将光标移到构件上' };
     }
 
     // E3D 元素类拾取：光标落在元素任意处就是拾中元素本身；要它当线 / 面用（Intersect 操作数 / Perpendicular 目标）时，
@@ -3391,7 +3410,7 @@ export function useXeokitMeasurementTools(options: {
   ): { title: string; subtitle: string } {
     const mode = store.toolMode.value;
     if (!snapped) {
-      const subtitle = pickPointMessage.value || `当前未捕捉到已启用点源：${activeSnapSourceText()}`;
+      const subtitle = pickPointMessage.value || `未捕捉到${activeSnapSourceText()}`;
       if (mode === 'xeokit_measure_elevation_point') {
         return { title: '等待标高点', subtitle };
       }
@@ -3415,7 +3434,7 @@ export function useXeokitMeasurementTools(options: {
 
     const source = hit?.source ?? null;
     const sourceLabel = source ? MEASUREMENT_PICK_SOURCE_LABELS[source] : '';
-    const pickedLabel = hit?.label || sourceLabel;
+    const pickedLabel = measurementDisplayLabel(hit?.label) || sourceLabel;
     // 表面点本身是近似的；拾中元素当线用（P1 → P2 由 ptset / 放置矩阵给出）时那条线是精确几何，不标近似。
     const subtitle = source === 'mesh_pick_point' && hit?.label !== ELEMENT_LINE_LABEL
       ? `${pickedLabel}（近似）`
@@ -3544,16 +3563,23 @@ export function useXeokitMeasurementTools(options: {
     if (!dimensionSystem) return;
     const getWorkMeasurementSync = useGetWorkMeasurementSync();
     const records: ExternalDimensionRecord[] = [];
+    // 距离工具可以单独选择单位。标高和高差与各自的面板一起使用全局单位。
+    const globalUnits = { unit: unitSettings.displayUnit.value, precision: unitSettings.precision.value };
+    const globalFormat = measurementDefaultDistanceFormat(globalUnits);
+    const distanceFormat = resolveMeasurementDistanceFormat(measurementStyle.state.measurementUnits, globalUnits);
     const addRecord = (
       record: XeokitMeasurementRecord,
       isDraft = false,
       showDirectLinearDimension = true,
     ) => {
+      // 显隐作用于整条测量，包括直接线关闭后仍可单独显示的分量。
+      if (!isDraft && record.visible === false) return;
       const staleEntry = !isDraft ? getWorkMeasurementSync.getMeasurementStale(record.id) : null;
       const stalePrefix = staleEntry ? '（过期）' : '';
       const external = xeokitMeasurementToExternalRecord(
         record,
-        distanceFormat(),
+        record.kind === 'distance' ? distanceFormat : globalFormat,
+        measurementStyle.state.measurementAngleUnits,
         options.sceneWorldToDesignMetres,
         isDraft,
         showDirectLinearDimension,
@@ -3575,12 +3601,12 @@ export function useXeokitMeasurementTools(options: {
           source: toDesignPoint(record.origin, options.sceneWorldToDesignMetres),
         });
         for (const leg of plan.legs) {
-          records.push(perpendicularAidLegToExternalRecord(leg, distanceFormat()));
+          records.push(perpendicularAidLegToExternalRecord(leg, distanceFormat));
         }
       } else if (
         record.kind === 'distance'
         && !isDraft
-        && measurementStyle.state.distanceShowAxisBreakdown
+        && (record.shortest ? measurementStyle.state.shortestShowAxisBreakdown : measurementStyle.state.distanceShowAxisBreakdown)
       ) {
         const parentId = `${DIMENSION_XEOKIT_PREFIX}${record.id}`;
         const a = toDesignPoint(record.origin, options.sceneWorldToDesignMetres);
@@ -3596,7 +3622,7 @@ export function useXeokitMeasurementTools(options: {
         });
         for (const part of plan.parts) {
           if (part.kind === 'axis') {
-            records.push(worldDistanceAidPartToExternalRecord(part, distanceFormat()));
+            records.push(worldDistanceAidPartToExternalRecord(part, distanceFormat));
           }
         }
       }
@@ -3625,18 +3651,9 @@ export function useXeokitMeasurementTools(options: {
         if (draftElevationDelta) addRecord(draftElevationDelta, true);
       }
 
-      const result = store.measurementDraftResult.value;
+      const result = currentDistanceResult();
       if (result && !result.persistedMeasurementId) {
-        addRecord({
-          id: result.id,
-          kind: 'distance',
-          origin: result.origin,
-          target: result.target,
-          visible: true,
-          approximate: result.approximate,
-          createdAt: result.createdAt,
-          ...(result.perpendicular ? { perpendicular: result.perpendicular } : {}),
-        }, false, measurementStyle.state.showDirectLinearDimension);
+        addRecord(distanceRecordFromResult(result), false, measurementStyle.state.showDirectLinearDimension);
       }
     }
 
@@ -3735,6 +3752,13 @@ export function useXeokitMeasurementTools(options: {
    * （S3）→ 丢弃临时结果；两者皆无返回 false，由调用方退出测量模式。
    */
   function reset(): boolean {
+    if (cancelTubePicks()) {
+      clearShortestPending();
+      clearHoverFeedback();
+      clearMeasurementVisualAssists();
+      requestRender?.();
+      return true;
+    }
     if (clearIntersectSession()) {
       pickPointMessage.value = null;
       clearHoverFeedback();
@@ -3918,6 +3942,57 @@ export function useXeokitMeasurementTools(options: {
     }
   }
 
+  // 直管轴线需等所属分支的连接点校正。首次点击立即发起查询，按点击顺序处理这一对。
+  type TubePick = { canvas: HTMLCanvasElement; event: PointerEvent; refno: string; objectId: string };
+  const tubePicks: TubePick[] = [];
+
+  function cancelTubePicks(): boolean {
+    if (!tubePicks.length) return false;
+    tubePicks.length = 0;
+    pickPointMessage.value = null;
+    return true;
+  }
+
+  function resumeTubePicks(): void {
+    while (tubePicks.length) {
+      const { canvas, event, refno, objectId } = tubePicks[0]!;
+      if (!isShortestDistanceMode() || !ready.value || isIntersectPickType()) {
+        cancelTubePicks();
+        return;
+      }
+      if (isPtsetPickPending(refno) || loadingPrimitiveKeypointRefnos.has(refno)) return;
+      // 相机或模型在加载期间可能改变，不能把原点击转给其他对象。
+      if (pickModelSurfacePoint(canvas, event)?.objectId !== objectId) {
+        cancelTubePicks();
+        return;
+      }
+      tubePicks.shift();
+      const pick = pickSurfacePoint(canvas, event);
+      if (!pick.hit || pick.hit.objectId !== objectId || pick.hit.source !== 'tubing_axis') {
+        tubePicks.length = 0;
+        pickPointMessage.value = '请重新选择管道轴线';
+        return;
+      }
+      syncMeasurementVisualAssists(pick.surfaceRefno, pick.hit);
+      handleShortestPick(canvas, event, pick.hit, false);
+    }
+  }
+
+  function queueTubePick(canvas: HTMLCanvasElement, event: PointerEvent, pick: PtsetPickResult): boolean {
+    if (!isShortestDistanceMode() || isIntersectPickType()) return false;
+    const refno = pick.surfaceRefno;
+    const objectId = (pick.preview ?? pick.hit)?.objectId;
+    if (!refno || !objectId || (!pick.pendingTubeAxis && pick.hit?.source !== 'tubing_axis')) {
+      cancelTubePicks();
+      return false;
+    }
+    if (!tubePicks.length && !pick.pendingTubeAxis) return false;
+    if (tubePicks.some(p => p.objectId === objectId) || tubePicks.length >= (shortestPending ? 1 : 2)) return true;
+    tubePicks.push({ canvas, event, refno, objectId });
+    if (pendingHoverRefno === refno) fetchPendingPtset();
+    return true;
+  }
+
   function onCanvasPointerUp(canvas: HTMLCanvasElement, e: PointerEvent) {
     if (suppressStoreMeasurements) return;
     if (!isActiveMode()) return;
@@ -3930,6 +4005,7 @@ export function useXeokitMeasurementTools(options: {
     clickTracker.value = { down: null, moved: false };
 
     const pick = pickSurfacePoint(canvas, e);
+    if (queueTubePick(canvas, e, pick)) return;
     let hit = pick.hit;
     currentHoverRefno = pick.surfaceRefno;
     if (hit && isIntersectPickType()) {
@@ -4065,14 +4141,14 @@ export function useXeokitMeasurementTools(options: {
       const approximate = hasApproximatePoint(draft.origin) || (!exactTarget && hasApproximatePoint(pickedTarget));
       const resultValues = computeDistanceMeasurementResult(draft.origin, target);
       if (!resultValues) {
-        pickPointMessage.value = '距离测量失败：起点或终点缺少有效的设计 World 坐标';
+        pickPointMessage.value = '缺少设计坐标，请重新取点';
         requestRender?.();
         return;
       }
       const keepMeasurementAnnotation = measurementStyle.state.keepMeasurementAnnotation;
       // 第二击始终产出会话结果；是否显示直接斜线、是否保留为 Web 标注
       // 分别由两个独立选项控制。
-      store.setMeasurementDraftResult({
+      const result: MeasurementDraftResult = {
         id: draft.id,
         kind: 'distance',
         origin: draft.origin,
@@ -4082,26 +4158,10 @@ export function useXeokitMeasurementTools(options: {
         createdAt: draft.createdAt,
         persistedMeasurementId: keepMeasurementAnnotation ? draft.id : null,
         ...(perpendicular ? { perpendicular } : {}),
-      });
+      };
+      store.setMeasurementDraftResult(result);
       if (keepMeasurementAnnotation) {
-        const provenance = distanceRecordProvenance(draft.origin, target, approximate);
-        const rec: XeokitDistanceMeasurementRecord = {
-          id: draft.id,
-          kind: 'distance',
-          origin: draft.origin,
-          target,
-          visible: true,
-          approximate,
-          createdAt: draft.createdAt,
-          sourceAnnotationId: store.activeAnnotationContext.value?.id,
-          sourceAnnotationType: store.activeAnnotationContext.value?.type,
-          ...(perpendicular ? { perpendicular } : {}),
-          ...(provenance ? { provenance } : {}),
-        };
-        if (!measurementStyle.state.distanceKeepDimensions) {
-          hideKeptDistanceDimensions();
-        }
-        store.addXeokitDistanceMeasurement(rec);
+        saveDistanceResult(result);
         store.clearCurrentXeokitDraft();
         if (store.continuousDistanceMeasureEnabled.value) {
           // E3D 连续测量：以刚完成的终点作为下一段起点；链节点辅助态保持不闪断。
@@ -4111,7 +4171,7 @@ export function useXeokitMeasurementTools(options: {
           clearMeasurementVisualAssists();
         }
         syncFromStore();
-        updateSelectionBinding(rec.id);
+        updateSelectionBinding(result.id);
         requestRender?.();
         return;
       }
@@ -4272,8 +4332,8 @@ export function useXeokitMeasurementTools(options: {
       // E3D `radius3PointsNoError` 回未设 ARC → 窗体 `alert.error`（golden G6-03）。
       raiseMeasurementAlert(
         built.reason === 'coincident-point'
-          ? '三点里有重合点，画不出角度尺寸（E3D：An angular dimension could not be constructed from the data selected）；已回到第 1 步'
-          : '三点共线（0° / 180°），画不出角度尺寸（E3D：An angular dimension could not be constructed from the data selected）；已回到第 1 步',
+          ? '测量点重合，请重选顶点'
+          : '三点共线，请重选顶点',
         'error',
       );
       syncFromStore();
@@ -4349,6 +4409,7 @@ export function useXeokitMeasurementTools(options: {
       store.xeokitElevationPointMeasurements.value,
       store.xeokitElevationDeltaMeasurements.value,
       store.measurementDraftResult.value,
+      store.toolMode.value,
       store.currentXeokitDistanceDraft.value,
       store.currentXeokitAngleDraft.value,
       store.currentXeokitElevationPointDraft.value,
@@ -4384,6 +4445,14 @@ export function useXeokitMeasurementTools(options: {
         requestRender?.();
       }
     },
+  );
+
+  watch(
+    () => [store.toolMode.value, measurementStyle.state.distanceMeasureVariant, measurementStyle.state.measurementPickMode,
+      measurementStyle.state.measurementPickLayer.pickType, measurementStyle.state.measurementPickLayer.filter,
+      measurementStyle.state.measurementPickSources.tubing_axis.snap, dtxLayerRef.value],
+    () => { cancelTubePicks(); },
+    { flush: 'sync' },
   );
 
   // 切 Point to Point ↔ Shortest（Web 增强，d-619）：丢掉进行中的两点草稿 / 已选的第一项。
@@ -4500,6 +4569,8 @@ export function useXeokitMeasurementTools(options: {
   return {
     ready,
     statusText,
+    stepText,
+    canvasHint,
     /** 拾取失败 / Intersect 子拾取进度等提示（只读）。 */
     pickPointMessage: computed(() => pickPointMessage.value),
     /** 当前悬停捕捉目标（只读）。 */

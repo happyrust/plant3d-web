@@ -46,6 +46,25 @@ describe('nameDiffFormat', () => {
     ]);
   });
 
+  it('同库同窗口的数据回执已应用才可以筛选，任务部分完成仍保留原状态', () => {
+    const batch = { dbnum: 7352, start_sesno: 58, end_sesno: 59, status: 'applied' };
+    const entry: TaskListEntryDto = {
+      task_id: 'p', kind: 'data_batch', state: 'partial', dbnum: 7352, start_sesno: 58, end_sesno: 59,
+      detail: { intent: 'apply_window' }, result: { batch },
+    };
+    const options = extractNameDiffBatches([
+      entry, { ...entry, state: 'succeeded', task_id: 'success' },
+      { ...entry, start_sesno: 1 }, { ...entry, detail: { intent: 'model_only' } },
+      { ...entry, detail: { intent: 'reinitialize' } },
+      { ...entry, result: { absorbed: true, batch } }, { ...entry, result: { status: 'absorbed_by_running' } },
+      { ...entry, task_id: 'failed', state: 'failed' }, { ...entry, task_id: 'missing', result: {} },
+      ...[{ status: 'skipped' }, { dbnum: 7333 }, { start_sesno: 57 }, { end_sesno: 60 }].map((patch, i) =>
+        ({ ...entry, task_id: String(i), result: { batch: { ...batch, ...patch } } })),
+    ]);
+    expect(options.map(b => b.taskId)).toEqual(['p', 'success', 'failed', 'missing', '0', '1', '2', '3']);
+    expect(options.filter(b => b.applied).map(b => [b.taskId, b.ok])).toEqual([['p', false], ['success', true]]);
+  });
+
   it('校验手动输入：只填库号走 published，填齐两会话检验正整数且 a < b', () => {
     expect(parseManualNameDiffInput('', '', '')).toEqual({ query: null, error: '先填库号（如 8000）' });
     expect(parseManualNameDiffInput('abc', '', '')).toEqual({ query: null, error: '库号必须是正整数' });

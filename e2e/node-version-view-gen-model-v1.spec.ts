@@ -299,7 +299,7 @@ test('容器节点：子树时间线来自 node/versions（不再手填会话号
 
   // 容器缺省「仅自身」（Q10 c）；提示来自 node/versions；手填栏不再露出；自动跑不报「没有几何」
   await expect(page.getByTestId('model-unit-compare-scope-self')).toHaveAttribute('aria-pressed', 'true', { timeout: 120_000 });
-  await expect(page.getByTestId('model-unit-compare-notice')).toContainText(`子树时间线 ${subtree.versions.length} 版来自 node/versions`, { timeout: 120_000 });
+  await expect(page.getByTestId('model-unit-compare-notice')).toContainText(`子节点共 ${subtree.versions.length} 版，按交付单元分组对比`, { timeout: 120_000 });
   await expect(page.getByTestId('model-unit-compare-manual-pair')).toHaveCount(0);
   await expect(page.getByTestId('model-unit-compare-error')).toHaveCount(0);
   // 「仅自身」的行 = 两条来源的并集：node/versions self（模型口径的记录变化）∪ attribute-history（任何属性变过，UDA 也算）；
@@ -393,14 +393,14 @@ test('容器节点：子树时间线来自 node/versions（不再手填会话号
   if (modifiedRow) await expect(locateButton(modifiedRow.refno)).toBeEnabled();
   if (deletedRow) {
     await expect(locateButton(deletedRow.refno)).toBeDisabled();
-    await expect(locateButton(deletedRow.refno)).toHaveAttribute('title', /先「在三维中对比」再定位/);
+    await expect(locateButton(deletedRow.refno)).toHaveAttribute('title', /先在三维中对比再定位/);
   }
   await evidence(page, 'container-subtree-attr-compare', { a: aRow.sesno, b: bRow.sesno, rows: summaryRows });
 
   // 模型对比 tab：差异摘要（未生成几何）+ 按单元分组；容器自己没有几何 → 顶部按钮禁用；点一组「在三维中对比」装那个单元的 A / B
   await page.getByTestId('model-unit-compare-tab-model').click();
   await expect(page.getByTestId('model-unit-compare-run')).toBeDisabled();
-  await expect(page.getByTestId('model-unit-compare-diff-summary')).toContainText(`变了的单元 ${summary.units.changed}`, { timeout: 120_000 });
+  await expect(page.getByTestId('model-unit-compare-diff-summary')).toContainText(`变更单元 ${summary.units.changed}`, { timeout: 120_000 });
   const geometryGroups = summary.groups.filter((group) => group.unit_root && group.geometry_changed);
   await expect(page.locator('[data-testid="model-unit-compare-groups"] > div')).toHaveCount(geometryGroups.length);
   await evidence(page, 'container-subtree-diff-summary', { a: aRow.sesno, b: bRow.sesno, units: summary.units, groups: geometryGroups.map((g) => g.unit_root) });
@@ -538,7 +538,7 @@ test('容器 URL 直达 compare_a / compare_b → 全部变了的单元一起进
   if (subtreeSesnos.size > 20) await expect(page.getByTestId('model-unit-compare-timeline-more')).toContainText('加载更早');
 
   // 差异摘要 + 分组 + 总按钮（P2-a）
-  await expect(page.getByTestId('model-unit-compare-diff-summary')).toContainText(`变了的单元 ${summary.units.changed}`, { timeout: 120_000 });
+  await expect(page.getByTestId('model-unit-compare-diff-summary')).toContainText(`变更单元 ${summary.units.changed}`, { timeout: 120_000 });
   await expect(page.locator('[data-testid="model-unit-compare-groups"] > div')).toHaveCount(geometryGroups.length);
   await expect(page.getByTestId('model-unit-compare-run-groups-row')).toContainText(`${geometryGroups.length} 个单元`);
   await evidence(page, 'multi-url-direct-diff-summary', { container: MULTI_CONTAINER, a: MULTI_A, b: MULTI_B, units: summary.units, groups: geometryGroups.map((g) => g.unit_root) });
@@ -562,16 +562,16 @@ test('容器 URL 直达 compare_a / compare_b → 全部变了的单元一起进
   for (const group of geometryGroups) {
     await expect(page.getByTestId(`model-unit-compare-run-group-${underscore(group.unit_root!)}`)).toContainText('三维中 · 只看这组');
   }
-  // A / B 卡列这一侧不存在的单元：B 时已删 → B 卡「n 个单元该版本单元已删除：…」；A 时还没建 → A 卡「n 个单元该版本没有这个单元：…」
+  // A / B 卡列这一侧不存在的单元：B 时已删 → B 卡「n 个单元在 B 版中已删除：…」；A 时还没建 → A 卡「n 个单元在 A 版中不存在：…」
   const absent = absentUnitsBySide(geometryGroups);
   await expect(page.getByTestId('model-unit-compare-absent-before')).toHaveCount(absent.before.length ? 1 : 0);
   await expect(page.getByTestId('model-unit-compare-absent-after')).toHaveCount(absent.after.length ? 1 : 0);
   if (absent.before.length) {
-    await expect(page.getByTestId('model-unit-compare-absent-before')).toContainText(`${absent.before.length} 个单元该版本没有这个单元`);
+    await expect(page.getByTestId('model-unit-compare-absent-before')).toContainText(`${absent.before.length} 个单元在 A 版中不存在`);
     for (const unit of absent.before) await expect(page.getByTestId('model-unit-compare-absent-before')).toContainText(unit);
   }
   if (absent.after.length) {
-    await expect(page.getByTestId('model-unit-compare-absent-after')).toContainText(`${absent.after.length} 个单元该版本单元已删除`);
+    await expect(page.getByTestId('model-unit-compare-absent-after')).toContainText(`${absent.after.length} 个单元在 B 版中已删除`);
     for (const unit of absent.after) await expect(page.getByTestId('model-unit-compare-absent-after')).toContainText(unit);
   }
   const allText = (await page.getByTestId('model-unit-compare-summary').textContent()) ?? '';
@@ -596,7 +596,7 @@ test('容器 URL 直达 compare_a / compare_b → 全部变了的单元一起进
   expect((await compareState(page))!.viewMode).toBe('split');
   await expect(page.getByTestId(`model-unit-compare-run-group-${onlyUnit}`)).toHaveText(/^\s*三维中\s*$/);
   await expect(page.getByTestId('model-unit-compare-run-groups')).toContainText('在三维中对比');
-  await expect(page.getByTestId('model-unit-compare-runtime-title')).toContainText(`${onlyUnit} · DB ${DBNUM}`);
+  await expect(page.getByTestId('model-unit-compare-runtime-title')).toContainText(`${onlyUnit} · 数据库 ${DBNUM}`);
   await evidence(page, 'multi-one-group-split-kept', { unit: onlyUnit, viewMode: (await compareState(page))!.viewMode });
 
   // 退出：运行态没了、五个组按钮全部回「在三维中对比」、生成过的历史快照有 DELETE

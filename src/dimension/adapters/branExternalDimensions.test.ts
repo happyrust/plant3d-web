@@ -7,6 +7,17 @@ import type { Vec3 } from '../domain/types';
 const mmToM = (point: Vec3): Vec3 => [point[0] * 0.001, point[1] * 0.001, point[2] * 0.001];
 
 describe('branClearanceToExternalDimensions', () => {
+  it.each([['SCTN', '型钢'], ['column', '柱'], ['GWALL', '通用墙'], ['LOCAL-A', 'LOCAL-A']])('只翻译已知目标组 %s，保留工程键', (targetGroup, name) => {
+    const result = branClearanceToExternalDimensions([{
+      targetGroup, index: 0,
+      candidate: { refno: '24381_17', noun: 'SCTN', distance_mm: 500,
+        annotation: { start_point: { x: 0, y: 0, z: 0 }, end_point: { x: 0, y: 500, z: 0 }, label_mm: 500 } },
+    }]);
+    const record = result.records[0]!;
+    expect(record.layout).toMatchObject({ authoritativeText: `${name} ≈500 mm` });
+    expect(branClearanceTargetRefno(record.id)).toBe('24381_17');
+  });
+
   it('maps valid backend points to one measurement-style linear dimension per candidate', () => {
     const result = branClearanceToExternalDimensions([
       {
@@ -35,7 +46,7 @@ describe('branClearanceToExternalDimensions', () => {
         kind: 'linear',
         role: 'approximate',
         textHalo: true,
-        authoritativeText: 'wall ≈1200mm',
+        authoritativeText: '墙体 ≈1200 mm',
         a: [1, 2, 3],
         b: [2.2, 2, 3],
         placement: { offsetM: 0.5, labelT: 0.5, side: 1 },
@@ -64,8 +75,8 @@ describe('branClearanceToExternalDimensions', () => {
 
     expect(result.records[0]).toMatchObject({
       id: 'bran-clearance:wall:24381_900',
-      sourceLabel: 'WALL: 24381_900（估算）',
-      layout: { authoritativeText: 'WALL ≈600mm' },
+      sourceLabel: '墙体 24381_900（估算）',
+      layout: { authoritativeText: '墙体 ≈600 mm' },
     });
   });
 
@@ -89,8 +100,8 @@ describe('branClearanceToExternalDimensions', () => {
     expect(result.skipped).toEqual([]);
     expect(result.records).toHaveLength(2);
     expect(result.records.map(record => [record.id, record.sourceLabel, (record.layout as { authoritativeText: string }).authoritativeText])).toEqual([
-      ['bran-clearance:bran:24381_144924:parallel_a_b_0', 'BRAN: 24381_144924（平行直段中心距）', 'BRAN 1584mm'],
-      ['bran-clearance:bran:24381_144924:parallel_a_b_1', 'BRAN: 24381_144924（平行直段中心距）', 'BRAN 1920mm'],
+      ['bran-clearance:bran:24381_144924:parallel_a_b_0', '管道分支 24381_144924（平行直段中心距）', '管道分支 1584 mm'],
+      ['bran-clearance:bran:24381_144924:parallel_a_b_1', '管道分支 24381_144924（平行直段中心距）', '管道分支 1920 mm'],
     ]);
     // 同屏多条候选的标签按序号交错 side/offsetM，不压字
     expect(result.records.map(record => (record.layout as { placement: { side: number } }).placement.side)).toEqual([1, -1]);
@@ -119,9 +130,9 @@ describe('branClearanceToExternalDimensions', () => {
       candidate: { refno: '24381_901', noun: 'SCTN', distance_mm: 600,
         annotation: { start_point: { x: 0, y: 0, z: 0 }, end_point: { x: 0, y: 600, z: 0 }, label_mm: 600 } },
     }], point => point);
-    expect(result.records[0]?.sourceLabel).toBe('beam: 24381_901（实体外表面净距）');
+    expect(result.records[0]?.sourceLabel).toBe('梁 24381_901（实体外表面净距）');
     expect(result.records[0]?.role).toBe('external');
-    expect(result.records[0]?.layout).toMatchObject({ role: 'external', textHalo: true, authoritativeText: 'beam 600mm' });
+    expect(result.records[0]?.layout).toMatchObject({ role: 'external', textHalo: true, authoritativeText: '梁 600 mm' });
   });
 
   it('prefixes stale records with the out-of-date marker and maps role to invalid', () => {
@@ -132,7 +143,7 @@ describe('branClearanceToExternalDimensions', () => {
         annotation: { start_point: { x: 0, y: 0, z: 0 }, end_point: { x: 0, y: 300, z: 0 }, label_mm: 300 } },
     }], point => point);
     expect(result.records[0]?.role).toBe('invalid');
-    expect(result.records[0]?.layout).toMatchObject({ role: 'invalid', textHalo: true, authoritativeText: 'WALL （过期）≈300mm' });
+    expect(result.records[0]?.layout).toMatchObject({ role: 'invalid', textHalo: true, authoritativeText: '墙体 （过期）≈300 mm' });
   });
 
   it('skips incomplete coordinates without creating a user record', () => {
@@ -174,7 +185,7 @@ describe('branClearanceToExternalDimensions', () => {
     ]);
   });
 
-  it('未精算的包围盒假相交（零长度端点）改为显式交点十字标记 + 「相交?」标签呈现', () => {
+  it('未精算的包围盒假相交（零长度端点）改为显式交点十字标记 + 「可能相交」标签呈现', () => {
     const result = branClearanceToExternalDimensions([{
       targetGroup: 'WALL', index: 0,
       candidate: { refno: '24381_904', noun: 'WALL', distance_mm: 0, intersects: true,
@@ -191,7 +202,7 @@ describe('branClearanceToExternalDimensions', () => {
         role: 'approximate',
         textHalo: true,
         labelPresentation: 'above',
-        formattedLabel: 'WALL ≈相交?',
+        formattedLabel: '墙体 可能相交',
         labelAnchor: [1, 2, 3],
         markers: [{ at: [1, 2, 3], shape: 'cross' }],
       },
@@ -216,7 +227,7 @@ describe('branClearanceToExternalDimensions', () => {
         role: 'invalid',
         textHalo: true,
         labelPresentation: 'above',
-        formattedLabel: 'WALL 相交',
+        formattedLabel: '墙体 相交',
         labelAnchor: [1, 2, 3],
         markers: [
           { at: [1, 2, 3], shape: 'cross' },
@@ -239,7 +250,7 @@ describe('branClearanceToExternalDimensions', () => {
     }], undefined, { showConfirmedIntersectionMarkers: true });
     expect(result.records[0]?.layout).toMatchObject({
       labelAnchor: [6.175, -8.5, 0.15],
-      formattedLabel: status === 'current' ? 'PANE 相交' : 'PANE （过期）相交?',
+      formattedLabel: status === 'current' ? '面板 相交' : '面板 （过期）可能相交',
     });
     expect(result.records[0]?.layout).toHaveProperty('markers.length', status === 'current' ? 2 : 1);
   });
@@ -254,8 +265,9 @@ describe('branClearanceToExternalDimensions', () => {
         annotation: { start_point: at, end_point: at, label_mm: 0 } },
     }], undefined, { showConfirmedIntersectionMarkers: true });
     expect(result.records[0]).toMatchObject({
+      sourceLabel: expect.stringMatching(/射线|包围盒/),
       role: 'approximate', layout: {
-        formattedLabel: expect.stringContaining('≈相交?'),
+        formattedLabel: '楼板 垂直可能相交',
         markers: [{ at: [-1.2, 2.5, 0], shape: 'cross' }],
       },
     });

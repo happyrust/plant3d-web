@@ -4,6 +4,10 @@ import { effectScope } from 'vue';
 import { useNameDiff } from './useNameDiff';
 
 import { GenModelV1ApiError, type NameDiffReportDto } from '@/api/genModelV1Api';
+import {
+  __resetGenModelV1ServiceLifecycleForTests,
+  observeGenModelV1Health,
+} from '@/model-source/genModelV1/serviceLifecycle';
 
 function makeReport(overrides: Partial<NameDiffReportDto> = {}): NameDiffReportDto {
   return {
@@ -66,6 +70,30 @@ function makeReport(overrides: Partial<NameDiffReportDto> = {}): NameDiffReportD
 }
 
 describe('useNameDiff', () => {
+  it('服务重启后清除旧结果和会话，并拒绝迟到的旧响应', async () => {
+    __resetGenModelV1ServiceLifecycleForTests();
+    const scope = effectScope();
+    try {
+      observeGenModelV1Health({ status: 'ok', started_at: 'first' }, 'model');
+      const fetcher = vi.fn(async () => makeReport());
+      const store = scope.run(() => useNameDiff({ fetcher }))!;
+      store.formDb.value = '8000';
+      await store.runManual();
+      expect(store.report.value?.dbnum).toBe(8000);
+      const pending = store.load();
+      observeGenModelV1Health({ status: 'ok', started_at: 'second' }, 'model');
+      await pending;
+      expect(store.report.value).toBeNull();
+      expect(store.query.value).toBeNull();
+      expect(store.formDb.value).toBe('');
+      expect(store.formError.value).toContain('重新选择');
+      expect(store.loading.value).toBe(false);
+    } finally {
+      scope.stop();
+      __resetGenModelV1ServiceLifecycleForTests();
+    }
+  });
+
   it('批次点击走 from/b；点未修改类别自动带 unchanged=all；支持翻页与本地只看换号', async () => {
     const fetcher = vi.fn(async (req) => {
       if (req.cursor === '100') {

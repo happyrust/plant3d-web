@@ -67,6 +67,7 @@ e2e/*
 !e2e/dimension-mbd-v2-fixture.spec.ts
 !e2e/mbd-robustness.spec.ts
 !e2e/dimension-real-ams-bran-version.spec.ts
+!e2e/pipe-distance-live-ams.spec.ts
 !e2e/dimension-doc-screenshots.spec.ts
 !e2e/helpers/
 !e2e/helpers/spatialQueryRealBran.ts
@@ -74,6 +75,7 @@ e2e/*
 !e2e/fixtures/*.json
 !e2e/spatial-query-real-bran.spec.ts
 !e2e/spatial-query-gen-model-v1-ui.spec.ts
+!e2e/spatial-room-intersections.spec.ts
 !e2e/model-tree-room-tab-gen-model-v1.spec.ts
 !e2e/model-tree-pbs-tab-gen-model-v1.spec.ts
 !e2e/model-version-compare-gen-model-v1.spec.ts

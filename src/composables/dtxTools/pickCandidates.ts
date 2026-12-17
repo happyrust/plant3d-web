@@ -3,38 +3,31 @@
  * 从 useDtxTools.ts 拆出（docs/plans/2026-10-26-usedtxtools-split-plan.md 第 1 步），实现未改。
  */
 import { parseTubeKey } from '@/composables/spatialTree';
-import { findNounByRefnoAcrossAllDbnos, findOwnerRefnoByTubi, resolveDtxTubeKeyByObjectId } from '@/composables/useDbnoInstancesDtxLoader';
+import { findNounByRefnoAcrossAllDbnos, findOwnerBranRefnoAcrossAllDbnos, resolveDtxTubeKeyByObjectId } from '@/composables/useDbnoInstancesDtxLoader';
+
+// 隐式直管用管道编号承载几何，类型却是 TUBI。点选和框选均按所属 BRAN 归并。
+function matchRefno(
+  refno: string,
+  noun: string | null,
+  filter: string[],
+  findBran: (refno: string) => string | null,
+): string | null {
+  const type = noun?.toUpperCase();
+  if (type !== 'BRAN' && filter.includes('BRAN')) {
+    const bran = findBran(refno);
+    if (bran) return bran;
+  }
+  return type && filter.includes(type) ? refno : null;
+}
 
 export function resolvePickedRefnoForFilter(
   pickedRefno: string,
   filter: string[],
   findNoun: (refno: string) => string | null = findNounByRefnoAcrossAllDbnos,
-  findOwner: (refno: string) => string | null = findOwnerRefnoByTubi,
+  findBran: (refno: string) => string | null = findOwnerBranRefnoAcrossAllDbnos,
 ): string | null {
-  let targetRefno = pickedRefno;
-  let resolvedNoun: string | null = null;
-
-  if (filter.includes('BRAN')) {
-    const noun = findNoun(targetRefno);
-    if (noun !== 'BRAN') {
-      const branRefno = findOwner(targetRefno);
-      if (branRefno) {
-        targetRefno = branRefno;
-        // 关键：owner 由 loader 侧保证为 BRAN，但 BRAN 本体可能未加载导致 findNoun 为空；
-        // 在 BRAN 过滤下，这里直接视为满足过滤。
-        resolvedNoun = 'BRAN';
-      }
-    }
-  }
-
-  if (filter.length > 0) {
-    const noun = resolvedNoun || findNoun(targetRefno);
-    if (!noun || !filter.includes(noun.toUpperCase())) {
-      return null;
-    }
-  }
-
-  return targetRefno;
+  if (!filter.length) return pickedRefno;
+  return matchRefno(pickedRefno, findNoun(pickedRefno), filter, findBran);
 }
 
 export type BoxPickResolution =
@@ -51,20 +44,22 @@ export function resolveBoxPickRefnos(
   selectedRefnos: string[],
   nounFilterUpper: string[],
   findNoun: (refno: string) => string | null = findNounByRefnoAcrossAllDbnos,
+  findBran: (refno: string) => string | null = findOwnerBranRefnoAcrossAllDbnos,
 ): BoxPickResolution {
   if (nounFilterUpper.length === 0 || selectedRefnos.length === 0) {
     return { kind: 'ok', refnos: selectedRefnos };
   }
 
   let nounResolved = false;
-  const refnos = selectedRefnos.filter((refno) => {
+  const refnos = new Set<string>();
+  for (const refno of selectedRefnos) {
     const noun = findNoun(refno);
-    if (noun === null) return false;
-    nounResolved = true;
-    return nounFilterUpper.includes(noun.toUpperCase());
-  });
+    const target = matchRefno(refno, noun, nounFilterUpper, findBran);
+    if (noun || target) nounResolved = true;
+    if (target) refnos.add(target);
+  }
 
-  return nounResolved ? { kind: 'ok', refnos } : { kind: 'noun_unavailable' };
+  return nounResolved ? { kind: 'ok', refnos: [...refnos] } : { kind: 'noun_unavailable' };
 }
 
 /** 光标射线上的一个可关联候选；`distance` 越小越靠近相机。 */

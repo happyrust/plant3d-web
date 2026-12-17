@@ -212,7 +212,7 @@ describe('clearanceExternalDimensions', () => {
     const stale = withClearanceStatus(exact, 'stale');
     const approxGap = pipeRowRecord('derived-gap', 50, 'bore-estimate');
     const hit = surfaceClearanceToRecord(
-      intersectingResponse(),
+      { ...intersectingResponse(), source: { ...intersectingResponse().source, refno: '24384/99999' } },
       { sourceRefno: '24384_99999', targetRefno: '17496_105912' },
       AT,
     );

@@ -431,6 +431,8 @@ export type NormalizedDimensionBase = Readonly<{
   role: DimensionSemanticRole;
   labelPinned: boolean;
   authoritativeText?: string;
+  /** 外部记录可同时是估算或过期值，文字已由来源标明精度和状态。 */
+  textSource?: 'external';
   /** 为屏幕空间标注文字绘制白色描边光晕底衬。 */
   textHalo?: boolean;
 }>;

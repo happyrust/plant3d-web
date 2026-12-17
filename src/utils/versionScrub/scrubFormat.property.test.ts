@@ -104,7 +104,7 @@ describe('Property 5: 提示与游标标签格式化', () => {
         const tip = tickTip({ version: c.version, anomalies, versions, scope: c.scope });
         const value = (label: string) => tip.lines.find((l) => l.label === label)?.value;
 
-        expect(tip.title).toBe(`sesno ${c.version.sesno}`);
+        expect(tip.title).toBe(`版本 ${c.version.sesno}`);
         expect(value('时间')).toBe(expectedHoverTime(c.time));
         expect(value('保存人')).toBe(expectedField(c.version.author));
         expect(value('备注')).toBe(expectedField(c.version.note));
@@ -118,7 +118,7 @@ describe('Property 5: 提示与游标标签格式化', () => {
         expect(tip.anomaly).toBe(c.prev !== null);
         const anomalyLine = value(TIME_ANOMALY_TEXT);
         if (c.prev) {
-          expect(anomalyLine).toContain(`sesno ${c.prev.sesno}`);
+          expect(anomalyLine).toContain(`版本 ${c.prev.sesno}`);
           expect(anomalyLine).toContain(c.prev.time.text);
         } else {
           expect(anomalyLine).toBeUndefined();
@@ -139,7 +139,7 @@ describe('Property 5: 提示与游标标签格式化', () => {
         const { anomalies } = setup(c);
         const label = cursorLabel({ version: c.version, anomalies, scope: c.scope });
         const parts = [
-          `sesno ${c.version.sesno}`,
+          `版本 ${c.version.sesno}`,
           c.time !== null && typeof c.time !== 'string' ? c.time.expected : NO_TIME_TEXT,
         ];
         if (c.prev) parts.push(TIME_ANOMALY_TEXT);
@@ -174,8 +174,8 @@ describe('Property 5: 提示与游标标签格式化', () => {
         };
         const tip = clusterTip(cluster, versions);
         expect(tip.title).toBe(`${sorted.length} 个版本`);
-        expect(tip.lines[0]).toEqual({ label: '最早', value: `sesno ${min} · ${expectedHoverTime(timeOf.get(min)!)}` });
-        expect(tip.lines[1]).toEqual({ label: '最晚', value: `sesno ${max} · ${expectedHoverTime(timeOf.get(max)!)}` });
+        expect(tip.lines[0]).toEqual({ label: '最早', value: `版本 ${min} · ${expectedHoverTime(timeOf.get(min)!)}` });
+        expect(tip.lines[1]).toEqual({ label: '最晚', value: `版本 ${max} · ${expectedHoverTime(timeOf.get(max)!)}` });
         expect(tip.anomaly).toBe(anomaly);
         expect(tip.text.includes(TIME_ANOMALY_TEXT)).toBe(anomaly);
       }),

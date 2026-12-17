@@ -185,7 +185,7 @@ describe('ModelUnitVersionComparePanel', () => {
     (host.querySelector('[data-testid="model-unit-compare-load"]') as HTMLButtonElement).click();
     await flushUi();
 
-    expect(host.textContent).toContain('DB 7997');
+    expect(host.textContent).toContain('数据库 7997');
     expect(host.querySelector('[data-testid="model-unit-compare-a"]')?.getAttribute('data-sesno')).toBe('791');
     expect(host.querySelector('[data-testid="model-unit-compare-b"]')?.getAttribute('data-sesno')).toBe('897');
     expect(host.querySelector('[data-testid="model-unit-compare-timeline"]')?.textContent).toContain('2026');
@@ -272,7 +272,7 @@ describe('ModelUnitVersionComparePanel', () => {
     writeText.mockRejectedValueOnce(new Error('not allowed'));
     copy.click();
     await flushUi();
-    expect(host.querySelector('[data-testid="model-unit-compare-copy-link-status"]')?.textContent).toContain('已写入地址栏');
+    expect(host.querySelector('[data-testid="model-unit-compare-copy-link-status"]')?.textContent).toContain('请从地址栏复制链接');
     expect(window.location.search).toContain('compare_autorun=1');
 
     app.unmount();
@@ -338,7 +338,8 @@ describe('ModelUnitVersionComparePanel', () => {
     (host.querySelector('[data-testid="model-unit-compare-load"]') as HTMLButtonElement).click();
     await flushUi();
 
-    expect(host.querySelector('[data-testid="model-unit-compare-notice"]')?.textContent).toContain('不在任何最小交付单元下');
+    expect(host.querySelector('[data-testid="model-unit-compare-scope"]')?.textContent).toContain('未归入最小交付单元');
+    expect(host.querySelector('[data-testid="model-unit-compare-notice"]')?.textContent).toContain('暂无变更记录');
     expect(host.querySelector('[data-testid="model-unit-compare-error"]')).toBeNull();
     expect(versionSourceMocks.listVersions).not.toHaveBeenCalled();
 
@@ -361,8 +362,8 @@ describe('ModelUnitVersionComparePanel', () => {
     await flushUi();
 
     const text = host.querySelector('[data-testid="model-unit-compare-error"]')?.textContent ?? '';
-    expect(text).toContain('服务端还没有 model/versions');
-    expect(text).toContain('新版服务端');
+    expect(text).toContain('暂不支持版本查询');
+    expect(text).toContain('请升级模型服务');
     expect(text).not.toContain('HTTP 404');
     expect(host.querySelector('[data-testid="model-unit-compare-timeline"]')).toBeNull();
     expect(host.querySelector('[data-testid="model-unit-compare-scope"]')).toBeNull();
@@ -458,7 +459,7 @@ describe('ModelUnitVersionComparePanel', () => {
     await publishError();
     for (const geometry of held) expect(geometry.release).toHaveBeenCalledTimes(1);
     expect(treeDiffEvents[treeDiffEvents.length - 1]?.detail).toEqual({ refnos: [], models: [] });
-    expect(host.textContent).toContain('版本 A（sesno 791）没有可显示的几何对象');
+    expect(host.textContent).toContain('版本 A（791）没有可显示的几何对象');
 
     await publishError();
     (host.querySelector('[data-testid="model-unit-compare-close"]') as HTMLButtonElement).click();
@@ -561,7 +562,7 @@ describe('ModelUnitVersionComparePanel', () => {
     await flushUi();
 
     expect(host.querySelector('[data-testid="model-unit-compare-a"]')?.getAttribute('data-sesno')).toBe('791');
-    expect(host.querySelector('[data-testid="model-unit-compare-error"]')?.textContent).toContain('compare_a=5');
+    expect(host.querySelector('[data-testid="model-unit-compare-error"]')?.textContent).toContain('未找到链接中的版本 5 / 897');
     expect(host.querySelector('[data-testid="model-unit-compare-summary"]')).toBeTruthy();
 
     app.unmount();
@@ -591,7 +592,7 @@ describe('ModelUnitVersionComparePanel', () => {
     (host.querySelector('[data-testid="model-unit-compare-run"]') as HTMLButtonElement).click();
     await flushUi();
 
-    expect(host.querySelector('[data-testid="model-unit-compare-noop"]')?.textContent).toContain('只加载了一次');
+    expect(host.querySelector('[data-testid="model-unit-compare-noop"]')?.textContent).toContain('已复用同一模型');
     expect(versionSourceMocks.loadVersion).toHaveBeenCalledTimes(1);
 
     app.unmount();
@@ -615,7 +616,7 @@ describe('ModelUnitVersionComparePanel', () => {
     await flushUi();
 
     expect(host.querySelector('[data-testid="model-unit-compare-a"]')).toBeNull();
-    expect(host.textContent).not.toContain('DB 7997');
+    expect(host.textContent).not.toContain('数据库 7997');
     app.unmount();
   });
 
@@ -781,7 +782,7 @@ describe('ModelUnitVersionComparePanel', () => {
     (host.querySelector('[data-testid="model-unit-compare-scope-self"]') as HTMLButtonElement).click();
     await flushUi();
     const table = host.querySelector('[data-testid="model-unit-compare-attr-table"]');
-    expect(table?.textContent).toContain('POS');
+    expect(table?.querySelector('[title="POS"]')?.textContent).toContain('位置');
     expect(table?.textContent).toContain('U 2900');
     expect(table?.textContent).toContain('U 3400');
     expect(table?.textContent).not.toContain('CACHID');
@@ -801,7 +802,7 @@ describe('ModelUnitVersionComparePanel', () => {
     (host2.querySelector('[data-testid="model-unit-compare-load"]') as HTMLButtonElement).click();
     await flushUi();
     expect(host2.querySelectorAll('[data-testid="model-unit-compare-timeline"] li')).toHaveLength(2);
-    expect(host2.querySelector('[data-testid="model-unit-compare-history-missing"]')?.textContent).toContain('element/attribute-history');
+    expect(host2.querySelector('[data-testid="model-unit-compare-history-missing"]')?.textContent).toContain('属性历史暂不可用');
     app2.unmount();
   });
 
@@ -870,7 +871,7 @@ describe('ModelUnitVersionComparePanel', () => {
     // 模型对比 tab：摘要 + 分组；节点自己没有单元 → 顶部按钮禁用，组里那个可点
     (host.querySelector('[data-testid="model-unit-compare-tab-model"]') as HTMLButtonElement).click();
     await flushUi();
-    expect(host.querySelector('[data-testid="model-unit-compare-diff-summary"]')?.textContent).toContain('变了的单元 1');
+    expect(host.querySelector('[data-testid="model-unit-compare-diff-summary"]')?.textContent).toContain('变更单元 1');
     expect((host.querySelector('[data-testid="model-unit-compare-run"]') as HTMLButtonElement).disabled).toBe(true);
     (host.querySelector('[data-testid="model-unit-compare-run-group-24381_145018"]') as HTMLButtonElement).click();
     await flushUi();
@@ -953,7 +954,7 @@ describe('ModelUnitVersionComparePanel', () => {
     // 只对容器去取节点版本表（单元及以下的子树 ≈ 所属单元，单元表已经给了）
     expect(versionSourceMocks.listNodeVersions).toHaveBeenCalledWith(7997, '1_9', 'subtree');
     expect(versionSourceMocks.listVersions).not.toHaveBeenCalled();
-    expect(host.querySelector('[data-testid="model-unit-compare-notice"]')?.textContent).toContain('子树时间线 3 版来自 node/versions');
+    expect(host.querySelector('[data-testid="model-unit-compare-notice"]')?.textContent).toContain('子节点共 3 版，按交付单元分组对比');
     expect(host.querySelector('[data-testid="model-unit-compare-manual-pair"]')).toBeNull();
 
     // 容器缺省「仅自身」：444（出现）/ 500（仅属性）/ 897（自身 noop）在范围内，791 是子树在动 → 灰掉不显示；缺省 A/B = 500 → 897
@@ -988,7 +989,7 @@ describe('ModelUnitVersionComparePanel', () => {
     oldInput.dispatchEvent(new Event('input'));
     (old.querySelector('[data-testid="model-unit-compare-load"]') as HTMLButtonElement).click();
     await flushUi();
-    expect(old.querySelector('[data-testid="history-model-warning"]')?.textContent).toContain('服务端还没有 node/versions');
+    expect(old.querySelector('[data-testid="history-model-warning"]')?.textContent).toContain('子节点版本暂不可用');
     expect(old.querySelector('[data-testid="history-retry-model"]')).not.toBeNull();
     expect(old.querySelector('[data-testid="model-unit-compare-manual-pair"]')).not.toBeNull();
     expect([...old.querySelectorAll('[data-testid="model-unit-compare-timeline"] li')].map((li) => li.getAttribute('data-sesno'))).toEqual(['444']);
@@ -1100,7 +1101,7 @@ describe('ModelUnitVersionComparePanel', () => {
     expect(host.querySelectorAll('[data-testid^="model-unit-compare-element-locate-"]')).toHaveLength(3);
     expect(locate('1_3').disabled).toBe(false);
     expect(locate('1_2').disabled).toBe(true);
-    expect(locate('1_2').title).toContain('先「在三维中对比」');
+    expect(locate('1_2').title).toContain('先在三维中对比');
     locate('1_3').click();
     expect(events.at(-1)?.detail).toEqual({ action: 'focus', refno: '1_3' });
     // 点「定位」不展开那一行
@@ -1226,7 +1227,7 @@ describe('ModelUnitVersionComparePanel', () => {
     expect((host2.querySelector('[data-testid="model-unit-compare-scope-self"]') as HTMLButtonElement).getAttribute('aria-pressed')).toBe('true');
     expect(host2.querySelector('[data-testid="model-unit-compare-a"]')?.getAttribute('data-sesno')).toBe('444');
     expect(host2.querySelector('[data-testid="model-unit-compare-b"]')?.getAttribute('data-sesno')).toBe('897');
-    expect(host2.querySelector('[data-testid="model-unit-compare-error"]')?.textContent).toContain('compare_a=5');
+    expect(host2.querySelector('[data-testid="model-unit-compare-error"]')?.textContent).toContain('未找到链接中的版本 5 / 897');
     expect(versionSourceMocks.loadVersion).not.toHaveBeenCalled();
     app2.unmount();
 
@@ -1468,8 +1469,8 @@ describe('ModelUnitVersionComparePanel', () => {
     window.dispatchEvent(new CustomEvent('plant3d:model-unit-version-compare-state', { detail: { detail, status: 'ready', activeSide: 'after', viewMode: 'single' } }));
     await flushUi();
     expect(host.querySelector('[data-testid="model-unit-compare-runtime-title"]')?.textContent).toContain('3 个单元 · 1_9 下');
-    expect(host.querySelector('[data-testid="model-unit-compare-absent-before"]')?.textContent).toContain('1 个单元该版本没有这个单元：24381_300');
-    expect(host.querySelector('[data-testid="model-unit-compare-absent-after"]')?.textContent).toContain('1 个单元该版本单元已删除：24381_200');
+    expect(host.querySelector('[data-testid="model-unit-compare-absent-before"]')?.textContent).toContain('1 个单元在 A 版中不存在，24381_300');
+    expect(host.querySelector('[data-testid="model-unit-compare-absent-after"]')?.textContent).toContain('1 个单元在 B 版中已删除，24381_200');
 
     // 再点某一组 → 只看这组（单单元 detail 不带 units），其余组不再标「三维中」
     (host.querySelector('[data-testid="model-unit-compare-run-group-24381_145018"]') as HTMLButtonElement).click();
@@ -1505,9 +1506,9 @@ describe('ModelUnitVersionComparePanel', () => {
     state({ splitOutline: { compositor: false, renderer: 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)' } });
     await flushUi();
     expect(host.querySelector('[data-testid="model-unit-compare-split-summary"]')).not.toBeNull();
-    expect(note()?.textContent).toContain('软渲染');
+    expect(note()?.textContent).toContain('软件渲染');
     expect(note()?.getAttribute('title')).toContain('SwiftShader');
-    expect(note()?.textContent).toContain('仅以颜色标识，不显示描边');
+    expect(note()?.textContent).toContain('仅高亮，不描边');
 
     state({ splitOutline: { compositor: true, renderer: 'ANGLE (AMD, AMD Radeon RX 590 Series Direct3D11 vs_5_0 ps_5_0, D3D11)' } });
     await flushUi();
@@ -1522,20 +1523,20 @@ describe('ModelUnitVersionComparePanel', () => {
     app.unmount();
   });
 
-  it('阈值确认（P2-b）：超过一次装载上限 20 个 / 服务端 needsConfirm 时先问——取消不装；「先装变化最大的 20 个」按变更数挑；「全部生成」照单全装', async () => {
+  it('阈值确认（P2-b）：超过单次加载上限 20 个 / 服务端 needsConfirm 时先问——取消不装；「先装变化最大的 20 个」按变更数挑；「全部生成」照单全装', async () => {
     // 3 + 19 = 22 组 > 20
     const { groups } = containerSummaryFixture(19);
     const { host, app, events, listener } = await mountContainerModelTab();
     const runAll = host.querySelector('[data-testid="model-unit-compare-run-groups"]') as HTMLButtonElement;
     expect(runAll.parentElement?.textContent).toContain('22 个单元');
-    expect(runAll.parentElement?.textContent).toContain('超过一次装载上限 20');
+    expect(runAll.parentElement?.textContent).toContain('超过单次加载上限 20');
     const confirm = () => host.querySelector('[data-testid="model-unit-compare-confirm"]');
 
     // 问：三个答案都在；没去取任何几何
     runAll.click();
     await flushUi();
-    expect(confirm()?.textContent).toContain('一次要装 22 个单元');
-    expect(confirm()?.textContent).toContain('超过一次装载上限 20 个');
+    expect(confirm()?.textContent).toContain('将加载 22 个单元');
+    expect(confirm()?.textContent).toContain('超过单次加载上限 20 个');
     expect(versionSourceMocks.loadVersion).not.toHaveBeenCalled();
     expect(runAll.disabled).toBe(true);
     (host.querySelector('[data-testid="model-unit-compare-confirm-cancel"]') as HTMLButtonElement).click();
@@ -1568,7 +1569,7 @@ describe('ModelUnitVersionComparePanel', () => {
     expect(host.querySelector('[data-testid="model-unit-compare-needs-confirm"]')).not.toBeNull();
     (host.querySelector('[data-testid="model-unit-compare-run-groups"]') as HTMLButtonElement).click();
     await flushUi();
-    expect(confirm()?.textContent).toContain('服务端提示超过阈值 20 个');
+    expect(confirm()?.textContent).toContain('超过确认阈值 20 个');
     expect(host.querySelector('[data-testid="model-unit-compare-confirm-top"]')).toBeNull();
     const opensBefore = events.filter((event) => event.detail?.action === 'open').length;
     (host.querySelector('[data-testid="model-unit-compare-confirm-all"]') as HTMLButtonElement).click();
@@ -1734,7 +1735,7 @@ describe('ModelUnitVersionComparePanel', () => {
     await flushUntil(() => host.querySelector('[data-testid="model-unit-compare-scrub-url-notice"]') !== null);
 
     expect(host.querySelector('[data-testid="model-unit-compare-scrub-url-notice"]')?.textContent)
-      .toContain('scope 无效');
+      .toContain('对比范围无效');
     expect(stub.calls).not.toContain('enter');
 
     app.unmount();
@@ -2139,9 +2140,10 @@ describe('ModelUnitVersionComparePanel', () => {
         expect(host.querySelector('[data-testid="model-unit-compare-attr-table"]')?.textContent).toContain('两版属性值相同');
         fail(new Error('unit table offline'));
         await settle();
-        expect(host.textContent).toContain('unit table offline');
-        await click(host, 'history-retry-model');
+        expect(host.querySelector('[data-testid="history-model-warning"]')?.textContent).toContain('所属单元的模型版本表读取失败');
         expect(host.textContent).not.toContain('unit table offline');
+        await click(host, 'history-retry-model');
+        expect(host.querySelector('[data-testid="history-model-warning"]')).toBeNull();
         expect(pairOf(host)).toEqual(['700', '897']);
         expect(versionSourceMocks.attributeHistory).toHaveBeenCalledOnce();
         expect(versionSourceMocks.listElementVersions).toHaveBeenCalledOnce();
@@ -2170,14 +2172,15 @@ describe('ModelUnitVersionComparePanel', () => {
       versionSourceMocks.listElementVersions.mockRejectedValueOnce(new Error('timeline offline'));
       const { host, app } = await mountOnUnit(false);
       try {
-        expect(host.textContent).toContain('timeline offline');
+        expect(host.querySelector('[data-testid="history-model-warning"]')?.textContent).toContain('节点版本表读取失败');
+        expect(host.textContent).not.toContain('timeline offline');
         expect(host.querySelector('[data-testid="model-unit-compare-attr-table"] [title="DIAM"]')?.parentElement?.textContent).toMatch(/125.*100/s);
         await click(host, 'model-unit-compare-pick-a-700');
         await click(host, 'history-retry-model');
         expect(versionSourceMocks.listElementVersions).toHaveBeenCalledTimes(2);
         expect(versionSourceMocks.attributeHistory).toHaveBeenCalledOnce();
         expect(pairOf(host)).toEqual(['700', '897']);
-        expect(host.textContent).not.toContain('timeline offline');
+        expect(host.querySelector('[data-testid="history-model-warning"]')).toBeNull();
       } finally { app.unmount(); }
     });
 
@@ -2187,8 +2190,10 @@ describe('ModelUnitVersionComparePanel', () => {
       const { host, app } = await mountOnUnit();
       try {
         await click(host, 'model-unit-compare-pick-a-700');
-        expect(host.textContent).toContain('history offline');
+        expect(host.querySelector('[data-testid="model-unit-compare-history-missing"]')?.textContent).toContain('无法读取属性历史');
+        expect(host.textContent).not.toContain('history offline');
         await click(host, 'history-retry-attributes');
+        expect(host.querySelector('[data-testid="model-unit-compare-history-missing"]')).toBeNull();
         expect(pairOf(host)).toEqual(['700', '897']);
         expect(host.textContent).toContain('保存-791');
         expect(versionSourceMocks.listVersions).toHaveBeenCalledOnce();

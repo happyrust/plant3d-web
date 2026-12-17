@@ -197,7 +197,7 @@ test.describe('AvevaMarineSample 真机联调端到端验收 (#207)', () => {
     const pageErrors = await openLiveRuleCheckWorkbench(page);
 
     const settings = page.getByTestId('rule-check-settings');
-    await settings.getByRole('button', { name: /BRAN/ }).click();
+    await settings.getByRole('button', { name: /管道拓扑/ }).click();
     await page.getByTestId('rule-check-bran-scope-all').click();
 
     const branRespPromise = page.waitForResponse(
@@ -216,22 +216,22 @@ test.describe('AvevaMarineSample 真机联调端到端验收 (#207)', () => {
 
     // 验证概览区「全项目 BRAN」汇总行与后端一致（含 #416 缺依赖库拆分）
     const branSummaryText = (await page.getByTestId('rule-check-bran-all-summary').textContent()) ?? '';
-    expect(branSummaryText).toContain('全项目 BRAN');
+    expect(branSummaryText).toContain('全项目管道');
     expect(branSummaryText).toContain(`已检 ${branRun.brans_checked} / ${branRun.brans_total} 根`);
     expect(branSummaryText).toContain('读取失败 0 根');
     if ((branRun.brans_missing_db ?? 0) > 0) {
       expect(branSummaryText).toContain(`缺依赖库 ${branRun.brans_missing_db} 根`);
     }
 
-    // 验证违规行展示所在 BRAN（`BRAN <branchRefno>`）
+    // 验证违规行和详情都展示所在管道分支编号
     const rows = page.getByTestId('rule-check-violation-row');
     expect(await rows.count()).toBeGreaterThan(0);
     const firstRowText = (await rows.first().textContent()) ?? '';
-    expect(firstRowText).toMatch(/BRAN\s+\d+[/_]\d+/);
+    expect(firstRowText).toMatch(/管道分支\s+\d+[/_]\d+/);
 
     // 点开首条违规详情，确认「所在 BRAN」与「说明」完整呈现
     await rows.first().click();
-    await expect(page.getByTestId('rule-check-violation-details')).toContainText('BRAN ');
+    await expect(page.getByTestId('rule-check-violation-details')).toContainText('管道分支 ');
 
     await saveScreenshotIfConfigured(page, '03-live-ams-bran-run-all.png');
     expect(pageErrors).toEqual([]);

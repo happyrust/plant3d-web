@@ -451,7 +451,7 @@ async function runPinnedCompare(page: Page, fixture: UnitFixture, aSesno: number
   const directRenderNote = page.getByTestId('model-unit-compare-split-direct-render');
   await expect(directRenderNote).toHaveCount(software ? 1 : 0);
   if (software) {
-    await expect(directRenderNote).toContainText('仅以颜色标识，不显示描边');
+    await expect(directRenderNote).toContainText('仅高亮，不描边');
     await expect(directRenderNote).toHaveAttribute('title', splitOutline!.renderer!);
   }
   if (process.env.PLAYWRIGHT_GPU) expect(software, `PLAYWRIGHT_GPU=1 却落在软渲染：${splitOutline!.renderer}`).toBe(false);

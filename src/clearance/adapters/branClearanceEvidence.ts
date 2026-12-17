@@ -16,6 +16,9 @@ export const BRAN_ACCURACY = {
 export type BranClearanceProvenance = {
   status?: 'current' | 'stale';
   modelVersion?: ClearanceModelVersion;
+  sourceLeafRefno?: string;
+  targetLeafRefno?: string;
+  errorBoundM?: number;
   method: keyof typeof BRAN_ACCURACY;
   accuracyClass: (typeof BRAN_ACCURACY)[keyof typeof BRAN_ACCURACY];
   witness?: string;
@@ -35,8 +38,12 @@ export function verticalFallbackLabel(candidate: BranNearestClearanceCandidate, 
   return '';
 }
 
+export function isApproximateBranClearance(candidate: BranNearestClearanceCandidate, provenance?: BranClearanceProvenance) {
+  return !provenance || provenance.accuracyClass.startsWith('approximate-') || !!verticalFallbackLabel(candidate, provenance);
+}
+
 function hasSurfaceIntersection(candidate: BranNearestClearanceCandidate, provenance?: BranClearanceProvenance) {
-  return candidate.intersects === true && provenance?.method === 'surface-to-surface'
+  return candidate.intersects === true && candidate.distance_mm === 0 && provenance?.method === 'surface-to-surface'
     && provenance.accuracyClass === 'exact-surface' && !verticalFallbackLabel(candidate, provenance);
 }
 

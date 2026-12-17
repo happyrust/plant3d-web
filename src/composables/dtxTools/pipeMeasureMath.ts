@@ -1,6 +1,5 @@
 /**
  * 管道测量纯算法：参考点种子、对象–对象近似最近距。
- * 从 useDtxTools.ts 拆出（docs/plans/2026-10-26-usedtxtools-split-plan.md 第 1 步），实现未改。
  */
 import { BufferAttribute, Vector3 } from 'three';
 
@@ -9,11 +8,11 @@ import { vec3ToTuple } from './geometry';
 import type { Vec3 } from '@/composables/useToolStore';
 import type { DTXLayer } from '@/utils/three/dtx';
 
+import { tryGetDbnumByRefno } from '@/composables/useDbMetaInfo';
 import { resolveDtxObjectIdsByRefno } from '@/composables/useDbnoInstancesDtxLoader';
 
 export const PIPE_STRUCTURE_BACKEND_MAX_CANDIDATES = 20;
 export const PIPE_STRUCTURE_FRONTEND_TOP_CANDIDATES = 5;
-export const PIPE_STRUCTURE_SOURCE_SAMPLE_LIMIT = 128;
 /** 交互式「管-墙/柱」使用的后端预置目标组（与 gen-model `spatial_clearance::preset_group` 一致） */
 export const PIPE_STRUCTURE_TARGET_GROUPS: readonly string[] = Object.freeze(['wall', 'column']);
 /** 预置组 `wall` / `column` 展开后的全部构件 NOUN 白名单（用于前端二次校验） */
@@ -31,6 +30,7 @@ export const PIPE_STRUCTURE_DEFAULT_NOUNS: readonly string[] = Object.freeze([
 
 /** 管-墙/柱候选的最小形状（退役前 `/api/space/wall-distance` 的候选行，现由 v1 `nearest-clearance` 的候选折出来）。 */
 export type PipeWallDistanceCandidate = {
+  dbnum?: number | null;
   refno: string;
   noun: string;
   distance_mm: number;
@@ -97,11 +97,7 @@ export function normalizeRefnoKey(raw: string): string {
 }
 
 export function parseDbnumFromRefno(raw: string): number | null {
-  const normalized = normalizeRefnoKey(raw);
-  const head = normalized.split('_')[0] || '';
-  const value = Number(head);
-  if (!Number.isFinite(value) || value <= 0) return null;
-  return Math.floor(value);
+  return tryGetDbnumByRefno(normalizeRefnoKey(raw));
 }
 
 export function asVec3(value: unknown): Vec3 | null {
@@ -163,48 +159,40 @@ function collectApproxNearestSeedPoints(
   objectId: string,
   options?: {
     hitPoint?: Vec3 | null
-    vertexLimit?: number
   },
 ): Vector3[] {
-  const out: Vector3[] = [];
-  const hitPoint = asVec3(options?.hitPoint ?? null);
-  if (hitPoint) {
-    pushVector3Unique(out, new Vector3(hitPoint[0], hitPoint[1], hitPoint[2]));
-  }
+  const data = layer.getObjectGeometryData(objectId);
+  if (!data) return [];
+  const positions = data.geometry.getAttribute('position') as BufferAttribute | undefined;
+  if (!positions) return [];
+  const index = data.geometry.getIndex();
+  const count = Math.floor((index?.count ?? positions.count) / 3) * 3;
+  if (count === 0) return [];
 
+  const out: Vector3[] = [];
+  // 包围盒角点可能远离倾斜的管壁，拾取点也可能有偏差。两者只作搜索起点。
+  function addProjected(point: Vector3) {
+    const hit = layer.closestPointToObject(objectId, point);
+    if (hit) pushVector3Unique(out, hit.point);
+  }
+  const hitPoint = asVec3(options?.hitPoint);
+  if (hitPoint) addProjected(new Vector3(...hitPoint));
   const bbox = layer.getObjectBoundingBox(objectId);
   if (bbox && !bbox.isEmpty()) {
-    const center = bbox.getCenter(new Vector3());
-    pushVector3Unique(out, center);
+    addProjected(bbox.getCenter(new Vector3()));
     for (const x of [bbox.min.x, bbox.max.x]) {
       for (const y of [bbox.min.y, bbox.max.y]) {
-        for (const z of [bbox.min.z, bbox.max.z]) {
-          pushVector3Unique(out, new Vector3(x, y, z));
-        }
+        for (const z of [bbox.min.z, bbox.max.z]) addProjected(new Vector3(x, y, z));
       }
     }
   }
 
-  const data = layer.getObjectGeometryData(objectId);
-  if (!data) return out;
-
-  const posAttr = data.geometry.getAttribute('position') as BufferAttribute | undefined;
-  if (!posAttr || posAttr.count <= 0) return out;
-
-  const matrix = data.matrix;
-  const maxVertices = Math.max(1, Math.floor(options?.vertexLimit ?? OBJECT_TO_OBJECT_VERTEX_SAMPLE_LIMIT));
-  const vertexStep = Math.max(1, Math.floor(posAttr.count / maxVertices));
+  // 仅从实际参与三角面的顶点抽样，跳过未被索引引用的顶点。
+  const limit = Math.min(count, OBJECT_TO_OBJECT_VERTEX_SAMPLE_LIMIT);
   const tmp = new Vector3();
-  let sampled = 0;
-
-  for (let index = 0; index < posAttr.count && sampled < maxVertices; index += vertexStep) {
-    tmp.fromBufferAttribute(posAttr, index).applyMatrix4(matrix);
-    pushVector3Unique(out, tmp);
-    sampled += 1;
-  }
-
-  if (sampled < maxVertices && posAttr.count > 0) {
-    tmp.fromBufferAttribute(posAttr, posAttr.count - 1).applyMatrix4(matrix);
+  for (let i = 0; i < limit; i++) {
+    const offset = Math.round(i * (count - 1) / (limit - 1));
+    tmp.fromBufferAttribute(positions, index ? index.getX(offset) : offset).applyMatrix4(data.matrix);
     pushVector3Unique(out, tmp);
   }
 
@@ -295,6 +283,17 @@ export function computeApproxNearestBetweenObjects(
     }
   }
 
+  if (!best) return null;
+  // 对最优点对再做有限次交替投影，改善边与边接近、最近点都不在顶点上的情况。
+  for (let i = 0; i < 4; i++) {
+    const a = layer.closestPointToObject(input.sourceObjectId, new Vector3(...best.targetPoint), best.distance);
+    if (!a) break;
+    const b = layer.closestPointToObject(input.targetObjectId, a.point, a.distance);
+    if (!b || b.distance >= best.distance) break;
+    const improvement = best.distance - b.distance;
+    best = { sourcePoint: vec3ToTuple(a.point), targetPoint: vec3ToTuple(b.point), distance: b.distance };
+    if (improvement < 1e-9) break;
+  }
   return best;
 }
 
@@ -306,9 +305,4 @@ export function fromSeed(seed: PipeMeasureSeed, targetObjectId: string, targetRe
     targetObjectId,
     targetRefno,
   };
-}
-
-export function vec3ByMatrix(vec: Vec3, matrix: any): Vec3 {
-  const p = new Vector3(vec[0], vec[1], vec[2]).applyMatrix4(matrix);
-  return [p.x, p.y, p.z];
 }

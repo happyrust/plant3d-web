@@ -97,7 +97,7 @@ describe('ModelVersionAttrDiffPanel', () => {
     await flushUi();
     const unavailable = host.querySelector('[data-testid="attr-diff-unavailable"]');
     expect(unavailable?.textContent).toContain('暂不可用');
-    expect(unavailable?.textContent).toContain('unknown historical query tool');
+    expect(unavailable?.textContent).toContain('暂不支持查询历史属性');
     app.unmount();
   });
 

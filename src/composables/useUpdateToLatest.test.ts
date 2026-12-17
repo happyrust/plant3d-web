@@ -109,7 +109,7 @@ describe('requestUpdateToLatest', () => {
     setTask({ taskId: 'batch-1', state: 'succeeded', currentStage: 'task_end', unitsDone: 10, totalUnits: 10 });
     await settle();
     expect(h.refreshVerdict).toHaveBeenCalledTimes(1);
-    expect(getUpdateToLatestState(1112)).toMatchObject({ phase: 'running', message: '后端已更新完，正在核对哪些节点被改到…' });
+    expect(getUpdateToLatestState(1112)).toMatchObject({ phase: 'running', message: '更新完成，正在核对变更…' });
     expect(isUpdateToLatestBusy(getUpdateToLatestState(1112)!)).toBe(true);
     expect(h.emitToast).not.toHaveBeenCalled();
     await requestUpdateToLatest(1112);
@@ -154,7 +154,7 @@ describe('requestUpdateToLatest', () => {
     setRow({ ...ROW_1112, model_source: 'memory', model_source_reason: 'initialization_publishing' });
     const state = await requestUpdateToLatest(1112);
     expect(h.executeUpdate).not.toHaveBeenCalled();
-    expect(state).toMatchObject({ phase: 'running', message: '后端正在更新这个库，做完会提示' });
+    expect(state).toMatchObject({ phase: 'running', message: '库正在更新，完成后将通知你' });
 
     setRow({ ...ROW_1112, applied_sesno: 748, model_sesno: 748 });
     await settle();
@@ -165,7 +165,7 @@ describe('requestUpdateToLatest', () => {
     const { requestUpdateToLatest } = await load();
     h.executeUpdate.mockResolvedValue({ warnings: ['dbnum=1112: 在执行范围内，但本次扫描没有找到它的候选文件'] });
     const state = await requestUpdateToLatest(1112);
-    expect(state).toMatchObject({ phase: 'rejected', message: '后端没有受理：dbnum=1112: 在执行范围内，但本次扫描没有找到它的候选文件' });
+    expect(state).toMatchObject({ phase: 'rejected', message: '未受理：在执行范围内，但本次扫描没有找到它的候选文件' });
     expect(h.emitToast).toHaveBeenCalledWith(expect.objectContaining({
       level: 'warning', message: expect.stringContaining('在执行范围内，但本次扫描没有找到它的候选文件'),
     }));
@@ -175,7 +175,7 @@ describe('requestUpdateToLatest', () => {
     const { requestUpdateToLatest } = await load();
     h.executeUpdate.mockRejectedValueOnce(new Error('HTTP 503 model_dependency_unavailable'));
     const failed = await requestUpdateToLatest(1112);
-    expect(failed).toMatchObject({ phase: 'failed', message: '更新请求失败：HTTP 503 model_dependency_unavailable' });
+    expect(failed).toMatchObject({ phase: 'failed', message: '更新请求失败：模型服务异常（503）' });
     h.executeUpdate.mockResolvedValueOnce({ up_to_date: 1 });
     const retried = await requestUpdateToLatest(1112);
     expect(h.executeUpdate).toHaveBeenCalledTimes(2);
@@ -186,7 +186,7 @@ describe('requestUpdateToLatest', () => {
   it.each([
     ['failed', 'failed', '批次失败'],
     ['partial', 'done', '有单元生成失败'],
-    ['yielded', 'failed', '让出'],
+    ['yielded', 'failed', '批次已中断'],
   ] as const)('任务终态 %s → %s', async (taskState, phase, text) => {
     const { requestUpdateToLatest, getUpdateToLatestState } = await load();
     h.executeUpdate.mockImplementation(async () => {
@@ -205,7 +205,7 @@ describe('requestUpdateToLatest', () => {
     const { requestUpdateToLatest, getUpdateToLatestState } = await load();
     h.executeUpdate.mockResolvedValue({ already_covered: [1112] });
     const state = await requestUpdateToLatest(1112);
-    expect(state).toMatchObject({ phase: 'queued', taskIds: [], message: '这个库已经在后端的队列里，做完会提示' });
+    expect(state).toMatchObject({ phase: 'queued', taskIds: [], message: '该库已在更新队列中' });
 
     // 没有任务可跟：隔几秒重拉一次库状态
     h.refreshVerdict.mockClear();
@@ -228,6 +228,6 @@ describe('requestUpdateToLatest', () => {
     await requestUpdateToLatest(1112);
     await vi.advanceTimersByTimeAsync(10 * 60_000 + 5_000);
     expect(getUpdateToLatestState(1112)).toMatchObject({ phase: 'failed' });
-    expect(getUpdateToLatestState(1112)!.message).toContain('没等到');
+    expect(getUpdateToLatestState(1112)!.message).toContain('等待超过 10 分钟');
   });
 });

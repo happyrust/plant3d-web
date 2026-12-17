@@ -625,7 +625,7 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
       await showCursorFrame([]);
       if (mode.value !== 'browse' || ctx !== context || context.cursor !== sesno || tickStatus.value.get(sesno) === 'failed') return;
       setTick(sesno, null);
-      deps.controller.browseBadge(`浏览 · sesno ${sesno} · 最新版本，无历史差异`);
+      deps.controller.browseBadge(`浏览 · 版本 ${sesno} · 最新版本，无历史差异`);
       return;
     }
     setTick(sesno, 'loading');
@@ -672,12 +672,12 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
     }
     if (plan.kind === 'latest') {
       setTick(sesno, null);
-      deps.controller.browseBadge(`浏览 · sesno ${sesno} · 最新版本，无历史差异`);
+      deps.controller.browseBadge(`浏览 · 版本 ${sesno} · 最新版本，无历史差异`);
       return;
     }
     if (plan.kind === 'confirm') {
       pendingConfirm.value = plan;
-      deps.controller.browseBadge(`浏览 · sesno ${sesno} · 等待确认`);
+      deps.controller.browseBadge(`浏览 · 版本 ${sesno} · 等待确认`);
       return;
     }
     await loadUnits(context, sesno, plan.units.map((unit) => unit.unitRefno));
@@ -741,7 +741,7 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
     if (result.kind !== 'ok') {
       throw new HistoryQueryError('INVALID_RESPONSE', {
         status: 304,
-        message: `model/history/geometry 对 ${unitRefno}@${sesno} 回了 304，但本地没有可复用的几何`,
+        message: `单元 ${unitRefno} 的版本 ${sesno} 缺少本地几何，请重试`,
       });
     }
     commit(putFrame(cache, {
@@ -1023,7 +1023,7 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
     if (choice === 'cancel') {
       setTick(context.cursor, null);
       // 取消：不发任何请求，视口保持上一次装入的帧（9.6）
-      deps.controller.browseBadge(`浏览 · sesno ${context.cursor} 未加载（已取消）`);
+      deps.controller.browseBadge(`浏览 · 版本 ${context.cursor} 未加载（已取消）`);
       return;
     }
     const units = choice === 'top' ? plan.top : plan.units;

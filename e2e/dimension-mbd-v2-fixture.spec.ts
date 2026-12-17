@@ -18,8 +18,7 @@ const DIMENSION_ID = 'linear-small-dimension:isoline:0:member:T-SMALL';
  * 与模型数据源隔离的页面 URL。`dtx_demo=primitives` 让 ViewerPanel 跳过启动时的
  * db_meta_info 预拉：否则默认 `gen-model-v1`（2026-09-09 起）会先向 gen-model 要 dbnums，
  * 无后端 / 快照过期时以 `MDB_SNAPSHOT_STALE` 之类错误终止查看器初始化，尺寸系统根本不会创建。
- * `model_source=legacy` 再把数据源钉住，gen-model 引导不进入本测试。demo 模式不施加全局
- * 变换，designToWorld 仍是 scale(1000)。
+ * `model_source=legacy` 再把数据源钉住，gen-model 引导不进入本测试。
  */
 const FIXTURE_PAGE_URL = '/?dimension_demo=1&dtx_demo=primitives&dtx_demo_count=1'
   + `&model_source=legacy&mbd_refno=${FIXTURE_REFNO}`;
@@ -131,7 +130,7 @@ test('CLI linear fixture loads through contract, registry, scene painter, and SV
   expect(readonly.documentContainsExternal).toBe(false);
   expect(readonly.registryCountUnchanged).toBe(true);
 
-  // 相机对准 fixture 几何（demo 模式无模型：designToWorld = scale(1000)）。
+  // 演示场景与外部尺寸布局同用米，按实际几何范围对准相机。
   await page.evaluate(async () => {
     const system = (window as any).__viewerContext.dimensionSystem.value;
     const records = system.externalRegistry.snapshot.records
@@ -143,10 +142,9 @@ test('CLI linear fixture loads through contract, registry, scene painter, and SV
         points.push([...line.from], [...line.to]);
       }
     }
-    const worldPoints = points.map(([x, y, z]) => [x * 1_000, y * 1_000, z * 1_000]);
-    const xs = worldPoints.map(point => point[0]!);
-    const ys = worldPoints.map(point => point[1]!);
-    const zs = worldPoints.map(point => point[2]!);
+    const xs = points.map(point => point[0]!);
+    const ys = points.map(point => point[1]!);
+    const zs = points.map(point => point[2]!);
     const center = [
       (Math.min(...xs) + Math.max(...xs)) / 2,
       (Math.min(...ys) + Math.max(...ys)) / 2,

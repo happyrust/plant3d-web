@@ -149,8 +149,12 @@ describe('genModelV1RoomLookup', () => {
         settledReason: '房间体制没有就绪',
       }),
     ).toBe('房间模型正在装载');
-    expect(emptyStatusText('disabled', false)).toBe('服务端未开启房间归属计算');
-    expect(emptyStatusText('unsupported', false)).toBe('当前构建不支持房间归属计算');
+    expect(emptyStatusText('disabled', false)).toBe('未启用房间归属计算');
+    expect(emptyStatusText('unsupported', false)).toBe('暂不支持房间归属查询');
+    expect(emptyStatusText('computed', true)).toBe('该构件不属于任何房间');
+    expect(emptyStatusText('not_computed', false)).toBe('未启用房间归属计算');
+    expect(emptyStatusText('not_computed', true)).toBe('尚未计算该构件的房间归属');
+    expect(emptyStatusText('new_state', true)).toBe('房间数据暂不可用');
   });
 
   it.each([404, 405])('旧后端无此路由（裸 %i）时自动回退 POST /api/v1/query', async (status) => {

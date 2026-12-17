@@ -75,7 +75,7 @@ describe('AnnotationStylePanel', () => {
     app.mount(host);
     await nextTick();
 
-    const presetButton = Array.from(host.querySelectorAll('button')).find((el) => el.textContent?.includes('强强调')) as HTMLButtonElement | undefined;
+    const presetButton = Array.from(host.querySelectorAll('button')).find((el) => el.textContent?.includes('醒目')) as HTMLButtonElement | undefined;
     expect(presetButton).toBeTruthy();
 
     presetButton?.click();
@@ -85,12 +85,18 @@ describe('AnnotationStylePanel', () => {
     expect(store.style.text.lineWidth).toBeGreaterThan(4.5);
     expect(store.style.text.haloLineWidth).toBeGreaterThan(8);
     expect(store.style.cloud.lineWidth).toBeGreaterThan(4.75);
+    expect(presetButton?.getAttribute('aria-pressed')).toBe('true');
+    const sample = presetButton!.querySelector<HTMLElement>('.line-sample span:last-child')!;
+    expect(sample.style.height).toBe(`${store.style.text.lineWidth}px`);
+    store.updateStyle('text', { lineWidth: 5 });
+    await nextTick();
+    expect(host.querySelector('[aria-pressed="true"]')).toBeNull();
 
     app.unmount();
     host.remove();
   });
 
-  it('应以带说明文案的预设卡片展示快捷主题', async () => {
+  it('预设用线型预览，简短说明放在提示中', async () => {
     const [{ default: AnnotationStylePanel }] = await Promise.all([
       import('./AnnotationStylePanel.vue'),
     ]);
@@ -104,10 +110,10 @@ describe('AnnotationStylePanel', () => {
 
     expect(host.textContent).toContain('柔和');
     expect(host.textContent).toContain('清晰');
-    expect(host.textContent).toContain('强强调');
-    expect(host.textContent).toContain('更轻更淡');
-    expect(host.textContent).toContain('平衡清楚与克制');
-    expect(host.textContent).toContain('适合重点标注');
+    expect(host.textContent).toContain('醒目');
+    expect(host.textContent).not.toMatch(/Halo|OBB|AABB/);
+    expect(host.querySelector('[data-testid="annotation-style-preset-bold"]')?.getAttribute('title')).toBe('粗线，突出重点');
+    expect(host.querySelector('[data-testid="annotation-style-preset-clear"]')?.getAttribute('aria-pressed')).toBe('true');
 
     const cards = host.querySelectorAll('[data-testid^="annotation-style-preset-"]');
     expect(cards.length).toBe(3);

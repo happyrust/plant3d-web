@@ -182,7 +182,7 @@ describe('MeasurementPanel', () => {
 
     expect(confirmOpen).toHaveBeenCalledWith({
       title: '清空全部测量',
-      message: '将删除全部 1 条测量，此操作不可撤销。',
+      message: '确认删除 1 条测量记录？删除后无法恢复。',
       confirmText: '清空',
     });
     expect(store.measurements.value).toEqual([]);
@@ -337,8 +337,8 @@ describe('MeasurementPanel', () => {
       '[data-testid="measurement-open-pipe-distance"]',
     ) as HTMLButtonElement | null;
 
-    expect(card?.textContent).toContain('管道距离（批量 / 连排）');
-    expect(card?.textContent).toContain('选择多根 BRAN 管道');
+    expect(card?.textContent).toContain('管道测量');
+    expect(openButton?.title).toContain('检测管道外表面净距或连排间距');
     expect(selectedCount?.textContent).toContain('2');
     expect(resultCount?.textContent).toContain('1');
     expect(status?.textContent).toContain('已生成 1 条净距结果');
@@ -348,9 +348,9 @@ describe('MeasurementPanel', () => {
     expect(status?.textContent).toContain('正在检测管道间净距');
 
     isDetecting.value = false;
-    detectError.value = '检测失败: 管段数据缺失';
+    detectError.value = '检测失败：管段数据缺失';
     await nextTick();
-    expect(status?.textContent).toContain('检测失败: 管段数据缺失');
+    expect(status?.textContent).toContain('检测失败：管段数据缺失');
 
     openButton?.click();
     await nextTick();
@@ -373,6 +373,11 @@ describe('MeasurementPanel', () => {
     const selectAnnotation = vi.fn((id: string | null) => {
       selectedId.value = id;
     });
+    const confirmOpen = vi.fn(async () => false);
+    vi.doMock('@/composables/useConfirmDialogStore', () => ({
+      useConfirmDialogStore: () => ({ open: confirmOpen }),
+    }));
+    const flyToPoint = vi.fn();
     const setAllMeasurementsVisible = vi.fn();
     let host: HTMLDivElement | null = document.createElement('div');
     document.body.appendChild(host);
@@ -387,7 +392,7 @@ describe('MeasurementPanel', () => {
           statusText: ref('xeokit ready'),
           activate: vi.fn(),
           deactivate: vi.fn(),
-          flyToMeasurement: vi.fn(),
+          flyToMeasurement: flyToPoint,
           removeMeasurement: vi.fn(),
           clearMeasurements: vi.fn(),
           setAllMeasurementsVisible,
@@ -458,6 +463,40 @@ describe('MeasurementPanel', () => {
 
     const { useXeokitMeasurementStyleStore } = await import('@/composables/useXeokitMeasurementStyleStore');
     expect(useXeokitMeasurementStyleStore().state.distanceShowAxisBreakdown).toBe(false);
+
+    store.setToolMode('none');
+    await nextTick();
+    host.querySelector<HTMLButtonElement>('[data-testid="measurement-fly-button-x1"]')?.click();
+    expect(flyToPoint).toHaveBeenCalledWith('x1');
+    store.addMeasurement({
+      id: 'm3', kind: 'distance', createdAt: 12, visible: true,
+      origin: { entityId: 'a', worldPos: [0, 0, 0] },
+      target: { entityId: 'b', worldPos: [1, 0, 0] },
+    });
+    await nextTick();
+    host.querySelector<HTMLButtonElement>('[data-testid="measurement-source-other"]')!.click();
+    await nextTick();
+    host.querySelector<HTMLElement>('[data-testid="measurement-row-m3"]')!.click();
+    await nextTick();
+    expect(selectAnnotation).toHaveBeenLastCalledWith('meas_m3');
+    host.querySelector<HTMLButtonElement>('[data-testid="measurement-toggle-all-visible"]')!.click();
+    await nextTick();
+    expect(store.measurements.value[0].visible).toBe(false);
+    expect(setAllMeasurementsVisible).toHaveBeenCalledOnce();
+    host.querySelector<HTMLButtonElement>('[data-testid="measurement-source-points"]')!.click();
+    await nextTick();
+    expect(selectAnnotation).toHaveBeenLastCalledWith('xmeas_x1');
+    expect(host.querySelector('[data-testid="measurement-row-m3"]')).toBeNull();
+
+    store.setToolMode('measure_object_to_object');
+    await nextTick();
+    expect(host.querySelector('[data-testid="measurement-row-m3"]')).toBeTruthy();
+    expect(host.querySelector('[data-testid="measurement-row-x1"]')).toBeNull();
+    host.querySelector<HTMLButtonElement>('[data-testid="measurement-clear-all"]')!.click();
+    await nextTick();
+    expect(confirmOpen).toHaveBeenCalledWith(expect.objectContaining({ title: '清空其他测量' }));
+    expect(store.measurements.value.map((item: { id: string }) => item.id)).toEqual(['m3']);
+    expect(store.allXeokitMeasurements.value.map((item: { id: string }) => item.id)).toEqual(['x1']);
 
     app.unmount();
     host.remove();
@@ -546,7 +585,7 @@ describe('MeasurementPanel', () => {
       '[data-testid="measurement-visibility-badge-x-hidden"]',
     ) as HTMLElement | null;
 
-    expect(selectedBadge?.textContent).toContain('当前选中');
+    expect(selectedBadge?.textContent).toContain('已选中');
     expect(visibleBadge?.textContent).toContain('显示中');
     expect(hiddenBadge?.textContent).toContain('已隐藏');
 
@@ -624,7 +663,7 @@ describe('MeasurementPanel', () => {
 
     expect(approxBadge?.textContent).toContain('近似');
     expect(summary?.textContent).toContain('起点 origin-node');
-    expect(summary?.textContent).toContain('拐点 corner-node');
+    expect(summary?.textContent).toContain('顶点 corner-node');
     expect(summary?.textContent).toContain('终点 target-node');
 
     app.unmount();
@@ -800,7 +839,7 @@ describe('MeasurementPanel', () => {
       '[data-testid="measurement-visibility-button-x-hidden-action"]',
     ) as HTMLButtonElement | null;
 
-    expect(flyButton?.className).toContain('bg-primary');
+    expect(flyButton?.closest('[data-selected]')?.getAttribute('data-selected')).toBe('true');
     expect(visibilityButton?.textContent).toContain('恢复显示');
 
     app.unmount();
@@ -870,7 +909,7 @@ describe('MeasurementPanel', () => {
     app.mount(host);
     await nextTick();
 
-    expect(host.textContent).toContain('距离、标高和高差按结果面板当前 WRT 重算');
+    expect(host.textContent).toContain('切换参考系会重算结果，测量点不变');
 
     const datumInput = host.querySelector(
       '[data-testid="measurement-elevation-datum"]',
@@ -952,7 +991,7 @@ describe('MeasurementPanel', () => {
     expect(preview?.textContent).toContain('总长标签');
     expect(preview?.textContent).toContain('端点');
     // World 轴向分量默认开启。
-    expect(preview?.textContent).toContain('World X/Y/Z 分量');
+    expect(preview?.textContent).toContain('世界坐标系 X/Y/Z 分量');
 
     const styleAxis = host.querySelector('[data-testid="measurement-style-distance-axis"]') as HTMLInputElement | null;
     if (styleAxis) {
@@ -961,14 +1000,14 @@ describe('MeasurementPanel', () => {
     }
     await nextTick();
 
-    expect(preview?.textContent).not.toContain('World X/Y/Z 分量');
+    expect(preview?.textContent).not.toContain('世界坐标系 X/Y/Z 分量');
 
     app.unmount();
     host.remove();
     host = null;
   });
 
-  it('样式设置应按长度和角度分组展示，并提供可随开关更新的 XYZ 分解说明', async () => {
+  it('样式设置分组展示距离和角度，轴向分量开关同步更新预览', async () => {
     const selectedId = ref<string | null>(null);
     let host: HTMLDivElement | null = document.createElement('div');
     document.body.appendChild(host);
@@ -1026,14 +1065,15 @@ describe('MeasurementPanel', () => {
     const angleSection = host.querySelector(
       '[data-testid="measurement-style-angle-section"]',
     ) as HTMLElement | null;
-    const distanceNote = host.querySelector(
-      '[data-testid="measurement-style-distance-note"]',
+    const preview = distanceSection?.querySelector(
+      '[data-testid="measurement-style-distance-preview"]',
     ) as HTMLElement | null;
 
     expect(distanceSection).toBeTruthy();
     expect(angleSection).toBeTruthy();
     // World 轴向分量默认开启。
-    expect(distanceNote?.textContent).toContain('当前距离结果会同时显示总长和 World X/Y/Z 轴向分量');
+    expect(preview?.textContent).toContain('世界坐标系 X/Y/Z 分量');
+    expect(distanceSection?.textContent).toContain('显示 世界坐标系 X/Y/Z 分量');
 
     const styleAxis = host.querySelector(
       '[data-testid="measurement-style-distance-axis"]',
@@ -1044,7 +1084,8 @@ describe('MeasurementPanel', () => {
     }
     await nextTick();
 
-    expect(distanceNote?.textContent).toContain('开启后距离结果会额外显示 World X/Y/Z 轴向分量');
+    expect(styleAxis?.checked).toBe(false);
+    expect(preview?.textContent).not.toContain('世界坐标系 X/Y/Z 分量');
 
     app.unmount();
     host.remove();
@@ -1225,12 +1266,12 @@ describe('MeasurementPanel', () => {
       '[data-testid="measurement-source-mesh_pick_point-threshold"]',
     ) as HTMLInputElement | null;
 
-    expect(sourceSection?.textContent).toContain('P-Point 设计关键点');
-    expect(sourceSection?.textContent).toContain('Item 原点');
-    expect(sourceSection?.textContent).toContain('不等同于 E3D Item 端点');
+    expect(sourceSection?.textContent).toContain('连接点');
+    expect(sourceSection?.textContent).toContain('构件原点');
+    expect(sourceSection?.textContent).toContain('构件坐标原点可能偏离端点或几何中心');
     expect(sourceSection?.textContent).toContain('模型表面点');
-    expect(sourceSection?.textContent).toContain('屏幕像素');
-    expect(sourceSection?.textContent).toContain('小于或等于阈值时可捕捉');
+    expect(sourceSection?.textContent).toContain('捕捉范围以像素计');
+    expect(sourceSection?.textContent).toContain('可单独设置显示和捕捉');
     expect(ptsetShow?.checked).toBe(true);
     expect(ptsetSnap?.checked).toBe(true);
     expect(ptsetThreshold?.disabled).toBe(false);

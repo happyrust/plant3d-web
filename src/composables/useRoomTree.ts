@@ -2,9 +2,9 @@
  * 模型树「房间」页签的状态（ADR 0068；plan `docs/plans/2026-09-20-spatial-room-hierarchy-tree-plan.md` §4.5，2026-09-21 改法）：
  * 根 = 在册房间按「厂房 → 楼层 → 房间」三级分组（`SpatialSource.rooms({ memberCounts: true })`，支持关键字搜索及空房 / 厂房 / 楼层筛选），展开一间房才取
  * `SpatialSource.roomTree(refno)` 那棵 房间 → 专业 → 最小交付单元类型 → 单元 → 构件；叶子未内联（服务端超上限）的单元 / noun 组
- * 第一次展开或动作前再按 `unit=` / `other_noun=` 补一次。一间房的树取一次缓存在这里，各层从缓存切。
+ * 展开时按组读取，整房动作按批次补齐，旧服务按组补齐。
  *
- * 显隐 / 选中 / 定位 / 隔离只作用于该节点下**已知**的构件 refno（场景对象键 `a_b`），未加载几何的构件靠 `useSceneGraphOps` 把状态
+ * 显隐 / 定位 / 隔离先取齐目标节点明细，选中只作用于已知的构件 refno（场景对象键 `a_b`），未加载几何的构件靠 `useSceneGraphOps` 把状态
  * 写进 compat scene、实例加载时回放；勾选状态由子构件推导（分组节点是合成 id，没有场景对象）。眼睛点「显示」同时把节点下的模型
  * 经 `showModels`（缺省 `showModelByRefnosWithAck` 事件链）真正装进场景——实例到位后回放刚写入的可见态；「隐藏」不触发加载
  * （2026-10-15 用户拍板：房间树里「显示就是加载对应的模型」）。退役前的 `useRoomTree`（走旧后端
@@ -17,12 +17,13 @@
  */
 import { computed, ref, shallowRef } from 'vue';
 
-import type { SpatialRoomOption, SpatialTreeResult } from '@/api/genModelSpatialApi';
+import type { SpatialRoomOption } from '@/api/genModelSpatialApi';
 import type { CheckState, FlatRow } from '@/composables/useModelTree';
 import type { SpatialSource } from '@/model-source/ports';
 import type { DtxCompatViewer } from '@/viewer/dtx/DtxCompatViewer';
 
 import { sceneCompanionsOf } from '@/composables/deliveryUnitScene';
+import { RoomTreeDetails } from '@/composables/roomTreeDetails';
 import {
   ancestorsOf,
   branUnitRefnosUnder,
@@ -43,7 +44,7 @@ import {
   roomRootNode,
   type RoomTreeNode,
 } from '@/composables/roomTreeNodes';
-import { mergeTreeLeaves, tubeKey } from '@/composables/spatialTree';
+import { SpatialRevisionError, treeLeafKey, tubeKey } from '@/composables/spatialTree';
 import { isDtxTubeSegmentHidden, isDtxTubeSegmentLoadedAcrossAllDbnos } from '@/composables/useDbnoInstancesDtxLoader';
 import { enterRoomView, exitRoomView, resolveRoomPanelRefnosWithFallback } from '@/composables/useRoomClip';
 import { useSceneGraphOps } from '@/composables/useSceneGraph';
@@ -51,6 +52,7 @@ import { resolveSceneWorldTransform } from '@/composables/useSpatialQuery';
 import { showModelByRefnosWithAck, type ShowModelByRefnosResult } from '@/composables/useViewerContext';
 import { getModelSource } from '@/model-source';
 import { emitToast } from '@/ribbon/toastBus';
+import { modelOperationError, roomStatusMessage } from '@/utils/modelOperationError';
 import { toRefnoKey } from '@/utils/refnoKey';
 import { beginCameraIntent } from '@/viewer/camera/cameraIntent';
 import { flyToScope } from '@/viewer/camera/focusScope';
@@ -80,8 +82,8 @@ export type RoomTreeOptions = {
   showModels?: (refnos: string[]) => Promise<ShowModelByRefnosResult>;
 };
 
-/** 逐段眼睛点在没装进场景的直段上时 `setVisible` 的回答（调用方据此提示先加载所属 BRAN）。 */
-export type RoomTreeSetVisibleResult = 'applied' | 'tube-not-loaded';
+/** 明细不全返回 incomplete，直段尚未加载返回 tube-not-loaded，两种情况均不会修改显隐。 */
+export type RoomTreeSetVisibleResult = 'applied' | 'tube-not-loaded' | 'incomplete';
 
 /** 房间号自然序（`R43` < `R432`，字母段按字典序）。 */
 function compareRoomNum(a: SpatialRoomOption, b: SpatialRoomOption): number {
@@ -108,12 +110,11 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
 
   /** 房间级及以下节点（各房间的树展开后合进来）；房间根在清单到手时先放一份没计数的 */
   const roomNodesById = shallowRef<Record<string, RoomTreeNode>>({});
-  /** 每间房取回的整树（补叶子时 `mergeTreeLeaves` 后再展一遍） */
-  const treesByRoom = new Map<string, SpatialTreeResult>();
+  const detailsByRoom = new Map<string, RoomTreeDetails>();
+  let generation = 0;
   /** 房间树 / 叶子的取数状态：正在取的节点 id 与失败原因 */
-  const loadingIds = ref<Set<string>>(new Set());
+  const loadingCounts = ref(new Map<string, number>());
   const errorById = ref<Map<string, string>>(new Map());
-  const roomTreeLoaded = new Set<string>();
 
   const expandedIds = ref<Set<string>>(new Set());
   /** 搜索态下用户手动收起的厂房/楼层（与 `expandedIds` 隔离，清搜索后恢复搜索前状态） */
@@ -123,19 +124,19 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
   const checkStateById = ref<Map<string, CheckState>>(new Map());
 
   let rootsSeq = 0;
+  let definitionVersion: string | null | undefined;
   /** 正在取的那一发清单：页签首开与 `revealRoom` 会同时要清单，后到的得等它落地 */
   let rootsInflight: Promise<void> | null = null;
 
   function setLoading(id: string, loading: boolean) {
-    const next = new Set(loadingIds.value);
-    if (loading) next.add(id); else next.delete(id);
-    loadingIds.value = next;
+    const count = (loadingCounts.value.get(id) ?? 0) + (loading ? 1 : -1);
+    if (count > 0) loadingCounts.value.set(id, count);
+    else loadingCounts.value.delete(id);
   }
 
   function setError(id: string, message: string | null) {
-    const next = new Map(errorById.value);
-    if (message) next.set(id, message); else next.delete(id);
-    errorById.value = next;
+    if (message) errorById.value.set(id, message);
+    else errorById.value.delete(id);
   }
 
   /** 在册房间清单。`force` 重拉；非 ready 的房间体制状态折成 `unavailable` + 原因，不当错误。正在取时回同一发。 */
@@ -156,14 +157,17 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
       const result = await source().rooms({ memberCounts: true });
       if (seq !== rootsSeq) return;
       if (!result.success) {
-        rootsStatus.value = { status: 'error', reason: result.error || '房间清单取数失败', total: 0 };
+        rootsStatus.value = { status: 'error', reason: modelOperationError(result.error, '无法获取房间清单'), total: 0 };
         return;
       }
       if (result.status !== 'ready' && result.status !== 'degraded') {
-        rootsStatus.value = { status: 'unavailable', reason: result.reason || roomsStatusFallback(result.status), total: 0 };
+        rootsStatus.value = { status: 'unavailable', reason: roomStatusMessage(result.status, result.reason), total: 0 };
         roots.value = [];
+        invalidateRoomDetails();
         return;
       }
+      if (definitionVersion !== undefined && definitionVersion !== result.definition_version) invalidateRoomDetails();
+      definitionVersion = result.definition_version;
       const sorted = [...result.rooms].sort(compareRoomNum);
       roots.value = sorted;
       let pruned = false;
@@ -176,12 +180,20 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
         pruned = true;
       }
       if (pruned) searchCollapsedIds.value = new Set();
-      const nextNodes: Record<string, RoomTreeNode> = { ...roomNodesById.value };
+      const known = new Set(sorted.map(room => room.refno));
+      for (const [refno, details] of detailsByRoom) {
+        if (known.has(refno)) continue;
+        details.invalidate(new Error('该房间已不在清单中'));
+        detailsByRoom.delete(refno);
+      }
+      const nextNodes: Record<string, RoomTreeNode> = Object.fromEntries(
+        Object.entries(roomNodesById.value).filter(([, node]) => known.has(node.roomRefno)),
+      );
       for (const room of sorted) {
         const id = roomNodeId(room.refno);
         const fresh = roomRootNode(room);
         const existing = nextNodes[id];
-        if (!existing) {
+        if (!existing || !detailsByRoom.get(room.refno)?.tree) {
           nextNodes[id] = fresh;
         } else if (existing.parentId !== fresh.parentId) {
           nextNodes[id] = { ...existing, parentId: fresh.parentId };
@@ -190,22 +202,12 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
       roomNodesById.value = nextNodes;
       rootsStatus.value = {
         status: 'ready',
-        reason: result.status === 'degraded' ? (result.reason || '房间体制降级运行') : null,
+        reason: result.status === 'degraded' ? roomStatusMessage(result.status, result.reason) : null,
         total: sorted.length,
       };
     } catch (error) {
       if (seq !== rootsSeq) return;
-      rootsStatus.value = { status: 'error', reason: error instanceof Error ? error.message : String(error), total: 0 };
-    }
-  }
-
-  function roomsStatusFallback(status: string): string {
-    switch (status) {
-      case 'unsupported': return '当前服务端没有房间接口';
-      case 'disabled': return '服务端未开启房间归属计算（room_membership=false）';
-      case 'initializing': return '房间模型正在就绪，稍后再试';
-      case 'failed': return '房间模型构建失败';
-      default: return `房间体制状态：${status}`;
+      rootsStatus.value = { status: 'error', reason: modelOperationError(error, '无法获取房间清单'), total: 0 };
     }
   }
 
@@ -292,51 +294,73 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
     ...roomNodesById.value,
   }));
 
-  /** 正在取的房间树（refno → in-flight promise）：展开与「显示＝加载」共用同一次取数，第二个调用者等同一个结果。 */
-  const roomTreeInflight = new Map<string, Promise<boolean>>();
-
-  /** 一间房的整树；取过就不再取，正在取就等同一个 promise。 */
-  async function ensureRoomTree(roomRefno: string): Promise<boolean> {
-    const rootId = roomNodeId(roomRefno);
-    if (roomTreeLoaded.has(roomRefno)) return true;
-    // `panel_count === 0` 的在册房：启动时清单已定它没有边界面板（源模型里是空房壳），成员按面板归属恒空——
-    // 不发 `rooms/{refno}/tree`（去了只会撞 404），根节点在 `roomRootNode` 已标成「0 个构件」的叶子。
-    const targetRoom = roots.value.find((room) => room.refno === roomRefno);
-    if (targetRoom && isRoomEmpty(targetRoom)) {
-      roomTreeLoaded.add(roomRefno);
-      return true;
-    }
-    const inflight = roomTreeInflight.get(roomRefno);
-    if (inflight) return inflight;
-    setLoading(rootId, true);
-    setError(rootId, null);
-    const run = (async () => {
-      try {
-        const tree = await source().roomTree(roomRefno);
-        if (!tree.success) {
-          setError(rootId, tree.error || '房间层级树取数失败');
-          return false;
+  function roomDetails(roomRefno: string): RoomTreeDetails {
+    const existing = detailsByRoom.get(roomRefno);
+    if (existing) return existing;
+    const details = new RoomTreeDetails(
+      (only, signal) => source().roomTree(roomRefno, { signal }, only),
+      (tree) => {
+        const version = tree.room_status?.definition_version;
+        if (version && definitionVersion && version !== definitionVersion) {
+          throw new SpatialRevisionError('房间定义已变化，请刷新房间清单');
         }
         const root = roots.value.find((room) => room.refno === roomRefno) ?? null;
         const flattened = flattenRoomTree(roomRefno, tree, root);
-        if (!flattened) {
-          setError(rootId, '响应里没有这间房');
+        if (!flattened) throw new Error('未收到所选房间的明细，请重试');
+        replaceRoomNodes(roomRefno, flattened);
+        const roomId = roomNodeId(roomRefno);
+        if (tree.truncated_candidates || tree.tubes_truncated) {
+          const missing = tree.truncated_candidates ? '构件' : '直管';
+          setError(roomId, `仅返回部分${missing}，暂不支持整房操作`);
+        }
+      },
+    );
+    detailsByRoom.set(roomRefno, details);
+    return details;
+  }
+
+  /** 同一房间跨版本不能合并。并发操作共享新树，每次操作只重试一次。 */
+  async function readRoom(roomRefno: string, id: string, fill?: (details: RoomTreeDetails) => Promise<void>): Promise<boolean> {
+    const epoch = generation;
+    const room = roots.value.find((item) => item.refno === roomRefno);
+    if (room && isRoomEmpty(room)) return true;
+    // 返回数量已达服务端上限，继续补页也无法取全。重试整房时从首批重新读取。
+    const cached = detailsByRoom.get(roomRefno);
+    if (fill && isRoomNodeId(id) && cached?.limited) {
+      cached.invalidate(new Error('正在重新读取房间明细'));
+      detailsByRoom.delete(roomRefno);
+    }
+    setLoading(id, true);
+    setError(id, null);
+    try {
+      for (let attempt = 0; ; attempt++) {
+        const details = roomDetails(roomRefno);
+        try {
+          if (!details.tree) await details.read();
+          if (epoch !== generation) return false;
+          if (fill && isRoomNodeId(id) && details.limited) return false;
+          if (fill) await fill(details);
+          return epoch === generation && detailsByRoom.get(roomRefno) === details;
+        } catch (error) {
+          if (epoch !== generation) return false;
+          if (error instanceof SpatialRevisionError) {
+            if (detailsByRoom.get(roomRefno) === details) detailsByRoom.delete(roomRefno);
+            if (attempt === 0) continue;
+          }
+          const message = modelOperationError(error, '房间详情加载失败');
+          setError(id, message);
+          if (!expandedIds.value.has(id)) emitToast({ message, level: 'error' });
           return false;
         }
-        treesByRoom.set(roomRefno, tree);
-        roomTreeLoaded.add(roomRefno);
-        replaceRoomNodes(roomRefno, flattened);
-        return true;
-      } catch (error) {
-        setError(rootId, error instanceof Error ? error.message : String(error));
-        return false;
-      } finally {
-        setLoading(rootId, false);
-        roomTreeInflight.delete(roomRefno);
       }
-    })();
-    roomTreeInflight.set(roomRefno, run);
-    return run;
+    } finally {
+      if (epoch === generation) setLoading(id, false);
+    }
+  }
+
+  function ensureRoomTree(roomRefno: string): Promise<boolean> {
+    if (detailsByRoom.get(roomRefno)?.tree) return Promise.resolve(true);
+    return readRoom(roomRefno, roomNodeId(roomRefno));
   }
 
   /** 用新展开的节点表替换这间房的全部节点，勾选状态照父节点继承（父 unchecked 子也 unchecked，其余 checked）。 */
@@ -344,6 +368,11 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
     const next: Record<string, RoomTreeNode> = {};
     for (const [id, node] of Object.entries(roomNodesById.value)) {
       if (node.roomRefno !== roomRefno) next[id] = node;
+    }
+    for (const id of errorById.value.keys()) {
+      if (flattened[id]?.leavesInline || (roomNodesById.value[id]?.roomRefno === roomRefno && !flattened[id])) {
+        errorById.value.delete(id);
+      }
     }
     Object.assign(next, flattened);
     roomNodesById.value = next;
@@ -363,44 +392,82 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
     checkStateById.value = checks;
   }
 
-  /** 叶子未内联的单元 / noun 组：按它的选择器补一次，合进这间房的树再展一遍。 */
-  async function ensureLeaves(nodeId: string): Promise<boolean> {
-    const node = nodesById.value[nodeId];
-    if (!node) return false;
-    if (node.leavesInline || !node.leafSelector) return true;
-    if (loadingIds.value.has(nodeId)) return false;
-    const tree = treesByRoom.get(node.roomRefno);
-    if (!tree) return false;
-    setLoading(nodeId, true);
-    setError(nodeId, null);
+  async function fillGroup(details: RoomTreeDetails, id: string) {
+    const node = nodesById.value[id];
+    if (!node) throw new Error('房间分组已变化，请重新选择');
+    if (!node.leafSelector) return;
+    const epoch = generation;
+    setLoading(id, true);
+    setError(id, null);
     try {
-      const partial = await source().roomTree(node.roomRefno, undefined, node.leafSelector);
-      if (!partial.success) {
-        setError(nodeId, partial.error || '补叶子失败');
-        return false;
-      }
-      const merged = mergeTreeLeaves(tree, partial);
-      treesByRoom.set(node.roomRefno, merged);
-      const root = roots.value.find((room) => room.refno === node.roomRefno) ?? null;
-      const flattened = flattenRoomTree(node.roomRefno, merged, root);
-      if (flattened) replaceRoomNodes(node.roomRefno, flattened);
-      return true;
+      await details.read(node.leafSelector);
+      if (!nodesById.value[id]?.leavesInline) throw new Error('未能获取该组完整明细，请重试');
     } catch (error) {
-      setError(nodeId, error instanceof Error ? error.message : String(error));
-      return false;
+      if (detailsByRoom.get(node.roomRefno) === details && !(error instanceof SpatialRevisionError)) {
+        setError(id, modelOperationError(error, '构件加载失败'));
+      }
+      throw error;
     } finally {
-      setLoading(nodeId, false);
+      if (epoch === generation) setLoading(id, false);
     }
   }
 
-  /** 节点下的全部构件 refno：先把没内联的叶子补齐（逐组，最多 `maxGroups` 组），再收。 */
-  async function collectRefnos(nodeId: string, maxGroups = 64): Promise<string[]> {
-    if (isGroupContainerKind(nodesById.value[nodeId]?.kind)) return [];
-    const pending = pendingLeafNodesUnder(nodeId, nodesById.value).slice(0, maxGroups);
-    for (const group of pending) {
-      await ensureLeaves(group.id);
+  function ensureLeaves(id: string): Promise<boolean> {
+    const node = nodesById.value[id];
+    if (!node) return Promise.resolve(false);
+    if (!node.leafSelector) return Promise.resolve(node.leavesInline);
+    return readRoom(node.roomRefno, id, (details) => fillGroup(details, id));
+  }
+
+  /** 批次整组返回。旧服务忽略 leaf_page，按选择器去重，每轮最多 64 组，直到目标节点齐全。 */
+  async function fillDetails(details: RoomTreeDetails, id: string) {
+    const node = nodesById.value[id];
+    if (!node) throw new Error('房间分组已变化，请重新选择');
+    if (node.leavesInline) return;
+    const requests: (() => Promise<void>)[] = [];
+    const pages = details.tree?.leaf_pages;
+    if (!node.leafSelector && pages !== undefined) {
+      for (let leafPage = 1; leafPage <= pages; leafPage++) {
+        requests.push(() => details.read({ leafPage }));
+      }
+    } else {
+      const seen = new Set<string>();
+      for (const group of pendingLeafNodesUnder(id, nodesById.value)) {
+        const key = treeLeafKey(group.leafSelector!);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        requests.push(() => fillGroup(details, group.id));
+      }
     }
-    return refnosUnder(nodeId, nodesById.value);
+    for (let start = 0; start < requests.length; start += 64) {
+      const results = await Promise.allSettled(requests.slice(start, start + 64).map((request) => request()));
+      const failed = results.find((r) => r.status === 'rejected' && r.reason instanceof SpatialRevisionError)
+        ?? results.find((r) => r.status === 'rejected');
+      if (failed?.status === 'rejected') throw failed.reason;
+    }
+    if (!nodesById.value[id]?.leavesInline) {
+      // 所有批次都返回却仍缺组，无法确定是哪批漏组。保留已合并的明细，允许重取批次。
+      if (pages !== undefined && requests.length > 0) {
+        details.retryPages();
+      } else if (detailsByRoom.get(node.roomRefno) === details) {
+        details.invalidate(new Error('房间分组不完整'));
+        detailsByRoom.delete(node.roomRefno);
+      }
+      throw new Error('未能获取全部房间明细，请重试');
+    }
+  }
+
+  /** null 表示未能取齐。场景动作必须中止，不能当成空房去隔离或扩展 BRAN。 */
+  async function completeRefnos(id: string): Promise<string[] | null> {
+    const node = nodesById.value[id];
+    if (!node || isGroupContainerKind(node.kind)) return null;
+    const epoch = generation;
+    const ok = await readRoom(node.roomRefno, id, (details) => fillDetails(details, id));
+    return ok && epoch === generation ? refnosUnder(id, nodesById.value) : null;
+  }
+
+  async function collectRefnos(id: string): Promise<string[]> {
+    return await completeRefnos(id) ?? [];
   }
 
   /** 构件 refno → 显隐 / 隔离作用的场景 refno：+ 所属 BRAN 的整体（见 `collectSceneRefnos`）；构件行和厂房/楼层容器行不扩。不再取数。 */
@@ -424,8 +491,8 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
    * 构件行不扩（一个管件就是一个管件，E3D 口径）；「加载模型」不用它——加载链本来就按生成根把整条 BRAN 装进来。
    */
   async function collectSceneRefnos(nodeId: string): Promise<string[]> {
-    if (isGroupContainerKind(nodesById.value[nodeId]?.kind)) return [];
-    return sceneRefnosFor(nodeId, await collectRefnos(nodeId));
+    const refnos = await completeRefnos(nodeId);
+    return refnos ? sceneRefnosFor(nodeId, refnos) : [];
   }
 
   function hasChildren(node: RoomTreeNode): boolean {
@@ -544,9 +611,9 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
     try {
       const result = await showModels(refnos);
       if (result.error) {
-        emitToast({ message: result.error, level: 'error' });
+        emitToast({ message: modelOperationError(result.error, '房间模型加载失败'), level: 'error' });
       } else if (result.fail.length > 0) {
-        emitToast({ message: `${result.ok.length} 个已加载，${result.fail.length} 个失败：${result.fail[0]?.error ?? ''}`, level: 'warning' });
+        emitToast({ message: `已加载 ${result.ok.length} 个，失败 ${result.fail.length} 个。${modelOperationError(result.fail[0]?.error, '请重试')}`, level: 'warning' });
       }
     } catch (error) {
       console.warn('[room-tree] eye 显示加载模型失败:', error);
@@ -571,8 +638,9 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
       recomputeParents(id);
       return 'applied';
     }
-    if (node?.kind === 'room') await ensureRoomTree(node.roomRefno);
-    const refnos = await collectRefnos(id);
+    const epoch = generation;
+    const refnos = await completeRefnos(id);
+    if (!refnos || epoch !== generation) return 'incomplete';
     const sceneRefnos = sceneRefnosFor(id, refnos);
     if (sceneRefnos.length > 0) sceneGraph.setVisible(sceneRefnos, visible);
     setCheckStateDeep(id, visible ? 'checked' : 'unchecked');
@@ -582,6 +650,8 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
   }
 
   function getCheckState(id: string): CheckState {
+    // 失败没有改变场景。保留已知的可见性，但不能把默认勾选当作整房已经成功。
+    if (errorById.value.has(id) && !nodesById.value[id]?.leavesInline) return 'indeterminate';
     return checkStateOf(id, checkStateById.value);
   }
 
@@ -592,7 +662,7 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
   }
 
   function isNodeLoading(id: string): boolean {
-    return loadingIds.value.has(id);
+    return loadingCounts.value.has(id);
   }
 
   function nodeError(id: string): string | null {
@@ -671,7 +741,9 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
     }
     // 房间树里 SITE / ZONE / 房间这些范围根自己往往没几何：先补齐叶子，再走统一的子树范围解析
     // （`resolveFocusScope` 第二档是本地索引的 `getSubtreeAABB`，不需要网络）。
-    const refnos = await collectRefnos(id);
+    const epoch = generation;
+    const refnos = await completeRefnos(id);
+    if (!refnos || epoch !== generation) return false;
     const result = await flyToScope(viewer, {
       refnos: refnos.filter((refno) => !!viewer.scene.objects[refno]),
       scopeRefnos: [id],
@@ -688,12 +760,14 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
   async function isolateXray(id: string): Promise<void> {
     const node = nodesById.value[id];
     if (isGroupContainerKind(node?.kind)) return;
+    const epoch = generation;
+    const memberRefnos = await completeRefnos(id);
+    if (!memberRefnos || epoch !== generation) return;
     if (node?.kind === 'room') {
-      await ensureRoomTree(node.roomRefno);
       const roomOption = roots.value.find((r) => r.refno === node.roomRefno);
       const panelRefnos = await resolveRoomPanelRefnosWithFallback(node.roomRefno, roomOption);
+      if (epoch !== generation) return;
       if (panelRefnos.length > 0) {
-        const memberRefnos = await collectRefnos(id);
         const tubeCarriers = branUnitRefnosUnder(id, nodesById.value);
         await enterRoomView({
           roomRefno: node.roomRefno,
@@ -710,8 +784,7 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
       }
     }
     exitRoomView({ keepIsolation: true });
-    const keep = await collectSceneRefnos(id);
-    sceneGraph.isolate(keep);
+    sceneGraph.isolate(sceneRefnosFor(id, memberRefnos));
   }
 
   function clearXray() {
@@ -730,7 +803,7 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
     let hit: RoomTreeNode | null = null;
     for (const node of Object.values(nodes)) {
       if ((node.kind !== 'element' && node.kind !== 'unit') || node.refno !== key) continue;
-      if (!roomTreeLoaded.has(node.roomRefno)) continue;
+      if (!detailsByRoom.get(node.roomRefno)?.tree) continue;
       if (!hit || (expandedIds.value.has(roomNodeId(node.roomRefno)) && !expandedIds.value.has(roomNodeId(hit.roomRefno)))) hit = node;
     }
     if (!hit) return null;
@@ -770,8 +843,10 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
    * 回它在 `flatRows` 里的下标供滚动。取树失败回 null（原因已按 `setError` 挂在房间根上）。
    */
   async function revealRoom(roomRefno: string): Promise<{ id: string; index: number } | null> {
+    const epoch = generation;
     const key = toRefnoKey(roomRefno);
     if (rootsStatus.value.status !== 'ready') await loadRoots();
+    if (epoch !== generation) return null;
     const target = roots.value.find((room) => room.refno === key);
     if (!target) return null;
     // 过滤条件把这间房挡掉时 flatRows 里根本没有行：定位前清掉，比暗中放宽过滤好懂
@@ -783,6 +858,7 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
       searchCollapsedIds.value = new Set();
     }
     const ok = await ensureRoomTree(key);
+    if (epoch !== generation) return null;
     const id = roomNodeId(key);
     const group = parseRoomNumGroup(target.room_num);
     const expanded = new Set(expandedIds.value);
@@ -820,11 +896,16 @@ export function useRoomTree(viewerRef: { value: DtxCompatViewer | null }, option
     rootsSeq++;
     roots.value = [];
     rootsStatus.value = { status: 'idle', reason: null, total: 0 };
+    definitionVersion = undefined;
+    invalidateRoomDetails();
+  }
+
+  function invalidateRoomDetails() {
     roomNodesById.value = {};
-    treesByRoom.clear();
-    roomTreeLoaded.clear();
-    roomTreeInflight.clear();
-    loadingIds.value = new Set();
+    generation++;
+    for (const details of detailsByRoom.values()) details.invalidate(new Error('房间树已重置'));
+    detailsByRoom.clear();
+    loadingCounts.value.clear();
     errorById.value = new Map();
     expandedIds.value = new Set();
     searchCollapsedIds.value = new Set();

@@ -172,11 +172,11 @@ describe('aidLineRayHit (LINE.intersection(pointVector) on skew lines)', () => {
 });
 
 describe('numbering and names', () => {
-  it('hands out 1 + the largest number in use and names unnamed aids Line [n] / Plane [n]', () => {
+  it('按现有最大序号递增，并给未命名的辅助线面生成中文名称', () => {
     expect(nextAidNumber([])).toBe(1);
     expect(nextAidNumber([{ number: 2 }, { number: 7 }, { number: 3 }])).toBe(8);
-    expect(aidDisplayName(line([0, 0, 0], [1, 0, 0]))).toBe('Line [1]');
-    expect(aidDisplayName(plane())).toBe('Plane [2]');
+    expect(aidDisplayName(line([0, 0, 0], [1, 0, 0]))).toBe('辅助线 1');
+    expect(aidDisplayName(plane())).toBe('辅助面 2');
     expect(aidDisplayName({ ...plane(), description: '楼面' })).toBe('楼面');
   });
 });

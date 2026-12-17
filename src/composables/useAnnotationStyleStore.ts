@@ -86,7 +86,7 @@ export const DEFAULT_ANNOTATION_STYLE: Readonly<AnnotationStyleConfig> = {
   },
 };
 
-const ANNOTATION_STYLE_PRESETS: Record<AnnotationStylePreset, AnnotationStyleConfig> = {
+export const ANNOTATION_STYLE_PRESETS: Readonly<Record<AnnotationStylePreset, AnnotationStyleConfig>> = {
   soft: {
     text: { color: 0xef4444, haloColor: 0xfee2e2, lineWidth: 4.2, haloLineWidth: 6.8, opacity: 0.93, haloOpacity: 0.36 },
     cloud: { color: 0xef4444, haloColor: 0xfee2e2, lineWidth: 4.2, haloLineWidth: 6.8, opacity: 0.93, haloOpacity: 0.36 },

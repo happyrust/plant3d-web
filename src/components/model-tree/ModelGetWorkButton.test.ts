@@ -86,8 +86,8 @@ describe('状态栏的「取最新」按钮', () => {
       expect(view.button().dataset.running).toBe('false');
       expect(view.result()).toBeNull();
       const title = view.button().getAttribute('title') ?? '';
-      expect(title).toContain('把模型树和已装的三维模型同步到后台现在的状态');
-      expect(title).toContain('不会让后端开工');
+      expect(title).toContain('同步模型树和已加载的模型');
+      expect(title).toContain('不触发生成');
     } finally {
       view.unmount();
     }
@@ -111,14 +111,14 @@ describe('状态栏的「取最新」按钮', () => {
       expect(view.label()).toBe('正在取最新…');
       expect(view.button().dataset.running).toBe('true');
       expect(view.result()).toBeNull();
-      expect(view.button().getAttribute('title')).toContain('现在再点会排成下一轮');
+      expect(view.button().getAttribute('title')).toContain('再次点击可排队同步');
 
       h.state.progress = '等后台把库 8000 更新完…（已等 6 秒，最多 45 秒）';
       h.state.queued = true;
       await nextTick();
       expect(view.label()).toBe('等后台把库 8000 更新完…（已等 6 秒，最多 45 秒）');
       expect(view.button().dataset.queued).toBe('true');
-      expect(view.button().getAttribute('title')).toContain('这一轮完了会再跑一轮');
+      expect(view.button().getAttribute('title')).toContain('下一次已排队');
 
       // 运行中也点得动（排队由逻辑那一层管）
       view.button().click();

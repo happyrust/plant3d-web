@@ -192,6 +192,31 @@ describe('RoomTreePanel 过滤控件', () => {
     expectGroup(buildingNodeId('未知厂房'), '未知厂房', 1);
   });
 
+  it.each(['展开', '折叠时点击眼睛'])('%s失败保留实际原因，重试明细不自动操作场景', async (action) => {
+    mockState.roomTreeResult = { success: false, error: '房间数据暂不可用' };
+    app = createApp(RoomTreePanel, { viewer: null, active: true });
+    app.mount(host);
+    await flush();
+    const search = host.querySelector<HTMLInputElement>('[data-testid="room-tree-search"]')!;
+    search.value = 'UJA10.40001';
+    search.dispatchEvent(new Event('input'));
+    await flush();
+    const room = () => host.querySelector<HTMLElement>('[data-testid="model-tree-row"][data-node-type="ROOM"]')!;
+    const selector = action === '展开' ? 'button[aria-expanded]' : '[data-testid="model-tree-eye"]';
+    room().querySelector<HTMLButtonElement>(selector)!.click();
+    await vi.waitFor(() => expect(host.textContent).toContain('房间数据暂不可用'));
+    expect(room().textContent).toContain('明细未取全');
+    const retry = host.querySelector<HTMLButtonElement>('[data-testid="room-tree-retry"]')!;
+    expect(retry).toBeTruthy();
+    mockState.roomTreeResult = {
+      success: true, total_count: 0, leaf_count: 0, leaves_inline: true,
+      rooms: [{ refno: '24381_5136', room_num: 'UJA10.40001', count: 0, specs: [] }],
+    };
+    retry.click();
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="room-tree-node-errors"]')).toBeNull());
+    expect(room().textContent).not.toContain('明细未取全');
+  });
+
   it('按构件名称搜索命中并展开房间后，行文本只显示房号且 title 保留构件名称', async () => {
     mockState.roomTreeResult = {
       success: true,

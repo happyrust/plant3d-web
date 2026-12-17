@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { BoxGeometry, Matrix4, Scene } from 'three';
+import { BoxGeometry, Matrix4, PerspectiveCamera, Scene, Vector3 } from 'three';
 
-import { computeFlyToPositionFromAabb, DtxCompatScene } from './DtxCompatViewer';
+import { applyLeftViewportInset, computeFlyToPositionFromAabb, DtxCompatScene } from './DtxCompatViewer';
 
 import { DTXLayer } from '@/utils/three/dtx';
 
@@ -334,6 +334,28 @@ describe('DtxCompatScene', () => {
     expect(layer.getObjectOpacity('o:100_1:0')).toBeCloseTo(1, 5);
     expect(layer.getObjectOpacity('o:100_2:0')).toBeCloseTo(0.3, 2);
   });
+
+  it.each([[814, 630, 338], [968, 822, 338], [968, 822, 0]])(
+    '定位后目标投影落在剩余画布中心 %d × %d，左侧遮挡 %d',
+    (width, height, inset) => {
+      const camera = new PerspectiveCamera(30, width / height, 0.01, 100);
+      camera.up.set(0, 0, 1);
+      camera.zoom = 1.2;
+      camera.updateProjectionMatrix();
+      const position = new Vector3(3, -6, 2);
+      const target = new Vector3(1, 1, 0);
+      const point = target.clone();
+      const direction = position.clone().sub(target);
+      applyLeftViewportInset(position, target, camera, height, inset);
+      expect(position.clone().sub(target).distanceTo(direction)).toBeCloseTo(0, 8);
+      camera.position.copy(position);
+      camera.lookAt(target);
+      camera.updateMatrixWorld();
+      point.project(camera);
+      expect((point.x + 1) * width / 2).toBeCloseTo((width + inset) / 2, 5);
+      expect(point.y).toBeCloseTo(0, 5);
+    },
+  );
 
   it('places the camera orthogonally to the clearance segment when segmentPoints are provided', () => {
     const aabb: [number, number, number, number, number, number] = [0, 0, 0, 10, 2, 0];

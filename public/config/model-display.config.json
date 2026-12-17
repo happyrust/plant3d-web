@@ -112,7 +112,7 @@
       "roughness": 0.55
     },
     "BRAN": {
-      "name": "分支管",
+      "name": "管道分支",
       "color": "#4682B4",
       "metalness": 0.18,
       "roughness": 0.55
@@ -317,7 +317,7 @@
       "name": "三维设计",
       "ownerOverrides": {
         "BRAN": {
-          "name": "BRAN 下统一配色",
+          "name": "管道分支统一配色",
           "color": "#315CF2",
           "metalness": 0.25,
           "roughness": 0.35,

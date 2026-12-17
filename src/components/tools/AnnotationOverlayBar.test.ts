@@ -481,7 +481,7 @@ describe('AnnotationOverlayBar', () => {
     const app = createApp(AnnotationOverlayBar, {
       tools: {
         ready: ref(true),
-        statusText: ref('云线批注：请先选择目标元素'),
+        statusText: ref('云线批注：请选择构件'),
         flyToAnnotation: vi.fn(), removeAnnotation: vi.fn(),
         flyToCloudAnnotation: vi.fn(), flyToRectAnnotation: vi.fn(),
         removeCloudAnnotation: vi.fn(), removeRectAnnotation: vi.fn(),
@@ -502,7 +502,7 @@ describe('AnnotationOverlayBar', () => {
     expect(stepState('target')).toBe('active');
     expect(stepState('anchor')).toBe('todo');
     expect(host.querySelector('[data-testid="annotation-cloud-hint"]')?.textContent)
-      .toContain('请先选择目标元素');
+      .toContain('请选择构件');
 
     // 关联元素后推进到第 2 步
     store.addCloudTargetRefnos(['REF/A']);
@@ -1076,7 +1076,7 @@ describe('AnnotationOverlayBar', () => {
 
     const app = createApp(AnnotationOverlayBar, {
       tools: {
-        ready: ref(true), statusText: ref('云线批注：请先选择目标元素'),
+        ready: ref(true), statusText: ref('云线批注：请选择构件'),
         flyToAnnotation: vi.fn(), removeAnnotation: vi.fn(),
         flyToCloudAnnotation: vi.fn(), flyToRectAnnotation: vi.fn(),
         removeCloudAnnotation: vi.fn(), removeRectAnnotation: vi.fn(),
@@ -1099,7 +1099,7 @@ describe('AnnotationOverlayBar', () => {
     expect(host.querySelector('[data-testid="annotation-cloud-created"]')).toBeTruthy();
     const outlineStep = host.querySelector('[data-testid="annotation-cloud-step-outline"]') as HTMLElement | null;
     expect(outlineStep?.getAttribute('data-state')).toBe('done');
-    // 成功态下不再同时显示“请先选择目标元素”提示，避免文案自相矛盾
+    // 成功态下不再同时显示“请选择构件”提示，避免文案自相矛盾
     expect(host.querySelector('[data-testid="annotation-cloud-hint"]')).toBeNull();
 
     app.unmount();
@@ -1147,7 +1147,7 @@ describe('AnnotationOverlayBar', () => {
 
     const app = createApp(AnnotationOverlayBar, {
       tools: {
-        ready: ref(true), statusText: ref('云线批注：请先选择目标元素'),
+        ready: ref(true), statusText: ref('云线批注：请选择构件'),
         flyToAnnotation: vi.fn(), removeAnnotation: vi.fn(),
         flyToCloudAnnotation: vi.fn(), flyToRectAnnotation: vi.fn(),
         removeCloudAnnotation: vi.fn(), removeRectAnnotation: vi.fn(),

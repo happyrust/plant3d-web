@@ -4,7 +4,7 @@
  *
  * 前两级一次取全（`DeliveryDeleteSource.tree()`，带计数）；展开 ZONE /「未归属区域」才按 `records()` 分页取单元，每页
  * `PENDING_DELETES_PAGE_SIZE` 条，取不完时末尾一行「加载更多」。树与单元带同一个过滤，计数与展开出来的行同一口径。
- * 认不出所属 SITE 的 ZONE 归「未知 SITE」、找不到 ZONE 的记录归「未归属区域」，两处都排在最后，一条都不漏。
+ * 认不出所属 SITE 的 ZONE 归「未知站点」、找不到 ZONE 的记录归「未归属区域」，两处都排在最后，一条都不漏。
  * 被删的单元在模型里已经没有了，这里不碰场景：只列、只在页签内选中。
  */
 import { computed, ref, shallowRef } from 'vue';
@@ -125,7 +125,7 @@ export function buildPendingDeleteNodes(tree: DeliveryDeleteTree): { nodes: Reco
       nodes[zoneId] = {
         id: zoneId,
         kind: 'zone',
-        label: zone.zoneName || `ZONE ${slash(zone.zoneRefno)}`,
+        label: zone.zoneName || `区域 ${slash(zone.zoneRefno)}`,
         count: zone.count,
         supersededCount: zone.supersededCount ?? 0,
         deleted: zone.zoneDeleted,
@@ -136,7 +136,7 @@ export function buildPendingDeleteNodes(tree: DeliveryDeleteTree): { nodes: Reco
     nodes[id] = {
       id,
       kind: 'site',
-      label: site.siteName || (site.siteRefno ? `SITE ${slash(site.siteRefno)}` : '未知 SITE'),
+      label: site.siteName || (site.siteRefno ? `站点 ${slash(site.siteRefno)}` : '未知站点'),
       count: site.count,
       supersededCount: site.supersededCount ?? 0,
       deleted: site.siteDeleted,
@@ -282,7 +282,7 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
       next[id] = {
         id,
         kind: 'unit',
-        label: record.name || `${record.type} ${slash(record.refno)}`,
+        label: record.name || slash(record.refno),
         count: null,
         supersededCount: 0,
         deleted: false,
@@ -297,7 +297,7 @@ export function usePendingDeletesTree(options: PendingDeletesTreeOptions = {}) {
       next[moreId] = {
         id: moreId,
         kind: 'more',
-        label: `加载更多（已显示 ${childrenIds.length} / ${page.total}）`,
+        label: `加载更多（${childrenIds.length} / ${page.total}）`,
         count: null,
         supersededCount: 0,
         deleted: false,

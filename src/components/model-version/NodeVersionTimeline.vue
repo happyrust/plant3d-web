@@ -15,10 +15,11 @@ import {
   type NodeTimelineRow,
   type NodeTimelineSlice,
 } from '@/utils/nodeVersionTimeline';
+import { propertyLabel } from '@/utils/propertyDisplay';
 
 /**
  * 节点版本面板的「版本时间线」块（版本对比审核计划 P2-2 从 `ModelUnitVersionComparePanel` 拆出）：标题与两个勾选、
- * 「与上一版比 / 与最新比 / 复制链接」、A / B 时间下拉、手填会话号（容器撞上旧服务端）、逐行 A / B 按钮与徽章、「加载更早」。
+ * 「对比上一版 / 对比最新版 / 复制链接」、A / B 时间下拉、输入版本号（容器撞上旧服务端）、逐行 A / B 按钮与徽章、「加载更早」。
  * 只画与发事件，状态与选择在 `useNodeVersionTimeline`；`data-testid` 与拆出前逐字相同。
  */
 
@@ -32,12 +33,12 @@ const props = defineProps<{
   beforeSesno: number | null;
   afterSesno: number | null;
   pairReady: boolean;
-  /** 旧服务端只给得出单元那一列：「只看自身变的」置灰、徽章只剩单元列 */
+  /** 旧服务端只给得出单元那一列：「仅自身变更」置灰、徽章只剩单元列 */
   selfColumnUnknown: boolean;
   /** 查的节点自己就是单元根（或容器）：徽章只画一颗；否则「单元 x」+「本构件 y」两颗 */
   queriedIsUnitRoot: boolean;
   history: ModelAttributeHistory | null;
-  /** 容器撞上旧服务端（没有 node/versions）：露出手填会话号那一栏 */
+  /** 容器撞上旧服务端（没有 node/versions）：露出输入版本号那一栏 */
   showManualPair: boolean;
   shareStatus: 'idle' | 'copied' | 'address';
   /** 时间轴游标（Requirement 2.8）：对应行高亮并滚进可见区；行还在折叠段里就先展开 */
@@ -138,8 +139,8 @@ watch(
     </label>
   </div>
   <div class="version-shortcuts">
-    <button type="button" class="history-action" data-testid="model-unit-compare-with-previous" @click="emit('withPrevious')">与上一版比</button>
-    <button type="button" class="history-action" data-testid="model-unit-compare-with-latest" @click="emit('withLatest')">与最新比</button>
+    <button type="button" class="history-action" data-testid="model-unit-compare-with-previous" @click="emit('withPrevious')">对比上一版</button>
+    <button type="button" class="history-action" data-testid="model-unit-compare-with-latest" @click="emit('withLatest')">对比最新版</button>
     <button type="button" class="history-icon" :disabled="!pairReady"
       :aria-label="shareStatus === 'copied' ? '对比链接已复制' : '复制对比链接'"
       :title="shareStatus === 'copied' ? '对比链接已复制' : '复制当前节点与 A/B 版本的直达链接'"
@@ -149,10 +150,10 @@ watch(
     </button>
   </div>
   <p v-if="shareStatus === 'address'" class="history-message" role="status" data-testid="model-unit-compare-copy-link-status">
-    浏览器未开放剪贴板，直达链接已写入地址栏
+    请从地址栏复制链接
   </p>
   <form v-if="showManualPair" class="history-line manual-pair" data-testid="model-unit-compare-manual-pair" @submit.prevent="emit('applyManualPair')">
-    <span>手填会话号</span>
+    <span>输入版本号</span>
     <input v-model="manualA" placeholder="A" aria-label="基准会话号 A" inputmode="numeric" data-testid="model-unit-compare-manual-a" />
     <span>→</span>
     <input v-model="manualB" placeholder="B" aria-label="目标会话号 B" inputmode="numeric" data-testid="model-unit-compare-manual-b" />
@@ -222,9 +223,9 @@ watch(
         <p v-if="expanded.members">成员 {{ membersText(expanded.members) }}</p>
         <p v-if="expanded.owner">所属对象 {{ expanded.owner[0] }} → {{ expanded.owner[1] }}</p>
         <div v-for="change in expanded.changes" :key="change.name" class="history-values">
-          <span>{{ change.name }}{{ change.stamp ? ' · 系统标记' : '' }}</span>
-          <span>{{ historyValueText(change.before, expanded.kind === 'created') }}</span>
-          <span>{{ historyValueText(change.after, expanded.kind === 'deleted') }}</span>
+          <span :title="change.name">{{ propertyLabel(change.name) }}{{ change.stamp ? ' · 系统标记' : '' }}</span>
+          <span>{{ historyValueText(change.name, change.before, expanded.kind === 'created') }}</span>
+          <span>{{ historyValueText(change.name, change.after, expanded.kind === 'deleted') }}</span>
         </div>
       </div>
     </li>

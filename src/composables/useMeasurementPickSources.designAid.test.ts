@@ -52,7 +52,7 @@ describe('buildDesignAidCandidates · E3D stdAid → DESIGNAID picks', () => {
       toScene,
     }).find((entry) => entry.id === `aid:${plane.id}`);
     expect(inside).toBeDefined();
-    expect(inside!.label).toBe('Plane [2]');
+    expect(inside!.label).toBe('辅助面 2');
     expect(inside!.worldPos.toArray()).toEqual([1, 0.5, 5]);
     expect(inside!.plane?.position.toArray()).toEqual([1, 0.5, 5]);
     expect(inside!.plane?.normal.toArray()).toEqual([0, 0, 1]);

@@ -40,6 +40,31 @@ import type { LayoutContext } from './context';
 
 type LinearPlacement = Readonly<{ offsetM: number; labelT: number; side: 1 | -1 }>;
 
+/** 只移动自动排版的外部量距文字。按屏幕投影判断是否容得下数字和两支箭头。 */
+function shortDimensionLabel(
+  input: NormalizedDimensionInput, text: string, context: LayoutContext,
+  a: Vec2, b: Vec2, dx: number, dy: number, t: number,
+): { center: Vec2; side: -1 | 1 } | null {
+  if (input.kind !== 'linear' || input.textSource !== 'external' || input.labelPinned || !text || t < 0 || t > 1) return null;
+  const { theme, font, projector } = context;
+  const width = font.getWidth(theme.textHeightPx, text);
+  const half = (width + theme.labelPaddingPx) / 2;
+  const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (length * Math.min(t, 1 - t) >= half + theme.arrowLengthPx) return null;
+
+  const gap = half + Math.max(theme.outsideExtensionPx, theme.arrowLengthPx);
+  const start: Vec2 = [a[0] - dx * gap, a[1] - dy * gap];
+  const end: Vec2 = [b[0] + dx * gap, b[1] + dy * gap];
+  const height = font.getHeight(theme.textHeightPx);
+  const halfX = (Math.abs(dx) * width + Math.abs(dy) * height + theme.labelPaddingPx) / 2;
+  const halfY = (Math.abs(dy) * width + Math.abs(dx) * height + theme.labelPaddingPx) / 2;
+  const overflow = ([x, y]: Vec2) =>
+    Math.max(0, halfX - x, x + halfX - projector.widthCssPx)
+    + Math.max(0, halfY - y, y + halfY - projector.heightCssPx);
+  const diff = overflow(start) - overflow(end);
+  return diff < 0 || (diff === 0 && t < 0.5) ? { center: start, side: -1 } : { center: end, side: 1 };
+}
+
 export function emptyLayout(
   dimensionId: string,
   labelPinned: boolean,
@@ -153,7 +178,8 @@ export function layoutLinearBetween(
     }
   }
   const styleRole = resolveDimensionStyleRole(input.role, context.interaction);
-  const labelCenter: Vec2 = [
+  const outside = shortDimensionLabel(input, formatted.text, context, arrowA, arrowB, alongX, alongY, geometry.placement.labelT);
+  const labelCenter: Vec2 = outside?.center ?? [
     arrowA[0] + (arrowB[0] - arrowA[0]) * geometry.placement.labelT,
     arrowA[1] + (arrowB[1] - arrowA[1]) * geometry.placement.labelT,
   ];
@@ -231,7 +257,9 @@ export function layoutLinearBetween(
       styleRole,
     )));
 
-  if (trimmed.outsideSide < 0) {
+  // 自动外置时，裁剪后的尺寸线已延伸到数字旁。另一端也要给反向箭头留尾线。
+  const tailSide = outside?.side ?? trimmed.outsideSide;
+  if (tailSide < 0) {
     const outsideEnd: Vec2 = [
       arrowB[0] + alongX * context.theme.outsideExtensionPx,
       arrowB[1] + alongY * context.theme.outsideExtensionPx,
@@ -244,7 +272,7 @@ export function layoutLinearBetween(
         styleRole,
       ),
     );
-  } else if (trimmed.outsideSide > 0) {
+  } else if (tailSide > 0) {
     const outsideEnd: Vec2 = [
       arrowA[0] - alongX * context.theme.outsideExtensionPx,
       arrowA[1] - alongY * context.theme.outsideExtensionPx,

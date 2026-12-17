@@ -9,6 +9,8 @@ import type { ModelNodeDiffScope, ModelNodeDiffStatus, ModelNodeDiffSummary } fr
 import type { ModelUnitCompareAttributesAt } from '@/utils/modelUnitVersionCompare';
 import type { AttributeNetDiffView } from '@/utils/nodeVersionTimeline';
 
+import { nounLabel } from '@/utils/propertyDisplay';
+
 const props = defineProps<{
   scope: ModelNodeDiffScope;
   refno: string;
@@ -50,8 +52,8 @@ function canLocateElement(row: { status: ModelNodeDiffStatus }): boolean {
 }
 
 function locateElementTitle(row: { status: ModelNodeDiffStatus }): string {
-  if (!canLocateElement(row)) return '此构件在 B 版已删除，请先「在三维中对比」再定位';
-  return props.compareActive ? '在对比模型中定位此构件' : '在当前模型中定位已加载的构件';
+  if (!canLocateElement(row)) return 'B 版已删除，请先在三维中对比再定位';
+  return props.compareActive ? '在对比模型中定位' : '在当前模型中定位已加载的构件';
 }
 
 function locateElement(row: { refno: string; status: ModelNodeDiffStatus }): void {
@@ -85,11 +87,11 @@ function locateElement(row: { refno: string; status: ModelNodeDiffStatus }): voi
                 :aria-expanded="expandedElement === row.refno" @click="emit('toggleElement', row.refno)">
                 <ChevronDown v-if="expandedElement === row.refno" aria-hidden="true" /><ChevronRight v-else aria-hidden="true" />
                 <span>
-                  <strong>{{ row.noun }} {{ row.refno }}</strong>
+                  <strong>{{ nounLabel(row.noun) }} {{ row.refno }}</strong>
                   <span v-if="row.isNode" class="history-a"> 本节点</span>
-                  <span v-if="row.unitRefno && row.unitRefno !== row.refno" class="block history-secondary">{{ row.unitNoun }} {{ row.unitRefno }} 下</span>
+                  <span v-if="row.unitRefno && row.unitRefno !== row.refno" class="block history-secondary">{{ nounLabel(row.unitNoun) }} {{ row.unitRefno }} 下</span>
                 </span>
-                <span :class="STATUS_CLASS[row.status]">{{ STATUS_LABEL[row.status] }} · {{ impactLabel(row.impact) }}</span>
+                <span :class="STATUS_CLASS[row.status]">{{ STATUS_LABEL[row.status] }}<template v-if="row.impact && row.impact !== 'noop' && row.impact !== 'tombstone'"> · {{ impactLabel(row.impact) }}</template></span>
               </button>
               <button type="button" class="history-icon" :data-testid="`model-unit-compare-element-locate-${row.refno}`"
                 :disabled="!canLocateElement(row)" :title="locateElementTitle(row)" :aria-label="'定位 ' + row.refno"

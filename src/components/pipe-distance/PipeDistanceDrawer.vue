@@ -3,7 +3,8 @@ import { computed, onUnmounted, ref, watch } from 'vue';
 
 import {
   BoxSelect,
-  Check,
+  ChevronDown,
+  ChevronUp,
   Eye,
   EyeOff,
   MousePointerClick,
@@ -15,13 +16,13 @@ import {
 import { Vector3, type Matrix4 } from 'three';
 
 import type { ClearanceRecord } from '@/clearance/domain/clearanceRecord';
-import type { PipeRowSideOd } from '@/clearance/domain/pipeRowTypes';
 import type { OutsideDiameterEvidence } from '@/composables/branParallelSpacing';
 import type { Vec3 } from '@/types/vec3';
 
 import { pipeClearanceLeavesText } from '@/clearance/adapters/pipeDistanceRecords';
-import { pipeRowPairKey, pipeRowValueText } from '@/clearance/adapters/pipeRowRecords';
+import { PIPE_ROW_NOMINAL_CONTACT_TOLERANCE_MM, pipeRowPairKey, pipeRowValueText } from '@/clearance/adapters/pipeRowRecords';
 import { isFormalPipeRowGroup, type PipeRowGroup } from '@/clearance/domain/pipeRowGeometry';
+import { pipeRowGapEstimated, type PipeRowSideOd } from '@/clearance/domain/pipeRowTypes';
 import { useClearanceStore } from '@/clearance/stores/useClearanceStore';
 import { clampedNumberInput, positiveMmInput } from '@/components/pipe-distance/numberInput';
 import { computationMethodLabel, computationWarningsText } from '@/composables/measurementMethodLabel';
@@ -45,7 +46,9 @@ import { useSpatialCompute } from '@/composables/useSpatialCompute';
 import { useSpatialQuery } from '@/composables/useSpatialQuery';
 import { useToolStore } from '@/composables/useToolStore';
 import { showModelByRefnosWithAck, useViewerContext } from '@/composables/useViewerContext';
+import { toLegacyApproximate } from '@/measurement/domain/computationProvenance';
 import { emitCommand } from '@/ribbon/commandBus';
+import { nounLabel } from '@/utils/propertyDisplay';
 import {
   detectDtxBranchAxisDistances,
   resolveDtxAxisDistanceDbnum,
@@ -94,8 +97,11 @@ const spatialCompute = useSpatialCompute();
 const ctx = useViewerContext();
 const nearbyIsolated = ref(false);
 
-const isPicking = computed(() => toolStore.toolMode.value === 'pick_refno');
-const isBoxPicking = computed(() => toolStore.toolMode.value === 'pick_refno_box');
+const drawer = ref<HTMLElement | null>(null);
+const collapsed = ref(false);
+let pendingPick: ((picked: string[]) => void) | null = null;
+const isPicking = computed(() => toolStore.toolMode.value === 'pick_refno' && toolStore.pickRefnoCallback.value === pendingPick && !!pendingPick);
+const isBoxPicking = computed(() => toolStore.toolMode.value === 'pick_refno_box' && toolStore.pickRefnoCallback.value === pendingPick && !!pendingPick);
 const isAnyPicking = computed(() => isPicking.value || isBoxPicking.value);
 
 // #64：结果真相是 ClearanceRecord，渲染统一走 `useClearanceDimensionSync` 的 `clearance`
@@ -156,7 +162,7 @@ function applyDetectionFallbackResults(refnos: string[], fallbackResults: PipeDi
   store.showAnnotations.value = true;
   store.commitPipeDistanceResults(usable.map(result => ({ ...result, measurementKind: 'axis-estimate', status: 'current',
     designPoints: { start: toDesign(result.start), end: toDesign(result.end) } })));
-  store.detectError.value = ['服务端净距计算失败，下面是模型拟合的中心距估算，不能用作净距验收', store.detectError.value]
+  store.detectError.value = ['净距计算失败。以下为估算中心距，不能用于净距验收', store.detectError.value]
     .filter(Boolean).join('；');
   return true;
 }
@@ -215,13 +221,21 @@ const isRowMode = computed(() => store.detectionMode.value === 'pipe-row');
 /** 明细的折叠标题：连排是归排诊断，所有管对是计算失败的管对。 */
 const diagnosticsSummary = computed(() => {
   const count = store.detectDiagnostics.value.length;
-  return isRowMode.value ? `诊断信息 ${count} 条（穿过件、没有共同区段的管向组等）` : `明细 ${count} 条（相连的管对、计算失败的管对等）`;
+  return isRowMode.value ? `归排诊断 ${count} 条` : `管对明细 ${count} 条`;
 });
 
 // 换检测模式 / 归排方式后，上一次检测的提示与错误说的是另一套结果，不留在当前模式下误导。
 watch([() => store.detectionMode.value, () => store.pipeRowAlignMode.value], () => {
+  store.onlyActiveAnnotation.value = false;
   store.detectNotice.value = null;
   store.detectError.value = null;
+});
+
+watch([store.onlyActiveAnnotation, store.visibleResults], ([onlyActive, records]) => {
+  if (!onlyActive) return;
+  if (!records.some(record => record.id === store.activeResultId.value) && records[0]) {
+    store.setActiveResult(records[0].id);
+  }
 });
 
 // 周边成员变化时退出旧隔离，避免重测或取最新后继续只显示旧对象。
@@ -236,7 +250,7 @@ watch(nearbyMembers, () => {
 });
 
 // --- pick BRAN pipe / TUBI segment ---
-/** 拾取粒度：整根 BRAN，或（连排模式）直段 TUBI——选了直段的管道只在所选直段上归排。 */
+/** 拾取粒度：整根 BRAN，或（连排模式）直段——选了直段的管道只在所选直段上归排。 */
 const pickLevel = ref<'bran' | 'tube'>('bran');
 const tubePicking = computed(() => isRowMode.value && pickLevel.value === 'tube');
 
@@ -252,14 +266,11 @@ function acceptPicked(picked: string[], level: 'bran' | 'tube') {
   }
 }
 
-function startPickBran() {
+function startPickBran(box = false) {
   const level = tubePicking.value ? 'tube' : 'bran';
-  toolStore.startPickRefno([level === 'tube' ? 'TUBI' : 'BRAN'], picked => acceptPicked(picked, level));
-}
-
-function startBoxPickBran() {
-  const level = tubePicking.value ? 'tube' : 'bran';
-  toolStore.startBoxPickRefno([level === 'tube' ? 'TUBI' : 'BRAN'], picked => acceptPicked(picked, level));
+  pendingPick = picked => acceptPicked(picked, level);
+  const start = box ? toolStore.startBoxPickRefno : toolStore.startPickRefno;
+  start([level === 'tube' ? 'TUBI' : 'BRAN'], pendingPick);
 }
 
 /** 直段标签：`所属 BRAN · 两端类型`，容器头 / 尾那一端写「头」/「尾」。 */
@@ -267,7 +278,7 @@ function tubeChipText(key: string): string {
   const tube = parseTubeKey(key);
   if (!tube) return key;
   const end = (refno: string, atContainer: string) =>
-    refno === tube.unitRefno ? atContainer : (findNounByRefnoAcrossAllDbnos(refno) || refno);
+    refno === tube.unitRefno ? atContainer : (nounLabel(findNounByRefnoAcrossAllDbnos(refno)) || refno);
   return `${tube.unitRefno} · ${end(tube.from, '头')}→${end(tube.to, '尾')}`;
 }
 
@@ -322,6 +333,7 @@ function jumpToStructureClearance() {
   if (source) {
     spatialCompute.scenarios.branNearestClearance.suppoRefno = source;
   }
+  close();
   emitCommand('panel.spatialCompute');
 }
 
@@ -395,8 +407,8 @@ async function detectCurrentSelectedBrans(options: { quiet?: boolean; auto?: boo
   if (refnos.length === 0) {
     if (!options.quiet) {
       store.detectError.value = isRowMode.value || !store.nearbySupported.value
-        ? '当前选中不足 2 根管道（选中的管件按所属 BRAN 算）'
-        : '当前未选中管道（选 1 根可检测周边管道，选 2 根及以上可检测所有已选管对）';
+        ? '请选择至少 2 根管道，管件按所属管道计'
+        : '选一根查周边，选多根查管间净距';
     }
     return;
   }
@@ -406,7 +418,7 @@ async function detectCurrentSelectedBrans(options: { quiet?: boolean; auto?: boo
     store.setBranRefnos(refnos);
     if (isRowMode.value || !store.nearbySupported.value) {
       if (!options.quiet) {
-        store.detectError.value = '当前选中不足 2 根管道（选中的管件按所属 BRAN 算）';
+        store.detectError.value = '请选择至少 2 根管道，管件按所属管道计';
       }
       return;
     }
@@ -421,7 +433,7 @@ async function detectCurrentSelectedBrans(options: { quiet?: boolean; auto?: boo
   }
   if (options.auto && refnos.length > AUTO_DETECT_MAX_BRANS) {
     store.setBranRefnos(refnos);
-    store.detectNotice.value = `已带入当前选中的 ${refnos.length} 根管道；超过 ${AUTO_DETECT_MAX_BRANS} 根不自动检测，确认后点「重新检测」`;
+    store.detectNotice.value = `已选 ${refnos.length} 根，超过 ${AUTO_DETECT_MAX_BRANS} 根请手动检测`;
     return;
   }
   await detectBransWithDtxFallback(refnos);
@@ -518,7 +530,14 @@ function focusDesignPoints(points: readonly Vec3[], refnos: readonly string[], e
         ? [transform(points[0]!), transform(points[1]!)] as const
         : null;
       if (aabb) {
-        viewer.cameraFlight.flyTo({ aabb, fit: true, duration: 0.8, segmentPoints });
+        const canvas = viewer.__dtxViewer?.canvas?.getBoundingClientRect();
+        const pane = drawer.value?.getBoundingClientRect();
+        let leftInsetPx = canvas && pane && !collapsed.value ? Math.max(0, pane.right - canvas.left) : 0;
+        if (canvas && leftInsetPx > 0 && canvas.width - leftInsetPx < 300) {
+          collapsed.value = true;
+          leftInsetPx = 0;
+        }
+        viewer.cameraFlight.flyTo({ aabb, fit: true, duration: 0.8, segmentPoints, leftInsetPx });
       }
     };
     applyFocus();
@@ -535,57 +554,22 @@ function focusDesignPoints(points: readonly Vec3[], refnos: readonly string[], e
 /** 行点击 / 定位：选中两侧构件（优先 provenance 实体 refno——平行直段记录的 inputs 是直段锚），飞到净距两端点的包围盒。 */
 function onResultClick(record: ClearanceRecord) {
   store.setActiveResult(record.id);
-  if (record.pipeRow) {
-    // 连排记录定位到测量截面：两中心点（无快照时取截面点），不飞整条 BRAN 包围盒（§8）
-    const points = record.snapshot ? [record.snapshot.sourcePoint, record.snapshot.targetPoint] : [record.pipeRow.section.point];
-    focusDesignPoints(
-      points.map(point => [point[0] * 1000, point[1] * 1000, point[2] * 1000] as Vec3),
-      [record.provenance.source.refno || record.inputs.sourceRefno, record.provenance.target.refno || record.inputs.targetRefno],
-      record.id,
-    );
-    return;
-  }
-  const viewer = ctx.viewerRef.value;
-  if (!viewer) return;
-  try {
-    const seq = ++focusRequestSeq;
-    const refnos = [record.provenance.source.refno || record.inputs.sourceRefno,
-      record.provenance.target.refno || record.inputs.targetRefno];
-    const applyFocus = () => {
-      // 取消之前的选中
-      const prev = viewer.scene.selectedObjectIds;
-      if (prev.length > 0) viewer.scene.setObjectsSelected(prev, false);
-      // 高亮选中的管道对
-      viewer.scene.ensureRefnos(refnos);
-      viewer.scene.setObjectsSelected(refnos, true);
-      // 飞行定位：优先飞到净距快照的两端点（design 米 → mm → 外扩 FOCUS_MARGIN_MM 后转场景），没有快照退回构件包围盒
-      const transform = createSceneTransformPoint();
-      const [s, e] = record.snapshot
-        ? [record.snapshot.sourcePoint, record.snapshot.targetPoint]
-        : [null, null];
-      const sMm: Vec3 | null = s ? [s[0] * 1000, s[1] * 1000, s[2] * 1000] : null;
-      const eMm: Vec3 | null = e ? [e[0] * 1000, e[1] * 1000, e[2] * 1000] : null;
-      const aabb = transform && sMm && eMm
-        ? paddedSceneAabb([sMm, eMm], transform)
-        : viewer.scene.getAABB(refnos);
-      const segmentPoints = transform && sMm && eMm
-        ? [transform(sMm), transform(eMm)] as const
-        : null;
-      if (aabb) {
-        viewer.cameraFlight.flyTo({ aabb, fit: true, duration: 0.8, segmentPoints });
-      }
-    };
-    applyFocus();
-    ensureBransLoadedInScene(refnos, () => {
-      if (!props.open || seq !== focusRequestSeq || store.activeResultId.value !== record.id) return;
-      applyFocus();
-    });
-  } catch {
-    // ignore
-  }
+  const points = record.snapshot
+    ? [record.snapshot.sourcePoint, record.snapshot.targetPoint]
+    : record.pipeRow ? [record.pipeRow.section.point] : [];
+  focusDesignPoints(
+    points.map(point => [point[0] * 1000, point[1] * 1000, point[2] * 1000] as Vec3),
+    [record.provenance.source.refno || record.inputs.sourceRefno, record.provenance.target.refno || record.inputs.targetRefno],
+    record.id,
+  );
 }
 
 function close() {
+  emit('update:open', false);
+}
+
+function releaseDrawer() {
+  store.onlyActiveAnnotation.value = false;
   focusRequestSeq += 1;
   onResultRowHover(null);
   if (nearbyIsolated.value) {
@@ -595,13 +579,21 @@ function close() {
   if (isAnyPicking.value) {
     toolStore.cancelPickRefno();
   }
-  emit('update:open', false);
+  pendingPick = null;
 }
+
+onUnmounted(() => {
+  if (props.open) releaseDrawer();
+});
 
 watch(
   () => props.open,
   (open) => {
-    if (!open) return;
+    if (!open) {
+      releaseDrawer();
+      return;
+    }
+    collapsed.value = false;
     if (store.selectedBranRefnos.value.length > 0 || store.pipeResults.value.length > 0) return;
     void detectCurrentSelectedBrans({ quiet: true, auto: true });
   },
@@ -616,7 +608,21 @@ const resultMinDistanceInput = computed({
   },
 });
 
-const hiddenCount = computed(() => store.listedResults.value.filter((r) => store.hiddenResultIds.value.has(r.id)).length);
+const filteredResults = computed(() => {
+  const min = store.resultMinDistance.value;
+  if (min === null) return store.listedResults.value;
+  return store.listedResults.value.filter(record => (recordDistanceMm(record) ?? min) >= min);
+});
+const resultDetails = computed(() => new Map(filteredResults.value.map(record => [record.id, recordDetailTitle(record)])));
+const hiddenCount = computed(() => filteredResults.value.length - store.visibleResults.value.length);
+const selectedCount = computed(() => store.selectedBranRefnos.value.length);
+const canDetectNearby = computed(() => !isRowMode.value && selectedCount.value === 1 && store.nearbySupported.value);
+const detectLabel = computed(() => {
+  if (store.isDetecting.value) return '检测中…';
+  if (canDetectNearby.value) return '检测周边净距';
+  if (store.modeResults.value.length) return '重新检测';
+  return isRowMode.value ? '检测连排间距' : '检测管道净距';
+});
 
 /** 记录行显示的距离（mm）：无快照的记录给 null——行显示「—」，阈值筛选跳过它（与旧 `results` 恒有距离的行为一致）。 */
 function recordDistanceMm(record: ClearanceRecord): number | null {
@@ -624,12 +630,36 @@ function recordDistanceMm(record: ClearanceRecord): number | null {
   return Number.isFinite(distanceM) ? distanceM! * 1000 : null;
 }
 
-/** 行内数值：连排记录自带口径与单位（名义接触 / 名义重叠 / 缺外径 / 估算 ≈），其余记录给整数毫米、单位另起一格，相交写「相交」。 */
+/** 行内数值：连排记录自带口径与单位（名义接触 / 名义重叠 / 缺外径 / 估算 ≈），其余记录与三维标注精度一致，相交写「相交」。 */
 function recordDistanceText(record: ClearanceRecord): string {
   if (record.pipeRow) return pipeRowValueText(record);
   if (record.snapshot?.intersects) return '相交';
   const mm = recordDistanceMm(record);
-  return mm === null ? '—' : `${Math.round(mm)}`;
+  if (mm === null) return '—';
+  const prefix = toLegacyApproximate(record.provenance.accuracyClass) ? '≈' : '';
+  return prefix + (mm < 10 ? mm.toFixed(1) : Math.round(mm));
+}
+
+function metricLabel(record: ClearanceRecord): string {
+  if (record.pipeRow) return record.pipeRow.metric === 'center-distance' ? '中心距' : '名义间隔';
+  if (record.provenance.method === 'pca-axis') return '估算中心距';
+  if (record.provenance.method === 'surface-to-surface') return '外表面净距';
+  return computationMethodLabel(record.provenance.method);
+}
+
+function detailValue(record: ClearanceRecord): string {
+  const mm = recordDistanceMm(record);
+  if (mm === null || record.snapshot?.intersects) return recordDistanceText(record);
+  if (record.pipeRow?.metric === 'derived-gap' && (record.pipeRow.signedGapM ?? 0) * 1000 <= PIPE_ROW_NOMINAL_CONTACT_TOLERANCE_MM) {
+    return pipeRowValueText(record);
+  }
+  const approximate = record.pipeRow ? pipeRowGapEstimated(record.pipeRow) : toLegacyApproximate(record.provenance.accuracyClass);
+  return `${approximate ? '≈' : ''}${mm.toFixed(1)} mm`;
+}
+
+function revealDetail(event: Event) {
+  const details = event.currentTarget as HTMLDetailsElement;
+  if (details.open) details.closest('.pipe-result')?.scrollIntoView({ block: 'nearest' });
 }
 
 function recordMissingReason(record: ClearanceRecord): string | null {
@@ -705,7 +735,7 @@ function recordDetailTitle(record: ClearanceRecord): string | undefined {
   const warnings = computationWarningsText(record.provenance.warnings);
   if (!pipeRow) {
     return [
-      computationMethodLabel(record.provenance.method),
+      `${metricLabel(record)} ${detailValue(record)}`,
       pipeClearanceLeavesText(record, findNounByRefnoAcrossAllDbnos),
       warnings,
     ].filter(Boolean).join('\n') || undefined;
@@ -718,9 +748,8 @@ function recordDetailTitle(record: ClearanceRecord): string | undefined {
   const centers = pair.find(item => item.pipeRow?.metric === 'center-distance')?.snapshot;
   const surface = pair.find(item => item.pipeRow?.metric === 'derived-gap')?.snapshot;
   const bottom = pipeRow.bottomPoints;
-  const currentMetricLabel = pipeRow.metric === 'center-distance' ? '中心距离（连排截面中心距）' : '名义距离（连排外径推导间隔）';
   return [
-    `${currentMetricLabel}：${pipeRowValueText(record)}${sibling?.pipeRow ? ` · ${sibling.pipeRow.metric === 'center-distance' ? '中心距离' : '名义距离'}：${pipeRowValueText(sibling)}` : ''}`,
+    pair.map(item => `${metricLabel(item)} ${detailValue(item)}`).join(' · '),
     `${pipeRow.alignMode === 'center' ? '管中心成排' : '管底对齐'} · 截面点 (${x.toFixed(3)}, ${y.toFixed(3)}, ${z.toFixed(3)}) m · 沿管向 ${pipeRow.section.axialStartM.toFixed(3)}–${pipeRow.section.axialEndM.toFixed(3)} m`,
     `外径：${od(pipeRow.sourceOd)} / ${od(pipeRow.targetOd)}`,
     centers ? `中心点：${pointText(centers.sourcePoint)} / ${pointText(centers.targetPoint)} m` : '',
@@ -847,507 +876,503 @@ function onResultRowHover(id: string | null) {
 </script>
 
 <template>
-  <div>
-    <!-- drawer panel -->
-    <Transition name="pd-drawer-slide">
-      <div v-if="open"
-        class="pointer-events-auto absolute bottom-0 right-0 top-0 flex w-80 flex-col border-l border-border bg-background/95 shadow-xl backdrop-blur"
-        style="z-index: 942"
-        @pointerdown.stop
-        @wheel.stop
-        @click.stop>
-        <!-- header -->
-        <div class="flex items-center justify-between border-b border-border/60 px-4 py-3">
-          <div class="text-sm font-semibold">距离标注控制</div>
-          <button type="button"
-            class="inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-muted"
-            @click="close">
-            <X class="h-4 w-4" />
+  <section v-if="open"
+    ref="drawer"
+    class="measure-pane m-float pipe-dist"
+    aria-label="管道距离"
+    data-testid="pipe-distance-drawer"
+    @pointerdown.stop
+    @wheel.stop
+    @click.stop>
+    <header class="m-heading">
+      <span>管道距离</span>
+      <span v-if="collapsed || isAnyPicking" class="m-subtle m-grow">
+        {{
+          isAnyPicking
+            ? (isBoxPicking ? '框选' : '点选') + (tubePicking ? '直段' : '管道')
+            : '已选 ' + selectedCount + ' 根'
+        }}
+      </span>
+      <div class="m-row">
+        <button v-if="!isAnyPicking"
+          class="m-icon"
+          type="button"
+          :title="collapsed ? '展开管道距离' : '收起管道距离'"
+          :aria-expanded="!collapsed"
+          @click="collapsed = !collapsed">
+          <ChevronDown v-if="collapsed" />
+          <ChevronUp v-else />
+        </button>
+        <button class="m-icon" type="button" title="关闭管道距离" @click="close"><X /></button>
+      </div>
+    </header>
+    <div v-if="isAnyPicking" class="m-section" data-testid="pipe-distance-picking">
+      <div v-if="isPicking" class="m-row m-between">
+        <span role="status">本次已选 {{ toolStore.pickedRefnos.value.length }} {{ tubePicking ? '段' : '根' }}</span>
+        <button type="button" class="m-primary" @click="toolStore.confirmPickRefno()">确认 (Enter)</button>
+        <button type="button" @click="toolStore.cancelPickRefno()">取消 (Esc)</button>
+      </div>
+      <div v-else class="m-row">
+        <span class="m-grow">向左框选完全包含项，向右框选相交项。</span>
+        <button type="button" @click="toolStore.cancelPickRefno()">取消 (Esc)</button>
+      </div>
+      <span v-if="isRowMode" class="m-subtle">确认后自动检测连排间距。</span>
+    </div>
+    <div v-show="!collapsed && !isAnyPicking" class="m-scroll">
+      <div class="m-section">
+        <div class="m-switch" role="group" aria-label="检测模式">
+          <button v-for="mode in ([['all-pairs', '所有管对'], ['pipe-row', '连排相邻']] as const)"
+            :key="mode[0]"
+            type="button"
+            :aria-pressed="store.detectionMode.value === mode[0]"
+            :disabled="store.isDetecting.value"
+            @click="store.detectionMode.value = mode[0]">
+            {{ mode[1] }}
           </button>
         </div>
-
-        <!-- scrollable content -->
-        <div class="flex-1 overflow-auto">
-          <!-- 1. 显示控制 -->
-          <div class="space-y-2 border-b border-border/60 px-4 py-3">
-            <label class="flex cursor-pointer items-center gap-2">
-              <span class="flex h-4 w-4 items-center justify-center rounded"
-                :class="store.showAnnotations.value
-                  ? 'bg-brand'
-                  : 'border border-gray-300 bg-white'">
-                <Check v-if="store.showAnnotations.value" class="h-3 w-3 text-white" />
-              </span>
-              <input v-model="store.showAnnotations.value" type="checkbox" class="sr-only" />
-              <span class="text-sm">显示管道间距离标注</span>
-            </label>
-            <label class="flex cursor-pointer items-center gap-2"
-              title="开启后，测量相关的管道与目标构件保持实体显示，其余无关模型转为 X 光半透明；无结果或关闭后自动还原">
-              <span class="flex h-4 w-4 items-center justify-center rounded"
-                :class="clearanceStore.xrayUnrelatedModels.value
-                  ? 'bg-brand'
-                  : 'border border-gray-300 bg-white'">
-                <Check v-if="clearanceStore.xrayUnrelatedModels.value" class="h-3 w-3 text-white" />
-              </span>
-              <input v-model="clearanceStore.xrayUnrelatedModels.value"
-                type="checkbox"
-                data-testid="clearance-xray-unrelated-toggle"
-                class="sr-only" />
-              <span class="text-sm">无关模型 X 光半透明</span>
-            </label>
-          </div>
-
-          <!-- 2. 选择 BRAN 管道（点击 + 拖框 两种模式）；连排模式可细到直段 TUBI -->
-          <div class="space-y-2 border-b border-border/60 px-4 py-3">
-            <div v-if="isRowMode" class="grid grid-cols-2 gap-2" data-testid="pipe-row-pick-level">
-              <button v-for="level in ([['bran', '整根管道'], ['tube', '直段 TUBI']] as const)" :key="level[0]"
-                type="button"
-                class="rounded-md border px-2 py-1 text-xs font-medium transition-colors disabled:opacity-50"
-                :class="pickLevel === level[0]
-                  ? 'border-brand bg-brand/10 text-brand'
-                  : 'border-input text-muted-foreground hover:bg-muted'"
-                :disabled="isAnyPicking"
-                @click="pickLevel = level[0]">
-                {{ level[1] }}
-              </button>
-            </div>
-            <div class="grid grid-cols-2 gap-2">
-              <button type="button"
-                class="inline-flex items-center justify-center gap-1.5 rounded-md border-2 border-brand px-2 py-2 text-xs font-medium text-brand transition-colors hover:bg-brand/10"
-                :class="isPicking ? 'bg-brand/10' : ''"
-                :title="isPicking ? '逐个点击 (Enter 确认 / ESC 取消)' : tubePicking ? '逐段点击直管 TUBI' : '逐根点击 BRAN'"
-                @click="startPickBran">
-                <MousePointerClick class="h-3.5 w-3.5" />
-                <span>{{ isPicking ? '点击中...' : '点击选' }}</span>
-              </button>
-              <button type="button"
-                class="inline-flex items-center justify-center gap-1.5 rounded-md border-2 border-brand px-2 py-2 text-xs font-medium text-brand transition-colors hover:bg-brand/10"
-                :class="isBoxPicking ? 'bg-brand/10' : ''"
-                :title="tubePicking ? '在 3D 视图里拖框选择多段直管 TUBI' : '在 3D 视图里拖框选择多根 BRAN'"
-                @click="startBoxPickBran">
-                <BoxSelect class="h-3.5 w-3.5" />
-                <span>{{ isBoxPicking ? '拖框中...' : '拖框选' }}</span>
-              </button>
-            </div>
-            <button type="button"
-              class="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-input bg-background px-2 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
+        <div v-if="isRowMode" class="m-field" data-testid="pipe-row-pick-level">
+          <span>选择对象</span>
+          <div class="m-switch" role="group" aria-label="选择对象">
+            <button v-for="level in ([['bran', '整根管道'], ['tube', '直段']] as const)"
+              :key="level[0]"
+              type="button"
               :disabled="store.isDetecting.value"
-              title="导入当前选中的管道（选中管件按所属 BRAN）并立即检测，按整根量"
-              @click="detectCurrentSelectedBrans()">
-              <Check class="h-3.5 w-3.5" />
-              当前选中并检测
+              :aria-pressed="pickLevel === level[0]"
+              @click="pickLevel = level[0]">
+              {{ level[1] }}
             </button>
-            <div v-if="isAnyPicking" class="text-[11px] text-muted-foreground">
-              <template v-if="isPicking">{{ tubePicking ? '逐段点击直管 TUBI' : '逐根点击 BRAN' }}，按 Enter 确认 / ESC 取消{{ isRowMode ? '；确认后自动检测' : '' }}</template>
-              <template v-else>在 3D 视图里按住左键拖出选择框（向左拖：完全包含；向右拖：相交即选）{{ isRowMode ? '；松开后自动检测' : '' }}</template>
-            </div>
-            <p v-else-if="tubePicking" class="text-[11px] text-muted-foreground">选了直段的管道只在所选直段上归排和测量，其余管道照整根量。</p>
-
-            <!-- 已选管道列表 -->
-            <div v-if="store.selectedBranRefnos.value.length > 0" class="space-y-1">
-              <div class="flex items-center justify-between">
-                <span class="text-xs text-muted-foreground">已选 {{ store.selectedBranRefnos.value.length }} 根管道{{ store.selectedTubeKeys.value.length > 0 ? `，其中直段 ${store.selectedTubeKeys.value.length} 段` : '' }}</span>
+          </div>
+        </div>
+        <div class="m-actions">
+          <button type="button"
+            :disabled="store.isDetecting.value"
+            :title="tubePicking ? '逐段选择直管' : '逐根选择管道'"
+            @click="startPickBran()">
+            <MousePointerClick />
+            点选
+          </button>
+          <button type="button"
+            :disabled="store.isDetecting.value"
+            :title="tubePicking ? '框选直段' : '框选管道'"
+            @click="startPickBran(true)">
+            <BoxSelect />
+            框选
+          </button>
+          <button type="button"
+            :disabled="store.isDetecting.value"
+            title="检测所选管件所属的整根管道"
+            @click="detectCurrentSelectedBrans()">
+            检测当前选中
+          </button>
+        </div>
+        <p v-if="tubePicking" class="m-help">已选直段的管道只测所选段，其余测整根。</p>
+        <template v-if="selectedCount">
+          <div class="m-row m-between">
+            <span>
+              已选 {{ selectedCount }} 根管道
+              <span v-if="isRowMode && store.selectedTubeKeys.value.length">
+                ，含 {{ store.selectedTubeKeys.value.length }} 个直段
+              </span>
+            </span>
+            <button type="button" class="m-link" :disabled="store.isDetecting.value" @click="store.clearBranRefnos()">
+              清空选择
+            </button>
+          </div>
+          <div class="m-scroll pipe-selection">
+            <span v-for="refno in store.selectedBranRefnos.value" :key="refno" class="m-row">
+              {{ refno }}{{ isRowMode && isTubeRestricted(refno) ? '（直段）' : '' }}
+              <button type="button"
+                class="m-icon"
+                :title="'移除管道 ' + refno"
+                :disabled="store.isDetecting.value"
+                @click="store.removeBranRefno(refno)">
+                <X />
+              </button>
+            </span>
+            <div v-if="isRowMode && store.selectedTubeKeys.value.length" data-testid="pipe-row-selected-tubes">
+              <div v-for="key in store.selectedTubeKeys.value" :key="key" class="m-row m-between" :title="key">
+                {{ tubeChipText(key) }}
                 <button type="button"
-                  class="text-xs text-destructive hover:underline"
-                  @click="store.clearBranRefnos()">
-                  清空
+                  class="m-icon"
+                  :title="'移除直段 ' + tubeChipText(key)"
+                  :disabled="store.isDetecting.value"
+                  @click="store.removeTubeKey(key)">
+                  <X />
                 </button>
               </div>
-              <div class="flex flex-wrap gap-1">
-                <span v-for="refno in store.selectedBranRefnos.value" :key="refno"
-                  class="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]"
-                  :title="isTubeRestricted(refno) ? '只量下面所选的直段' : undefined">
-                  {{ refno }}{{ isTubeRestricted(refno) ? '（直段）' : '' }}
-                  <button type="button"
-                    class="hover:text-destructive"
-                    @click="store.removeBranRefno(refno)">
-                    <X class="h-3 w-3" />
-                  </button>
-                </span>
-              </div>
-              <div v-if="store.selectedTubeKeys.value.length > 0" class="flex flex-wrap gap-1" data-testid="pipe-row-selected-tubes">
-                <span v-for="key in store.selectedTubeKeys.value" :key="key"
-                  class="inline-flex items-center gap-1 rounded bg-brand/10 px-1.5 py-0.5 font-mono text-[11px] text-brand"
-                  :title="key">
-                  {{ tubeChipText(key) }}
-                  <button type="button"
-                    class="hover:text-destructive"
-                    @click="store.removeTubeKey(key)">
-                    <X class="h-3 w-3" />
-                  </button>
-                </span>
-              </div>
-              <p v-if="store.selectedTubeKeys.value.length > 0 && !isRowMode" class="text-[11px] text-muted-foreground">所有管对按整根管道检测，直段只用于连排相邻。</p>
             </div>
           </div>
-
-          <!-- 3. 参数设置 -->
-          <div class="space-y-3 border-b border-border/60 px-4 py-3">
-            <!-- 检测模式 -->
-            <div class="space-y-1">
-              <label class="text-xs font-medium text-foreground">检测模式</label>
-              <div class="grid grid-cols-2 gap-2">
-                <button v-for="mode in ([['all-pairs', '所有管对'], ['pipe-row', '连排相邻']] as const)" :key="mode[0]"
-                  type="button"
-                  class="rounded-md border px-2 py-1.5 text-xs font-medium transition-colors"
-                  :class="store.detectionMode.value === mode[0]
-                    ? 'border-brand bg-brand/10 text-brand'
-                    : 'border-input text-muted-foreground hover:bg-muted'"
-                  @click="store.detectionMode.value = mode[0]">
-                  {{ mode[1] }}
-                </button>
-              </div>
+          <p v-if="store.selectedTubeKeys.value.length && !isRowMode" class="m-help">
+            按整根管道检测。
+          </p>
+        </template>
+        <p v-if="selectedCount < 2 && !store.isDetecting.value" class="m-help" role="status">
+          {{
+            isRowMode
+              ? '选择至少两根管道，确认后自动检测。'
+              : store.nearbySupported.value
+                ? '选一根查周边净距，选多根检测所有管对。'
+                : '选择至少两根管道。'
+          }}
+        </p>
+      </div>
+      <div class="m-section">
+        <template v-if="isRowMode">
+          <div class="m-field">
+            <span>归排方式</span>
+            <div class="m-switch" role="group" aria-label="归排方式">
+              <button v-for="align in ([['center', '管中心成排'], ['bottom', '管底对齐']] as const)"
+                :key="align[0]"
+                type="button"
+                :aria-pressed="store.pipeRowAlignMode.value === align[0]"
+                :disabled="store.isDetecting.value"
+                @click="store.pipeRowAlignMode.value = align[0]">
+                {{ align[1] }}
+              </button>
             </div>
-
-            <!-- 连排归排方式 -->
-            <div v-if="isRowMode" class="space-y-1">
-              <label class="text-xs font-medium text-foreground">归排方式</label>
-              <div class="grid grid-cols-2 gap-2">
-                <button v-for="align in ([['center', '管中心成排'], ['bottom', '管底对齐']] as const)" :key="align[0]"
-                  type="button"
-                  class="rounded-md border px-2 py-1.5 text-xs font-medium transition-colors"
-                  :class="store.pipeRowAlignMode.value === align[0]
-                    ? 'border-brand bg-brand/10 text-brand'
-                    : 'border-input text-muted-foreground hover:bg-muted'"
-                  @click="store.pipeRowAlignMode.value = align[0]">
-                  {{ align[1] }}
-                </button>
-              </div>
-              <p class="text-[11px] text-muted-foreground">按真实中心线在共同区段内归排，只量排内相邻管；管底对齐以世界向上为支承法向，竖管组用下面指定的竖管支承法向。</p>
-            </div>
-
-            <!-- 竖管支承法向（管底对齐、主管向近铅直的组） -->
-            <div v-if="isRowMode && store.pipeRowAlignMode.value === 'bottom'" class="space-y-1">
-              <label class="text-xs font-medium text-foreground" for="pipe-row-fallback-normal">竖管支承法向</label>
-              <select id="pipe-row-fallback-normal" v-model="store.pipeRowFallbackNormal.value"
-                data-testid="pipe-row-fallback-normal"
-                class="flex h-8 w-full rounded-md border border-input bg-background px-2 py-1 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
-                <option v-for="option in PIPE_ROW_FALLBACK_NORMAL_OPTIONS" :key="option[0]" :value="option[0]">{{ option[1] }}</option>
+          </div>
+          <template v-if="store.pipeRowAlignMode.value === 'bottom'">
+            <label class="m-field">
+              <span>竖管支承法向</span>
+              <select id="pipe-row-fallback-normal"
+                v-model="store.pipeRowFallbackNormal.value"
+                data-testid="pipe-row-fallback-normal">
+                <option v-for="option in PIPE_ROW_FALLBACK_NORMAL_OPTIONS" :key="option[0]" :value="option[0]">
+                  {{ option[1] }}
+                </option>
               </select>
-              <p class="text-[11px]" :class="rowPreview?.supportNormalDegenerate ? 'text-amber-700' : 'text-muted-foreground'">
-                {{ rowPreview?.supportNormalDegenerate
-                  ? '有主管向近铅直的管组没法用世界向上归排：请指定管底贴靠的方向（如靠墙一侧）后重新检测。'
-                  : '只用于主管向近铅直的管组；水平管组始终以世界向上为支承法向。' }}
-              </p>
-            </div>
-
-            <!-- 排内相邻上限 -->
-            <div v-if="isRowMode" class="space-y-1">
-              <label class="text-xs font-medium text-foreground" for="pipe-row-max-adjacent">排内相邻上限</label>
-              <div class="flex items-center gap-2">
-                <input id="pipe-row-max-adjacent" :value="store.pipeRowMaxAdjacentMm.value"
-                  type="number"
-                  min="1"
-                  data-testid="pipe-row-max-adjacent"
-                  class="flex h-8 flex-1 rounded-md border border-input bg-background px-2 py-1 font-mono text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                  @change="onMaxAdjacentChange" />
-                <span class="text-xs text-muted-foreground">mm</span>
-              </div>
-              <p class="text-[11px] text-muted-foreground">相邻中心距超过它的两根管不算排管，在此断开，不量两组管廊之间、上下层之间的空档；缺省 1000 mm。</p>
-            </div>
-
-            <!-- 最短共同区段 -->
-            <div v-if="isRowMode" class="space-y-1">
-              <label class="text-xs font-medium text-foreground" for="pipe-row-min-common">最短共同区段</label>
-              <div class="flex items-center gap-2">
-                <input id="pipe-row-min-common" :value="store.pipeRowMinCommonMm.value"
-                  type="number"
-                  min="1"
-                  data-testid="pipe-row-min-common"
-                  class="flex h-8 flex-1 rounded-md border border-input bg-background px-2 py-1 font-mono text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                  @change="onMinCommonChange" />
-                <span class="text-xs text-muted-foreground">mm</span>
-              </div>
-              <p class="text-[11px] text-muted-foreground">两根管共同的直段短于它就不量，拐角处只并排一小截的不出尺寸；缺省 300 mm。选了直段时不限。</p>
-            </div>
-
-            <!-- 三维标注口径 -->
-            <label v-if="isRowMode" class="flex cursor-pointer items-start gap-2" data-testid="pipe-row-both-metrics">
-              <input v-model="store.pipeRowBothMetrics.value" type="checkbox" class="mt-0.5 h-3.5 w-3.5" />
-              <span class="text-[11px] text-muted-foreground">同时显示中心距：列表多列「连排截面中心距」，三维每对再画一条中心距。不勾时只显示名义间隔，中心距在名义间隔的悬停说明里。</span>
             </label>
-
-            <!-- 三维关键点 -->
-            <label v-if="isRowMode" class="flex cursor-pointer items-start gap-2" data-testid="pipe-row-key-points">
-              <input v-model="store.pipeRowKeyPoints.value" type="checkbox" class="mt-0.5 h-3.5 w-3.5" />
-              <span class="text-[11px] text-muted-foreground">三维显示关键点（缺省不画）：截面上的管中心（×）、名义间隔两端的外表面点（○）；管底对齐时还有管底点（○）和支承线（虚线）。坐标在列表悬停说明里。</span>
-            </label>
-
-            <!-- 最大距离 -->
-            <div v-if="!isRowMode" class="space-y-1">
-              <label class="text-xs font-medium text-foreground" for="pipe-distance-max-distance">最大距离</label>
-              <div class="flex items-center gap-2">
-                <input id="pipe-distance-max-distance" :value="store.maxDistance.value"
-                  type="number"
-                  min="50" max="2000"
-                  data-testid="pipe-distance-max-distance"
-                  class="flex h-8 flex-1 rounded-md border border-input bg-background px-2 py-1 font-mono text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                  @change="onMaxDistanceChange" />
-                <span class="text-xs text-muted-foreground">mm</span>
-              </div>
-            </div>
-
-            <!-- 最大夹角 -->
-            <div v-if="!isRowMode" class="space-y-1">
-              <label class="text-xs font-medium text-foreground" for="pipe-distance-max-angle">中心距估算的最大夹角</label>
-              <div class="flex items-center gap-2">
-                <input id="pipe-distance-max-angle" :value="store.maxAngle.value"
-                  type="number"
-                  min="1" max="15"
-                  data-testid="pipe-distance-max-angle"
-                  class="flex h-8 flex-1 rounded-md border border-input bg-background px-2 py-1 font-mono text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                  @change="onMaxAngleChange" />
-                <span class="text-xs text-muted-foreground">°</span>
-              </div>
-            </div>
-
-            <p class="text-[11px] text-muted-foreground">{{ isRowMode ? '连排相邻按真实中心线归排，不用网格拟合兜底；每对相邻管出「截面中心距 + 外径推导间隔」两条记录，存疑的排进下方预览，确认后才生成。' : '批量检测所有管对的模型外表面净距，包含交叉和斜交；中心距估算会单独注明。' }}</p>
-
-            <!-- 重新检测 -->
-            <button v-if="!isRowMode && store.selectedBranRefnos.value.length === 1 && store.nearbySupported.value" type="button"
-              :disabled="store.isDetecting.value"
-              class="inline-flex h-9 w-full items-center justify-center gap-2 rounded-md border border-primary px-3 text-xs text-primary disabled:opacity-50"
-              @click="handleDetectNearby">
-              检测这根管道的周边净距
-            </button>
-            <button type="button"
-              :disabled="store.isDetecting.value || store.selectedBranRefnos.value.length < 2"
-              class="inline-flex h-9 w-full items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground shadow transition-colors hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50"
-              @click="handleDetect">
-              <RefreshCw class="h-4 w-4" :class="store.isDetecting.value ? 'animate-spin' : ''" />
-              <span>{{ store.isDetecting.value ? '检测中...' : '重新检测' }}</span>
-            </button>
-            <div v-if="!isRowMode && store.isDetecting.value && store.detectProgress.value"
-              class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground"
-              data-testid="pipe-distance-progress">
-              <span>已算 {{ store.detectProgress.value.done }} / {{ store.detectProgress.value.total }} 对</span>
-              <button type="button" class="text-brand hover:underline" @click="store.cancelDetection()">取消</button>
-            </div>
-            <!-- 连排识别预览：每排成员、区段、状态；存疑的排在这里确认后才生成结果 -->
-            <div v-if="rowPreview && rowPreview.groups.length > 0" class="space-y-1.5" data-testid="pipe-row-preview">
-              <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground" data-testid="pipe-row-summary">
-                <span>识别 {{ rowPreview.groups.length }} 排：{{ rowPreview.generatedRows }} 排 / {{ rowPreview.generatedPairs }} 对已生成{{ rowPreview.held.length > 0 ? `，${rowPreview.held.length} 排待确认` : '' }}{{ rowPreview.incompleteCount ? `，${rowPreview.incompleteCount} 排不完整` : '' }}</span>
-                <button v-if="rowPreview.held.length > 1" type="button" class="shrink-0 text-brand hover:underline" @click="confirmRows(rowPreview.held)">全部确认</button>
-              </div>
-              <div v-for="(group, index) in rowPreview.groups" :key="group.key"
-                class="rounded-md border px-2 py-1.5 text-[11px]"
-                :class="group.incomplete || rowStatus(group).held ? 'border-amber-400/60 bg-amber-50/60' : 'border-border/60 bg-muted/30'"
-                data-testid="pipe-row-preview-row">
-                <div class="flex items-center gap-1.5">
-                  <span class="font-medium text-foreground">排 {{ index + 1 }}</span>
-                  <span class="text-muted-foreground">{{ group.members.length }} 根 · {{ group.pairs.length }} 对 · 区段 {{ rowLengthText(group) }}</span>
-                  <span class="ml-auto shrink-0" :class="group.incomplete || rowStatus(group).held ? 'text-amber-700' : 'text-muted-foreground'">{{ rowStatus(group).text }}</span>
-                </div>
-                <div class="truncate font-mono text-muted-foreground" :title="rowPairsTitle(group)">{{ rowMembersText(group) }}</div>
-                <div v-for="line in group.diagnostics" :key="line" class="text-amber-700">{{ line }}</div>
-                <div class="mt-1 flex items-center gap-3">
-                  <button v-if="rowStatus(group).held" type="button" class="font-medium text-brand hover:underline" @click="confirmRows([group])">确认生成</button>
-                  <button v-if="store.pipeRowGroupRecords(group.key).length > 0" type="button" class="text-muted-foreground hover:text-foreground" @click="toggleRowHidden(group)">{{ isRowHidden(group) ? '显示本排' : '隐藏本排' }}</button>
-                  <button type="button" class="text-muted-foreground hover:text-foreground" @click="locateRow(group)">定位</button>
-                </div>
-              </div>
-              <div v-if="rowPreview.unplaced.length > 0" class="text-[11px] text-muted-foreground">
-                未归排：<span class="font-mono">{{ rowPreview.unplaced.join('、') }}</span>
-              </div>
-            </div>
-
-            <div v-if="store.selectedBranRefnos.value.length < 2 && !store.isDetecting.value"
-              class="text-xs text-muted-foreground">
-              {{ isRowMode ? '选 2 根及以上可检测连排相邻管道'
-                : store.nearbySupported.value ? '选 1 根可检测周边管道；选 2 根及以上可检测所有已选管对' : '选 2 根及以上可检测所有已选管对' }}
-            </div>
-
-            <!-- 错误提示 -->
-            <div class="text-[11px] text-muted-foreground" data-testid="pipe-distance-persistence">
-              {{ effectivePersistenceLabel }}
-              <span v-if="effectivePersistenceError" class="text-danger">：{{ effectivePersistenceError }}</span>
-              <button v-if="effectivePersistenceError || effectivePersistenceLabel.includes('未落盘')" type="button" class="ml-2 rounded border px-2 py-1" @click="retryPersistRecords()">重试保存</button>
-            </div>
-            <div v-if="store.detectError.value"
-              class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              {{ store.detectError.value }}
-            </div>
-            <div v-if="store.detectNotice.value"
-              class="rounded-md border border-amber-400/50 bg-amber-50 px-3 py-2 text-xs text-amber-800"
-              data-testid="pipe-distance-notice">
-              {{ store.detectNotice.value }}
-            </div>
-            <details v-if="store.detectDiagnostics.value.length > 0"
-              class="rounded-md border border-border/60 px-3 py-1.5 text-[11px] text-muted-foreground"
-              data-testid="pipe-distance-diagnostics">
-              <summary class="cursor-pointer select-none">{{ diagnosticsSummary }}</summary>
-              <ul class="mt-1 space-y-0.5">
-                <li v-for="(line, index) in store.detectDiagnostics.value" :key="index">{{ line }}</li>
-              </ul>
-            </details>
-          </div>
-
-          <!-- 4. 检测结果 -->
-          <div class="px-4 py-3">
-            <div class="mb-2 flex items-center justify-between">
-              <span class="text-xs font-semibold text-foreground">
-                检测结果 ({{ store.visibleResults.value.length }}
-                <span v-if="store.visibleResults.value.length !== store.listedResults.value.length" class="text-muted-foreground">/ {{ store.listedResults.value.length }}</span>)
-              </span>
-              <button v-if="store.modeResults.value.length > 0" type="button"
-                class="inline-flex items-center gap-1 text-xs text-destructive hover:underline"
-                @click="store.clearModeResults()">
-                <Trash2 class="h-3 w-3" />
-                清空
-              </button>
-            </div>
-
-            <!-- 距离阈值筛选 -->
-            <div v-if="store.modeResults.value.length > 0" class="mb-2 flex items-center gap-2">
-              <label class="text-[11px] text-muted-foreground whitespace-nowrap">仅看 ≥</label>
-              <input v-model.number="resultMinDistanceInput"
+            <p v-if="rowPreview?.supportNormalDegenerate" class="m-warning">
+              竖管需指定贴靠方向，请调整后重测。
+            </p>
+          </template>
+          <label class="m-field" title="相邻中心距超过此值时断开分排">
+            <span>排内相邻上限</span>
+            <span class="m-input">
+              <input id="pipe-row-max-adjacent"
+                :value="store.pipeRowMaxAdjacentMm.value"
                 type="number"
-                min="0" max="2000"
-                placeholder="0"
-                class="flex h-7 w-20 rounded-md border border-input bg-background px-2 py-0.5 font-mono text-xs shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring" />
-              <span class="text-[11px] text-muted-foreground">mm</span>
-              <button v-if="store.resultMinDistance.value !== null || hiddenCount > 0"
-                type="button"
-                class="ml-auto text-[11px] text-brand hover:underline"
-                @click="store.resetResultFilters()">
-                重置筛选
-              </button>
-            </div>
+                min="1"
+                data-testid="pipe-row-max-adjacent"
+                @change="onMaxAdjacentChange" />
+              <span>mm</span>
+            </span>
+          </label>
+          <label class="m-field" title="选择直段时不限制共同区段长度">
+            <span>最短共同区段</span>
+            <span class="m-input">
+              <input id="pipe-row-min-common"
+                :value="store.pipeRowMinCommonMm.value"
+                type="number"
+                min="1"
+                data-testid="pipe-row-min-common"
+                @change="onMinCommonChange" />
+              <span>mm</span>
+            </span>
+          </label>
+          <div class="m-row">
+            <label class="m-check" data-testid="pipe-row-both-metrics">
+              <input v-model="store.pipeRowBothMetrics.value" type="checkbox" />
+              同时显示中心距
+            </label>
+            <label class="m-check" data-testid="pipe-row-key-points">
+              <input v-model="store.pipeRowKeyPoints.value" type="checkbox" />
+              显示三维关键点
+            </label>
+          </div>
+        </template>
+        <template v-else>
+          <label class="m-field">
+            <span>最大距离</span>
+            <span class="m-input">
+              <input id="pipe-distance-max-distance"
+                :value="store.maxDistance.value"
+                type="number"
+                min="50"
+                max="2000"
+                data-testid="pipe-distance-max-distance"
+                @change="onMaxDistanceChange" />
+              <span>mm</span>
+            </span>
+          </label>
+          <label class="m-field" title="仅用于中心距估算">
+            <span>中心距最大夹角</span>
+            <span class="m-input">
+              <input id="pipe-distance-max-angle"
+                :value="store.maxAngle.value"
+                type="number"
+                min="1"
+                max="15"
+                data-testid="pipe-distance-max-angle"
+                @change="onMaxAngleChange" />
+              <span>°</span>
+            </span>
+          </label>
+        </template>
+        <button class="m-primary"
+          data-testid="pipe-distance-detect"
+          type="button"
+          :disabled="store.isDetecting.value || (!canDetectNearby && selectedCount < 2)"
+          @click="canDetectNearby ? handleDetectNearby() : handleDetect()">
+          <RefreshCw v-if="store.modeResults.value.length" />
+          {{ detectLabel }}
+        </button>
+        <div v-if="!isRowMode && store.isDetecting.value && store.detectProgress.value"
+          class="m-row m-between"
+          role="status"
+          data-testid="pipe-distance-progress">
+          <span>已算 {{ store.detectProgress.value.done }} / {{ store.detectProgress.value.total }} 对</span>
+          <button type="button" @click="store.cancelDetection()">取消</button>
+        </div>
+        <div v-if="store.detectError.value" class="m-error" role="alert">{{ store.detectError.value }}</div>
+        <div v-if="store.detectNotice.value" data-testid="pipe-distance-notice" role="status">
+          {{ store.detectNotice.value }}
+        </div>
+        <details v-if="store.detectDiagnostics.value.length"
+          class="m-inline-fold"
+          data-testid="pipe-distance-diagnostics">
+          <summary>{{ diagnosticsSummary }}</summary>
+          <ul>
+            <li v-for="(line, index) in store.detectDiagnostics.value" :key="index">{{ line }}</li>
+          </ul>
+        </details>
+        <div class="m-row">
+          <label class="m-check">
+            <input v-model="store.showAnnotations.value" type="checkbox" />
+            显示距离标注
+          </label>
+          <label v-if="store.listedResults.value.length > 1 || store.onlyActiveAnnotation.value"
+            class="m-check"
+            title="只显示当前管对的标注，关闭面板后恢复">
+            <input v-model="store.onlyActiveAnnotation.value"
+              :disabled="!store.showAnnotations.value"
+              type="checkbox"
+              data-testid="pipe-distance-only-active" />
+            仅标当前
+          </label>
+          <label class="m-check" title="保留测量对象的原色，关闭后恢复。">
+            <input v-model="clearanceStore.xrayUnrelatedModels.value"
+              type="checkbox"
+              data-testid="clearance-xray-unrelated-toggle" />
+            淡化其他构件
+          </label>
+        </div>
+        <details class="m-inline-fold">
+          <summary>{{ isRowMode ? '归排与间距说明' : '净距与中心距说明' }}</summary>
+          <div v-if="isRowMode" class="m-help m-stack">
+            <p>按共同直段的中心线归排，中心距超限则分排。手选直段不限长度。</p>
+            <p>管底沿世界坐标上方向对齐，近竖直管组用指定法向。</p>
+            <p>先确认待定管排，再生成标注。</p>
+            <p>按外径估算名义间隔，可加注中心距。</p>
+            <p>关键点含管中心和表面点。管底对齐时另标管底点和支承线。</p>
+          </div>
+          <p v-else class="m-help">
+            净距按管外表面计算，含交叉和斜交。最大夹角仅用于估算中心距。
+          </p>
+        </details>
+      </div>
 
-            <div v-if="hiddenCount > 0" class="mb-2 text-[11px] text-muted-foreground">
-              已隐藏 {{ hiddenCount }} 条
-            </div>
-
-            <div v-if="store.otherModeVisibleCount.value > 0" class="mb-2 flex items-center gap-2 text-[11px] text-muted-foreground" data-testid="pipe-distance-other-mode">
-              <span>另有 {{ store.otherModeVisibleCount.value }} 条其他模式的结果仍显示在三维中</span>
-              <button type="button" class="text-brand hover:underline" @click="store.hideOtherModeResults()">隐藏它们</button>
-            </div>
-
-            <!-- 周边检测单独成组卡片（N5）：显示源管、半径内命中数，提供「重新检测周边」与「只看周边」 -->
-            <div v-if="!isRowMode && store.nearbyGroup.value"
-              class="mb-2 rounded-md border border-border/70 bg-muted/30 px-2.5 py-2 text-[11px]"
-              data-testid="pipe-distance-nearby-group">
-              <div class="flex items-center justify-between gap-2">
-                <span class="font-medium text-foreground">
-                  <span class="font-mono">{{ store.nearbyGroup.value.sourceRefno }}</span> 的周边：{{ store.nearbyGroup.value.records.length }} 根在 {{ store.nearbyGroup.value.radiusMm }} mm 内
-                </span>
-                <span v-if="nearbyGroupNotice"
-                  class="rounded border px-1.5 py-0.5 text-[10px] font-medium"
-                  :class="nearbyGroupNotice.state === 'missing' ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-amber-200 bg-amber-50 text-amber-700'"
-                  data-testid="pipe-distance-nearby-stale-badge">
-                  {{ nearbyGroupNotice.reason }}
-                </span>
-              </div>
-              <div class="mt-1.5 flex items-center gap-3">
-                <button type="button"
-                  class="font-medium text-brand hover:underline disabled:opacity-50"
-                  :disabled="store.isDetecting.value || nearbyGroupNotice?.canRedetect === false"
-                  :title="nearbyGroupNotice?.canRedetect === false ? nearbyGroupNotice.reason : undefined"
-                  data-testid="pipe-distance-nearby-redetect"
-                  @click="handleRedetectNearby">
-                  {{ nearbyGroupNotice?.canRedetect ? '按最新模型重测' : '重新检测周边' }}
-                </button>
-                <button v-if="store.nearbyGroup.value.records.length > 0"
-                  type="button"
-                  class="text-muted-foreground hover:text-foreground"
-                  data-testid="pipe-distance-nearby-isolate"
-                  @click="toggleIsolateNearby">
-                  {{ nearbyIsolated ? '恢复场景' : '只看周边' }}
-                </button>
-                <button type="button"
-                  class="ml-auto text-muted-foreground hover:text-brand"
-                  title="切换到「中心线净距」面板查看该管道与周边墙、柱、楼板、设备的最近净距（D5）"
-                  data-testid="pipe-distance-jump-structure"
-                  @click="jumpToStructureClearance">
-                  查墙/柱/结构净距 →
-                </button>
-              </div>
-            </div>
-
-            <div v-if="store.listedResults.value.length === 0"
-              class="py-4 text-center text-xs text-muted-foreground">
-              暂无检测结果
-            </div>
-
-            <!-- result list (scrollable) -->
-            <div v-else-if="store.visibleResults.value.length === 0"
-              class="py-4 text-center text-xs text-muted-foreground">
-              所有结果均被筛选 / 隐藏，<button type="button" class="text-brand hover:underline" @click="store.resetResultFilters()">点此重置</button>
-            </div>
-            <div v-else
-              class="max-h-[200px] overflow-auto rounded-md border border-border">
-              <div v-for="record in store.listedResults.value"
-                v-show="!isResultHidden(record.id) && (store.resultMinDistance.value === null || recordDistanceMm(record) === null || recordDistanceMm(record)! >= store.resultMinDistance.value)"
-                :key="record.id"
-                class="group flex cursor-pointer items-center gap-3 border-b border-border/40 px-3 py-2.5 transition-colors last:border-b-0"
-                :class="store.activeResultId.value === record.id
-                  ? 'bg-brand-subtle border-l-2 border-l-brand'
-                  : 'hover:bg-muted'"
-                :title="recordDetailTitle(record)"
-                @mouseenter="onResultRowHover(record.id)"
-                @mouseleave="onResultRowHover(null)"
-                @click="onResultClick(record)">
-                <span class="shrink-0 whitespace-nowrap font-mono text-sm font-semibold"
-                  :class="store.activeResultId.value === record.id ? 'text-brand' : 'text-foreground'">
-                  {{ recordDistanceText(record) }}
-                </span>
-                <span v-if="!record.pipeRow && !record.snapshot?.intersects && recordDistanceMm(record) !== null" class="text-xs text-muted-foreground">mm</span>
-                <span class="flex min-w-0 flex-1 flex-col">
-                  <span class="truncate text-xs text-muted-foreground">
-                    {{ record.provenance.source.refno || record.inputs.sourceRefno }} ↔ {{ record.provenance.target.refno || record.inputs.targetRefno }}
-                  </span>
-                  <span v-if="recordStatusPrefix(record) || record.pipeRow || recordVectorText(record)"
-                    class="truncate text-[11px]"
-                    :title="recordStatusPrefix(record) + (record.pipeRow ? pipeRowSectionText(record) : recordVectorText(record))"
-                    :class="recordMissingReason(record) ? 'text-rose-700' : record.status === 'stale' ? 'text-amber-700' : 'text-muted-foreground'">
-                    {{ recordStatusPrefix(record) }}{{ record.pipeRow ? pipeRowSectionText(record) : recordVectorText(record) }}
-                  </span>
-                </span>
-                <button v-if="canRemeasurePipeRecord(record)"
-                  type="button"
-                  class="shrink-0 rounded border border-brand/30 bg-brand-subtle px-1.5 py-0.5 text-[11px] font-medium text-brand hover:bg-brand/15 disabled:opacity-50"
-                  :disabled="clearanceStore.isComputing.value || store.isDetecting.value"
-                  title="按最新模型重测"
-                  :data-testid="`pipe-distance-remeasure-${record.id}`"
-                  @click.stop="void remeasurePipeRecord(record)">
-                  重测
-                </button>
-                <button type="button"
-                  class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-60 transition-colors hover:bg-muted-foreground/20 hover:text-foreground group-hover:opacity-100"
-                  :title="isResultHidden(record.id) ? '显示该条标注' : '隐藏该条标注'"
-                  @click.stop="store.toggleResultHidden(record.id)">
-                  <EyeOff v-if="isResultHidden(record.id)" class="h-3 w-3" />
-                  <Eye v-else class="h-3 w-3" />
-                </button>
-                <button type="button"
-                  class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded opacity-0 hover:bg-muted-foreground/20 group-hover:opacity-100"
-                  title="定位"
-                  @click.stop="onResultClick(record)">
-                  <Locate class="h-3 w-3" />
-                </button>
-              </div>
-            </div>
+      <div v-if="rowPreview && rowPreview.groups.length" data-testid="pipe-row-preview">
+        <div class="m-heading" data-testid="pipe-row-summary">
+          <span>
+            识别 {{ rowPreview.groups.length }} 排，已生成 {{ rowPreview.generatedRows }} 排 /
+            {{ rowPreview.generatedPairs }} 对
+          </span>
+          <span v-if="rowPreview.incompleteCount" class="m-warning">{{ rowPreview.incompleteCount }} 排不完整</span>
+          <span v-if="rowPreview.held.length" class="m-warning">{{ rowPreview.held.length }} 排待确认</span>
+          <button v-if="rowPreview.held.length > 1" type="button" @click="confirmRows(rowPreview.held)">
+            全部确认
+          </button>
+        </div>
+        <div v-for="(group, index) in rowPreview.groups"
+          :key="group.key"
+          data-testid="pipe-row-preview-row"
+          class="m-result">
+          <div class="m-row">
+            <strong>排 {{ index + 1 }}</strong>
+            <span class="m-grow">
+              {{ group.members.length }} 根 · {{ group.pairs.length }} 对 · {{ rowLengthText(group) }}
+            </span>
+            <span :class="rowStatus(group).held || group.incomplete ? 'm-warning' : 'm-link'">
+              {{ rowStatus(group).text }}
+            </span>
+          </div>
+          <details class="m-inline-fold">
+            <summary :title="rowPairsTitle(group)">{{ rowMembersText(group) }}</summary>
+            <p class="pipe-detail">{{ rowPairsTitle(group) }}</p>
+          </details>
+          <p v-for="line in group.diagnostics" :key="line" class="m-warning">{{ line }}</p>
+          <div class="m-actions">
+            <button v-if="rowStatus(group).held" type="button" class="m-primary" @click="confirmRows([group])">
+              确认生成
+            </button>
+            <button v-if="store.pipeRowGroupRecords(group.key).length" type="button" @click="toggleRowHidden(group)">
+              {{ isRowHidden(group) ? '显示本排' : '隐藏本排' }}
+            </button>
+            <button type="button" @click="locateRow(group)">定位</button>
           </div>
         </div>
       </div>
-    </Transition>
-  </div>
+      <p v-if="rowPreview?.unplaced.length" class="m-section m-warning">未归排 {{ rowPreview.unplaced.join('、') }}</p>
+      <div class="m-heading">
+        <span>
+          检测结果
+          <span class="m-subtle">
+            {{ store.visibleResults.value.length }}
+            <template v-if="store.visibleResults.value.length !== store.listedResults.value.length">
+              / {{ store.listedResults.value.length }}
+            </template>
+          </span>
+        </span>
+        <button v-if="store.modeResults.value.length"
+          type="button"
+          class="m-plain"
+          :disabled="store.isDetecting.value"
+          @click="store.clearModeResults()">
+          <Trash2 />
+          清空本模式
+        </button>
+      </div>
+      <div v-if="store.modeResults.value.length" class="m-section">
+        <div class="m-row">
+          <label class="m-input m-grow">
+            <span>仅看 ≥</span>
+            <input v-model.number="resultMinDistanceInput" type="number" min="0" max="2000" placeholder="0" />
+            <span>mm</span>
+          </label>
+          <button type="button"
+            class="m-link"
+            title="清除筛选，恢复本模式隐藏的结果"
+            @click="store.resetResultFilters()">
+            重置筛选
+          </button>
+        </div>
+        <span v-if="hiddenCount > 0" class="m-help">已隐藏 {{ hiddenCount }} 条标注</span>
+      </div>
+      <div v-if="store.otherModeVisibleCount.value && !store.onlyActiveAnnotation.value" data-testid="pipe-distance-other-mode" class="m-section">
+        <div class="m-row">
+          <span class="m-grow">三维中还有 {{ store.otherModeVisibleCount.value }} 条其他模式的结果</span>
+          <button type="button" @click="store.hideOtherModeResults()">隐藏其他</button>
+        </div>
+      </div>
+      <div v-if="!isRowMode && store.nearbyGroup.value" data-testid="pipe-distance-nearby-group" class="m-section">
+        <p>
+          {{ store.nearbyGroup.value.sourceRefno }} 周边 {{ store.nearbyGroup.value.radiusMm }} mm 内有
+          {{ store.nearbyGroup.value.records.length }} 根管道
+        </p>
+        <span v-if="nearbyGroupNotice" class="m-warning" data-testid="pipe-distance-nearby-stale-badge">
+          {{ nearbyGroupNotice.reason }}
+        </span>
+        <div class="m-actions">
+          <button type="button"
+            :disabled="store.isDetecting.value || nearbyGroupNotice?.canRedetect === false"
+            :title="nearbyGroupNotice?.canRedetect === false ? nearbyGroupNotice.reason : undefined"
+            data-testid="pipe-distance-nearby-redetect"
+            @click="handleRedetectNearby">
+            {{ nearbyGroupNotice?.canRedetect ? '按最新模型重测' : '重新检测周边' }}
+          </button>
+          <button v-if="store.nearbyGroup.value.records.length || nearbyIsolated"
+            type="button"
+            :aria-pressed="nearbyIsolated"
+            data-testid="pipe-distance-nearby-isolate"
+            @click="toggleIsolateNearby">
+            {{ nearbyIsolated ? '恢复场景' : '只看周边' }}
+          </button>
+          <button type="button"
+            title="查看该管道与墙、柱、楼板、设备的最近净距"
+            data-testid="pipe-distance-jump-structure"
+            @click="jumpToStructureClearance">
+            结构净距
+          </button>
+        </div>
+      </div>
+      <p v-if="!store.listedResults.value.length" class="m-section m-help">暂无检测结果</p>
+      <p v-else-if="!filteredResults.length" class="m-section m-help">没有符合筛选的结果。</p>
+      <div v-for="record in filteredResults"
+        :key="record.id"
+        class="m-result pipe-result"
+        :data-drawn="store.activeResultId.value === record.id"
+        :data-hidden="isResultHidden(record.id)"
+        :title="resultDetails.get(record.id)"
+        data-testid="pipe-distance-result"
+        @mouseenter="onResultRowHover(record.id)"
+        @mouseleave="onResultRowHover(null)"
+        @click="onResultClick(record)">
+        <div class="m-row">
+          <strong class="m-value">
+            {{ recordDistanceText(record) }}
+            <span v-if="!record.pipeRow && !record.snapshot?.intersects && recordDistanceMm(record) !== null">mm</span>
+          </strong>
+          <span class="m-grow m-subtle">{{ metricLabel(record) }}</span>
+          <span v-if="isResultHidden(record.id)" class="m-subtle">已隐藏</span>
+          <button v-if="canRemeasurePipeRecord(record)"
+            type="button"
+            :disabled="clearanceStore.isComputing.value || store.isDetecting.value"
+            title="按最新模型重测"
+            :data-testid="'pipe-distance-remeasure-' + record.id"
+            @click.stop="void remeasurePipeRecord(record)">
+            重测
+          </button>
+          <button type="button"
+            class="m-icon"
+            :title="isResultHidden(record.id) ? '显示该条标注' : '隐藏该条标注'"
+            @click.stop="store.toggleResultHidden(record.id)">
+            <EyeOff v-if="isResultHidden(record.id)" />
+            <Eye v-else />
+          </button>
+          <button type="button" class="m-icon" title="定位" @click.stop="onResultClick(record)"><Locate /></button>
+        </div>
+        <span class="pipe-pair">
+          {{ record.provenance.source.refno || record.inputs.sourceRefno }} ↔
+          {{ record.provenance.target.refno || record.inputs.targetRefno }}
+        </span>
+        <div class="m-row m-between">
+          <span v-if="recordStatusPrefix(record) || record.pipeRow || recordVectorText(record)"
+            :class="recordMissingReason(record) ? 'm-error' : recordStatusPrefix(record) ? 'm-warning' : 'm-subtle'">
+            {{ recordStatusPrefix(record) }}{{ record.pipeRow ? pipeRowSectionText(record) : recordVectorText(record) }}
+          </span>
+          <details v-if="resultDetails.get(record.id)" class="m-inline-fold" @toggle="revealDetail" @click.stop>
+            <summary>测量依据</summary>
+            <p class="pipe-detail">{{ resultDetails.get(record.id) }}</p>
+          </details>
+        </div>
+      </div>
+      <div class="m-section m-help" data-testid="pipe-distance-persistence">
+        <span :class="{ 'm-warning': effectivePersistenceError }">
+          {{ effectivePersistenceLabel }}
+          <template v-if="effectivePersistenceError">· {{ effectivePersistenceError }}</template>
+        </span>
+        <button v-if="effectivePersistenceError || effectivePersistenceLabel.includes('未落盘')"
+          type="button"
+          @click="retryPersistRecords()">
+          重试保存
+        </button>
+      </div>
+    </div>
+  </section>
 </template>
 
-<style scoped>
-.pd-drawer-slide-enter-active,
-.pd-drawer-slide-leave-active {
-  transition: transform 0.25s ease;
+<style scoped lang="scss">
+.pipe-dist .m-field { grid-template-columns: minmax(90px, 32%) minmax(0, 1fr); }
+.pipe-selection {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  max-height: 90px;
+
+  > span { background: var(--m-bg); padding-left: 6px; }
+  > div { width: 100%; }
 }
-.pd-drawer-slide-enter-from,
-.pd-drawer-slide-leave-to {
-  transform: translateX(100%);
+.pipe-dist .pipe-result {
+  padding-block: 6px;
+  gap: 2px;
+  cursor: pointer;
+  .pipe-pair { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .m-inline-fold[open] { flex-basis: 100%; }
 }
-.pd-drawer-fade-enter-active,
-.pd-drawer-fade-leave-active {
-  transition: opacity 0.25s ease;
-}
-.pd-drawer-fade-enter-from,
-.pd-drawer-fade-leave-to {
-  opacity: 0;
+.pipe-result[data-hidden='true'] .m-value { color: var(--m-muted); }
+.pipe-detail { white-space: pre-line; cursor: text; }
+@container measure (max-width: 219px) {
+  .pipe-dist .m-field { grid-template-columns: minmax(0, 1fr); }
 }
 </style>

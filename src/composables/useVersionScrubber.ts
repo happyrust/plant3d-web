@@ -5,6 +5,7 @@ import type { ModelVersionSource } from '@/model-source';
 import type { NodeTimelineRow } from '@/utils/nodeVersionTimeline';
 
 import { ModelVersionRouteUnavailableError } from '@/model-source/modelVersionErrors';
+import { modelOperationError } from '@/utils/modelOperationError';
 import {
   clickTick,
   coerceCursorForGeometryOnly,
@@ -305,7 +306,7 @@ export function useVersionScrubber(
     if (value === null) return;
     const result = pinSide(pins.value, side, value);
     if (result.rejected === 'same-version') {
-      notice.value = `另一侧已经钉在 sesno ${value} 上：同一版不能同时做 A 和 B`;
+      notice.value = `版本 ${value} 已选，请为 A、B 选择不同版本`;
       return;
     }
     notice.value = null;
@@ -315,7 +316,7 @@ export function useVersionScrubber(
   function dragPin(side: 'a' | 'b', sesno: number): void {
     const result = pinSide(pins.value, side, sesno);
     if (result.rejected === 'same-version') {
-      notice.value = `另一侧已经钉在 sesno ${sesno} 上：同一版不能同时做 A 和 B`;
+      notice.value = `版本 ${sesno} 已选，请为 A、B 选择不同版本`;
       return;
     }
     notice.value = null;
@@ -327,7 +328,7 @@ export function useVersionScrubber(
     if (value === null) return;
     const next = pinsWithPrevious(orderedSesnos.value, value);
     if (!next) {
-      notice.value = '游标已经是范围内第一版，没有「上一版」可比';
+      notice.value = '已是最早版本，无法对比上一版';
       return;
     }
     notice.value = null;
@@ -339,7 +340,7 @@ export function useVersionScrubber(
     if (value === null) return;
     const next = pinsWithLatest(orderedSesnos.value, value);
     if (!next) {
-      notice.value = '游标已经是范围内最新版，没有「更新版本」可比';
+      notice.value = '已是最新版本';
       return;
     }
     notice.value = null;
@@ -359,19 +360,19 @@ export function useVersionScrubber(
   function resolveFailureText(error: string): string {
     switch (error) {
       case 'invalid-format':
-        return '时间格式无效：要 YYYY-MM-DD HH:mm（可带 :ss 与时区）';
+        return '时间格式无效，如 2026-03-18 09:30';
       case 'before-oldest':
-        return '这个时间点早于全部有时间的版本';
+        return '所选时间早于最早版本';
       case 'no-resolvable':
-        return '这张版本表里没有带时间的版本，无法按时间点定位';
+        return '缺少时间记录，无法定位';
       case 'NODE_NOT_FOUND':
-        return '服务端找不到这个节点';
+        return '未找到该节点';
       case 'TIME_BEFORE_OLDEST_SESSION':
-        return '这个时间点早于全部有时间的版本';
+        return '所选时间早于最早版本';
       case 'NO_RESOLVABLE_SESSION':
-        return '这张版本表里没有带时间的版本，无法按时间点定位';
+        return '缺少时间记录，无法定位';
       default:
-        return error;
+        return modelOperationError({ code: error }, '无法按时间定位版本');
     }
   }
 

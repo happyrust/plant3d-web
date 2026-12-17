@@ -7,10 +7,12 @@ import type { BranNearestClearanceAnnotationCandidate } from '@/composables/useS
 
 import {
   branAnnotationPointsMm,
+  isApproximateBranClearance,
   isConfirmedIntersection,
   validBranPoint,
   verticalFallbackLabel,
 } from '@/clearance/adapters/branClearanceEvidence';
+import { nounLabel } from '@/utils/propertyDisplay';
 
 function idPart(value: unknown): string {
   return String(value ?? '')
@@ -101,7 +103,7 @@ export type BranExternalDimensionOptions = Readonly<{
 /**
  * BRAN 净距候选 → 只读 external 线性尺寸（与「测量」工具同一形态：a→b 尺寸线 + 线上值字）。
  * `annotation` 两端点是 **E3D 世界 mm**（两个后端、三维点选写进来的估算候选都是），
- * 在此统一换算为设计空间米。尺寸文字带目标 noun（「WALL ≈465mm」）——
+ * 在此统一换算为设计空间米。尺寸文字带目标类型（「墙体 ≈465 mm」）——
  * 自动标注的意义就是「距离哪些类型最近」，类型必须在线上直接可读。
  * 网格采样估算的候选（`provenance.accuracyClass = approximate-sampled`）值前带「≈」，
  * 来源标签带「估算」——近似值不得以精确净距的样子呈现（2026-09-11 收敛计划 D2）；
@@ -124,11 +126,13 @@ export function branClearanceToExternalDimensions(
       continue;
     }
     const fallback = verticalFallbackLabel(item.candidate, item.provenance);
-    const approximate = !!fallback || !item.provenance || item.provenance.accuracyClass.startsWith('approximate-');
+    const approximate = isApproximateBranClearance(item.candidate, item.provenance);
     const role = resolveBranCandidateRole(item, approximate);
     const labelMm = Number(item.candidate.annotation?.label_mm);
+    const groupLabel = nounLabel(item.targetGroup);
+    const sourceLabel = `${groupLabel} ${item.candidate.refno}${sourceLabelSuffix(item)}`;
     // 垂直距口径（楼板类）：线上标「垂直」与三维最近距区分开。
-    const verticalMark = fallback ? `垂直（${fallback}）` : item.candidate.vertical === true ? '垂直' : '';
+    const verticalMark = fallback || item.candidate.vertical === true ? '垂直' : '';
     const staleMark = item.provenance?.status === 'stale' ? '（过期）' : '';
     // 精算确认的真相交（surface-to-surface + intersects）：不画 0mm 尺寸线；
     // 开启 showConfirmedIntersectionMarkers 时输出显式碰撞靶心标记 ⊗ + 抬升的「相交」标签，默认进 skipped。
@@ -138,7 +142,7 @@ export function branClearanceToExternalDimensions(
         records.push({
           id,
           source: 'bran-clearance',
-          sourceLabel: `${item.targetGroup}: ${item.candidate.refno}${sourceLabelSuffix(item)}`,
+          sourceLabel,
           role: 'invalid',
           category: 'annotation',
           layout: {
@@ -147,7 +151,7 @@ export function branClearanceToExternalDimensions(
             labelPinned: true,
             textHalo: true,
             labelPresentation: 'above',
-            formattedLabel: `${item.targetGroup} ${verticalMark}${staleMark}相交`,
+            formattedLabel: `${groupLabel} ${verticalMark}${staleMark}相交`,
             lines: [],
             labelAnchor: at,
             arrowLines: [],
@@ -168,7 +172,7 @@ export function branClearanceToExternalDimensions(
       records.push({
         id,
         source: 'bran-clearance',
-        sourceLabel: `${item.targetGroup}: ${item.candidate.refno}${sourceLabelSuffix(item)}`,
+        sourceLabel,
         role,
         category: 'annotation',
         layout: {
@@ -177,7 +181,7 @@ export function branClearanceToExternalDimensions(
           labelPinned: true,
           textHalo: true,
           labelPresentation: 'above',
-          formattedLabel: `${item.targetGroup} ${verticalMark}${staleMark}${approximate ? '≈' : ''}相交?`,
+          formattedLabel: `${groupLabel} ${verticalMark}${staleMark}可能相交`,
           lines: [],
           labelAnchor: at,
           arrowLines: [],
@@ -189,7 +193,7 @@ export function branClearanceToExternalDimensions(
     records.push({
       id,
       source: 'bran-clearance',
-      sourceLabel: `${item.targetGroup}: ${item.candidate.refno}${sourceLabelSuffix(item)}`,
+      sourceLabel,
       role,
       layout: {
         id,
@@ -198,7 +202,7 @@ export function branClearanceToExternalDimensions(
         labelPinned: false,
         textHalo: true,
         ...(Number.isFinite(labelMm)
-          ? { authoritativeText: `${item.targetGroup} ${verticalMark}${staleMark}${approximate ? '≈' : ''}${Math.round(labelMm)}mm` }
+          ? { authoritativeText: `${groupLabel} ${verticalMark}${staleMark}${approximate ? '≈' : ''}${Math.round(labelMm)} mm` }
           : {}),
         a: millimetresToDesignMetres(start),
         b: millimetresToDesignMetres(end),

@@ -87,7 +87,7 @@ const props = withDefaults(defineProps<{
   currentAnnotationId: null,
   currentAnnotationType: null,
   emptyTitle: '当前范围内还没有可处理的批注',
-  emptyDescription: '请选择退回任务，或等待对应 form_id 的批注同步后再处理。',
+  emptyDescription: '请选择退回任务，或等待单据批注同步。',
   taskKey: null,
   subtitle: null,
   pageSize: 10,
@@ -696,7 +696,7 @@ const severityOptions: { value: import('./annotationTableSorting').AnnotationTab
         <input v-model="searchInput"
           type="search"
           aria-label="搜索批注"
-          placeholder="问题、参考号或处理说明"
+          placeholder="问题、构件编号或处理说明"
           class="h-7 w-full border border-input bg-white pl-8 pr-2 text-xs placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-slate-300"
           data-testid="annotation-table-search" />
       </label>
@@ -1172,7 +1172,7 @@ const severityOptions: { value: import('./annotationTableSorting').AnnotationTab
           data-testid="annotation-table-ctx-copy-refno"
           @click="menuCopyRefno">
           <Link2 class="h-4 w-4" />
-          <span class="flex-1 truncate">复制 refno
+          <span class="flex-1 truncate">复制构件编号
             <span v-if="pickItemRefno(contextMenu.item)" class="text-slate-400">
               · {{ pickItemRefno(contextMenu.item) }}
             </span>

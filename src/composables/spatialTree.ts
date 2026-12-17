@@ -1,6 +1,6 @@
 /**
- * 房间层级树的纯函数（ADR 0068；plan `docs/plans/2026-09-20-spatial-room-hierarchy-tree-plan.md` §4.3）：
- * 服务端一次聚合的 房间 → 专业 → 最小交付单元类型 → 单元 → 构件 在前端只做三件事——摊平成 `nearby` 的一页交给
+ * 房间层级树的纯函数（ADR 0068）。
+ * 服务端一次聚合的 房间 → 专业 → 最小交付单元类型 → 单元 → 构件 在前端摊平成 `nearby` 的一页交给
  * `useSpatialQuery.mergeResults` 原样接手、取某个节点下的全部 refno 供节点动作用、把 `unit=` / `other_noun=` 补回来的叶子
  * 合进已有的树。不碰 Vue，抽屉组件与 store 共用。
  */
@@ -9,6 +9,7 @@ import type {
   SpatialQueryResult as ApiSpatialQueryResult,
   SpatialQueryResultItem as ApiSpatialQueryResultItem,
   SpatialTreeLeafNode,
+  SpatialTreeLeafSelector,
   SpatialTreeOtherNounNode,
   SpatialTreeResult,
   SpatialTreeRoomNode,
@@ -18,6 +19,57 @@ import type {
   SpatialTreeUnitTypeNode,
 } from '@/api/genModelSpatialApi';
 import type { SpatialQueryFullMatchSet, SpatialQuerySortBy } from '@/types/spatialQuery';
+
+import { nounLabel } from '@/utils/propertyDisplay';
+import { toRefnoKey } from '@/utils/refnoKey';
+
+export { assertCompatibleTree, assertMatchRevision, SpatialRevisionError } from './spatialTreeRevision';
+
+export const UNASSIGNED_ROOM = 'unassigned';
+
+/** 房间清单和结果树支持同一套编号写法，包括从属性面板复制的 =a/b。 */
+export function roomSearchMatches(query: string, roomNum: string, name: string | null, refno: string): boolean {
+  const text = query.trim().toLowerCase();
+  if (!text || roomNum.toLowerCase().includes(text) || name?.toLowerCase().includes(text)) return true;
+  const key = toRefnoKey(text);
+  return !!key && toRefnoKey(refno).toLowerCase().includes(key);
+}
+
+/** 显式筛选的房间即使没有命中也可能出现在响应中，只有几何相交才能独立保留。 */
+export function isIntersectionOnly(room: SpatialTreeRoomNode): boolean {
+  return room.refno !== UNASSIGNED_ROOM && room.intersects_range === true && !room.count && !room.tube_count;
+}
+
+export function hasRoomResult(room: SpatialTreeRoomNode): boolean {
+  return Boolean(room.count || room.tube_count) || isIntersectionOnly(room);
+}
+
+/** 房间按身份计数，仅相交房间不增加专业和交付单元数。 */
+export function summarizeSpatialTree(tree: SpatialTreeResult) {
+  const rooms = new Set<string>();
+  const specs = new Set<number>();
+  const units = new Set<string>();
+  const intersectionOnly = new Set<string>();
+  let unassignedCount = 0;
+  for (const room of tree.rooms) {
+    if (!hasRoomResult(room)) continue;
+    if (isIntersectionOnly(room)) intersectionOnly.add(room.refno);
+    if (room.refno === UNASSIGNED_ROOM) unassignedCount = room.count;
+    else rooms.add(room.refno);
+    for (const spec of room.specs) {
+      if (spec.spec_value > 0) specs.add(spec.spec_value);
+      for (const group of spec.unit_types) for (const unit of group.units) units.add(unit.refno);
+    }
+  }
+  return {
+    roomCount: rooms.size, specCount: specs.size, unitCount: units.size, unassignedCount,
+    ...(tree.room_intersections ? { intersectionOnlyCount: intersectionOnly.size } : {}),
+  };
+}
+
+export function treeLeafKey(selector: SpatialTreeLeafSelector): string {
+  return 'unit' in selector ? `unit:${selector.unit}` : `noun:${selector.otherNoun}`;
+}
 
 // ---- 直段（方案 B，2026-09-22；服务端 `tubes=1`）----
 
@@ -37,9 +89,18 @@ export function parseTubeKey(key: string): { unitRefno: string; from: string; to
   return match ? { unitRefno: match[1]!, from: match[2]!, to: match[3]!, ordinal: Number(match[4]) } : null;
 }
 
-/** 直段行的主标识：两端 noun「REDU → BEND」；读不出的一端画 `?`（容器头 / 尾那一端服务端给 `BRAN`）。 */
+/** 直段行的主标识：两端类型「变径管 → 弯管」，缺失时显示「未知」（容器头 / 尾那一端服务端给 `BRAN`）。 */
 export function tubeLabel(tube: Pick<SpatialTreeTubeNode, 'from_noun' | 'to_noun'>): string {
-  return `${tube.from_noun || '?'} → ${tube.to_noun || '?'}`;
+  return `${nounLabel(tube.from_noun) || '未知'} → ${nounLabel(tube.to_noun) || '未知'}`;
+}
+
+// 小于 1 cm 的非零距离用毫米，避免与包围盒相交时的 0 混淆。
+export function formatTreeDistance(mm: number): string {
+  if (!Number.isFinite(mm)) return '—';
+  if (mm === 0) return '0 m';
+  if (mm < 0.1) return '<0.1 mm';
+  if (mm < 10) return Number(mm.toFixed(1)) + ' mm';
+  return (mm / 1000).toFixed(2) + ' m';
 }
 
 /** 直管长度：< 1 m 用整 mm，≥ 1 m 两位小数的 m（去尾零）。 */
@@ -169,9 +230,9 @@ export function branUnitRefnosCoveredBy(tree: SpatialTreeResult, refnos: Iterabl
       for (const group of spec.unit_types) {
         if (group.noun !== 'BRAN') continue;
         for (const unit of group.units) {
-          if (seen.has(unit.refno)) continue;
+          if (unit.noun !== 'BRAN' || seen.has(unit.refno)) continue;
           const leaves = unit.elements;
-          if (!Array.isArray(leaves) || leaves.length === 0) continue;
+          if (!leaves?.length || leaves.length !== unit.count) continue;
           if (!leaves.every((leaf) => set.has(leaf.refno))) continue;
           seen.add(unit.refno);
           out.push(unit.refno);
@@ -191,7 +252,7 @@ export function branUnitRefnosOfTree(tree: SpatialTreeResult): string[] {
       for (const group of spec.unit_types) {
         if (group.noun !== 'BRAN') continue;
         for (const unit of group.units) {
-          if (seen.has(unit.refno)) continue;
+          if (unit.noun !== 'BRAN' || seen.has(unit.refno)) continue;
           seen.add(unit.refno);
           out.push(unit.refno);
         }
@@ -265,6 +326,7 @@ export function treeToNearbyResult(
   return {
     success: true,
     results,
+    ...(tree.match_revision ? { match_revision: tree.match_revision } : {}),
     center: tree.center ?? undefined,
     radius: tree.radius,
     shape: tree.shape,
@@ -308,10 +370,15 @@ export function fullMatchesFromTree(tree: SpatialTreeResult): SpatialQueryFullMa
     refnos.push(leaf.refno);
     (bySpecValue[String(specValue)] ??= []).push(leaf.refno);
   });
-  return { refnos, byDbnum: {}, bySpecValue, total: tree.total_count, truncated: false, cap: null };
+  return { refnos, byDbnum: {}, bySpecValue, total: tree.total_count, truncated: false, cap: null,
+    ...(tree.match_revision ? { matchRevision: tree.match_revision } : {}) };
 }
 
-export function filterTreeLeaves(tree: SpatialTreeResult, keep: (refno: string) => boolean): SpatialTreeResult {
+export function filterTreeLeaves(
+  tree: SpatialTreeResult,
+  keep: (refno: string) => boolean,
+  keepTube: (key: string) => boolean = () => true,
+): SpatialTreeResult {
   const refnos = new Set<string>();
   const tubes = new Set<string>();
   let leafCount = 0;
@@ -326,14 +393,21 @@ export function filterTreeLeaves(tree: SpatialTreeResult, keep: (refno: string) 
       const unitTypes = spec.unit_types.map((group) => {
         const units = group.units.map((unit) => {
           const elements = filterLeaves(unit.elements);
-          if (elements.length === 0) return null;
-          for (const tube of unit.tubes ?? []) tubes.add(tubeKey(unit.refno, tube));
-          leafCount += unit.tubes?.length ?? 0;
-          return { ...unit, elements, count: elements.length, min_distance: elements[0]!.distance };
+          const segments = unit.tubes?.filter((tube) => {
+            const key = tubeKey(unit.refno, tube);
+            if (!keepTube(key)) return false;
+            tubes.add(key);
+            return true;
+          });
+          if (!elements.length && !segments?.length) return null;
+          leafCount += segments?.length ?? 0;
+          const nearest = segments?.reduce((min, tube) => Math.min(min, tube.distance), Infinity) ?? Infinity;
+          return { ...unit, elements, count: elements.length, min_distance: Math.min(elements[0]?.distance ?? Infinity, nearest),
+            ...(segments ? { tubes: segments, tube_count: segments.length } : {}) };
         }).filter((unit): unit is NonNullable<typeof unit> => unit !== null);
         return { ...group, units, count: units.reduce((sum, unit) => sum + unit.count, 0),
-          ...(group.tube_count === undefined ? {} : { tube_count: units.reduce((sum, unit) => sum + (unit.tubes?.length ?? 0), 0) }) };
-      }).filter((group) => group.count > 0);
+          ...(group.tube_count === undefined && tree.total_tube_count === undefined ? {} : { tube_count: units.reduce((sum, unit) => sum + (unit.tubes?.length ?? 0), 0) }) };
+      }).filter((group) => group.count > 0 || (group.tube_count ?? 0) > 0);
       const byNoun = spec.others.by_noun.map((group) => {
         const elements = filterLeaves(group.elements);
         return { ...group, elements, count: elements.length,
@@ -341,12 +415,13 @@ export function filterTreeLeaves(tree: SpatialTreeResult, keep: (refno: string) 
       }).filter((group) => group.count > 0);
       const others = { ...spec.others, by_noun: byNoun, count: byNoun.reduce((sum, group) => sum + group.count, 0) };
       return { ...spec, unit_types: unitTypes, others, count: others.count + unitTypes.reduce((sum, group) => sum + group.count, 0),
-        ...(spec.tube_count === undefined ? {} : { tube_count: unitTypes.reduce((sum, group) => sum + (group.tube_count ?? 0), 0) }) };
-    }).filter((spec) => spec.count > 0);
+        ...(spec.tube_count === undefined && tree.total_tube_count === undefined ? {} : { tube_count: unitTypes.reduce((sum, group) => sum + (group.tube_count ?? 0), 0) }) };
+    }).filter((spec) => spec.count > 0 || (spec.tube_count ?? 0) > 0);
     return { ...room, specs, count: specs.reduce((sum, spec) => sum + spec.count, 0),
-      ...(room.tube_count === undefined ? {} : { tube_count: specs.reduce((sum, spec) => sum + (spec.tube_count ?? 0), 0) }) };
-  }).filter((room) => room.count > 0);
+      ...(room.tube_count === undefined && tree.total_tube_count === undefined ? {} : { tube_count: specs.reduce((sum, spec) => sum + (spec.tube_count ?? 0), 0) }) };
+  }).filter(hasRoomResult);
   return { ...tree, rooms, total_count: refnos.size, leaf_count: leafCount, leaves_inline: true,
+    leaf_pages: undefined, inlined: null,
     ...(tree.total_tube_count === undefined ? {} : { total_tube_count: tubes.size }) };
 }
 
@@ -362,7 +437,7 @@ export function mergeTreeLeaves(tree: SpatialTreeResult, partial: SpatialTreeRes
       for (const group of spec.unit_types) {
         for (const unit of group.units) {
           if (unit.elements) {
-            unitLeaves.set(`${room.refno}|${unit.refno}`, { elements: unit.elements, ...(unit.tubes ? { tubes: unit.tubes } : {}) });
+            unitLeaves.set(`${room.refno}|${spec.spec_value}|${unit.refno}`, { elements: unit.elements, ...(unit.tubes ? { tubes: unit.tubes } : {}) });
           }
         }
       }
@@ -380,7 +455,7 @@ export function mergeTreeLeaves(tree: SpatialTreeResult, partial: SpatialTreeRes
         unit_types: spec.unit_types.map((group) => ({
           ...group,
           units: group.units.map((unit) => {
-            const filled = unitLeaves.get(`${room.refno}|${unit.refno}`);
+            const filled = unitLeaves.get(`${room.refno}|${spec.spec_value}|${unit.refno}`);
             return filled ? { ...unit, ...filled } : unit;
           }),
         })),

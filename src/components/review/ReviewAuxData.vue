@@ -93,10 +93,10 @@ const auxContextSummary = computed<AuxContextSummary>(() => {
   const refnos = currentTaskRefnos.value;
   const missingFields: string[] = [];
 
-  if (!projectId) missingFields.push('project_id');
-  if (!formId) missingFields.push('formId');
-  if (!requesterId) missingFields.push('requester_id');
-  if (refnos.length === 0) missingFields.push('refNo');
+  if (!projectId) missingFields.push('项目编号');
+  if (!formId) missingFields.push('单据编号');
+  if (!requesterId) missingFields.push('申请人编号');
+  if (refnos.length === 0) missingFields.push('构件编号');
 
   return {
     status: missingFields.length === 0 ? 'ready' : refnos.length > 0 ? 'degraded' : 'blocked',
@@ -183,7 +183,7 @@ async function fetchAuxDataForCurrentTask() {
   if (!currentTask.value) return;
   if (!canQueryAuxData.value) {
     auxData.value = null;
-    auxError.value = `缺少关键上下文：${auxContextSummary.value.missingFields.join(' / ')}`;
+    auxError.value = `缺少${auxContextSummary.value.missingFields.join('、')}`;
     return;
   }
 
@@ -234,13 +234,13 @@ watch(currentTask, () => {
       <div class="min-w-0">
         <div class="text-xs font-medium">碰撞数据查询</div>
         <p class="mt-1 text-xs" :class="canQueryCollision ? 'text-muted-foreground' : 'text-amber-800'">
-          {{ canQueryCollision ? '默认查询任务全部构件，可输入单个 RefNo。' : '任务缺少可用的 RefNo，无法查询碰撞。' }}
+          {{ canQueryCollision ? '默认查询全部构件，输入编号可查单个构件。' : '缺少构件编号，无法查询碰撞。' }}
         </p>
         <div class="mt-2 flex gap-2">
           <input v-model="collisionRefno"
             type="text"
-            aria-label="碰撞查询构件参考号"
-            placeholder="RefNo（可选）"
+            aria-label="碰撞查询构件编号"
+            placeholder="构件编号（可选）"
             class="h-8 flex-1 rounded-md border px-2 text-xs" />
           <button type="button"
             class="h-8 rounded-md border px-3 text-xs hover:bg-muted disabled:opacity-50"
@@ -266,19 +266,19 @@ watch(currentTask, () => {
       <div class="min-w-0">
         <div class="text-xs font-medium">外部辅助数据</div>
         <p v-if="auxContextSummary.status === 'ready'" class="mt-1 text-xs text-muted-foreground">
-          当前任务上下文完整，共 {{ auxContextSummary.refnos.length }} 个构件。
+          任务包含 {{ auxContextSummary.refnos.length }} 个构件。
         </p>
         <p v-else class="mt-1 text-xs" :class="auxContextSummary.status === 'degraded' ? 'text-amber-800' : 'text-danger'">
-          缺少关键上下文：{{ auxContextSummary.missingFields.join(' / ') }}。
+          缺少{{ auxContextSummary.missingFields.join('、') }}。
         </p>
         <div class="mt-2 grid grid-cols-2 gap-1.5">
-          <input v-model="auxProjectId" type="text" aria-label="项目 ID" :placeholder="auxContextSummary.projectId || '项目 ID'" class="col-span-2 h-8 border px-2 text-xs" />
-          <output class="col-span-2 flex min-h-8 items-center border bg-muted/40 px-2 text-xs text-muted-foreground" aria-label="单据 ID">
-            {{ auxContextSummary.formId ? `formId=${auxContextSummary.formId}` : '未绑定单据' }}
+          <input v-model="auxProjectId" type="text" aria-label="项目编号" :placeholder="auxContextSummary.projectId || '项目编号'" class="col-span-2 h-8 border px-2 text-xs" />
+          <output class="col-span-2 flex min-h-8 items-center border bg-muted/40 px-2 text-xs text-muted-foreground" aria-label="单据编号">
+            {{ auxContextSummary.formId ? `单据编号 ${auxContextSummary.formId}` : '未绑定单据' }}
           </output>
-          <input v-model="auxMajor" type="text" aria-label="专业" placeholder="专业（默认 general）" class="col-span-2 h-8 border px-2 text-xs" />
-          <input v-model="auxUCode" type="text" aria-label="UCode" placeholder="UCode" class="h-8 border px-2 text-xs" />
-          <input v-model="auxUKey" type="password" autocomplete="off" aria-label="UKey" placeholder="UKey" class="h-8 border px-2 text-xs" />
+          <input v-model="auxMajor" type="text" aria-label="专业" placeholder="专业（默认通用）" class="col-span-2 h-8 border px-2 text-xs" />
+          <input v-model="auxUCode" type="text" aria-label="用户编码" placeholder="用户编码" class="h-8 border px-2 text-xs" />
+          <input v-model="auxUKey" type="password" autocomplete="off" aria-label="访问密钥" placeholder="访问密钥" class="h-8 border px-2 text-xs" />
         </div>
         <div class="mt-2 flex gap-2">
           <button type="button"
@@ -349,9 +349,9 @@ watch(currentTask, () => {
                 <tr>
                   <th class="px-2 py-1 text-left font-medium">分支</th>
                   <th class="px-2 py-1 text-left font-medium">E3D对象</th>
-                  <th class="px-2 py-1 text-left font-medium">PID对象</th>
+                  <th class="px-2 py-1 text-left font-medium">PID 对象</th>
                   <th class="px-2 py-1 text-left font-medium">E3D值</th>
-                  <th class="px-2 py-1 text-left font-medium">PID值</th>
+                  <th class="px-2 py-1 text-left font-medium">PID 值</th>
                   <th class="px-2 py-1 text-left font-medium">错误信息</th>
                   <th class="px-2 py-1 text-left font-medium">状态</th>
                 </tr>

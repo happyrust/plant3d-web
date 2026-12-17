@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   buildAngleMeasurementResultRows,
+  buildAngleSummary,
   buildDistanceMeasurementResultRows,
   buildMeasurementComponentsText,
   buildMeasurementValueText,
@@ -11,9 +12,10 @@ import {
   computeElevationDeltaMeasurementResultInFrame,
   computeElevationPointMeasurementResultInFrame,
   formatMeasurementSummary,
+  formatShortestMeasurementInfo,
 } from './xeokitMeasurementFormat';
 
-import type { Vec3 } from '@/composables/useToolStore';
+import type { Vec3, XeokitDistanceMeasurementRecord } from '@/composables/useToolStore';
 import type { ResolvedReferenceFrame } from '@/measurement/reference-frame';
 
 function frame(
@@ -159,6 +161,43 @@ describe('buildPerpendicularMeasurementResultRows', () => {
     ]);
   });
 
+  describe('垂距记录、结果与复制', () => {
+    const record: XeokitDistanceMeasurementRecord = {
+      id: 'perp-1', kind: 'distance', visible: true, approximate: false, createdAt: 1,
+      origin: { entityId: 'src', worldPos: [0.3, 0, 0.4], designWorldPos: [0.3, 0, 0.4] },
+      target: { entityId: 'foot', worldPos: [0, 0, 0], designWorldPos: [0, 0, 0] },
+      perpendicular: { targetKind: 'plane', targetLabel: 'P-Point #2 圆面' },
+    };
+    const distanceFormat = { units: 'CM' as const, dp: 3, trailZeros: false, label: 'UNITS' };
+
+    it('选择构件坐标系仍按 World 输出垂直和水平距离，不混入普通轴向分量', () => {
+      const summary = formatMeasurementSummary(record, 'mm', 0, { referenceFrame: frame() });
+      expect(summary).toBe('距离 500mm · 垂直距离 400mm · 水平距离 300mm · 垂距 · 点→无限面 · 连接点 2 圆面 · 源点 src · 垂足 foot');
+      expect(buildMeasurementComponentsText(record, 'mm', 0, frame())).toBe('垂直距离 400mm\n水平距离 300mm');
+    });
+
+    it('关闭分量保留来源，缺坐标时不输出数值', () => {
+      const line = { ...record, perpendicular: { targetKind: 'line' as const } };
+      expect(formatMeasurementSummary(line, 'mm', 0, { showAxisBreakdown: false }))
+        .toBe('距离 500mm · 垂距 · 点→无限线 · 源点 src · 垂足 foot');
+      const missing = { ...line, target: { ...record.target, designWorldPos: undefined } };
+      expect(formatMeasurementSummary(missing, 'mm', 0)).toBe('垂距 · 点→无限线 · 源点 src · 垂足 foot');
+      expect(buildMeasurementComponentsText(missing, 'mm', 0)).toBeNull();
+    });
+
+    it('公制选择优先于全局显示单位，列表和复制共用结果表的精度', () => {
+      for (const item of [record, { ...record, perpendicular: undefined }]) {
+        expect(formatMeasurementSummary(item, 'mm', 0, { distanceFormat })).toContain('距离 50cm');
+        expect(buildMeasurementValueText(item, 'mm', 0, frame(), undefined, distanceFormat)).toBe('50cm');
+      }
+      expect(buildMeasurementComponentsText(record, 'mm', 0, frame(), distanceFormat))
+        .toBe('垂直距离 40cm\n水平距离 30cm');
+      const plain = { ...record, perpendicular: undefined };
+      expect(buildMeasurementComponentsText(plain, 'mm', 0, frame(), distanceFormat))
+        .toBe('U 0cm\nV +30cm\nW -40cm');
+    });
+  });
+
   it('splits an inclined perpendicular into World vertical and horizontal parts (golden G4-01)', () => {
     // foot E 11000 N 9000 U 15000 → source E 11000 N 9500 U 17500: 2549.51 / 2500 / 500.
     const rows = buildPerpendicularMeasurementResultRows(
@@ -295,7 +334,7 @@ describe('reference-frame measurement interpretation', () => {
       approximate: false,
       createdAt: 1,
     }, 'm', 2, { referenceFrame })).toContain(
-      'WRT 7/8 E 3.00m N 2.00m U 4.00m · 绝对 +4.00m · 相对基准 +2.50m',
+      '参考构件 7/8 E 3.00m N 2.00m U 4.00m · 绝对 +4.00m · 相对基准 +2.50m',
     );
     expect(formatMeasurementSummary({
       id: 'delta-frame',
@@ -344,7 +383,7 @@ describe('xeokitMeasurementFormat', () => {
       approximate: false,
       createdAt: 1,
     }, 'm', 3)).toBe(
-      '起点 24381/145018 (P-Point PTSET #1) -> 终点 24381/145019 (模型表面点 Mesh Pick Point)',
+      '起点 24381/145018 (连接点 1) -> 终点 24381/145019 (模型表面点)',
     );
   });
 
@@ -559,9 +598,15 @@ describe('buildAngleMeasurementResultRows · E3D Measure Angle 结果表（golde
       createdAt: 1,
     };
     const summary = formatMeasurementSummary(record, 'mm', 0, { referenceFrame: worldFrame() });
-    expect(summary.startsWith('Decimal Angle 90 Degrees · DMS 90° 0\' 0\'\' · Direction1 E · Direction2 N')).toBe(true);
+    expect(summary.startsWith('角度 90° · 度分秒 90° 0\' 0\'\' · 第一边方向 E · 第二边方向 N')).toBe(true);
     expect(summary).toContain('起点');
     expect(buildMeasurementValueText(record, 'mm', 0, worldFrame())).toBe('90 Degrees');
+    const angle = buildAngleSummary(record, {
+      referenceFrame: worldFrame(), angleUnits: { unit: 'gradians', decimalPlaces: 3 },
+    });
+    expect(angle.value).toBe('100 gon');
+    expect(angle.components.map(row => row.label)).toEqual(['度分秒', '第一边方向', '第二边方向']);
+    expect(angle.sources.join(' ')).not.toContain('Decimal Angle');
 
     const collinear = { ...record, target: point([13, 10, 15]) };
     expect(formatMeasurementSummary(collinear, 'mm', 0, { referenceFrame: worldFrame() })
@@ -629,12 +674,12 @@ describe('buildAngleMeasurementResultRows · E3D Measure Angle 结果表（golde
 
     it('列表摘要与复制值：写「两线夹角 线 × 线 · 第一项 × 第二项」而不是三个点', () => {
       const summary = formatMeasurementSummary(record, 'mm', 0, { referenceFrame: worldFrame() });
-      expect(summary.startsWith('Decimal Angle 60 Degrees · DMS 60° 0\' 0\'\' · Direction1 E · Direction2 N 30.00 E')).toBe(true);
-      expect(summary).toContain('两线夹角 线 × 线 · Graphics 边 · BOX 24381/1 × Graphics 边 · BOX 24381/2');
+      expect(summary.startsWith('角度 60° · 度分秒 60° 0\' 0\'\' · 第一边方向 E · 第二边方向 N 30.00 E')).toBe(true);
+      expect(summary).toContain('两线夹角 线 × 线 · 网格边 · 箱体 24381/1 × 网格边 · 箱体 24381/2');
       expect(summary).not.toContain('拐点');
       expect(buildMeasurementValueText(record, 'mm', 0, worldFrame(), { unit: 'radians', decimalPlaces: 3 })).toBe('1.047 Radians');
       const linePlane = { ...record, lineAngle: { ...lineAngle, kind: 'line-plane' as const, secondLabel: null } };
-      expect(formatMeasurementSummary(linePlane, 'mm', 0, { referenceFrame: worldFrame() })).toContain('线 × 面 · Graphics 边 · BOX 24381/1 × 面');
+      expect(formatMeasurementSummary(linePlane, 'mm', 0, { referenceFrame: worldFrame() })).toContain('线 × 面 · 网格边 · 箱体 24381/1 × 面');
     });
   });
 
@@ -662,20 +707,34 @@ describe('buildAngleMeasurementResultRows · E3D Measure Angle 结果表（golde
       const summary = formatMeasurementSummary(record, 'mm', 0, { referenceFrame: worldFrame() });
       expect(summary).toContain('距离 8mm · X +0mm · Y +0mm · Z -8mm');
       expect(summary).toContain(
-        '最短距离 线 × 线 · Graphics 边 · SCTN 24381/177330（线） × Graphics 边 · PANE 24381/177335（线） · 平行：起点取第一项上的拾中处',
+        '最短距离 线 × 线 · 网格边 · 型钢 24381/177330 × 网格边 · 面板 24381/177335 · 平行，起点取首次拾取位置',
       );
       expect(summary).not.toContain('起点 ');
     });
 
-    it('异面写公垂线、相交 / 垂足写最近点对；没有 shortest 的普通距离仍写两个点', () => {
+    it('平行直管只说明轴线和起点取法', () => {
+      const axis = 'TUBI 轴线（BEND P-Point #1 → BEND P-Point #2） · Snap（线）';
+      expect(formatShortestMeasurementInfo({ ...shortest, firstLabel: axis, secondLabel: axis }))
+        .toBe('平行直管轴线，起点取首次拾取位置');
+    });
+
+    it('同类表面点只显示一次来源', () => {
+      const points = { ...record, shortest: {
+        ...shortest, kind: 'point-point' as const, parallel: false,
+        firstLabel: 'Mesh Pick Point（点）', secondLabel: '模型表面点（点）',
+      } };
+      expect(formatMeasurementSummary(points, 'mm', 0).split('最短距离 ')[1]).toBe('两个模型表面点');
+    });
+
+    it('异面写公垂线，普通距离仍写两个点', () => {
       const skew = { ...record, shortest: { ...shortest, parallel: false, skew: true } };
-      expect(formatMeasurementSummary(skew, 'mm', 0)).toContain('异面：两端是公垂线的两端');
+      expect(formatMeasurementSummary(skew, 'mm', 0)).toContain('异面，取公垂线段');
       const pointPlane = {
         ...record,
         shortest: { ...shortest, kind: 'point-plane' as const, parallel: false, skew: false, secondLabel: null },
       };
       expect(formatMeasurementSummary(pointPlane, 'mm', 0))
-        .toContain('点 × 面 · Graphics 边 · SCTN 24381/177330（线） × 第二项 · 两项上的最近点对');
+        .toContain('点 × 面 · 网格边 · 型钢 24381/177330 × 第二项');
       const { shortest: _dropped, ...plain } = record;
       expect(formatMeasurementSummary(plain, 'mm', 0)).toContain('起点 edge-1 -> 终点 edge-2');
     });

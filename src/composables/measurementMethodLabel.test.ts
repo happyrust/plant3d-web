@@ -14,7 +14,7 @@ describe('computationMethodLabel（#59 诚实措辞）', () => {
     expect(computationMethodLabel('pca-axis')).toBe('估算轴线距离');
     expect(computationMethodLabel('centerline-to-aabb')).toBe('中心线至包围盒距离');
     expect(computationMethodLabel('aabb-to-aabb')).toBe('包围盒间距离');
-    expect(computationMethodLabel('legacy-unknown')).toBe('近似（口径未知）');
+    expect(computationMethodLabel('legacy-unknown')).toBe('近似（精度未知）');
   });
 
   it('精确方法各自的说法', () => {
@@ -61,12 +61,19 @@ describe('computationWarningsText', () => {
     expect(computationWarningsText([])).toBe('');
   });
 
-  it('拼接 message，message 空白时退回 code', () => {
+  it('只翻译旧记录的默认警告，保留附加的精度说明', () => {
+    expect(computationWarningsText([
+      { code: 'LEGACY_PROVENANCE_UNKNOWN', message: 'Legacy measurement did not record its computation method or accuracy.' },
+      { code: 'LEGACY_PROVENANCE_UNKNOWN', message: '  精度受导入单位影响  ' },
+    ])).toBe('未记录计算方法；精度受导入单位影响');
+  });
+
+  it('拼接精度提示，空白时不展示内部代码', () => {
     expect(
       computationWarningsText([
         { code: 'SAMPLE_UNDER_DENSE', message: '采样密度不足' },
         { code: 'LEGACY_PROVENANCE_UNKNOWN', message: '  ' },
       ]),
-    ).toBe('采样密度不足；LEGACY_PROVENANCE_UNKNOWN');
+    ).toBe('采样密度不足；未记录计算方法');
   });
 });

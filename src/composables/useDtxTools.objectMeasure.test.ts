@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextTick, ref, shallowRef } from 'vue';
 
-import { BoxGeometry, BufferGeometry, Matrix4, Vector3 } from 'three';
+import { TorusGeometry, BoxGeometry, BufferGeometry, CylinderGeometry, Matrix4, Vector3 } from 'three';
 
 const selectedRefno = ref<string | null>(null);
 const selectedRefnos = ref<string[]>([]);
@@ -60,6 +60,11 @@ const objectIdsByRefno = new Map<string, string[]>();
 const resolveDtxObjectIdsByRefnoSpy = vi.fn((_dbnum: number, refno: string) => objectIdsByRefno.get(refno) ?? []);
 /** refno → 16 位变换矩阵（`getDtxRefnoTransform` 桩；不给回 null）。 */
 const refnoTransformByRefno = new Map<string, number[] | null>();
+vi.mock('@/composables/useDbMetaInfo', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/composables/useDbMetaInfo')>()),
+  tryGetDbnumByRefno: (refno: string) => refno.startsWith('24381_') ? 7997 : null,
+}));
+
 vi.mock('@/composables/useDbnoInstancesDtxLoader', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/composables/useDbnoInstancesDtxLoader')>()),
   findOwnerBranRefnoAcrossAllDbnos: (refno: string) => ownerBranByRefno.get(refno) ?? null,
@@ -89,6 +94,7 @@ import { useDtxTools } from './useDtxTools';
 import { useToolStore } from './useToolStore';
 
 import { useClearanceStore } from '@/clearance/stores/useClearanceStore';
+import { useGetWorkMeasurementSync } from '@/composables/useGetWorkMeasurementSync';
 import { DTXLayer } from '@/utils/three/dtx';
 
 function createLayerWithBoxes(distance = 3): DTXLayer {
@@ -177,6 +183,37 @@ describe('useDtxTools object measure helpers', () => {
     expect(result?.sourcePoint[2]).toBeCloseTo(result?.targetPoint[2] ?? 0, 6);
   });
 
+  it('倾斜平行管的两个估算点都在管壁上，包围盒角点和离面拾取点不能缩短间距', () => {
+    const layer = new DTXLayer({ maxVertices: 4096, maxIndices: 4096, maxObjects: 16 });
+    layer.addGeometry('tube', new CylinderGeometry(0.01, 0.01, 2, 32));
+    const angle = 0.01;
+    const normal = new Vector3(0, -Math.sin(angle), Math.cos(angle));
+    const placement = new Matrix4().makeRotationX(angle);
+    layer.addObject('a', 'tube', placement);
+    layer.addObject('b', 'tube', placement.clone().setPosition(normal.clone().multiplyScalar(0.2)));
+
+    for (const [sourceObjectId, targetObjectId] of [['a', 'b'], ['b', 'a']] as const) {
+      const result = computeApproxNearestBetweenObjects(layer, {
+        sourceObjectId, targetObjectId, sourceHitPoint: [0, 0, 0.1],
+      })!;
+      expect(result.distance).toBeCloseTo(0.18, 6);
+      const a = new Vector3(...result.sourcePoint);
+      const b = new Vector3(...result.targetPoint);
+      expect(layer.closestPointToObject(sourceObjectId, a)?.distance).toBeLessThan(1e-8);
+      expect(layer.closestPointToObject(targetObjectId, b)?.distance).toBeLessThan(1e-8);
+      expect(a.distanceTo(b)).toBeCloseTo(result.distance, 8);
+    }
+  });
+
+  it('只有包围盒和拾取点、没有三角面时不能生成距离', () => {
+    const layer = createLayerWithBoxes(3);
+    const read = layer.getObjectGeometryData.bind(layer);
+    vi.spyOn(layer, 'getObjectGeometryData').mockImplementation(id => id.endsWith('1001:0') ? null : read(id));
+    expect(computeApproxNearestBetweenObjects(layer, {
+      sourceObjectId: 'o:24381_1001:0', targetObjectId: 'o:24381_1002:0', sourceHitPoint: [1, 0, 0],
+    })).toBeNull();
+  });
+
   it('同对象或空几何时不返回结果', () => {
     const layer = createLayerWithBoxes(3);
 
@@ -245,6 +282,10 @@ describe('useDtxTools object measure tree flow', () => {
     expect(rec.provenance.accuracyClass).toBe('approximate-sampled');
     expect(rec.snapshot?.distanceM).toBeCloseTo(2, 6);
     expect(rec.snapshot?.witness).toBe('closest-points');
+    expect(tools.objectToObjectUiState.value).toMatchObject({
+      sourceRefno: '24381_1001', targetRefno: '24381_1002', canReset: true,
+    });
+    expect(tools.objectToObjectUiState.value.statusText).toMatch(/^估算距离 /);
 
     selectionStoreMock.setSelectedRefnos(['24381_1001', '24381_1002'], '24381_1002');
     await nextTick();
@@ -359,6 +400,62 @@ describe('useDtxTools object measure tree flow', () => {
     return tools;
   }
 
+  function pickParallelPipes() {
+    installTwoParallelBrans();
+    return createPipeMeasureTools('measure_pipe_to_pipe', [
+      { objectId: 'o:24381_1001:0', point: new Vector3() },
+      { objectId: 'o:24381_1002:0', point: new Vector3(3, 0, 0) },
+    ]);
+  }
+
+  it('点测断开的共线直段与空档内的另一根管，不生成虚假中心距', async () => {
+    const tools = pickParallelPipes();
+    centerlineByRefno.set('24381_1000', {
+      refno: '24381_1000', dbnum: 7997, outside_diameter_mm: 114.3, warnings: [],
+      segments: [centerlineSegment('Head~24381_1001', 0, [0, 0, 0], [400, 0, 0]),
+        centerlineSegment('24381_1004~Tail', 2, [2600, 0, 0], [3000, 0, 0])],
+    });
+    await nextTick();
+    await clickTwoPipes(tools);
+    expect(useClearanceStore().records.value).toHaveLength(0);
+  });
+
+  it('历史对比时不请求中心线', async () => {
+    const clearance = useClearanceStore();
+    clearance.bindPersistence('compare', null, false);
+    try {
+      const tools = pickParallelPipes();
+      await nextTick();
+      await clickTwoPipes(tools);
+      expect(genModelV1SpatialCenterline).not.toHaveBeenCalled();
+      expect(clearance.records.value).toHaveLength(0);
+    } finally { clearance.detachPersistence(); }
+  });
+
+  it.each(['清空', '取最新', '切换作用域', '退出工具'])('%s 后忽略迟到的点测请求', async action => {
+    const clearance = useClearanceStore();
+    const tools = pickParallelPipes();
+    const sync = useGetWorkMeasurementSync();
+    const line = centerlineByRefno.get('24381_1000');
+    let finish!: () => void;
+    centerlineByRefno.set('24381_1000', new Promise(resolve => { finish = () => resolve(line); }));
+    try {
+      await nextTick();
+      await clickTwoPipes(tools);
+      expect(genModelV1SpatialCenterline).toHaveBeenCalledTimes(2);
+      if (action === '清空') clearance.clearRecords();
+      if (action === '取最新') sync.captureBeforeGetWork();
+      if (action === '切换作用域') clearance.bindPersistence('new-project', null);
+      if (action === '退出工具') useToolStore().setToolMode('none');
+      finish();
+      await flushAsyncToolWork();
+      expect(clearance.records.value).toHaveLength(0);
+    } finally {
+      sync.resetForTests();
+      clearance.detachPersistence();
+    }
+  });
+
   it('管-管间距：两次点选解到两条 BRAN，取两条中心线，一对平行直段一条 ClearanceRecord（#63）', async () => {
     installTwoParallelBrans();
     const tools = createPipeMeasureTools('measure_pipe_to_pipe', [
@@ -368,7 +465,7 @@ describe('useDtxTools object measure tree flow', () => {
     await nextTick();
 
     await clickOnce(tools);
-    expect(tools.statusText.value).toBe('管-管间距：已选第一条 BRAN 24381_1000（点选 24381_1001），请点第二条 BRAN 上的管件');
+    expect(tools.statusText.value).toBe('已选管道 24381_1000（点选 24381_1001），请选择另一根管道');
     expect(genModelV1SpatialCenterline).not.toHaveBeenCalled();
 
     await clickOnce(tools);
@@ -395,9 +492,27 @@ describe('useDtxTools object measure tree flow', () => {
     expect(record.snapshot?.witness).toBe('closest-points');
     expect(record.derivedDimensionId).toBeNull();
     // 全局默认显示单位为 mm + 0 位小数（E3D 惯例，V2 迁移）；中心线上的中心距是精确值，不标「估算」
-    expect(tools.statusText.value).toBe('管-管间距：24381_1000 ↔ 24381_2000 找到 1 对平行直段（1 / 2 条直段），中心距 600mm，已生成 1 条中心距记录');
+    expect(tools.statusText.value).toBe('24381_1000 ↔ 24381_2000，1 对平行直段，中心距 600mm');
     expect(tools.statusText.value).not.toContain('估算');
     expect(tools.statusText.value).not.toContain('尺寸');
+  });
+
+  it('超过四对平行直段时，保留全部记录并在状态栏显示含末段在内的最小中心距', async () => {
+    installTwoParallelBrans();
+    const segments = [600, 500, 400, 300, 200].map((z, i) =>
+      centerlineSegment(`24381_${2001 + i}`, i, [500, 0, z], [2500, 0, z]));
+    centerlineByRefno.set('24381_2000', {
+      refno: '24381_2000', dbnum: 24381, segment_count: segments.length,
+      outside_diameter_mm: 168.3, centerline_bbox: null, warnings: [], segments,
+    });
+    const tools = createPipeMeasureTools('measure_pipe_to_pipe', [
+      { objectId: 'o:24381_1001:0', point: new Vector3(0, 0, 0) },
+      { objectId: 'o:24381_1002:0', point: new Vector3(3, 0, 0) },
+    ]);
+    await nextTick();
+    await clickTwoPipes(tools);
+    expect(useClearanceStore().records.value).toHaveLength(5);
+    expect(tools.statusText.value).toContain('5 对平行直段，最小中心距 200mm');
   });
 
   it('管-管间距：点到不属于 BRAN 的构件、同一条 BRAN 点两次都只提示；没有平行直段清掉旧记录并直说', async () => {
@@ -414,19 +529,19 @@ describe('useDtxTools object measure tree flow', () => {
       { objectId: 'o:24381_1002:0', point: new Vector3(3, 0, 0) },
     ]);
     await nextTick();
-    expect(tools.statusText.value).toBe('管-管间距：点第一根管道（量两条 BRAN 平行直段之间的中心距，一对平行直段一条中心距记录）');
+    expect(tools.statusText.value).toBe('选择第一根管道，测量平行直段的中心距。');
 
     await clickOnce(tools);
-    expect(tools.statusText.value).toBe('管-管间距：24381_9999 不属于任何 BRAN——只能量两条 BRAN 之间的平行直段，请点管件或直管');
+    expect(tools.statusText.value).toBe('24381_9999 不属于管道，请选择管件或直管');
 
     await clickOnce(tools);
     await clickOnce(tools);
-    expect(tools.statusText.value).toBe('管-管间距：24381_1001 与第一根同属 BRAN 24381_1000，请点另一条 BRAN 上的管件');
+    expect(tools.statusText.value).toBe('24381_1001 也属于管道 24381_1000，请选择另一根管道');
     expect(genModelV1SpatialCenterline).not.toHaveBeenCalled();
 
     await clickOnce(tools);
     expect(genModelV1SpatialCenterline).toHaveBeenCalledTimes(2);
-    expect(tools.statusText.value).toBe('管-管间距：24381_1000 ↔ 24381_2000 没有平行的直段（1 / 1 条直段，夹角容差 0.5°），上一次这一对的中心距记录已清掉');
+    expect(tools.statusText.value).toBe('24381_1000 ↔ 24381_2000 无平行直段（1 / 1 条直段，容差 0.5°），已清除这对管道的旧记录');
     expect(tools.statusText.value).not.toContain('暂不创建尺寸');
     expect(useClearanceStore().records.value).toHaveLength(0);
   });
@@ -470,7 +585,7 @@ describe('useDtxTools object measure tree flow', () => {
 
     await clickOnce(tools);
     await clickOnce(tools);
-    expect(tools.statusText.value).toBe('管-管间距计算失败：centerline 503');
+    expect(tools.statusText.value).toBe('中心距计算失败：模型服务异常（503）');
     expect(useClearanceStore().records.value).toHaveLength(0);
   });
 
@@ -485,7 +600,7 @@ describe('useDtxTools object measure tree flow', () => {
       return layer;
     }
 
-    function installPipeToStructure(candidates = [
+    function installPipeToStructure(candidates: { refno: string; noun: string; distance_mm: number; dbnum?: number }[] = [
       { refno: WALL_REFNO, noun: 'WALL', distance_mm: 2000 },
     ]): void {
       objectIdsByRefno.clear();
@@ -522,16 +637,32 @@ describe('useDtxTools object measure tree flow', () => {
       expect(record.provenance.method).toBe('sampled-object');
       expect(record.provenance.accuracyClass).toBe('approximate-sampled');
       expect(record.provenance.warnings).toEqual([
-        { code: 'mesh_sampling', message: '源侧参考点/网格采样 + 目标表面最近点，估算距离非外表面净距' },
+        { code: 'mesh_sampling', message: '按参考点和网格采样估算，仅供参考' },
       ]);
       expect(record.targetNoun).toBe('WALL');
       expect(record.snapshot?.targetLeafNoun).toBe('WALL');
       expect(record.snapshot?.witness).toBe('closest-points');
       expect(record.snapshot?.distanceM).toBeGreaterThan(0);
       expect(record.derivedDimensionId).toBeNull();
-      expect(tools.statusText.value).toContain('估算最近距离');
-      expect(tools.statusText.value).toContain('已生成净距记录');
+      expect(tools.statusText.value).toContain('估算净距');
+      expect(tools.statusText.value).toContain('网格采样');
       expect(tools.statusText.value).not.toContain('画出尺寸');
+    });
+
+    it('目标由项目元数据路由，环管中心到柱的距离不参与净距比较', async () => {
+      installPipeToStructure([{ refno: WALL_REFNO, noun: 'COLU', distance_mm: 0 }]);
+      const layer = new DTXLayer({ maxVertices: 8192, maxIndices: 65536, maxObjects: 16 });
+      layer.addGeometry('ring', new TorusGeometry(0.45, 0.05, 20, 96));
+      layer.addGeometry('post', new CylinderGeometry(0.05, 0.05, 2, 96).rotateX(Math.PI / 2));
+      layer.addObject(`o:${PIPE_REFNO}:0`, 'ring', new Matrix4());
+      layer.addObject(`o:${WALL_REFNO}:0`, 'post', new Matrix4());
+      const tools = createPipeMeasureTools('measure_pipe_to_structure', [
+        { objectId: `o:${PIPE_REFNO}:0`, point: new Vector3(0.5, 0, 0) },
+      ], layer);
+      await nextTick();
+      await clickOnce(tools);
+      expect(resolveDtxObjectIdsByRefnoSpy).toHaveBeenCalledWith(7997, WALL_REFNO);
+      expect(useClearanceStore().records.value[0]?.snapshot?.distanceM).toBeCloseTo(0.35, 2);
     });
 
     it('候选为空 / 目标未加载 / 最近点失败：不落记录', async () => {
@@ -566,14 +697,14 @@ describe('useDtxTools object measure tree flow', () => {
       expect(useClearanceStore().records.value).toHaveLength(0);
     });
 
-    it('支持跨库目标（按目标 refno 解析目标 dbnum）并接受 COLU / SCTN / PANE 候选', async () => {
+    it('支持跨库目标（优先使用响应中的 dbnum）并接受 COLU / SCTN / PANE 候选', async () => {
       const CROSS_DB_COLU = '17496_8800';
       const layer = createLayerWithWall();
       layer.addGeometry('colu-geo', new BoxGeometry(0.4, 0.4, 4));
       layer.addObject(`o:${CROSS_DB_COLU}:0`, 'colu-geo', new Matrix4().makeTranslation(3.5, 0, 0));
 
       resolveDtxObjectIdsByRefnoSpy.mockClear();
-      installPipeToStructure([{ refno: CROSS_DB_COLU, noun: 'COLU', distance_mm: 1500 }]);
+      installPipeToStructure([{ refno: CROSS_DB_COLU, dbnum: 8301, noun: 'COLU', distance_mm: 1500 }]);
       objectIdsByRefno.set(CROSS_DB_COLU, [`o:${CROSS_DB_COLU}:0`]);
 
       const tools = createPipeMeasureTools('measure_pipe_to_structure', [
@@ -582,7 +713,7 @@ describe('useDtxTools object measure tree flow', () => {
       await nextTick();
 
       await clickOnce(tools);
-      expect(resolveDtxObjectIdsByRefnoSpy).toHaveBeenCalledWith(17496, CROSS_DB_COLU);
+      expect(resolveDtxObjectIdsByRefnoSpy).toHaveBeenCalledWith(8301, CROSS_DB_COLU);
       const records = useClearanceStore().records.value;
       expect(records).toHaveLength(1);
       expect(records[0]?.inputs.targetRefno).toBe(CROSS_DB_COLU);
@@ -651,16 +782,19 @@ describe('useDtxTools object measure tree flow', () => {
       expect(rejected).toBeNull();
     });
 
-    it('接口抛错只报状态，不落半成品记录', async () => {
+    it.each([
+      ['nearest-clearance 503', '模型服务异常（503）'],
+      ['Failed to fetch', '无法连接模型服务'],
+    ])('接口抛错 %s 只报中文状态，不落半成品记录', async (message, reason) => {
       installPipeToStructure();
-      genModelV1SpatialNearestClearance.mockRejectedValue(new Error('nearest-clearance 503'));
+      genModelV1SpatialNearestClearance.mockRejectedValue(new Error(message));
       const tools = createPipeMeasureTools('measure_pipe_to_structure', [
         { objectId: `o:${PIPE_REFNO}:0`, point: new Vector3(0, 0, 0) },
       ], createLayerWithWall());
       await nextTick();
 
       await clickOnce(tools);
-      expect(tools.statusText.value).toBe('计算失败：nearest-clearance 503');
+      expect(tools.statusText.value).toBe(`净距计算失败：${reason}`);
       expect(useClearanceStore().records.value).toHaveLength(0);
     });
   });

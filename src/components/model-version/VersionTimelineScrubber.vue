@@ -9,6 +9,7 @@ import type { VersionScrubberState } from '@/composables/useVersionScrubber';
 import type { ModelNodeDiffScope, ModelVersionImpactKind } from '@/model-source';
 import type { LaidTick, TickCluster } from '@/utils/versionScrub/tickLayout';
 
+import { modelOperationError } from '@/utils/modelOperationError';
 import { formatModelUnitVersionTime } from '@/utils/modelUnitVersionCompare';
 import { isGeometryChange } from '@/utils/versionScrub/cursorNav';
 
@@ -19,7 +20,7 @@ import { isGeometryChange } from '@/utils/versionScrub/cursorNav';
  * 这里负责把它算好的 `layout` 画成 SVG，并把指针、键盘、滚轮翻译成那几个方法。
  *
  * 「与上一版比 / 与最新比 / 复制链接 / 只看几何变的」仍留在 `NodeVersionTimeline.vue`（它们与纵向列表同排），
- * 这里只放轴自己的按钮：浏览 / 退出浏览 / 钉为 A / 钉为 B / 对比 A / B / 清除钉。
+ * 这里只放轴自己的按钮：浏览 / 退出浏览 / 设为 A / 设为 B / 对比 A / B / 清除选择。
  */
 
 const props = defineProps<{
@@ -53,6 +54,11 @@ const emit = defineEmits<{
 const showTools = ref(false);
 const trackEl = ref<HTMLElement | null>(null);
 const hover = ref<{ x: number; lines: string[] } | null>(null);
+// 按轴上位置等比例对齐提示框，首尾两端也能显示完整。
+const hoverStyle = computed(() => {
+  const percent = Math.min(100, Math.max(0, ((hover.value?.x ?? 0) / Math.max(1, props.width)) * 100));
+  return { left: `${percent}%`, transform: `translateX(-${percent}%)` };
+});
 const dragging = ref<'cursor' | 'a' | 'b' | null>(null);
 
 /** `impact_kind` → 刻度颜色（Requirement 1.4：每种取值一种互不相同的颜色） */
@@ -171,7 +177,7 @@ const cursorLabel = computed(() => {
   if (value === null) return null;
   const time = cursorVersion.value?.sessionTime
     ? formatModelUnitVersionTime(cursorVersion.value.sessionTime)
-    : '无时间';
+    : '时间未知';
   const anomaly = cursorAnomaly.value ? ' · 时间异常' : '';
   return `版本 ${value} · ${time}${anomaly}`;
 });
@@ -180,34 +186,33 @@ function tickTitle(sesno: number): string[] {
   const version = versions.value.find((v) => v.sesno === sesno);
   if (!version) return [`版本 ${sesno}`, '本范围无变化'];
   const lines = [
-    `版本 ${sesno}`,
-    version.sessionTime ? formatModelUnitVersionTime(version.sessionTime) : '无时间',
-    `影响：${impactLabel(version.impactKind)}`,
-    `保存人：${version.author ?? '—'}`,
-    `备注：${version.note ?? '—'}`,
+    `版本 ${sesno} · ${impactLabel(version.impactKind)}`,
+    version.sessionTime ? formatModelUnitVersionTime(version.sessionTime) : '时间未知',
   ];
-  if (props.scope === 'subtree') lines.push(`单元：${version.changedUnits ?? '—'}`);
+  if (version.author) lines.push(`保存人：${version.author}`);
+  if (props.scope === 'subtree' && version.changedUnits != null) lines.push(`变更单元：${version.changedUnits}`);
   const anomalyFrom = props.scrubber.anomalies.value.get(sesno);
   if (anomalyFrom !== undefined) {
     const prev = versions.value.find((v) => v.sesno === anomalyFrom);
-    lines.push(`时间异常：早于版本 ${anomalyFrom}（${prev?.sessionTime ? formatModelUnitVersionTime(prev.sessionTime) : '无时间'}）`);
+    lines.push(`时间异常：早于版本 ${anomalyFrom}（${prev?.sessionTime ? formatModelUnitVersionTime(prev.sessionTime) : '时间未知'}）`);
   }
   const status = props.tickStatus.get(sesno);
-  if (status === 'failed') lines.push('查询失败 · 点「重试」重新查询');
+  if (status === 'failed') lines.push('查询失败，请重试');
   else if (status === 'loading') lines.push('正在加载');
+  if (version.note) lines.push(`备注：${version.note}`);
   return lines;
 }
 
 function clusterTitle(cluster: TickCluster): string[] {
   const first = versions.value.find((v) => v.sesno === cluster.first);
   const last = versions.value.find((v) => v.sesno === cluster.last);
-  const text = (value: string | null | undefined): string => (value ? formatModelUnitVersionTime(value) : '无时间');
+  const text = (value: string | null | undefined): string => (value ? formatModelUnitVersionTime(value) : '时间未知');
   return [
-    `${cluster.sesnos.length} 个版本（版本 ${cluster.first} – ${cluster.last}）`,
+    `${cluster.sesnos.length} 个版本（${cluster.first} – ${cluster.last}）`,
     `最早：版本 ${cluster.first} · ${text(first?.sessionTime)}`,
     `最晚：版本 ${cluster.last} · ${text(last?.sessionTime)}`,
-    ...(cluster.anomaly ? ['含时间异常'] : []),
-    '点击放大查看',
+    ...(cluster.anomaly ? ['部分版本时间异常'] : []),
+    '单击放大',
   ];
 }
 
@@ -226,6 +231,7 @@ function trackX(event: PointerEvent): number {
 
 function onPointerDown(event: PointerEvent, role: 'cursor' | 'a' | 'b' = 'cursor'): void {
   if (emptyText.value !== null || props.tableError) return;
+  hover.value = null;
   dragging.value = role;
   (event.currentTarget as Element).setPointerCapture?.(event.pointerId);
   if (role === 'cursor') snapTo(trackX(event));
@@ -370,8 +376,7 @@ onBeforeUnmount(() => {
     <!-- 版本表错误（Requirement 1.12）：显示错误码与消息 + 重试 -->
     <div v-if="tableError" class="history-message history-line history-error"
       data-testid="version-timeline-scrubber-error">
-      <span class="font-mono">{{ tableError.code }}</span>
-      <span class="min-w-0 flex-1 truncate" :title="tableError.message">{{ tableError.message }}</span>
+      <span class="min-w-0 flex-1" :data-error-code="tableError.code">{{ modelOperationError(tableError, '版本列表加载失败') }}</span>
       <button type="button" class="history-action"
         data-testid="version-timeline-scrubber-retry-table" @click="emit('retryTable')">
         重试
@@ -460,6 +465,8 @@ onBeforeUnmount(() => {
           <g v-if="cursorX !== null" :transform="`translate(${cursorX} 0)`" class="cursor-ew-resize"
             data-testid="version-timeline-scrubber-cursor"
             :data-sesno="cursor ?? ''"
+            @mouseenter="cursor !== null && !dragging && (hover = { x: cursorX, lines: tickTitle(cursor) })"
+            @mouseleave="hover = null"
             @pointerdown.stop="onPointerDown($event, 'cursor')">
             <line x1="0" x2="0" y1="26" y2="43" stroke="var(--history-text)" stroke-width="1.5" />
             <circle cx="0" cy="36" r="4.5" fill="var(--history-text)" />
@@ -468,8 +475,8 @@ onBeforeUnmount(() => {
 
         <!-- 悬停提示（Requirement 1.5、1.7） -->
         <div v-if="hover" class="scrub-tooltip"
-          :style="{ left: `clamp(0px, ${hover.x}px - 104px, 100% - 208px)` }" data-testid="version-timeline-scrubber-tooltip">
-          <div v-for="(line, i) in hover.lines" :key="i" :class="i === 0 ? 'font-semibold' : ''">{{ line }}</div>
+          :style="hoverStyle" data-testid="version-timeline-scrubber-tooltip">
+          <div v-for="(line, i) in hover.lines" :key="i" class="line-clamp-2" :class="i === 0 ? 'font-semibold' : ''">{{ line }}</div>
         </div>
       </div>
 
@@ -477,7 +484,7 @@ onBeforeUnmount(() => {
       <p class="scrub-caption">
         <span data-testid="version-timeline-scrubber-cursor-label">{{ cursorLabel ?? '—' }}</span>
         <span v-if="cursorGhost" class="text-amber-600" data-testid="version-timeline-scrubber-cursor-ghost">
-          游标不在本范围
+          版本 {{ cursorGhost.sesno }} 不在本范围
         </span>
         <span v-for="mark in ghostPins" :key="mark.role">
           {{ mark.role.toUpperCase() }} 本范围无变化
@@ -524,7 +531,7 @@ onBeforeUnmount(() => {
       </span>
     </form>
     <p v-if="scrubber.legacyResolve.value" class="history-message" data-testid="version-timeline-scrubber-legacy-resolve">
-      服务端没有时间点解析，已在本地按版本表解析
+      已按本地版本记录定位
     </p>
     <p v-if="scrubber.notice.value" class="history-message" data-testid="version-timeline-scrubber-notice">
       {{ scrubber.notice.value }}
@@ -558,7 +565,7 @@ onBeforeUnmount(() => {
 
     <p v-if="legacyFallback" class="history-message"
       data-testid="version-timeline-scrubber-legacy">
-      服务端没有实时历史查询，改用逐版生成
+      实时历史查询不可用，已改为逐版生成
     </p>
   </div>
 </template>

@@ -4,7 +4,9 @@ import { computed, ref, shallowReactive, watch } from 'vue';
 import type { ModelVersionAttributeRow, ModelVersionAttributes } from '@/model-source/ports';
 import type { ModelUnitCompareAttributesAt, ModelUnitCompareSide } from '@/utils/modelUnitVersionCompare';
 
+import { modelOperationError } from '@/utils/modelOperationError';
 import { diffAttributeRows } from '@/utils/modelVersionAttrDiff';
+import { propertyLabel, propertyValue } from '@/utils/propertyDisplay';
 
 const props = defineProps<{
   refno: string;
@@ -34,7 +36,7 @@ async function loadSide(side: ModelUnitCompareSide) {
     if (data.exists && expected != null && data.sesno !== expected) throw new Error('返回的属性会话与所选版本不符');
     sides[side] = { data };
   } catch (error) {
-    if (!controller.signal.aborted) sides[side] = { error: error instanceof Error ? error.message : String(error) };
+    if (!controller.signal.aborted) sides[side] = { error: modelOperationError(error, '历史属性暂不可用') };
   }
 }
 
@@ -68,7 +70,7 @@ function cellText(side: ModelUnitCompareSide, row: ModelVersionAttributeRow | nu
   if (!data.exists) return '该版不存在';
   if (!row) return '无此属性';
   if (row.isUnset) return '未设置';
-  return row.display || '空字符串';
+  return row.display ? propertyValue(row.isUda ? '' : row.name, row.display) : '空字符串';
 }
 
 const missing = computed(() => {
@@ -107,7 +109,7 @@ const missing = computed(() => {
       <tbody>
         <tr v-for="row in visible" :key="row.name" class="align-top"
           :data-attr-status="comparable ? row.status : 'uncompared'">
-          <th scope="row" class="attribute-name">{{ row.name }}</th>
+          <th scope="row" class="attribute-name" :title="row.name">{{ row.before?.isUda || row.after?.isUda ? row.name : propertyLabel(row.name) }}</th>
           <td v-for="side in requested" :key="side" class="whitespace-pre-wrap"
             :class="{ 'attribute-after': comparable && row.status !== 'unchanged' && side === 'after' && row.after }">
             {{ cellText(side, row[side]) }}

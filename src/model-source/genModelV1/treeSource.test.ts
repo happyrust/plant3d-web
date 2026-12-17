@@ -152,6 +152,29 @@ describe('createGenModelV1TreeSource', () => {
     expect(api.children).toHaveBeenCalledWith('9304_2', expect.objectContaining({ signal: expect.anything() }));
   });
 
+  it('名称索引未命中时，完整编号可定位节点，仍按类型过滤', async () => {
+    const api = fakeApi();
+    const tree = createGenModelV1TreeSource({ api });
+    for (const keyword of ['17496/8518', '17496_8518', '=17496/8518']) {
+      const found = await tree.search({ keyword, nouns: ['zone'] });
+      expect(found.items).toMatchObject([{ refno: '17496_8518', name: '/1RS-WF05', owner: '9304_2' }]);
+    }
+    expect((await tree.search({ keyword: '17496/8518', nouns: ['bran'] })).items).toEqual([]);
+    expect(api.ancestors).toHaveBeenCalledTimes(1);
+    expect(api.children).toHaveBeenCalledTimes(1);
+  });
+
+  it('局部编号与一般名称不触发补查，不存在的编号不产生虚假结果', async () => {
+    const api = fakeApi();
+    const tree = createGenModelV1TreeSource({ api });
+    for (const keyword of ['8518', '/PIPE-17496/8518', '17496/8518-2']) {
+      expect((await tree.search({ keyword })).items).toEqual([]);
+    }
+    expect(api.ancestors).not.toHaveBeenCalled();
+    expect((await tree.search({ keyword: '17496/9999' })).items).toEqual([]);
+    expect(api.ancestors).toHaveBeenCalledTimes(1);
+  });
+
   it('search：noun 过滤在客户端做，不够一页就翻页，达到 limit 停', async () => {
     const pages: SearchResponse[] = [
       {

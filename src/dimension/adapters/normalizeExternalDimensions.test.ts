@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
+import { DEFAULT_DIMENSION_FORMAT, formatDimensionLabel } from '../kernel/format';
+import { deriveDimensionValue } from '../kernel/value';
+
 import {
   externalDimensionBounds,
   externalDimensionCategory,
@@ -67,6 +70,20 @@ describe('externalLayoutAuthority', () => {
 });
 
 describe('normalizeExternalDimension', () => {
+  it.each([
+    ['approximate', 'WALL ≈1500mm'],
+    ['invalid', 'SCTN （过期）≈1300mm'],
+    ['invalid', '（重算失败，旧值）64mm ⊥'],
+  ] as const)('preserves the source label and %s line style without duplicate prefixes', (role, authoritativeText) => {
+    const record = linearRecord(false);
+    if (!('kind' in record.layout)) throw new Error('expected linear layout');
+    const input = normalizeExternalDimension({ ...record, role, layout: { ...record.layout, authoritativeText } });
+    if (!('kind' in input)) throw new Error('expected linear layout');
+    expect(input.role).toBe(role);
+    expect(formatDimensionLabel(input, deriveDimensionValue(input), DEFAULT_DIMENSION_FORMAT))
+      .toEqual({ ok: true, text: authoritativeText });
+  });
+
   it('keeps the record id and role over the layout copy and leaves the geometry alone', () => {
     const normalized = normalizeExternalDimension(linearRecord(false));
 

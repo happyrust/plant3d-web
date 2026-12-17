@@ -54,19 +54,19 @@ describe('RenderModeSettingsPanel', () => {
       createLocalStorageMock() as unknown as Storage;
   });
 
-  it('两种模式、两套预设、四个后处理开关都展示出来；默认 web 标准且 E3D 项禁用', async () => {
+  it('两种模式、两套预设、四个后处理开关都展示出来；默认选中标准模式并禁用 E3D 选项', async () => {
     const { host, unmount } = await mountPanel();
 
     expect(host.textContent).toContain('渲染模式');
-    expect(host.textContent).toContain('web 标准');
+    expect(host.textContent).toContain('标准');
     expect(host.textContent).toContain('E3D 外观');
-    expect(host.textContent).toContain('出厂 E3D 3.1');
-    expect(host.textContent).toContain('本机真机');
+    expect(host.textContent).toContain('E3D 3.1 默认');
+    expect(host.textContent).toContain('纯灰背景');
     for (const key of ['hlr', 'ao', 'gradient', 'aa']) {
       expect(q<HTMLInputElement>(host, `render-mode-effect-${key}`).disabled).toBe(true);
     }
-    expect(q<HTMLButtonElement>(host, 'render-mode-option-pbr').getAttribute('aria-checked')).toBe('true');
-    expect(q<HTMLButtonElement>(host, 'render-mode-option-sgl').getAttribute('aria-checked')).toBe('false');
+    expect(q<HTMLButtonElement>(host, 'render-mode-option-pbr').getAttribute('aria-pressed')).toBe('true');
+    expect(q<HTMLButtonElement>(host, 'render-mode-option-sgl').getAttribute('aria-pressed')).toBe('false');
     expect(q<HTMLInputElement>(host, 'render-mode-preset-e3d31-factory').disabled).toBe(true);
     expect(q<HTMLElement>(host, 'render-mode-url-hint').textContent).toBe('?dtx_look=pbr');
 
@@ -81,7 +81,7 @@ describe('RenderModeSettingsPanel', () => {
 
     expect(store.mode.value).toBe('sgl');
     expect(localStorage.getItem('dtx_look')).toBe('sgl');
-    expect(q<HTMLButtonElement>(host, 'render-mode-option-sgl').getAttribute('aria-checked')).toBe('true');
+    expect(q<HTMLButtonElement>(host, 'render-mode-option-sgl').getAttribute('aria-pressed')).toBe('true');
     expect(q<HTMLInputElement>(host, 'render-mode-preset-e3d31-factory').disabled).toBe(false);
     expect(q<HTMLInputElement>(host, 'render-mode-preset-e3d31-factory').checked).toBe(true);
     for (const key of ['hlr', 'ao', 'gradient', 'aa']) {
@@ -138,7 +138,7 @@ describe('RenderModeSettingsPanel', () => {
     store.setAo(false);
     await nextTick();
 
-    expect(q<HTMLButtonElement>(host, 'render-mode-option-sgl').getAttribute('aria-checked')).toBe('true');
+    expect(q<HTMLButtonElement>(host, 'render-mode-option-sgl').getAttribute('aria-pressed')).toBe('true');
     expect(q<HTMLInputElement>(host, 'render-mode-effect-ao').checked).toBe(false);
     expect(q<HTMLInputElement>(host, 'render-mode-effect-hlr').checked).toBe(true);
 

@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 
+import type { ReferenceFrameErrorCode } from '@/measurement/reference-frame';
+
 import {
   computationWarningsText,
   measurementMethodBadge,
 } from '@/composables/measurementMethodLabel';
 import {
   formatMeasurementSnapLabel,
+  measurementDisplayLabel,
   getCachedNounForRefno,
   requestNounForRefno,
 } from '@/composables/measurementSnapLabel';
@@ -35,11 +38,16 @@ import {
   type MeasurementUnitSystem,
 } from '@/measurement/units/measurementUnits';
 import { formatPdmsRef } from '@/utils/pdmsRefno';
+import { nounLabel } from '@/utils/propertyDisplay';
 import {
   buildAngleMeasurementResultRows,
   buildDistanceMeasurementResultRows,
   buildPerpendicularMeasurementResultRows,
+  buildMeasurementValueText,
   computeDistanceMeasurementResultInFrame,
+  formatMeasurementSummary,
+  formatPerpendicularMeasurementInfo,
+  measurementResultLabel,
   formatShortestMeasurementInfo,
 } from '@/utils/xeokitMeasurementFormat';
 
@@ -52,17 +60,59 @@ const unitSettings = useUnitSettingsStore();
 const measurementStyle = useXeokitMeasurementStyleStore();
 const referenceFrame = useMeasurementReferenceFrameStore();
 
-const result = computed(() => store.measurementDraftResult.value);
+const frameErrorMessages: Record<ReferenceFrameErrorCode, string> = {
+  INVALID_WRT_INPUT: '请检查构件编号',
+  CURRENT_ELEMENT_UNSET: '请先选择构件',
+  CURRENT_ELEMENT_REFNO_INVALID: '当前构件编号无效',
+  REFERENCE_ELEMENT_NOT_FOUND: '未找到参考构件',
+  OWNER_UNAVAILABLE: '未找到上级构件',
+  FRAME_DATA_UNAVAILABLE: '参考系暂不可用，请重试',
+  INVALID_FRAME_DATA: '参考系数据无效',
+  NON_FINITE_FRAME_DATA: '参考系坐标无效',
+  SINGULAR_FRAME_BASIS: '参考轴无法确定',
+  LEFT_HANDED_FRAME_BASIS: '不支持左手坐标系',
+  NON_ORTHOGONAL_FRAME_BASIS: '参考轴不正交',
+  INVALID_TRANSFORM_INPUT: '坐标转换参数无效',
+  NON_FINITE_TRANSFORM_INPUT: '坐标值无效',
+};
+
+const isAngleMode = computed(() => store.toolMode.value === 'xeokit_measure_angle');
+const isPointMode = computed(() => store.toolMode.value === 'xeokit_measure_elevation_point');
+const isElevationMode = computed(() => isPointMode.value || store.toolMode.value === 'xeokit_measure_elevation_delta');
+const distanceVariant = computed(() => measurementStyle.state.distanceMeasureVariant);
+const result = computed(() => {
+  if (isAngleMode.value || isElevationMode.value) return null;
+  const draft = store.measurementDraftResult.value;
+  if (!draft || Boolean(draft.shortest) !== (distanceVariant.value === 'shortest')) return null;
+  return draft;
+});
+
+const elevation = computed(() => {
+  if (!isElevationMode.value) return null;
+  const records = isPointMode.value
+    ? store.xeokitElevationPointMeasurements.value
+    : store.xeokitElevationDeltaMeasurements.value;
+  if (!records.length) return null;
+  const record = records.reduce((latest, item) => item.createdAt >= latest.createdAt ? item : latest);
+  const frame = referenceFrame.resolvedFrame.value;
+  const unit = unitSettings.displayUnit.value;
+  const precision = unitSettings.precision.value;
+  return {
+    value: buildMeasurementValueText(record, unit, precision, frame),
+    detail: formatMeasurementSummary(record, unit, precision, { referenceFrame: frame }),
+    badge: measurementMethodBadge(record.provenance) || (record.approximate ? '近似' : ''),
+    warnings: computationWarningsText(record.provenance?.warnings),
+  };
+});
 
 /**
- * E3D 的 Measure Angle 是另一张窗体（`gphAngleMeasure`），结果表三行 Angle /
- * Direction1 / Direction2，测完一次就停在最后那一条上等下一次。Web 这边角度没有
- * 「草稿结果」这一层，第三击直接落成记录，所以角度模式下取最新那条记录来显示。
+ * 三点角和两线夹角共用结果表，各自保留最近一次测量。
  */
-const isAngleMode = computed(() => store.toolMode.value === 'xeokit_measure_angle');
+const angleVariant = computed(() => measurementStyle.state.angleMeasureVariant);
 const latestAngleMeasurement = computed(() => {
   if (!isAngleMode.value) return null;
-  const list = store.xeokitAngleMeasurements.value;
+  const twoLines = angleVariant.value === 'two-line';
+  const list = store.xeokitAngleMeasurements.value.filter(record => Boolean(record.lineAngle) === twoLines);
   if (list.length === 0) return null;
   return list.reduce((latest, item) => (item.createdAt >= latest.createdAt ? item : latest));
 });
@@ -110,14 +160,20 @@ const angleRows = computed(() => {
     referenceFrame.resolvedFrame.value,
     angleUnits.value,
     record.lineAngle ?? null,
+    'symbol',
   );
 });
 
-// E3D Design 功能区「Measure」下拉里角度有两个按钮：Angle 3 Points / Angle 2 Lines，同一张结果表。
-const angleVariant = computed(() => measurementStyle.state.angleMeasureVariant);
+const angleUnitLabels: Record<MeasurementAngleUnit, string> = {
+  default: '默认（度）',
+  degrees: '度 (°)',
+  radians: '弧度 (rad)',
+  gradians: '百分度 (gon)',
+};
+
 const angleVariantOptions: readonly { value: AngleMeasureVariant; label: string }[] = [
-  { value: 'three-point', label: 'Angle 3 Points' },
-  { value: 'two-line', label: 'Angle 2 Lines' },
+  { value: 'three-point', label: '三点角度' },
+  { value: 'two-line', label: '两线夹角' },
 ];
 function setAngleVariant(event: Event): void {
   const variant = (event.target as HTMLSelectElement).value as AngleMeasureVariant;
@@ -130,9 +186,9 @@ const lineAngleText = computed(() => {
   if (!info) return '';
   const pair = info.kind === 'line-plane' ? '线 × 面' : '线 × 线';
   const root = info.kind === 'line-plane'
-    ? (info.inPlane ? '线在面内（0°）' : '弧心 = 线与面的交点')
-    : (info.skew ? '异面：弧心取第一条线上离第二条最近的点' : '弧心 = 两线交点');
-  return `${pair} · ${info.firstLabel || '第一条线'} × ${info.secondLabel || '第二项'} · ${root}`;
+    ? (info.inPlane ? '线在面内（0°）' : '弧心在线面交点')
+    : (info.skew ? '异面线，弧心取第一条线上的最近点' : '弧心在两线交点');
+  return `${pair} · ${measurementDisplayLabel(info.firstLabel) || '第一条线'} × ${measurementDisplayLabel(info.secondLabel) || '第二项'} · ${root}`;
 });
 
 // E3D Measure Angle 的 Units 框：Unit 四档 + Decimal Places（0–8，越界打回 2 并报错）。
@@ -149,15 +205,18 @@ function setAngleUnit(event: Event): void {
 }
 
 function setAngleDecimals(event: Event): void {
-  const raw = (event.target as HTMLInputElement).value;
-  angleDecimalsDraft.value = raw;
+  const input = event.target as HTMLInputElement;
+  const raw = input.value;
   if (!isMeasurementAngleDecimalsValid(raw)) {
-    angleDecimalsError.value = 'Value must be between 0 and 8';
+    angleDecimalsError.value = `请输入 0 至 8 的整数。已恢复为 ${DEFAULT_MEASUREMENT_ANGLE_DECIMALS} 位。`;
     measurementStyle.updateMeasurementAngleUnits({ decimalPlaces: DEFAULT_MEASUREMENT_ANGLE_DECIMALS });
     angleDecimalsDraft.value = String(DEFAULT_MEASUREMENT_ANGLE_DECIMALS);
+    input.value = angleDecimalsDraft.value;
     return;
   }
   angleDecimalsError.value = null;
+  angleDecimalsDraft.value = String(Number(raw));
+  input.value = angleDecimalsDraft.value;
   measurementStyle.updateMeasurementAngleUnits({ decimalPlaces: Number(raw) });
 }
 const interpretedResult = computed(() => {
@@ -177,10 +236,9 @@ const perpendicularInfo = computed(() => result.value?.perpendicular ?? null);
  * 只多一行说明两端 witness 是怎么来的。E3D 没有这个入口——它的 Measure Shortest 永远是
  * 两拾中点距离（golden MD §32 / §33），所以下拉里不写成 E3D 的按钮名。
  */
-const distanceVariant = computed(() => measurementStyle.state.distanceMeasureVariant);
 const distanceVariantOptions: readonly { value: DistanceMeasureVariant; label: string }[] = [
-  { value: 'point-to-point', label: 'Point to Point' },
-  { value: 'shortest', label: 'Shortest（Web 增强）' },
+  { value: 'point-to-point', label: '两点距离' },
+  { value: 'shortest', label: '最短距离' },
 ];
 function setDistanceVariant(event: Event): void {
   const variant = (event.target as HTMLSelectElement).value as DistanceMeasureVariant;
@@ -197,9 +255,14 @@ const shortestText = computed(() => {
 const unitSelection = computed(() => measurementStyle.state.measurementUnits);
 // E3D 还有一档 Imperial，本项目不做（方案 §7 Q4，用户 2026-09-14 拍板）。
 const unitSystemOptions: readonly { value: MeasurementUnitSystem; label: string }[] = [
-  { value: 'default', label: 'Default' },
-  { value: 'metric', label: 'Metric' },
+  { value: 'default', label: '默认' },
+  { value: 'metric', label: '公制' },
 ];
+const displayUnitLabels: Record<MeasurementDisplayUnit, string> = {
+  MM: '毫米 mm',
+  CM: '厘米 cm',
+  METRE: '米 m',
+};
 const displayUnitOptions = computed(() => measurementDisplayUnitOptions(unitSelection.value.unitSystem));
 const selectedDisplayUnit = computed(() => measurementSelectedDisplayUnit(unitSelection.value));
 const distanceFormat = computed(() => resolveMeasurementDistanceFormat(unitSelection.value, {
@@ -267,7 +330,9 @@ function setExplicitWrt(event: Event): void {
   referenceFrame.setExplicitRefno((event.target as HTMLInputElement).value);
 }
 
-function resolveWrt(): void {
+function resolveWrt(event: Event): void {
+  if (event instanceof KeyboardEvent && event.isComposing) return;
+  if (referenceFrame.isResolving.value || perpendicularInfo.value) return;
   void referenceFrame.resolveCurrent();
 }
 
@@ -275,8 +340,8 @@ function pointText(point: MeasurementPoint): string {
   const refno = point.sourceInfo?.refno ?? null;
   if (refno) requestNounForRefno(refno);
   const text = formatMeasurementSnapLabel({
-    label: point.sourceInfo?.label,
-    noun: getCachedNounForRefno(refno),
+    label: measurementDisplayLabel(point.sourceInfo?.label),
+    noun: nounLabel(getCachedNounForRefno(refno)),
     refno,
   });
   return text || formatPdmsRef(point.entityId);
@@ -304,296 +369,294 @@ onMounted(() => {
 </script>
 
 <template>
-  <div data-testid="measurement-result-inspector"
-    class="rounded-md border border-border bg-background p-3">
-    <div class="flex items-center justify-between gap-2">
-      <div class="text-sm font-semibold">测量结果</div>
-      <div data-testid="measurement-wrt-active"
-        class="text-xs text-muted-foreground">
-        wrt: {{ perpendicularInfo ? 'World（垂距模式固定）' : referenceFrame.resolvedLabel.value }}
+  <div data-testid="measurement-result-inspector">
+    <div class="m-section">
+      <div v-if="!isAngleMode && !isElevationMode" data-testid="measurement-units-controls">
+        <div class="result-fields">
+          <label for="measurement-distance-variant">距离方式</label>
+          <select id="measurement-distance-variant"
+            data-testid="measurement-distance-variant"
+            :value="distanceVariant"
+            @change="setDistanceVariant">
+            <option v-for="option in distanceVariantOptions" :key="option.value" :value="option.value">
+              {{ option.label }}
+            </option>
+          </select>
+          <label for="measurement-unit-system">单位制</label>
+          <select id="measurement-unit-system"
+            data-testid="measurement-unit-system"
+            :value="unitSelection.unitSystem"
+            @change="setUnitSystem">
+            <option v-for="option in unitSystemOptions" :key="option.value" :value="option.value">
+              {{ option.label }}
+            </option>
+          </select>
+          <label for="measurement-display-unit">显示单位</label>
+          <select id="measurement-display-unit"
+            data-testid="measurement-display-unit"
+            :disabled="displayUnitOptions.length === 0"
+            :value="selectedDisplayUnit ?? ''"
+            @change="setDisplayUnit">
+            <option v-if="displayUnitOptions.length === 0" value="">
+              全局（{{ unitSettings.displayUnit.value }}）
+            </option>
+            <option v-for="option in displayUnitOptions" :key="option.token" :value="option.token">
+              {{ displayUnitLabels[option.token] }}
+            </option>
+          </select>
+        </div>
       </div>
-    </div>
 
-    <div v-if="!isAngleMode"
-      data-testid="measurement-units-controls"
-      class="mt-2 rounded-md border border-border bg-muted/20 p-2">
-      <div class="flex flex-wrap items-center gap-2">
-        <label class="text-xs text-muted-foreground" for="measurement-distance-variant">Distance</label>
-        <select id="measurement-distance-variant"
-          data-testid="measurement-distance-variant"
-          class="h-8 rounded-md border border-input bg-background px-2 text-xs"
-          aria-label="距离测量入口：Point to Point（两点）/ Shortest（两组几何的最短距离，Web 增强）"
-          :value="distanceVariant"
-          @change="setDistanceVariant">
-          <option v-for="option in distanceVariantOptions"
-            :key="option.value"
-            :value="option.value">
-            {{ option.label }}
-          </option>
-        </select>
-        <label class="text-xs text-muted-foreground" for="measurement-unit-system">
-          Unit type
-        </label>
-        <select id="measurement-unit-system"
-          data-testid="measurement-unit-system"
-          class="h-8 rounded-md border border-input bg-background px-2 text-xs"
-          :value="unitSelection.unitSystem"
-          @change="setUnitSystem">
-          <option v-for="option in unitSystemOptions"
-            :key="option.value"
-            :value="option.value">
-            {{ option.label }}
-          </option>
-        </select>
-        <label class="text-xs text-muted-foreground" for="measurement-display-unit">
-          Display Unit
-        </label>
-        <select id="measurement-display-unit"
-          data-testid="measurement-display-unit"
-          class="h-8 rounded-md border border-input bg-background px-2 text-xs disabled:opacity-50"
-          :disabled="displayUnitOptions.length === 0"
-          :value="selectedDisplayUnit ?? ''"
-          @change="setDisplayUnit">
-          <option v-if="displayUnitOptions.length === 0" value="">
-            （随全局单位设置）
-          </option>
-          <option v-for="option in displayUnitOptions"
-            :key="option.token"
-            :value="option.token">
-            {{ option.label }}
-          </option>
-        </select>
+      <div v-if="isAngleMode" data-testid="measurement-angle-units-controls">
+        <div class="result-fields">
+          <label for="measurement-angle-variant">角度方式</label>
+          <select id="measurement-angle-variant"
+            data-testid="measurement-angle-variant"
+            :value="angleVariant"
+            @change="setAngleVariant">
+            <option v-for="option in angleVariantOptions" :key="option.value" :value="option.value">
+              {{ option.label }}
+            </option>
+          </select>
+          <label for="measurement-angle-unit">角度单位</label>
+          <select id="measurement-angle-unit"
+            data-testid="measurement-angle-unit"
+            :value="angleUnits.unit"
+            @change="setAngleUnit">
+            <option v-for="option in MEASUREMENT_ANGLE_UNITS" :key="option.value" :value="option.value">
+              {{ angleUnitLabels[option.value] }}
+            </option>
+          </select>
+          <label for="measurement-angle-decimals">小数位数</label>
+          <input id="measurement-angle-decimals"
+            data-testid="measurement-angle-decimals"
+            type="text"
+            inputmode="numeric"
+            :value="angleDecimalsDraft"
+            @change="setAngleDecimals" />
+        </div>
+        <div v-if="angleDecimalsError" data-testid="measurement-angle-decimals-error" class="m-error" role="alert">
+          {{ angleDecimalsError }}
+        </div>
       </div>
-    </div>
 
-    <div v-if="isAngleMode"
-      data-testid="measurement-angle-units-controls"
-      class="mt-2 rounded-md border border-border bg-muted/20 p-2">
-      <div class="flex flex-wrap items-center gap-2">
-        <label class="text-xs text-muted-foreground" for="measurement-angle-variant">Angle</label>
-        <select id="measurement-angle-variant"
-          data-testid="measurement-angle-variant"
-          class="h-8 rounded-md border border-input bg-background px-2 text-xs"
-          aria-label="角度测量入口：Angle 3 Points（三点）/ Angle 2 Lines（两线）"
-          :value="angleVariant"
-          @change="setAngleVariant">
-          <option v-for="option in angleVariantOptions"
-            :key="option.value"
-            :value="option.value">
-            {{ option.label }}
-          </option>
-        </select>
-        <label class="text-xs text-muted-foreground" for="measurement-angle-unit">Unit</label>
-        <select id="measurement-angle-unit"
-          data-testid="measurement-angle-unit"
-          class="h-8 rounded-md border border-input bg-background px-2 text-xs"
-          :value="angleUnits.unit"
-          @change="setAngleUnit">
-          <option v-for="option in MEASUREMENT_ANGLE_UNITS"
-            :key="option.value"
-            :value="option.value">
-            {{ option.label }}
-          </option>
-        </select>
-        <label class="text-xs text-muted-foreground" for="measurement-angle-decimals">
-          Decimal Places
-        </label>
-        <input id="measurement-angle-decimals"
-          data-testid="measurement-angle-decimals"
-          class="h-8 w-16 rounded-md border border-input bg-background px-2 text-xs"
-          type="text"
-          inputmode="numeric"
-          :value="angleDecimalsDraft"
-          @change="setAngleDecimals" />
-      </div>
-      <div v-if="angleDecimalsError"
-        data-testid="measurement-angle-decimals-error"
-        class="mt-1 text-xs text-destructive">
-        {{ angleDecimalsError }}
-      </div>
-    </div>
-
-    <div v-if="perpendicularInfo"
-      data-testid="measurement-perpendicular-info"
-      class="mt-2 rounded-md border border-border bg-muted/20 p-2 text-xs text-muted-foreground">
-      Perpendicular to ·
-      {{ perpendicularInfo.targetKind === 'line' ? '点→无限线'
-        : perpendicularInfo.targetKind === 'plane' ? '点→无限面' : '点→点（目标无轴向/面几何）' }}
-      <template v-if="perpendicularInfo.targetLabel">· {{ perpendicularInfo.targetLabel }}</template>
-    </div>
-
-    <div v-if="shortestInfo"
-      data-testid="measurement-shortest-info"
-      class="mt-2 rounded-md border border-border bg-muted/20 p-2 text-xs text-muted-foreground">
-      最短距离 · {{ shortestText }}
-    </div>
-
-    <div data-testid="measurement-wrt-controls"
-      class="mt-2 rounded-md border border-border bg-muted/20 p-2"
-      :class="perpendicularInfo ? 'pointer-events-none opacity-50' : ''"
-      :aria-disabled="perpendicularInfo ? 'true' : undefined">
-      <div class="flex flex-wrap items-center gap-2">
-        <label class="text-xs text-muted-foreground" for="measurement-wrt-mode">
-          参考系
-        </label>
-        <select id="measurement-wrt-mode"
-          data-testid="measurement-wrt-mode"
-          class="h-8 rounded-md border border-input bg-background px-2 text-xs"
-          :value="referenceFrame.mode.value"
-          @change="setWrtMode">
-          <option value="world">World</option>
-          <option value="current-element">当前元素 (CE)</option>
-          <option value="owner">Owner</option>
-          <option value="explicit-refno">refno / DBREF</option>
-        </select>
+      <div data-testid="measurement-wrt-controls"
+        class="m-stack"
+        :aria-disabled="perpendicularInfo ? 'true' : undefined">
+        <div class="m-field">
+          <label for="measurement-wrt-mode">参考系</label>
+          <div class="m-input">
+            <select id="measurement-wrt-mode"
+              :disabled="!!perpendicularInfo"
+              data-testid="measurement-wrt-mode"
+              :value="referenceFrame.mode.value"
+              @change="setWrtMode">
+              <option value="world">世界坐标系</option>
+              <option value="current-element">当前构件</option>
+              <option value="owner">上级构件</option>
+              <option value="explicit-refno">指定构件</option>
+            </select>
+            <button type="button"
+              data-testid="measurement-wrt-apply"
+              :disabled="!!perpendicularInfo || referenceFrame.isResolving.value"
+              @click="resolveWrt">
+              {{ referenceFrame.isResolving.value ? '解析中…' : '重算' }}
+            </button>
+          </div>
+        </div>
         <input v-if="referenceFrame.mode.value === 'explicit-refno'"
           data-testid="measurement-wrt-refno"
-          class="h-8 min-w-44 flex-1 rounded-md border border-input bg-background px-2 text-xs"
           type="text"
-          placeholder="例如 24381/145018 或 DBREF =24381/145018"
+          placeholder="构件编号，如 24381/145018"
+          aria-label="参考构件编号"
+          :disabled="!!perpendicularInfo"
           :value="referenceFrame.explicitRefno.value"
           @input="setExplicitWrt"
           @keydown.enter.prevent="resolveWrt" />
-        <button type="button"
-          data-testid="measurement-wrt-apply"
-          class="h-8 rounded-md border border-input bg-background px-2 text-xs hover:bg-muted disabled:opacity-50"
-          :disabled="referenceFrame.isResolving.value"
-          @click="resolveWrt">
-          {{ referenceFrame.isResolving.value ? '解析中…' : '重算' }}
-        </button>
+        <div v-if="!perpendicularInfo && !referenceFrame.resolutionError.value && referenceFrame.mode.value !== 'world'"
+          class="m-help"
+          data-testid="measurement-wrt-status">
+          {{ referenceFrame.resolvedLabel.value }} ·
+          {{ referenceFrame.axisLabels.value.join('/') }}
+        </div>
+        <div v-if="!perpendicularInfo && referenceFrame.resolutionError.value"
+          data-testid="measurement-wrt-error"
+          class="m-error"
+          role="alert">
+          {{ frameErrorMessages[referenceFrame.resolutionError.value.code] }}。仍使用{{ referenceFrame.resolvedLabel.value }}。
+        </div>
       </div>
-      <div data-testid="measurement-wrt-status"
-        class="mt-1 text-xs text-muted-foreground">
-        当前 {{ referenceFrame.resolvedLabel.value }} ·
-        {{ referenceFrame.axisLabels.value.join('/') }}
-      </div>
-      <div v-if="referenceFrame.resolutionError.value"
-        data-testid="measurement-wrt-error"
-        class="mt-1 text-xs text-destructive">
-        WRT 未应用（{{ referenceFrame.resolutionError.value.code }}）：
-        {{ referenceFrame.resolutionError.value.message }}；结果仍按
-        {{ referenceFrame.resolvedLabel.value }} 显示。
-      </div>
-    </div>
-
-    <template v-if="isAngleMode">
-      <div v-if="angleRows.length === 0" class="mt-2 text-xs text-muted-foreground">
-        {{ angleVariant === 'two-line'
-          ? '先拾一条线，再拾一条线或一个面，在此显示 Decimal Angle / DMS / Direction1 / Direction2。'
-          : '完成一次三点角度测量后在此显示 Angle / Direction1 / Direction2。' }}
-      </div>
-      <dl v-else data-testid="measurement-angle-result" class="mt-2 flex flex-col gap-1 text-xs">
-        <div v-for="row in angleRows"
-          :key="row.key"
-          :data-testid="rowTestId(row.key)"
-          class="flex items-start gap-2"
-          :class="row.key === 'angle' ? 'text-sm font-semibold' : ''">
-          <dt class="w-24 shrink-0 text-muted-foreground">{{ row.label }}</dt>
-          <dd class="tabular-nums">
-            {{ row.valueText }}
-            <span v-if="row.key === 'angle' && angleBadgeText"
-              data-testid="measurement-angle-accuracy-badge"
-              class="ml-1 text-xs font-normal text-amber-700">{{ angleBadgeText }}</span>
-          </dd>
-        </div>
-        <div v-if="angleWarningsText" class="flex items-start gap-2">
-          <dt class="w-24 shrink-0 text-muted-foreground">提示</dt>
-          <dd data-testid="measurement-angle-warnings" class="min-w-0 break-all text-amber-700">
-            {{ angleWarningsText }}
-          </dd>
-        </div>
-        <div v-if="lineAngleInfo" class="flex items-start gap-2">
-          <dt class="w-24 shrink-0 text-muted-foreground">两线夹角</dt>
-          <dd data-testid="measurement-angle-line-info" class="min-w-0 break-all">
-            {{ lineAngleText }}
-          </dd>
-        </div>
-        <div v-else class="flex items-start gap-2">
-          <dt class="w-24 shrink-0 text-muted-foreground">顶点 → 两臂</dt>
-          <dd data-testid="measurement-angle-points" class="min-w-0 break-all">
-            {{ angleRootText }} → {{ angleFirstText }} / {{ angleSecondText }}
-          </dd>
-        </div>
-      </dl>
-    </template>
-
-    <div v-else-if="!result" class="mt-2 text-xs text-muted-foreground">
-      完成一次测量后在此显示 距离 / Offset / 起终点。
-    </div>
-
-    <template v-else>
-      <dl class="mt-2 flex flex-col gap-1 text-xs">
-        <div v-for="row in resultRows"
-          :key="row.key"
-          :data-testid="rowTestId(row.key)"
-          class="flex items-start gap-2"
-          :class="row.key === 'distance' ? 'text-sm font-semibold' : ''">
-          <dt class="w-24 shrink-0 text-muted-foreground">{{ row.label }}</dt>
-          <dd class="tabular-nums">
-            {{ row.valueText }}
-            <span v-if="row.key === 'distance' && distanceBadgeText"
-              data-testid="measurement-distance-accuracy-badge"
-              class="ml-1 text-xs font-normal text-amber-700">{{ distanceBadgeText }}</span>
-          </dd>
-        </div>
-        <div v-if="distanceWarningsText" class="flex items-start gap-2">
-          <dt class="w-24 shrink-0 text-muted-foreground">提示</dt>
-          <dd data-testid="measurement-distance-warnings" class="min-w-0 break-all text-amber-700">
-            {{ distanceWarningsText }}
-          </dd>
-        </div>
-        <div class="flex items-start gap-2">
-          <dt class="w-24 shrink-0 text-muted-foreground">起点 → 终点</dt>
-          <dd data-testid="measurement-result-points" class="min-w-0 break-all">
-            {{ originText }} → {{ targetText }}
-          </dd>
-        </div>
-      </dl>
-    </template>
-
-    <div class="mt-3 flex flex-col gap-2 border-t border-border pt-2">
-      <label class="flex cursor-pointer items-center gap-2 text-xs">
-        <input type="checkbox"
-          data-testid="measurement-result-show-direct-toggle"
-          class="h-3.5 w-3.5 accent-primary"
-          :checked="measurementStyle.state.showDirectLinearDimension"
-          aria-label="显示直接斜线尺寸"
-          @change="setShowDirectLinearDimension(($event.target as HTMLInputElement).checked)" />
-        <span>显示直接斜线尺寸</span>
-      </label>
-
-      <label class="flex cursor-pointer items-center gap-2 text-xs"
-        :class="distanceVariant === 'shortest' ? 'cursor-not-allowed opacity-50' : ''">
-        <input type="checkbox"
-          data-testid="measurement-result-perpendicular-toggle"
-          class="h-3.5 w-3.5 accent-primary"
-          :checked="measurementStyle.state.perpendicularTo"
-          :disabled="distanceVariant === 'shortest'"
-          aria-label="Perpendicular to：测到目标线/面的垂距"
-          @change="setPerpendicularTo(($event.target as HTMLInputElement).checked)" />
-        <span>Perpendicular to（第二点取轴线 / 圆面时测垂距{{ distanceVariant === 'shortest' ? '；Shortest 下不适用' : '' }}）</span>
-      </label>
-
-      <div class="flex items-center justify-between gap-2">
-        <label class="flex cursor-pointer items-center gap-2 text-xs">
+      <div v-if="!isAngleMode && !isElevationMode" class="measurement-options">
+        <label class="m-check">
           <input type="checkbox"
-            data-testid="measurement-result-keep-toggle"
-            class="h-3.5 w-3.5 accent-primary"
-            :checked="measurementStyle.state.keepMeasurementAnnotation"
-            aria-label="测量后保留为标注"
-            @change="setKeepMeasurementAnnotation(($event.target as HTMLInputElement).checked)" />
-          <span>测量后保留为标注</span>
+            data-testid="measurement-result-show-direct-toggle"
+            :checked="measurementStyle.state.showDirectLinearDimension"
+            aria-label="显示直线尺寸"
+            @change="setShowDirectLinearDimension(($event.target as HTMLInputElement).checked)" />
+          <span>显示直线尺寸</span>
         </label>
-        <button v-if="result && !persisted"
-          type="button"
-          data-testid="measurement-result-persist-now"
-          class="h-8 rounded-md border border-input bg-background px-2 text-xs hover:bg-muted"
-          title="把当前临时结果保留为可管理的测量标注"
-          @click="persistNow">
-          保留本次
-        </button>
-        <span v-else-if="result" class="text-xs text-muted-foreground">已保留</span>
+
+        <label v-if="distanceVariant === 'shortest'" class="m-check">
+          <input type="checkbox"
+            data-testid="measurement-shortest-axis-toggle"
+            :checked="measurementStyle.state.shortestShowAxisBreakdown"
+            @change="measurementStyle.updateStyle({ shortestShowAxisBreakdown: ($event.target as HTMLInputElement).checked })" />
+          <span>标注轴向分量</span>
+        </label>
+        <label v-else class="m-check">
+          <input type="checkbox"
+            data-testid="measurement-result-perpendicular-toggle"
+            :checked="measurementStyle.state.perpendicularTo"
+            title="测量点到轴线或平面的垂直距离"
+            @change="setPerpendicularTo(($event.target as HTMLInputElement).checked)" />
+          <span>测量垂距</span>
+        </label>
+
+        <div class="m-row m-between">
+          <label class="m-check">
+            <input type="checkbox"
+              data-testid="measurement-result-keep-toggle"
+              :checked="measurementStyle.state.keepMeasurementAnnotation"
+              aria-label="自动保留标注"
+              @change="setKeepMeasurementAnnotation(($event.target as HTMLInputElement).checked)" />
+            <span>自动保留标注</span>
+          </label>
+          <button v-if="result && !persisted"
+            type="button"
+            data-testid="measurement-result-persist-now"
+            title="保留本次测量标注"
+            @click="persistNow">
+            保留本次
+          </button>
+          <span v-else-if="result">已保留</span>
+        </div>
       </div>
+    </div>
+    <div class="m-heading">
+      <span>测量结果</span>
+      <span class="m-subtle" data-testid="measurement-wrt-active">
+        {{ perpendicularInfo ? '世界坐标系（固定）' : referenceFrame.resolvedLabel.value }}
+      </span>
+    </div>
+    <div class="m-section" aria-live="polite">
+      <template v-if="isAngleMode">
+        <div v-if="angleRows.length === 0" class="m-help">
+          {{ angleVariant === 'two-line' ? '先选线，再选线或面。' : '先选顶点，再在两边各选一点。' }}
+        </div>
+        <dl v-else data-testid="measurement-angle-result">
+          <div v-for="row in angleRows" :key="row.key" :data-testid="rowTestId(row.key)">
+            <dt>{{ measurementResultLabel(row) }}</dt>
+            <dd>
+              {{ row.valueText }}
+              <span v-if="row.key === 'angle' && angleBadgeText" data-testid="measurement-angle-accuracy-badge">
+                {{ angleBadgeText }}
+              </span>
+            </dd>
+          </div>
+          <div v-if="angleWarningsText">
+            <dt>提示</dt>
+            <dd data-testid="measurement-angle-warnings">
+              {{ angleWarningsText }}
+            </dd>
+          </div>
+          <div v-if="lineAngleInfo" class="measurement-source">
+            <dt>测量依据</dt>
+            <dd data-testid="measurement-angle-line-info">
+              {{ lineAngleText }}
+            </dd>
+          </div>
+          <div v-else class="measurement-source">
+            <dt>顶点与两边</dt>
+            <dd data-testid="measurement-angle-points">
+              {{ angleRootText }} → {{ angleFirstText }} / {{ angleSecondText }}
+            </dd>
+          </div>
+        </dl>
+      </template>
+
+      <template v-else-if="isElevationMode">
+        <div v-if="elevation" data-testid="measurement-elevation-result" class="m-stack">
+          <div class="m-row m-between">
+            <strong>{{ isPointMode ? '上次标高' : '上次高差' }}</strong>
+            <strong class="m-value">{{ elevation.value }}</strong>
+          </div>
+          <span>{{ elevation.detail }}</span>
+          <span v-if="elevation.badge" class="m-warning">{{ elevation.badge }}</span>
+          <span v-if="elevation.warnings" class="m-warning">{{ elevation.warnings }}</span>
+        </div>
+        <p v-else class="m-help">
+          {{ isPointMode ? '选一点测标高。' : '选两点测高差。' }}
+        </p>
+      </template>
+      <div v-else-if="!result" class="m-help">
+        {{
+          distanceVariant === 'shortest'
+            ? '任选两项，可选点、线或面。'
+            : measurementStyle.state.perpendicularTo
+              ? '先选点，再选轴线或平面。未选中线面时按两点测距。'
+              : '选择起点和终点。'
+        }}
+      </div>
+
+      <template v-else>
+        <dl>
+          <div v-for="row in resultRows" :key="row.key" :data-testid="rowTestId(row.key)">
+            <dt>{{ measurementResultLabel(row) }}</dt>
+            <dd>
+              {{ row.valueText }}
+              <span v-if="row.key === 'distance' && distanceBadgeText"
+                data-testid="measurement-distance-accuracy-badge">
+                {{ distanceBadgeText }}
+              </span>
+            </dd>
+          </div>
+          <div v-if="distanceWarningsText">
+            <dt>提示</dt>
+            <dd data-testid="measurement-distance-warnings">
+              {{ distanceWarningsText }}
+            </dd>
+          </div>
+          <div v-if="shortestInfo" class="measurement-source">
+            <dt>测量依据</dt>
+            <dd data-testid="measurement-shortest-info">{{ shortestText }}</dd>
+          </div>
+          <div v-else-if="perpendicularInfo" class="measurement-source">
+            <dt>测量依据</dt>
+            <dd data-testid="measurement-perpendicular-info">{{ formatPerpendicularMeasurementInfo(perpendicularInfo) }}</dd>
+          </div>
+          <div v-else>
+            <dt>起点 → 终点</dt>
+            <dd data-testid="measurement-result-points">{{ originText }} → {{ targetText }}</dd>
+          </div>
+        </dl>
+      </template>
     </div>
   </div>
 </template>
+
+<style scoped lang="scss">
+.result-fields {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(65px, 29%) minmax(0, 1fr);
+  gap: 7px 6px;
+}
+.result-fields label, dt { color: var(--m-muted); }
+.measurement-options { display: grid; gap: 3px; }
+dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 37%) minmax(0, 1fr);
+  align-items: baseline;
+  padding: 4px 0;
+  gap: 6px;
+}
+dl > div + div { border-top: 1px solid #e4eaf0; }
+dd { text-align: right; }
+dl > .measurement-source { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.measurement-source dd { text-align: left; }
+dd span { display: block; color: #8b4b00; font-weight: 400; font-size: 12px; }
+dl > div:first-child dd { color: var(--m-blue); font-size: 15px; font-weight: 600; }
+@container measure (max-width: 219px) {
+  .result-fields { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+}
+</style>

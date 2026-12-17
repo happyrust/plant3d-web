@@ -1,6 +1,8 @@
 /**
  * 「按名称」增量对比（ADR-098 / `GET /api/v1/name-diff`）的纯格式化与输入校验工具。
  */
+import { batchOf, isAbsorbed } from './incrementRecordFormat';
+
 import type {
   NameDiffCategoryDto,
   NameDiffReportDto,
@@ -27,29 +29,32 @@ export type NameDiffBatchOption = {
   from: number;
   to: number;
   ok: boolean;
+  applied?: boolean;
   at: string;
 };
 
-/** 从 `/api/v1/tasks` 的记录里挑出可按名称对比的已落地数据批次（按列表顺序保留最新）。 */
+/** 任务状态与数据水位分开。补模型和首次整库摄入没有可比较的增量窗口。 */
+export function nameDiffBatch(entry: TaskListEntryDto): NameDiffBatchOption | null {
+  const { dbnum, start_sesno: from, end_sesno: to, state } = entry;
+  if (entry.kind !== 'data_batch' || typeof dbnum !== 'number' || dbnum <= 0
+    || typeof from !== 'number' || typeof to !== 'number' || from <= 1 || from > to
+    || (state !== 'succeeded' && state !== 'partial' && state !== 'failed')
+    || isAbsorbed(entry)) return null;
+  const intent = entry.detail && 'intent' in entry.detail ? entry.detail.intent : undefined;
+  if (intent && intent !== 'apply_window') return null;
+  const batch = batchOf(entry);
+  const applied = state !== 'failed' && batch?.status === 'applied'
+    && batch.dbnum === dbnum && batch.start_sesno === from && batch.end_sesno === to;
+  return {
+    key: `${dbnum}|${from}|${to}|${entry.task_id}`,
+    taskId: entry.task_id, dbnum, from, to, applied,
+    ok: state === 'succeeded',
+    at: entry.finished_at ?? entry.created_at ?? '',
+  };
+}
+
 export function extractNameDiffBatches(tasks: readonly TaskListEntryDto[]): NameDiffBatchOption[] {
-  const out: NameDiffBatchOption[] = [];
-  for (const entry of tasks) {
-    if (entry.kind !== 'data_batch') continue;
-    if (typeof entry.dbnum !== 'number' || entry.dbnum <= 0) continue;
-    if (typeof entry.start_sesno !== 'number' || typeof entry.end_sesno !== 'number') continue;
-    if (entry.start_sesno > entry.end_sesno) continue;
-    if (entry.state !== 'succeeded' && entry.state !== 'partial' && entry.state !== 'failed') continue;
-    out.push({
-      key: `${entry.dbnum}|${entry.start_sesno}|${entry.end_sesno}|${entry.task_id}`,
-      taskId: entry.task_id,
-      dbnum: entry.dbnum,
-      from: entry.start_sesno,
-      to: entry.end_sesno,
-      ok: entry.state === 'succeeded',
-      at: entry.finished_at ?? entry.created_at ?? '',
-    });
-  }
-  return out;
+  return tasks.map(nameDiffBatch).filter((b): b is NameDiffBatchOption => b !== null);
 }
 
 export function parseScopeRefnosInput(raw: string): string[] {
@@ -280,7 +285,7 @@ export function formatNameDiffUnitRowCounts(unit: NameDiffUnitDto): string {
     .join(' · ');
 }
 
-export function sortNameDiffUnits(units: readonly NameDiffUnitDto[]): {
+export function sortNameDiffUnits(units: readonly NameDiffUnitDto[], limit = NAME_DIFF_UNIT_LIMIT): {
   total: number;
   notable: number;
   shown: NameDiffUnitDto[];
@@ -292,7 +297,7 @@ export function sortNameDiffUnits(units: readonly NameDiffUnitDto[]): {
   return {
     total: units.length,
     notable: notable.length,
-    shown: notable.concat(rest).slice(0, NAME_DIFF_UNIT_LIMIT),
+    shown: notable.concat(rest).slice(0, limit),
   };
 }
 
