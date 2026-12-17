@@ -123,6 +123,33 @@ describe('createGenModelV1TreeSource', () => {
     expect(one.truncated).toBe(true);
   });
 
+  it('取消一级成员读取时中止传输，忽略迟到结果且不记服务故障', async () => {
+    const stop = new AbortController();
+    const noteRequestFailure = vi.fn();
+    let transport: AbortSignal | undefined;
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    const api = fakeApi({
+      children: async (refno, options) => {
+        transport = options?.signal;
+        await gate;
+        return { source: 'direct', parent: refno, nodes: [BRAN] };
+      },
+    });
+    const tree = createGenModelV1TreeSource({ api, noteRequestFailure });
+    const result = tree.children('24381_101410', undefined, stop.signal);
+    await vi.waitFor(() => expect(transport).toBeDefined());
+    stop.abort();
+    resume();
+    expect(transport?.aborted).toBe(true);
+    await expect(result).resolves.toMatchObject({ success: false, children: [] });
+    transport = undefined;
+    await expect(tree.children('24381_101410', undefined, stop.signal))
+      .resolves.toMatchObject({ success: false, children: [] });
+    expect(transport).toBeUndefined();
+    expect(noteRequestFailure).not.toHaveBeenCalled();
+  });
+
   it('ancestors：a_b 归一、自己在前、末尾补虚拟根；虚拟根自己只回自己', async () => {
     const api = fakeApi();
     const tree = createGenModelV1TreeSource({ api });

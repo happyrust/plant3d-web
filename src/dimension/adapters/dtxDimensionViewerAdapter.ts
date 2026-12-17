@@ -142,6 +142,8 @@ export function createDtxDimensionViewerAdapter(input: Readonly<{
   getMillimetresToScene: () => Matrix4 | null | undefined;
   getContainer: () => HTMLElement | null | undefined;
   requestRender: () => void;
+  focusWorldBounds?: (box: Box3) => void;
+  focusPipeWorldBounds?: (box: Box3, unitsPerMetre: number) => void;
   getDpr?: () => number;
   /** Loaded model objects; omitted = billboard tags do not know about component boxes. */
   getDtxLayer?: () => DtxObjectBoundsSource | null | undefined;
@@ -224,6 +226,19 @@ export function createDtxDimensionViewerAdapter(input: Readonly<{
       };
     },
     requestRender: input.requestRender,
+    ...(input.focusPipeWorldBounds ? {
+      focusPipeBounds: ({ min, max }: DesignBox) => {
+        const transform = getDesignToWorld();
+        const world = new Box3(new Vector3(...min), new Vector3(...max)).applyMatrix4(transform);
+        input.focusPipeWorldBounds?.(world, transform.getMaxScaleOnAxis());
+      },
+    } : {}),
+    ...(input.focusWorldBounds ? {
+      focusBounds: ({ min, max }: DesignBox) => {
+        const world = new Box3(new Vector3(...min), new Vector3(...max)).applyMatrix4(getDesignToWorld());
+        input.focusWorldBounds?.(world);
+      },
+    } : {}),
     ...(input.getDtxLayer ? { queryLayoutObstacles, isSegmentBlocked } : {}),
     ...(input.getOverlayElements ? { getLayoutOverlays } : {}),
   };

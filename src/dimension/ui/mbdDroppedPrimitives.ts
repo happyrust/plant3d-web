@@ -9,6 +9,8 @@
  */
 import type { MbdV2Issue } from '../adapters/mbdV2Contract';
 
+import { mbdPackages, mbdSubjectRefno } from '@/composables/mbdPackages';
+
 /** 「一个图元不合契约、被拿掉」的规则号（plant-mbd `validity.rs` 的 `RULE_INVALID_PRIMITIVE`）。 */
 export const MBD_DROPPED_PRIMITIVE_RULE_ID = 'contract.invalid_primitive';
 
@@ -24,7 +26,7 @@ export type MbdDroppedPrimitive = Readonly<{
 }>;
 
 export type MbdDroppedPrimitivesOfSource = Readonly<{
-  /** 标注包的 refno（`mbd_refno` 里的那一项）。 */
+  /** 标注包归属对象的 refno。 */
   refno: string;
   dropped: readonly MbdDroppedPrimitive[];
 }>;
@@ -42,6 +44,9 @@ type SourceInput = Readonly<{
   refno: string;
   issues: readonly MbdV2Issue[];
   loadError: string | null;
+  subject?: Readonly<{ refno: string; noun: string }> | null;
+  deduplicatedInto?: string | null;
+  deleted?: boolean;
 }>;
 
 /** 诊断快照里用到的那几个字段（`MbdDiagnosticsSnapshot` 的子集，按结构取，不反向依赖 composable）。 */
@@ -61,12 +66,11 @@ export type MbdDroppedPrimitivesInput = Readonly<{
 export function summarizeMbdDroppedPrimitives(
   snapshot: MbdDroppedPrimitivesInput,
 ): MbdDroppedPrimitivesSummary | null {
-  const packages: readonly SourceInput[] = snapshot.sources.length > 0
+  const { accepted, packages } = mbdPackages<SourceInput>(snapshot.sources.length > 0
     ? snapshot.sources
-    : [{ refno: snapshot.sourceId ?? '', issues: snapshot.issues, loadError: snapshot.loadError }];
+    : [{ refno: snapshot.sourceId ?? '', issues: snapshot.issues, loadError: snapshot.loadError }]);
   const sources: MbdDroppedPrimitivesOfSource[] = [];
-  for (const entry of packages) {
-    if (entry.loadError !== null) continue;
+  for (const entry of accepted) {
     const dropped = entry.issues
       .filter(issue => issue.rule_id === MBD_DROPPED_PRIMITIVE_RULE_ID)
       .map((issue): MbdDroppedPrimitive => ({
@@ -75,7 +79,7 @@ export function summarizeMbdDroppedPrimitives(
         objectRefno: issue.object_refno ?? null,
         reason: issue.message,
       }));
-    if (dropped.length > 0) sources.push({ refno: entry.refno, dropped });
+    if (dropped.length > 0) sources.push({ refno: mbdSubjectRefno(entry), dropped });
   }
   if (sources.length === 0) return null;
   return {

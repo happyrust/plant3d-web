@@ -17,6 +17,7 @@ import {
 
 import { traceFramedGlyphRun } from '../kernel/glyph/glyphTrace';
 import {
+  layoutAlpha,
   resolveDimensionLineDash,
   resolveTagToneColor,
   resolveTagToneStrokeWidth,
@@ -956,22 +957,6 @@ function writeVec3(
   array[offset + 2] = value[2]!;
 }
 
-/**
- * Alpha a whole record paints at: 1 in engineering mode; in inspection mode
- * the theme's occluded alpha for records the layout pass flagged as sitting
- * behind model geometry, its visible alpha for the rest (S4, 2026-09-13).
- */
-export function layoutAlpha(
-  layout: LayoutResult,
-  theme: DimensionTheme,
-  displayMode: DimensionDisplayMode,
-): number {
-  if (displayMode !== 'inspection') return 1;
-  return layout.derived.occluded
-    ? theme.inspection.occludedAlpha
-    : theme.inspection.visibleAlpha;
-}
-
 function createMaterial(
   vertexShader: string,
   fragmentShader: string,
@@ -1507,6 +1492,7 @@ export class ThreeSceneDimensionPainter {
     theme: DimensionTheme,
     displayMode: DimensionDisplayMode,
   ): void {
+    this.setBlending(displayMode);
     this.lineBackBuffers = this.lineBuffers;
     this.lineBuffers = written;
     this.lines.geometry = written.geometry;

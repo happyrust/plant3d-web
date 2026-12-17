@@ -2,12 +2,14 @@
 import {
   computed,
   nextTick,
+  onMounted,
   onUnmounted,
   ref,
   shallowRef,
   watch,
 } from 'vue';
 
+import { formatPipeReference } from '../adapters/mbdV2ExternalAnnotations';
 import { externalDimensionCategory } from '../adapters/normalizeExternalDimensions';
 import { createRebindEditSession } from '../interaction/editSession';
 import { DEFAULT_DIMENSION_FORMAT } from '../kernel/format';
@@ -15,11 +17,13 @@ import { DEFAULT_DIMENSION_FORMAT } from '../kernel/format';
 import {
   isDimensionRebindAction,
   isExternalDimensionRecord,
+  isMbdChainSegment,
   rebindActionSlot,
 } from './dimensionBoundActions';
 import DimensionSemanticList from './DimensionSemanticList.vue';
 import DimensionToolbar from './DimensionToolbar.vue';
 import { expectedKindsFor, mbdAnnotationTypeLabel } from './mbdAnnotationTypes';
+import MbdChainPanel from './MbdChainPanel.vue';
 import {
   MBD_DROPPED_PRIMITIVE_RULE_ID,
   mbdDroppedPrimitivesHeadline,
@@ -30,7 +34,9 @@ import {
   groupMbdRecordsByFunction,
   mbdFunctionGroupVisibility,
   mbdFunctionOf,
+  toggleGroupHidden,
 } from './mbdFunctionGroups';
+import MbdPipePanel from './MbdPipePanel.vue';
 import PipeInformationPanel from './PipeInformationPanel.vue';
 
 import type { DimensionBoundAction } from './dimensionBoundActions';
@@ -41,13 +47,15 @@ import type { UserDimensionRecord } from '../domain/types';
 import type { DimensionSessionStatus } from '../interaction/pointerController';
 import type { LayoutResult } from '../kernel/types';
 
+import { activeMbdRefnos, hasMbdModelRoots } from '@/composables/mbdModelTargets';
+import { mbdPackages, mbdSourceState, mbdSubjectRefno } from '@/composables/mbdPackages';
 import {
   useMbdDiagnosticsStore,
   type MbdDiagnosticsSnapshot,
 } from '@/composables/useMbdDiagnosticsStore';
 import {
   MBD_INITIAL_OBJECT_LIMIT,
-  parseMbdObjectLimit,
+  mbdObjectLimitForSearch,
 } from '@/composables/useMbdExternalSync';
 import { usePipeInformationStore } from '@/composables/usePipeInformationStore';
 import { useUserStore } from '@/composables/useUserStore';
@@ -55,8 +63,8 @@ import { useViewerContext } from '@/composables/useViewerContext';
 import { emitToast } from '@/ribbon/toastBus';
 import {
   appendMbdRefno,
+  followsMbdModel,
   formatMbdRefnos,
-  parseMbdRefnos,
   removeMbdRefno,
 } from '@/utils/mbdRefnoParam';
 import {
@@ -88,6 +96,10 @@ const externalRecords = shallowRef<readonly ExternalDimensionRecord[]>(
 const hiddenExternalIds = shallowRef<readonly string[]>(
   [...(viewerContext.dimensionSystem.value?.externalRegistry.snapshot.hiddenIds ?? [])],
 );
+const pipeFocus = shallowRef<import('../viewport/pipeDisplayPolicy').PipeFocusState | null>(null);
+const isolatedPipe = ref<string | null>(null);
+const pipeSubjects = shallowRef<ReadonlySet<string>>(new Set());
+const hiddenByParentIds = shallowRef<ReadonlySet<string>>(new Set());
 const selectedId = ref<string | null>(null);
 /** 最近一次完整布局（`viewport.subscribeLayouts`），用来读 `derived.lodHidden` 这类逐帧结果。 */
 const viewportLayouts = shallowRef<readonly LayoutResult[]>(
@@ -133,7 +145,11 @@ watch(
       ...(system?.externalRegistry.snapshot.hiddenIds ?? []),
     ];
     selectedId.value = system?.viewport.getSelection() ?? null;
+    hiddenByParentIds.value = new Set();
+    isolatedPipe.value = null;
+    pipeSubjects.value = new Set();
     viewportLayouts.value = system?.viewport.getLayouts() ?? [];
+    pipeFocus.value = system?.viewport.getPipeFocus?.() ?? null;
     if (system) {
       unsubscribeDocument = system.document.subscribe((state) => {
         documentState.value = state;
@@ -144,9 +160,13 @@ watch(
       unsubscribeExternal = system.externalRegistry.subscribe((snapshot) => {
         externalRecords.value = snapshot.records;
         hiddenExternalIds.value = [...snapshot.hiddenIds];
+        hiddenByParentIds.value = snapshot.hiddenByParentIds;
+        isolatedPipe.value = snapshot.isolatedPipe;
+        pipeSubjects.value = snapshot.pipeSubjects;
       });
       unsubscribeLayouts = system.viewport.subscribeLayouts((layouts) => {
         viewportLayouts.value = layouts;
+        pipeFocus.value = system.viewport.getPipeFocus?.() ?? null;
       });
       unsubscribeSession = system.pointer.subscribeSessionStatus((status) => {
         sessionStatus.value = status;
@@ -173,6 +193,22 @@ onUnmounted(() => {
 });
 
 const mbdDiagnostics = useMbdDiagnosticsStore().snapshot;
+const mbdPackageSummary = computed(() => mbdPackages(mbdDiagnostics.value.sources));
+const mbdSubjects = computed(() => mbdPackageSummary.value.accepted);
+const pipeReferences = computed(() => mbdSubjects.value.flatMap(source => source.pipeReference
+  ? [{ refno: mbdSubjectRefno(source), text: formatPipeReference(source.pipeReference), kind: source.pipeReference.kind }]
+  : []));
+const firstMappedInput = computed(() =>
+  mbdSubjects.value.find(source => mbdSubjectRefno(source) !== source.refno));
+const mbdSubjectSummary = computed(() => {
+  const inputs = mbdDiagnostics.value.sources;
+  const { accepted, merged } = mbdPackageSummary.value;
+  const mapped = firstMappedInput.value;
+  if (!merged.length && !mapped) return '';
+  if (inputs.length === 1 && mapped) return `输入 ${mapped.refno} → 归属对象 ${mbdSubjectRefno(mapped)}`;
+  const summary = `已处理 ${inputs.length} 个输入，接受 ${accepted.length} 个归属对象的标注包`;
+  return merged.length ? `${summary}，已归并 ${merged.length} 个重复输入` : summary;
+});
 
 /** 同一来源内尺寸在前、标注在后（ADR 0041 两分）。 */
 function byCategory(
@@ -193,6 +229,7 @@ const mbdFunctionGrouping = computed(() => groupMbdRecordsByFunction(externalRec
 const mbdFunctionGroupToggle = mbdFunctionGroupVisibility(
   () => hiddenExternalIds.value,
   () => viewerContext.dimensionSystem.value?.externalRegistry,
+  () => hiddenByParentIds.value,
 );
 
 /**
@@ -206,57 +243,50 @@ const mbdIsolineGrouping = computed(() => mbdFunctionGrouping.value.rest.some(
   record => record.source === 'mbd' && record.isolineIndex !== undefined,
 ));
 
-/**
- * 多源时把一条 MBD 记录归因到它的来源 BRAN。单源返回 `''`——那时所有记录同源，
- * 旧的裸 index 分组就是对的，不必引入复合键。
- *
- * 依据是记录 id 前缀：多 BRAN 同步时 id 已按 `${refno}:` 限定（见
- * `useMbdExternalSync.ts` 的 `qualify()`），所以前缀能反查来源。单包时 id 保持
- * 裸形态，正好落到 `''` 分支。
- */
-const sourceRefnoOf = (record: ExternalDimensionRecord): string => {
-  const sources = mbdDiagnostics.value.sources;
-  if (sources.length <= 1) return '';
-  for (const source of sources) {
-    if (record.id.startsWith(`${source.refno}:`)) return source.refno;
+// 同一轮内各归属对象的直段独立编号。无归属字段的旧记录仍支持前缀匹配。
+const isolineSources = computed(() => {
+  const sources = new Map<string, Map<number, MbdDiagnosticsSnapshot['isolines'][number]>>();
+  for (const source of mbdSubjects.value) {
+    sources.set(mbdSubjectRefno(source), new Map(source.isolines.map(row => [row.index, row])));
   }
-  return '';
-};
+  return sources;
+});
 
-/**
- * 分组键。各包的直段编号空间独立（每包都从 0 起），拍平后同号必然相撞——
- * 用 `(refno, index)` 复合键才不会把两个 BRAN 的「直段 0」合成一组。
- */
-const isolineGroupKey = (record: ExternalDimensionRecord): string =>
-  `${sourceRefnoOf(record)}\u0000${record.isolineIndex ?? ''}`;
+function sourceRefnoOf(record: ExternalDimensionRecord): string {
+  if (mbdDiagnostics.value.sources.length <= 1) return '';
+  if (record.mbdSubjectRefno) return record.mbdSubjectRefno;
+  const prefix = record.id.split(':', 1)[0]!;
+  return isolineSources.value.has(prefix) ? prefix : '';
+}
 
 const items = computed<readonly DimensionListItem[]>(() => {
   const user = documentState.value?.records ?? [];
   const { groups, rest } = mbdFunctionGrouping.value;
   const byFunction = groups.flatMap(group => group.records);
   if (!mbdIsolineGrouping.value) return [...user, ...byCategory(rest), ...byFunction];
-  const mbd = rest.filter(record => record.source === 'mbd');
-  // 按复合键分组，键顺序沿用首次出现的顺序，再按 (refno, index) 排序：
-  // refno 顺序与 `mbd_refno` 一致，同源内按直段编号升序。
-  const buckets = new Map<string, ExternalDimensionRecord[]>();
-  for (const record of mbd) {
-    if (record.isolineIndex === undefined) continue;
-    const key = isolineGroupKey(record);
-    const bucket = buckets.get(key);
+  // 同步按输入顺序发布，按归属对象首次出现的顺序分组，组内按直段编号排序。
+  const buckets = new Map<string, Map<number, ExternalDimensionRecord[]>>();
+  const unassigned: ExternalDimensionRecord[] = [];
+  for (const record of rest) {
+    if (record.source !== 'mbd') continue;
+    if (record.isolineIndex === undefined) {
+      unassigned.push(record);
+      continue;
+    }
+    const subject = sourceRefnoOf(record);
+    let rows = buckets.get(subject);
+    if (!rows) buckets.set(subject, rows = new Map());
+    const bucket = rows.get(record.isolineIndex);
     if (bucket) bucket.push(record);
-    else buckets.set(key, [record]);
+    else rows.set(record.isolineIndex, [record]);
   }
-  const keys = [...buckets.keys()].sort((a, b) => {
-    const [refnoA = '', indexA = ''] = a.split('\u0000');
-    const [refnoB = '', indexB = ''] = b.split('\u0000');
-    if (refnoA !== refnoB) return refnoA < refnoB ? -1 : 1;
-    return Number(indexA) - Number(indexB);
-  });
   return [
     ...user,
     ...byCategory(rest.filter(record => record.source !== 'mbd')),
-    ...keys.flatMap(key => byCategory(buckets.get(key) ?? [])),
-    ...byCategory(mbd.filter(record => record.isolineIndex === undefined)),
+    ...[...buckets.values()].flatMap(rows => [...rows.entries()]
+      .sort(([a], [b]) => a - b)
+      .flatMap(([, records]) => byCategory(records))),
+    ...byCategory(unassigned),
     ...byFunction,
   ];
 });
@@ -265,30 +295,17 @@ const isolinesByIndex = computed(() => new Map(
   mbdDiagnostics.value.isolines.map(isoline => [isoline.index, isoline] as const),
 ));
 
-/** 逐源的直段表，多源时按 `(refno, index)` 查；单源退化成顶层扁平表。 */
-const isolinesBySourceIndex = computed(() => {
-  const byKey = new Map<string, MbdDiagnosticsSnapshot['isolines'][number]>();
-  for (const source of mbdDiagnostics.value.sources) {
-    for (const isoline of source.isolines) {
-      byKey.set(`${source.refno}\u0000${isoline.index}`, isoline);
-    }
-  }
-  return byKey;
-});
-
-/** 组头里的毫米值：最多两位小数、去尾零（27 →「27 mm」，60.3 →「60.3 mm」，27.0000001 →「27 mm」）。 */
 function formatMm(value: number): string {
   return `${Number(value.toFixed(2))} mm`;
 }
 
-/** 组头：直段编号 + 表里的成员数 / 字高 / OD；表里没有这一行（悬空下标）就只报编号。 */
-function isolineGroupLabel(index: number, refno = ''): string {
-  // 多源时先查逐源表，避免同号直段取到别的 BRAN 的元数据；单源退回扁平表。
-  const isoline = (refno ? isolinesBySourceIndex.value.get(`${refno}\u0000${index}`) : undefined)
-    ?? isolinesByIndex.value.get(index);
-  if (!isoline) return `直段 ${index}`;
-  const prefix = refno ? `${refno} ` : '';
-  return `${prefix}直段 ${index} · 成员 ${isoline.members.length} · 字高 ${formatMm(isoline.cheight_mm)} · OD ${formatMm(isoline.od_mm)}`;
+function isolineGroupLabel(index: number, refno: string): string {
+  const isoline = mbdDiagnostics.value.sources.length > 1
+    ? isolineSources.value.get(refno)?.get(index)
+    : isolinesByIndex.value.get(index);
+  const title = refno ? `${refno} 直段 ${index}` : `直段 ${index}`;
+  if (!isoline) return title;
+  return `${title} · 成员 ${isoline.members.length} · 字高 ${formatMm(isoline.cheight_mm)} · OD ${formatMm(isoline.od_mm)}`;
 }
 
 function listGroupLabel(item: DimensionListItem): string | null {
@@ -305,7 +322,7 @@ function listGroupLabel(item: DimensionListItem): string | null {
 /** 负载的数据时点（T4.5）：按所有非空源的 `dbnum` 去重保序，单库写 `数据 dbnum@sesno`，多库写 `数据 dbnum@sesno 等 N 库`。 */
 const uniqueSourceVersions = computed(() => {
   const raw = mbdDiagnostics.value.sources.length > 0
-    ? mbdDiagnostics.value.sources.map(source => source.sourceVersion).filter(
+    ? mbdSubjects.value.map(source => source.sourceVersion).filter(
       (version): version is NonNullable<typeof version> => version !== null && version !== undefined,
     )
     : mbdDiagnostics.value.sourceVersion
@@ -362,7 +379,7 @@ const mbdSessionMismatches = computed(() => {
   const modelSessions = mbdDiagnostics.value.modelSessionsByDbnum;
   if (!modelSessions) return [];
   const versions = mbdDiagnostics.value.sources.length > 0
-    ? mbdDiagnostics.value.sources.map(s => s.sourceVersion).filter(Boolean)
+    ? mbdSubjects.value.map(s => s.sourceVersion).filter(Boolean)
     : mbdDiagnostics.value.sourceVersion ? [mbdDiagnostics.value.sourceVersion] : [];
   const seen = new Set<number>();
   const out: { dbnum: number; mbdSesno: number; modelSesno: number }[] = [];
@@ -379,7 +396,7 @@ const mbdSessionMismatches = computed(() => {
 
 /** #142：「取最新」后发现已在最新会话里删除的对象（标注已撤下，不算装载失败）。 */
 const mbdDeletedSources = computed(() =>
-  mbdDiagnostics.value.sources.filter(source => source.deleted === true));
+  mbdPackageSummary.value.deleted);
 const diagnosticsBySeverity = computed(() => {
   const groups: Record<'error' | 'warning' | 'info', MbdDiagnosticsSnapshot['issues'][number][]> = {
     error: [],
@@ -433,6 +450,8 @@ const diagnosticsSourceGroups = computed<readonly {
   total: number;
   hidden: number;
   failed: boolean;
+  status: string;
+  subject: string;
   loadError: string | null;
   bySeverity: Record<DiagnosticsSeverity, readonly DiagnosticsIssue[]>;
   visibleBySeverity: Record<DiagnosticsSeverity, readonly DiagnosticsIssue[]>;
@@ -443,12 +462,23 @@ const diagnosticsSourceGroups = computed<readonly {
   const slice = <T>(items: readonly T[]): readonly T[] =>
     diagnosticsExpanded.value ? items : items.slice(0, DIAGNOSTICS_PAGE_SIZE);
   return sources.map(source => {
+    const state = mbdSourceState(source);
+    const merged = state === 'deduplicated';
+    const subject = mbdSubjectRefno(source);
+    const status = {
+      deduplicated: `已归并至 ${source.deduplicatedInto}`,
+      rejected: '失败',
+      deleted: '已删除',
+      empty: '空包',
+      degraded: '部分显示',
+      ok: '正常',
+    }[state];
     const bySeverity: Record<DiagnosticsSeverity, DiagnosticsIssue[]> = {
       error: [],
       warning: [],
       info: [],
     };
-    for (const issue of source.issues) {
+    for (const issue of merged ? [] : source.issues) {
       bySeverity[issue.severity].push(issue);
     }
     const visibleBySeverity: Record<DiagnosticsSeverity, readonly DiagnosticsIssue[]> = {
@@ -456,8 +486,8 @@ const diagnosticsSourceGroups = computed<readonly {
       warning: slice(bySeverity.warning),
       info: slice(bySeverity.info),
     };
-    const visibleSkipped = slice(source.skipped);
-    const total = source.issues.length + source.skipped.length;
+    const visibleSkipped = merged ? [] : slice(source.skipped);
+    const total = merged ? 0 : source.issues.length + source.skipped.length;
     const shown = visibleBySeverity.error.length
       + visibleBySeverity.warning.length
       + visibleBySeverity.info.length
@@ -467,8 +497,10 @@ const diagnosticsSourceGroups = computed<readonly {
       annotationTypeLabel: mbdAnnotationTypeLabel(source.annotationType),
       total,
       hidden: total - shown,
-      failed: source.loadError !== null,
-      loadError: source.loadError,
+      failed: state === 'rejected',
+      status,
+      subject: merged || subject === source.refno ? '' : subject,
+      loadError: state === 'rejected' ? source.loadError : null,
       bySeverity,
       visibleBySeverity,
       visibleSkipped,
@@ -494,7 +526,9 @@ const diagnosticsVisible = computed(() =>
   diagnosticsCount.value > 0
   || mbdDiagnostics.value.notes.length > 0
   || mbdDiagnostics.value.loadError !== null
-  || mbdDiagnostics.value.sources.some(source => source.loadError !== null || source.deleted === true)
+  || (mbdDiagnostics.value.sources.length > 1 && Boolean(mbdSubjectSummary.value))
+  || mbdPackageSummary.value.failed.length > 0
+  || mbdPackageSummary.value.deleted.length > 0
   || mbdDiagnostics.value.layoutMode !== null);
 /**
  * 「本分支标注不完整」的逐包判断（#144）：只读标注包自己的覆盖声明（`meta.coverage`），
@@ -508,18 +542,17 @@ type IncompleteSource = Readonly<{
 
 const incompleteSources = computed((): readonly IncompleteSource[] => {
   const flagged: IncompleteSource[] = [];
-  for (const source of mbdDiagnostics.value.sources) {
-    if (source.loadError !== null) continue;
+  for (const source of mbdSubjects.value) {
     const expected = expectedKindsFor(source.annotationType);
     if (expected === null) continue;
     const coverage = source.coverage ?? null;
     if (coverage === null) continue;
     const missing = expected.filter(kind => !coverage.includes(kind));
-    if (missing.length > 0) flagged.push({ refno: source.refno, missing });
+    if (missing.length > 0) flagged.push({ refno: mbdSubjectRefno(source), missing });
   }
   return flagged;
 });
-const multiSourceIncomplete = computed(() => mbdDiagnostics.value.sources.length > 1);
+const multiSourceIncomplete = computed(() => mbdPackageSummary.value.packages.length > 1);
 
 /**
  * 票 14（#103）：求解器的出口自检拿掉图元时的常驻横幅（算法在 `mbdDroppedPrimitives.ts`）。这样的标注包
@@ -645,10 +678,8 @@ function showAllMbdKinds(): void {
  *   混在多对象列表里时沿用完全一致的判据（`source.loadError !== null`），计入「! N 个对象装载失败」，
  *   点开同样定位到该包并原样展示中文不可标注原因。
  */
-const panelRootRef = ref<HTMLElement | null>(null);
-
 const mbdFailedSources = computed(() =>
-  mbdDiagnostics.value.sources.filter(source => source.loadError !== null));
+  mbdPackageSummary.value.failed);
 
 const mbdIsMultiSourceView = computed(() =>
   mbdDiagnostics.value.sources.length > 1 || mbdRefnos.value.length > 1);
@@ -678,21 +709,36 @@ const mbdErrorBadgeTitle = computed(() => {
   return '';
 });
 
+const panelRootRef = ref<HTMLElement | null>(null);
+// 窄停靠栏里工具按钮会换行。随实际高度给键盘焦点和滚动定位留出空间。
+let toolbarObserver: ResizeObserver | undefined;
+onMounted(() => {
+  const root = panelRootRef.value;
+  const toolbar = root?.firstElementChild;
+  if (!root || !toolbar || typeof ResizeObserver === 'undefined') return;
+  const updatePadding = () => {
+    root.style.scrollPaddingTop = `${toolbar.getBoundingClientRect().height + 8}px`;
+  };
+  updatePadding();
+  toolbarObserver = new ResizeObserver(updatePadding);
+  toolbarObserver.observe(toolbar);
+});
+onUnmounted(() => toolbarObserver?.disconnect());
+
 const diagnosticsOpen = ref(false);
 
-async function openMbdDiagnostics(): Promise<void> {
+async function openMbdDiagnostics(targetRefno = mbdFailedSources.value[0]?.refno): Promise<void> {
   diagnosticsOpen.value = true;
   await nextTick();
   const root = panelRootRef.value;
   if (!root) return;
-  const firstFailedRefno = mbdFailedSources.value[0]?.refno;
-  if (firstFailedRefno && diagnosticsSourceGroups.value) {
+  if (targetRefno && diagnosticsSourceGroups.value) {
     const sourceDetails = [...root.querySelectorAll<HTMLDetailsElement>('[data-testid="mbd-diagnostics-source"]')]
-      .find(node => node.getAttribute('data-refno') === firstFailedRefno);
+      .find(node => node.getAttribute('data-refno') === targetRefno);
     if (sourceDetails) {
       sourceDetails.open = true;
-      sourceDetails.scrollIntoView?.({ block: 'nearest' });
-      sourceDetails.querySelector<HTMLElement>('summary')?.focus?.();
+      sourceDetails.scrollIntoView?.({ block: 'start' });
+      sourceDetails.querySelector<HTMLElement>('summary')?.focus({ preventScroll: true });
       return;
     }
   }
@@ -734,9 +780,9 @@ function setMbdPartialEnabled(enabled: boolean): void {
  * 去重）收口在 `utils/mbdRefnoParam`，这里只做「面板 → URL」这一端，于是
  * `searchParams.set/delete` 的调用点与 `popstate` 链路都不必改。
  */
-const mbdRefnos = ref<readonly string[]>(
-  typeof window === 'undefined' ? [] : [...parseMbdRefnos(window.location.search)],
-);
+const mbdSearch = ref(typeof window === 'undefined' ? '' : window.location.search);
+const mbdRefnos = computed(() => activeMbdRefnos(mbdSearch.value));
+const hasModelTargets = computed(() => hasMbdModelRoots(mbdSearch.value));
 
 /** 草稿：待追加的单个 BRAN 号，追加成功后清空，避免误以为它仍在生效。 */
 const mbdRefnoDraft = ref('');
@@ -745,8 +791,10 @@ const mbdRefnoDraft = ref('');
 function writeMbdRefnos(refnos: readonly string[]): void {
   const url = new URL(window.location.href);
   const value = formatMbdRefnos(refnos);
-  if (value === null) url.searchParams.delete('mbd_refno');
-  else url.searchParams.set('mbd_refno', value);
+  if (value === null) {
+    url.searchParams.delete('mbd_refno');
+    url.searchParams.set('mbd_auto', '0');
+  } else url.searchParams.set('mbd_refno', value);
   // #136：面板增删或清空列表属于切换对象集合，分批上限复位回默认前 32 个对象。
   url.searchParams.delete('mbd_limit');
   window.history.pushState({}, '', url);
@@ -755,7 +803,7 @@ function writeMbdRefnos(refnos: readonly string[]): void {
 
 function readMbdObjectLimit(): number {
   if (typeof window === 'undefined') return MBD_INITIAL_OBJECT_LIMIT;
-  return parseMbdObjectLimit(new URLSearchParams(window.location.search).get('mbd_limit'));
+  return mbdObjectLimitForSearch(window.location.search);
 }
 
 const mbdObjectLimit = ref(readMbdObjectLimit());
@@ -777,9 +825,14 @@ const mbdBatchLimitBanner = computed(() => {
   const total = loaded + deferred;
   if (total === 0) return null;
   if (deferred === 0 && total <= MBD_INITIAL_OBJECT_LIMIT) return null;
+  const progress = hasSyncedSources
+    ? `已处理 ${loaded} / ${total} 个输入`
+    : followsMbdModel(mbdSearch.value) && !Number.isFinite(mbdObjectLimit.value)
+      ? `正在读取 ${total} 个输入的标注`
+      : `已显示 ${loaded} / ${total} 个对象的标注`;
   return {
     loaded,
-    total,
+    summary: deferred > 0 ? `${progress}，其余 ${deferred} 个按需加载` : progress,
     deferred,
     nextStep: Math.min(MBD_INITIAL_OBJECT_LIMIT, deferred),
   };
@@ -829,7 +882,7 @@ function hideMbdAnnotations(): void {
 
 /**
  * 几何侧 BRAN 列表：写 URL `show_refno` 并派发 `popstate`，ViewerPanel 按增量撤装几何。
- * 与 `mbd_refno` 各自独立——两边都列同一个 BRAN 才会同时看到模型与尺寸线。
+ * 未手动指定标注对象时，默认跟随直装列表。
  */
 function readShowRefnos(): readonly string[] {
   return typeof window === 'undefined' ? [] : [...parseRefnoList(window.location.search, SHOW_REFNO_PARAM)];
@@ -838,6 +891,13 @@ function readShowRefnos(): readonly string[] {
 const showRefnos = ref<readonly string[]>(readShowRefnos());
 
 const showRefnoDraft = ref('');
+
+function followShowRefnos(): void {
+  const url = new URL(window.location.href);
+  for (const key of ['mbd_refno', 'mbd_auto', 'mbd_limit']) url.searchParams.delete(key);
+  window.history.pushState({}, '', url);
+  window.dispatchEvent(new Event('popstate'));
+}
 
 /** 唯一的 URL 写入口：列表 → `show_refno`，空列表则删参数（= 撤下全部按 BRAN 装的几何）。 */
 function writeShowRefnos(refnos: readonly string[]): void {
@@ -888,7 +948,7 @@ const mbdLodHidden = computed(() => {
   const mbdIds = new Set(
     externalRecords.value.filter(record => record.source === 'mbd').map(record => record.id),
   );
-  const summary = { total: 0, secondaryFar: 0, detailFar: 0, shortLine: 0, overlap: 0 };
+  const summary = { total: 0, secondaryFar: 0, detailFar: 0, focus: 0, shortLine: 0, denseTag: 0, overlap: 0 };
   for (const layout of viewportLayouts.value) {
     if (!mbdIds.has(layout.dimensionId)) continue;
     const reason = layout.derived.lodHidden;
@@ -897,6 +957,8 @@ const mbdLodHidden = computed(() => {
     if (reason === 'secondary-far') summary.secondaryFar += 1;
     else if (reason === 'detail-far') summary.detailFar += 1;
     else if (reason === 'overlap') summary.overlap += 1;
+    else if (reason === 'dense-tag') summary.denseTag += 1;
+    else if (reason.startsWith('pipe-')) summary.focus += 1;
     else summary.shortLine += 1;
   }
   return summary;
@@ -952,9 +1014,7 @@ const dimensionOcclusion = computed(() => {
 });
 
 function syncDisplayModeFromLocation(): void {
-  mbdRefnos.value = typeof window === 'undefined'
-    ? []
-    : [...parseMbdRefnos(window.location.search)];
+  mbdSearch.value = typeof window === 'undefined' ? '' : window.location.search;
   showRefnos.value = readShowRefnos();
   // 后退 / 前进换了地址，草稿里那半个 BRAN 已经与任何来源无关，留着只会误导。
   mbdRefnoDraft.value = '';
@@ -1042,9 +1102,59 @@ function exportSvg(): void {
   }
 }
 
+function isolatePipe(refno: string | null): void {
+  const system = viewerContext.dimensionSystem.value;
+  if (!system) return;
+  system.externalRegistry.isolatePipe(refno);
+  if (selectedId.value && externalRecords.value.some(item => item.id === selectedId.value
+    && item.source === 'mbd' && item.mbdSubjectRefno && pipeSubjects.value.has(item.mbdSubjectRefno))) {
+    system.viewport.setSelection(null);
+  }
+  if (!system.focusVisiblePipes()) emitToast({ level: 'warning', message: '当前没有可定位的管道标注' });
+}
+
 function select(item: DimensionListItem): void {
+  if (isolatedPipe.value && isExternalDimensionRecord(item) && item.source === 'mbd'
+    && item.mbdSubjectRefno && pipeSubjects.value.has(item.mbdSubjectRefno)) {
+    viewerContext.dimensionSystem.value?.externalRegistry.isolatePipe(item.mbdSubjectRefno);
+  }
   selectedId.value = item.id;
   viewerContext.dimensionSystem.value?.viewport.setSelection(item.id);
+}
+
+const chainPanel = ref<InstanceType<typeof MbdChainPanel> | null>(null);
+const chainAnchor = shallowRef<ExternalDimensionRecord | null>(null);
+// 数据刷新只保留原链。主动从另一行打开尺寸链时，直接使用新入口。
+watch(externalRecords, records => {
+  const anchor = chainAnchor.value;
+  if (!anchor) return;
+  chainAnchor.value = records.find(record =>
+    record.id === anchor.id && record.chainId === anchor.chainId
+    && record.mbdSubjectRefno === anchor.mbdSubjectRefno && isMbdChainSegment(record)) ?? null;
+});
+watch(() => mbdDiagnostics.value.sourceId, () => {
+  chainAnchor.value = null;
+});
+
+function locateExternal(record: ExternalDimensionRecord): void {
+  select(record);
+  if (!viewerContext.dimensionSystem.value?.focusExternalDimension(record.id)) {
+    emitToast({ level: 'warning', message: '当前视口无法定位该标注' });
+  }
+}
+
+function toggleChain(records: readonly ExternalDimensionRecord[]): void {
+  const registry = viewerContext.dimensionSystem.value?.externalRegistry;
+  if (registry) toggleGroupHidden(registry, records, new Set(hiddenExternalIds.value));
+}
+
+async function closeChain(): Promise<void> {
+  const id = chainAnchor.value?.id;
+  chainAnchor.value = null;
+  await nextTick();
+  const rows = panelRootRef.value?.querySelectorAll<HTMLElement>('[data-dimension-id]');
+  const row = rows && [...rows].find(element => element.dataset.dimensionId === id);
+  row?.querySelector<HTMLButtonElement>('[data-action="view-mbd-chain"]')?.focus();
 }
 
 function act(
@@ -1052,6 +1162,12 @@ function act(
   item: DimensionListItem,
 ): void {
   if (isExternalDimensionRecord(item)) {
+    if (action === 'view-mbd-chain' && isMbdChainSegment(item)) {
+      chainAnchor.value = item;
+      select(item);
+      void nextTick(() => chainPanel.value?.reveal());
+      return;
+    }
     if (action === 'hide-external') {
       const registry = viewerContext.dimensionSystem.value?.externalRegistry;
       if (item.source === 'pipe-information') {
@@ -1256,12 +1372,17 @@ function act(
           隐藏
         </button>
       </div>
+      <MbdPipePanel v-if="pipeSubjects.size"
+        :records="externalRecords" :subjects="pipeSubjects" :isolated="isolatedPipe" :focus="pipeFocus"
+        :hidden-ids="hiddenExternalIds"
+        :selected-id="selectedId" :layouts="viewportLayouts" @back="viewerContext.dimensionSystem.value?.viewport.leavePipeSegment()"
+        @locate="locateExternal" @isolate="isolatePipe" />
       <!--
         已生效的 BRAN 逐枚列出：单值时就只有一枚，与旧版「输入框里一个值」的观感接近；
         多值时必须能单独关掉某一枚，否则用户只能整组清空再重输。
       -->
       <div v-if="mbdRefnos.length > 0"
-        class="mt-1 flex flex-wrap items-center gap-1"
+        class="mt-1 flex max-h-24 flex-wrap items-center gap-1 overflow-y-auto"
         data-testid="mbd-refno-chips">
         <span v-for="refno in mbdRefnos"
           :key="refno"
@@ -1278,6 +1399,15 @@ function act(
           </button>
         </span>
       </div>
+      <div v-if="mbdSubjectSummary" class="mt-1 text-slate-600"
+        data-testid="mbd-subject-summary">
+        {{ mbdSubjectSummary }}
+        <button v-if="mbdDiagnostics.sources.length > 1" type="button"
+          class="ml-1 text-sky-800 underline"
+          @click="openMbdDiagnostics(mbdPackageSummary.merged[0]?.refno ?? firstMappedInput?.refno)">
+          {{ mbdPackageSummary.merged.length ? '查看归并去向' : '查看输入归属' }}
+        </button>
+      </div>
       <div v-if="mbdDeletedSources.length > 0"
         class="mt-1 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-amber-900"
         role="status"
@@ -1293,9 +1423,7 @@ function act(
         class="mt-1 flex flex-wrap items-center justify-between gap-2 rounded border border-sky-200 bg-sky-50 px-2 py-1 text-sky-900"
         role="status"
         data-testid="mbd-batch-limit">
-        <span data-testid="mbd-batch-limit-summary">
-          已显示 {{ mbdBatchLimitBanner.loaded }} / {{ mbdBatchLimitBanner.total }} 个对象的标注<template v-if="mbdBatchLimitBanner.deferred > 0">，其余 {{ mbdBatchLimitBanner.deferred }} 个按需加载</template>
-        </span>
+        <span data-testid="mbd-batch-limit-summary">{{ mbdBatchLimitBanner.summary }}</span>
         <span v-if="mbdBatchLimitBanner.deferred > 0" class="flex items-center gap-1.5">
           <button type="button"
             class="rounded border border-sky-400 bg-white px-1.5 py-0.5 hover:bg-sky-100"
@@ -1310,6 +1438,19 @@ function act(
             全部加载
           </button>
         </span>
+      </div>
+      <div v-if="pipeReferences.length" class="mt-2 rounded border border-slate-200 bg-white px-2 py-1"
+        role="status" data-testid="mbd-pipe-references">
+        <div class="font-semibold">缺少线性尺寸</div>
+        <div class="max-h-32 overflow-y-auto">
+          <div v-for="entry in pipeReferences" :key="entry.refno"
+            class="flex flex-wrap justify-between gap-x-2 py-0.5 tabular-nums"
+            data-testid="mbd-pipe-reference" :data-refno="entry.refno">
+            <span class="break-all text-slate-500">{{ entry.refno }}</span>
+            <span :class="entry.kind === 'chord' ? 'text-sky-900' : 'text-amber-800'">{{ entry.text }}</span>
+          </div>
+        </div>
+        <div class="text-slate-500">首尾端点仅供定位，无法据此确定沿管长度。</div>
       </div>
       <!--
         票 134：空包时直接在标题下写为什么没有标注——不用展开诊断区、不用读英文。
@@ -1367,7 +1508,11 @@ function act(
         </button>
       </div>
       <div class="mt-1 text-slate-500">
-        几何侧与标注侧各自独立；两侧都列同一个 BRAN 才会同时看到模型与尺寸线。
+        自动标注直装模型和模型树中已显示的管线、支管。
+        <button v-if="hasModelTargets" type="button" class="text-blue-600 underline"
+          data-testid="mbd-follow-model" @click="followShowRefnos">
+          跟随模型自动标注
+        </button>
       </div>
       <div v-if="showRefnos.length > 0"
         class="mt-1 flex flex-wrap items-center gap-1"
@@ -1536,7 +1681,7 @@ function act(
         <span data-testid="mbd-lod-hidden">
           <template v-if="mbdLodDisabled">已关闭，每条尺寸照常出图</template>
           <template v-else>
-            LOD 隐藏 {{ mbdLodHidden.total }} 条（atta 远景 {{ mbdLodHidden.secondaryFar }} / 短段 {{ mbdLodHidden.shortLine }} / 相压 {{ mbdLodHidden.overlap }} / 细节 {{ mbdLodHidden.detailFar }}）
+            LOD 隐藏 {{ mbdLodHidden.total }} 条（atta 远景 {{ mbdLodHidden.secondaryFar }} / 短段 {{ mbdLodHidden.shortLine }} / 收纳标牌 {{ mbdLodHidden.denseTag }} / 相压 {{ mbdLodHidden.overlap }} / 细节 {{ mbdLodHidden.detailFar }}<template v-if="mbdLodHidden.focus"> / 视距与聚焦 {{ mbdLodHidden.focus }}</template>）
           </template>
         </span>
       </div>
@@ -1619,11 +1764,11 @@ function act(
           :data-refno="group.refno"
           :data-failed="group.failed ? 'true' : 'false'">
           <summary class="cursor-pointer font-semibold">
-            {{ group.refno }}<span v-if="group.annotationTypeLabel"
+            {{ group.refno }}<span v-if="group.subject"> → {{ group.subject }}</span><span v-if="group.annotationTypeLabel"
               class="font-normal"
               data-testid="mbd-annotation-type"> · {{ group.annotationTypeLabel }}</span> · {{ group.total }} 条诊断 ·
-            <span :class="group.failed ? 'text-red-700' : 'text-emerald-700'">
-              {{ group.failed ? '失败' : '正常' }}
+            <span :class="group.failed ? 'text-red-700' : 'text-slate-700'">
+              {{ group.status }}
             </span>
           </summary>
           <div v-if="group.loadError"
@@ -1739,12 +1884,21 @@ function act(
       尺寸列表不许收缩（以前是 min-h-0 flex-1：上面的块一多它就被分到 0 高）：内容多高就多高，由面板来滚；
       上面的块少、面板有富余时照旧撑满剩下的高度。
     -->
+    <MbdChainPanel v-if="chainAnchor" ref="chainPanel" :key="chainAnchor.id"
+      :anchor="chainAnchor"
+      :records="externalRecords"
+      :hidden-ids="hiddenExternalIds"
+      :selected-id="selectedId"
+      @locate="locateExternal"
+      @toggle="toggleChain"
+      @close="closeChain" />
     <div class="shrink-0 grow">
       <DimensionSemanticList :items="items"
         :selected-id="selectedId"
         :user="currentUser"
         :format-policy="DEFAULT_DIMENSION_FORMAT"
         :hidden-external-ids="hiddenExternalIds"
+        :hidden-by-parent-ids="hiddenByParentIds"
         :group-label="listGroupLabel"
         :group-visibility="mbdFunctionGroupToggle.visibility"
         :on-select="select"

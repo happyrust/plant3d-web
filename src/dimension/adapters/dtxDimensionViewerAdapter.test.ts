@@ -25,6 +25,19 @@ function baseInput(container: Element | null) {
 }
 
 describe('createDtxDimensionViewerAdapter', () => {
+  it('focuses the selected design box in scene space after scaling, rotation and recentering', () => {
+    const focusWorldBounds = vi.fn();
+    const transform = new Matrix4().makeRotationZ(Math.PI / 2)
+      .scale(new Vector3(0.001, 0.001, 0.001)).setPosition(5, 7, 3);
+    const adapter = createDtxDimensionViewerAdapter({
+      ...baseInput(null), getMillimetresToScene: () => transform, focusWorldBounds,
+    });
+    adapter.focusBounds!({ min: [1, 2, 0], max: [3, 4, 1] });
+    const box = focusWorldBounds.mock.calls[0]![0] as Box3;
+    expect(box.min.distanceTo(new Vector3(1, 8, 3))).toBeLessThan(1e-9);
+    expect(box.max.distanceTo(new Vector3(3, 10, 4))).toBeLessThan(1e-9);
+  });
+
   it('re-bases overlay elements on the container origin and skips missing or flat ones', () => {
     const container = elementAt({ left: 40, top: 20, width: 1210, height: 800 });
     const gizmo = elementAt({ left: 1150, top: 20, width: 100, height: 100 });

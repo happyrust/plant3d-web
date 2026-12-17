@@ -65,6 +65,7 @@ function createSystem(records: readonly ExternalDimensionRecord[]) {
   externalRegistry.replaceSource('mbd', records);
   return {
     externalRegistry,
+    focusExternalDimension: vi.fn(() => true),
     document: {
       state,
       canUndo: false,
@@ -102,6 +103,115 @@ afterEach(() => {
  * 临时隐藏；没有类别的记录留在原有分组里，组头不出按钮。
  */
 describe('DimensionPanelDock MBD category groups', () => {
+  it('opens a read-only chain across categories, focuses one segment and toggles the chain without touching other objects', async () => {
+    const system = createSystem([
+      mbdRecord('right', { mbdFunction: '一级尺寸', chainId: 'A:chain', chainSeq: 1 }),
+      mbdRecord('left', { chainId: 'A:chain', chainSeq: 0 }),
+      mbdRecord('other', { chainId: 'B:chain', chainSeq: 0 }),
+      mbdRecord('tag', { category: 'annotation', chainId: 'A:chain' }),
+    ]);
+    mocks.dimensionSystem.value = system;
+    const host = mountPanel();
+    const row = host.querySelector<HTMLElement>('[data-dimension-id="right"]')!;
+    const details = () => host.querySelector<HTMLElement>('[data-testid="mbd-chain"]');
+    row.click();
+    await nextTick();
+    expect(system.viewport.setSelection).toHaveBeenCalledWith('right');
+    expect(details()).toBeNull();
+    expect(host.querySelector('[data-dimension-id="tag"] [data-action="view-mbd-chain"]')).toBeNull();
+    row.querySelector<HTMLButtonElement>('[data-action="view-mbd-chain"]')!.click();
+    await nextTick();
+    const segments = () => [...host.querySelectorAll<HTMLButtonElement>('[data-chain-segment]')];
+    expect(segments().map(b => b.dataset.chainSegment)).toEqual(['left', 'right']);
+    expect(details()?.textContent).not.toContain('总长');
+    expect(system.focusExternalDimension).not.toHaveBeenCalled();
+    segments()[0]!.click();
+    await nextTick();
+    expect(system.viewport.setSelection).toHaveBeenLastCalledWith('left');
+    expect(system.focusExternalDimension).toHaveBeenCalledWith('left');
+    expect(segments()[0]?.getAttribute('aria-current')).toBe('true');
+    const toggle = () => host.querySelector<HTMLButtonElement>('[data-testid="mbd-chain-toggle"]')!;
+    toggle().click();
+    await nextTick();
+    expect(system.externalRegistry.snapshot.visibleRecords.map(r => r.id)).toEqual(['other', 'tag']);
+    expect(segments().every(b => b.disabled)).toBe(true);
+    expect(toggle().textContent).toContain('临时显示整链');
+    toggle().click();
+    await nextTick();
+    expect(system.externalRegistry.snapshot.hiddenIds.size).toBe(0);
+    system.externalRegistry.replaceSource('mbd', [mbdRecord('new')]);
+    await nextTick();
+    expect(details()).toBeNull();
+    expect(system.document.state.records).toEqual([]);
+  });
+
+  it('closes a chain when its owner changes even if the ids are reused', async () => {
+    const segment = (owner: string) => mbdRecord('same-id', { mbdSubjectRefno: owner, chainId: 'same-chain' });
+    const system = createSystem([segment('A')]);
+    mocks.dimensionSystem.value = system;
+    const host = mountPanel();
+    host.querySelector<HTMLButtonElement>('[data-action="view-mbd-chain"]')!.click();
+    await nextTick();
+    expect(host.querySelector('[data-testid="mbd-chain"]')).not.toBeNull();
+    system.externalRegistry.replaceSource('mbd', [segment('B')]);
+    await nextTick();
+    expect(host.querySelector('[data-testid="mbd-chain"]')).toBeNull();
+  });
+
+  it.each([undefined, 2])('uses source order across groups when the sequence is missing or repeated (%s)', async (chainSeq) => {
+    const system = createSystem([
+      mbdRecord('first', { chainId: 'c', chainSeq: 2, mbdFunction: '定位尺寸' }),
+      mbdRecord('second', { chainId: 'c', chainSeq: 0 }),
+      mbdRecord('last', { chainId: 'c', chainSeq }),
+    ]);
+    mocks.dimensionSystem.value = system;
+    const host = mountPanel();
+    host.querySelector<HTMLButtonElement>('[data-action="view-mbd-chain"]')!.click();
+    await nextTick();
+    expect([...host.querySelectorAll<HTMLElement>('[data-chain-segment]')].map(b => b.dataset.chainSegment))
+      .toEqual(['first', 'second', 'last']);
+    expect(host.querySelector('[data-testid="mbd-chain"]')?.textContent).toContain('按来源顺序');
+    host.querySelector<HTMLButtonElement>('[data-testid="mbd-chain-close"]')!.click();
+    await nextTick();
+    expect(host.querySelector('[data-testid="mbd-chain"]')).toBeNull();
+  });
+
+  it('distinguishes inherited hiding from the note’s own choice, including category toggles', async () => {
+    const { records } = mbdV2ToExternalRecords({
+      version: 'v2', input_refno: '7_1', branch_refno: '7_1', annotation_type: 'em4_supp',
+      meta: { geometry_space: 'design_m', notes: [] }, issues: [],
+      primitives: [
+        { kind: 'linear_dim', id: 'd', text: '250', function: '定位尺寸', start: [0, 0, 0],
+          end: [0.25, 0, 0], label_anchor: [0.125, 0, 0], arrow_lines: [], extension_lines: [] },
+        { kind: 'aid_text', id: 'd:dirtext', text: 'X', function: '定位尺寸', position: [0, 0.1, 0] },
+      ],
+    });
+    const system = createSystem(records);
+    mocks.dimensionSystem.value = system;
+    const host = mountPanel();
+    const toggle = (id: string) => host.querySelector<HTMLButtonElement>(
+      `[data-dimension-id="${id}"] [data-action="hide-external"]`,
+    )!;
+    const group = host.querySelector<HTMLButtonElement>('[data-group-visibility="定位尺寸"]')!;
+    toggle('d').click();
+    await nextTick();
+    expect(toggle('d:dirtext').disabled).toBe(true);
+    expect(toggle('d:dirtext').textContent).toContain('随主尺寸隐藏');
+    expect(group.dataset.visibility).toBe('hidden');
+    group.click();
+    await nextTick();
+    expect(toggle('d:dirtext').disabled).toBe(false);
+    toggle('d:dirtext').click();
+    await nextTick();
+    group.click();
+    await nextTick();
+    expect(system.externalRegistry.snapshot.visibleRecords).toHaveLength(0);
+    group.click();
+    await nextTick();
+    expect(system.externalRegistry.snapshot.visibleRecords.map(r => r.id)).toEqual(['d']);
+    expect(toggle('d:dirtext').textContent).toContain('临时显示');
+  });
+
   it('groups MBD records by function and hides a group through the external registry', async () => {
     const system = createSystem([
       mbdRecord('pipe-dim'),

@@ -50,7 +50,21 @@ import type {
   ScreenLinePart,
 } from '../kernel/types';
 
+export type MbdPipeReference =
+  | Readonly<{ kind: 'chord'; distanceMm: number }>
+  | Readonly<{ kind: 'coincident' | 'unset' | 'ambiguous' }>;
+
+export function formatPipeReference(reference: MbdPipeReference): string {
+  switch (reference.kind) {
+    case 'chord': return `端点直距 ${reference.distanceMm.toFixed(2)} mm`;
+    case 'coincident': return '首尾重合';
+    case 'unset': return '端点未设置，无法计算直距';
+    case 'ambiguous': return '无法确认唯一的首尾端点';
+  }
+}
+
 export type MbdV2MappingResult = Readonly<{
+  pipeReference?: MbdPipeReference;
   records: readonly ExternalDimensionRecord[];
   skipped: readonly Readonly<{ id: string; reason: string }>[];
 }>;
@@ -423,6 +437,7 @@ function explicitRecord(
       ? { isolineIndex: primitive.isoline_idx }
       : {}),
     ...(primitive.chain_id !== undefined ? { chainId: primitive.chain_id } : {}),
+    ...(primitive.chain_seq !== undefined ? { chainSeq: primitive.chain_seq } : {}),
     layout,
   };
 }
@@ -466,6 +481,36 @@ function pairLeaders(
     byLabel.set(label.id, leader);
   }
   return byLabel;
+}
+
+/**
+ * Only the declared connection targets establish a chord. Renderers can
+ * match orphaned leaders by proximity, but that is ambiguous for measurement.
+ * Use source millimetres before the display transform. Never sum the run.
+ */
+function endpointReference(
+  data: MbdV2PipeData, paired: ReadonlyMap<string, MbdV2LeaderLine>,
+): MbdPipeReference | undefined {
+  if (data.meta.geometry_space !== 'source_mm' || !data.primitives.length) return;
+  if (data.issues.some(issue => issue.rule_id === 'tag.end_at_origin')) return { kind: 'unset' };
+  const endpoints = data.primitives.filter(p =>
+    p.kind === 'label' && /:tag:connection:(Head|Tail)$/.test(p.id));
+  if (!endpoints.length) return;
+  const target = (suffix: string) => {
+    const label = endpoints.find(p => p.id.endsWith(suffix));
+    if (!label) return;
+    const leader = paired.get(label.id);
+    if (leader?.id !== `${label.id}:leader`) return;
+    if (data.primitives.filter(p => p.id === leader.id).length !== 1) return;
+    return leader.end;
+  };
+  const head = target(':Head');
+  const tail = target(':Tail');
+  if (endpoints.length !== 2 || !head || !tail) return { kind: 'ambiguous' };
+  const distanceMm = Math.hypot(...sub3(head, tail));
+  if (distanceMm === 0) return { kind: 'coincident' };
+  if (!Number.isFinite(distanceMm) || distanceMm < 0.01) return;
+  return { kind: 'chord', distanceMm };
 }
 
 const FRAME_LINE_ID = /^(.+):frame:\d+$/;
@@ -630,6 +675,7 @@ function mapLabel(
   framed: boolean,
   dimensions: readonly MbdV2LinearDim[],
   transform: FrameTransform,
+  reference?: string,
 ): ExternalDimensionRecord {
   const transformPoint = transform.point;
   const position = transformPoint(primitive.position);
@@ -642,7 +688,8 @@ function mapLabel(
   const tagClass = classifyTag(primitive);
   const tag: ExplicitTagInput = {
     style: tagClass.style,
-    lines: splitTextLines(primitive.text).map(text => ({
+    ...(reference ? { pipeReference: true } : {}),
+    lines: [...splitTextLines(primitive.text), ...(reference ? [reference] : [])].map(text => ({
       text,
       ...(tagClass.primaryLine && !tagClass.primaryLine.test(text) ? { detail: true } : {}),
     })),
@@ -1226,6 +1273,10 @@ export function mbdV2ToExternalRecords(
     (primitive): primitive is MbdV2LinearDim => primitive.kind === 'linear_dim',
   );
   const companionHostById = pairCompanionAidTexts(data, linearDims);
+  const attaOnly = pipePackage && linearDims.length > 0 && linearDims.every(dim => dim.sub_kind === 'atta');
+  const pipeReference = pipePackage && !linearDims.length ? endpointReference(data, leaderByLabel) : undefined;
+  const reference = pipeReference?.kind === 'chord' || pipeReference?.kind === 'coincident'
+    ? formatPipeReference(pipeReference) : undefined;
 
   for (const primitive of data.primitives) {
     if (seenIds.has(primitive.id)) {
@@ -1268,6 +1319,7 @@ export function mbdV2ToExternalRecords(
           framesByLabel.has(primitive.id),
           linearDims,
           transform,
+          primitive.id.endsWith(':tag:connection:Tail') ? reference : undefined,
         );
         break;
       case 'aid_text': {
@@ -1386,13 +1438,24 @@ export function mbdV2ToExternalRecords(
       );
       const retiered = lod !== undefined && lod !== layout.lod;
       const mbdFunction = pipePackage ? undefined : primitive.function;
-      records.push(textHeightM === undefined && !retiered && mbdFunction === undefined
+      const pipe3d = pipePackage
+        ? primitive.kind === 'slope_mark' ? 'slope'
+          : primitive.kind === 'angle_dim' ? 'angle'
+            : primitive.kind === 'aid_text' && primitive.id.includes(':skew:') ? 'skew'
+              : layout.dimension3d ? 'dimension'
+                : layout.tag ? 'tag' : undefined
+        : undefined;
+      records.push(!pipe3d && textHeightM === undefined && !retiered && mbdFunction === undefined
         ? record
         : {
           ...record,
           ...(mbdFunction !== undefined ? { mbdFunction } : {}),
           layout: {
             ...layout,
+            ...(pipe3d ? { pipe3d } : {}),
+            ...(pipe3d ? { pipeSubject: data.subject?.refno || data.branch_refno } : {}),
+            ...(pipe3d === 'dimension' && attaOnly ? { pipeAttaOnly: true } : {}),
+            ...(pipe3d === 'tag' ? { canGroup: true } : {}),
             ...(retiered ? { lod } : {}),
             ...(textHeightM !== undefined ? { textHeightM } : {}),
           },
@@ -1410,5 +1473,5 @@ export function mbdV2ToExternalRecords(
     }
   }
 
-  return { records, skipped };
+  return { records, skipped, ...(pipeReference ? { pipeReference } : {}) };
 }

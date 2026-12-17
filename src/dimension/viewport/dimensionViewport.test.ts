@@ -154,6 +154,36 @@ describe('dimension input normalization', () => {
 });
 
 describe('DimensionViewport', () => {
+  it('promotes only the selected hidden pipe reading and restores its LOD when cleared', () => {
+    const { viewport, flush } = createViewport();
+    const reading = (id: string, length: number, y: number): ExternalDimensionRecord => ({
+      source: 'mbd', sourceLabel: id, role: 'external', id, mbdSubjectRefno: 'p',
+      layout: {
+        id, labelPinned: true, role: 'external', formattedLabel: 'AAAAAA', pipe3d: 'dimension',
+        lines: [], arrowLines: [], labelAnchor: [0, y, 0], lod: { tier: 'primary', hideShort: true },
+        dimension3d: { from: [0, y, 0], to: [length, y, 0], direction: [0, 1, 0], surfaceM: 0, row: 0 },
+      },
+    });
+    viewport.setProjector(createTestProjector());
+    viewport.externalRegistry.replaceSource('mbd', [reading('long', 1, -0.5), reading('small', 0.01, 0.3)]);
+    flush();
+    const small = () => viewport.getLayouts()[1]!;
+    expect(small().derived.lodHidden).toBe('short-line');
+    viewport.setSelection('small');
+    flush();
+    const b = small().labelBounds;
+    expect(small().primitives.length).toBeGreaterThan(0);
+    expect(viewport.hitTest([b.x + b.width / 2, b.y + b.height / 2], 0)?.dimensionId).toBe('small');
+    viewport.setSelection(null);
+    flush();
+    expect(small().derived.lodHidden).toBe('short-line');
+    viewport.externalRegistry.setHidden('small', true);
+    viewport.setSelection('small');
+    flush();
+    expect(viewport.getLayouts().map(l => l.dimensionId)).toEqual(['long']);
+    viewport.dispose();
+  });
+
   it('coalesces document and camera changes into one layout and paint', () => {
     const harness = createViewport();
     harness.viewport.setProjector(createTestProjector());
@@ -495,6 +525,40 @@ describe('DimensionViewport', () => {
     // 排空后命中跟着已画出的帧走。
     expect(harness.viewport.hitTest(probe, 3)?.dimensionId).toBe('after-1');
     expect(harness.viewport.getLayouts()[0]!.dimensionId).toBe('after-1');
+  });
+
+  it('reprojects a published tag body, its leader and glyphs together without re-running placement', () => {
+    const harness = createViewport();
+    const first = createTestProjector();
+    const id = 'mbd-card';
+    harness.viewport.setProjector(first);
+    harness.viewport.setExternalDimensions([{
+      id, source: 'mbd', sourceLabel: id, role: 'external', category: 'annotation',
+      layout: {
+        id, role: 'external', labelPinned: true, formattedLabel: '', lines: [], arrowLines: [],
+        labelAnchor: [0, 0.5, 0], tag: { style: 'card', lines: [{ text: 'A' }], target: [0, 0, 0], dot: true },
+      },
+    }]);
+    harness.flush();
+    const body = harness.viewport.getLayouts()[0]!.derived.tag!.body;
+    const x = body.x + body.width / 2;
+    const y = body.y + body.height / 2;
+    expect(harness.viewport.hitTest([x, y], 0)?.dimensionId).toBe(id);
+    vi.mocked(layoutViewport).mockClear();
+    harness.viewport.setProjector({ ...first, project(point) {
+      const projected = first.project(point);
+      return { ...projected, x: projected.x + 100 };
+    } });
+    expect(harness.viewport.hitTest([x, y], 0)).toBeNull();
+    expect(harness.viewport.hitTest([x + 100, y], 0)?.part).toBe('label');
+    expect(harness.viewport.getLayouts()[0]!.derived.tag!.body.x).toBeCloseTo(body.x + 100);
+    const projected = harness.viewport.getLayouts();
+    expect(harness.viewport.getLayouts()).toBe(projected);
+    expect(layoutViewport).not.toHaveBeenCalled();
+    harness.viewport.setProjector({ ...first, project() { return { x, y, depth: 2 }; } });
+    expect(harness.viewport.hitTest([x, y], 0)).toBeNull();
+    expect(harness.viewport.getLayouts()[0]!.hitRegions).toEqual([]);
+    harness.viewport.dispose();
   });
 
   it('relayouts on a camera flush when the projector instance changed', () => {

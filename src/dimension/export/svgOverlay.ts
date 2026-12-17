@@ -1,7 +1,7 @@
-import { applyHomography, unitSquareToQuad } from '../kernel/geometry/homography';
+import { projectedGlyphStrokes } from '../kernel/geometry/inkQuad';
 import { isClippedPrimitive } from '../kernel/geometry/sceneGeometry';
-import { traceFramedGlyphRun } from '../kernel/glyph/glyphTrace';
 import {
+  layoutAlpha,
   resolveDimensionLineDash,
   resolveTagToneColor,
   resolveTagToneStrokeWidth,
@@ -11,6 +11,7 @@ import type { DimensionFormatPolicy } from '../kernel/format';
 import type { LffFont } from '../kernel/glyph/lffParser';
 import type { DimensionStyleRole, DimensionTheme } from '../kernel/theme';
 import type {
+  DimensionDisplayMode,
   LayoutPrimitive,
   LayoutResult,
   ScreenGlyphRun,
@@ -20,6 +21,7 @@ import type {
 
 export type DimensionExportMetadata = Readonly<{
   formatPolicy: DimensionFormatPolicy;
+  displayMode?: DimensionDisplayMode;
   viewport: Readonly<{
     widthCssPx: number;
     heightCssPx: number;
@@ -73,11 +75,8 @@ function framedGlyphPaths(
   font: LffFont,
   theme: DimensionTheme,
 ): string {
-  const map = unitSquareToQuad(perspective);
-  // Trace y points down the glyph; the frame's v axis points up.
-  const toScreen = (local: Vec2): Vec2 => applyHomography(map, [local[0], -local[1]]);
-  const path = traceFramedGlyphRun(font, primitive.text).map(segment => (
-    `M ${point(toScreen(segment.from))} L ${point(toScreen(segment.to))}`
+  const path = projectedGlyphStrokes(font, primitive.text, perspective).map(segment => (
+    `M ${point(segment.from)} L ${point(segment.to)}`
   )).join(' ');
   const rules = theme.dimension3d;
   const role = `data-style-role="${escapeXml(primitive.styleRole)}"`;
@@ -189,7 +188,11 @@ function serializeLayout(
   layout: LayoutResult,
   font: LffFont,
   theme: DimensionTheme,
+  displayMode: DimensionDisplayMode,
 ): string {
+  // Presentation-only omissions have no selectable or exportable group.
+  // Keep the groups for scene primitives clipped by the camera.
+  if (layout.derived.lodHidden && !layout.scenePrimitives?.length && !layout.primitives.length) return '';
   const scene = layout.scenePrimitives ?? [];
   const expected = scene.reduce(
     (count, primitive) => count + (primitive.kind === 'scene-triangle' ? 3 : 1),
@@ -218,7 +221,9 @@ function serializeLayout(
       parts.push(serializePrimitive(primitive, font, theme));
     }
   }
-  return `<g data-dimension-id="${escapeXml(layout.dimensionId)}">${parts.join('')}</g>`;
+  const alpha = layoutAlpha(layout, theme, displayMode);
+  const opacity = alpha === 1 ? '' : ` opacity="${coordinate(alpha)}"`;
+  return `<g data-dimension-id="${escapeXml(layout.dimensionId)}"${opacity}>${parts.join('')}</g>`;
 }
 
 export function layoutResultsToSvg(
@@ -240,7 +245,7 @@ export function layoutResultsToSvg(
   }
 
   const groups = layouts
-    .map(layout => serializeLayout(layout, font, theme))
+    .map(layout => serializeLayout(layout, font, theme, metadata.displayMode ?? 'engineering'))
     .join('');
 
   const metadataJson = escapeXml(JSON.stringify(metadata));

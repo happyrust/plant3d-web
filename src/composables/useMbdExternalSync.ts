@@ -1,7 +1,10 @@
+import { mbdPackages, mbdSubjectRefno } from './mbdPackages';
+
 import type {
   MbdDiagnosticsSourceSnapshot,
   MbdDiagnosticsStore,
 } from './useMbdDiagnosticsStore';
+import type { MbdV2FetchOptions } from '@/api/mbdV2Api';
 import type {
   DimensionSystem,
   ExternalDimensionRecord,
@@ -11,13 +14,14 @@ import type {
 } from '@/dimension';
 import type { ToastPayload } from '@/ribbon/toastBus';
 
-import { mbdV2ToExternalRecords } from '@/dimension';
-import { parseMbdRefnos } from '@/utils/mbdRefnoParam';
+import { isPipePackage, mbdCompanionParentId, mbdV2ToExternalRecords } from '@/dimension';
+import { followsMbdModel, parseMbdRefnos } from '@/utils/mbdRefnoParam';
+import { toRefnoKey } from '@/utils/refnoKey';
 
 export type MbdExternalSyncTarget = Pick<
   DimensionSystem,
   'replaceExternalSource'
->;
+> & { externalRegistry?: Pick<DimensionSystem['externalRegistry'], 'isolatePipe'> };
 
 export type MbdExternalSyncDeps = Readonly<{
   /** 实时通道：按 refno 拉取契约数据（HTTP 层错误以 ok:false 或 reject 表达）。 */
@@ -28,7 +32,7 @@ export type MbdExternalSyncDeps = Readonly<{
    */
   fetchPipeData(
     refno: string,
-    options?: Readonly<{ partial?: boolean; signal?: AbortSignal }>,
+    options?: MbdV2FetchOptions,
   ): Promise<MbdV2ParseResult>;
   /**
    * 可选的批量对象取数通道（`POST /api/mbd/v2/objects`，不支持时自动回退逐包 `GET`）。
@@ -36,11 +40,15 @@ export type MbdExternalSyncDeps = Readonly<{
    */
   fetchObjectsData?(
     refnos: readonly string[],
-    options?: Readonly<{ partial?: boolean; signal?: AbortSignal }>,
+    options?: MbdV2FetchOptions,
   ): Promise<Readonly<{ results: readonly MbdV2ParseResult[]; fallbackNote?: string }>>;
   diagnostics: MbdDiagnosticsStore;
   /** 通常为 () => window.location.search。 */
   getSearch(): string;
+  /** 已按当前模型显隐解析的自动标注对象。 */
+  getModelRefnos?(): readonly string[];
+  /** 宿主接收管线后会按新的支管清单重新同步。 */
+  discoverPipes?(pipes: readonly string[]): boolean;
   emitToast(payload: ToastPayload): void;
 }>;
 
@@ -60,15 +68,16 @@ export type MbdExternalSyncOptions = Readonly<{
   isCancelled?: () => boolean;
   /** 「取最新」增量刷新上下文（#142）；常规地址栏同步时省略。 */
   latestRefresh?: MbdLatestRefreshInput;
+  /** 仅模型树显隐发生变化，可复用仍在场景内且展示参数一致的包。 */
+  modelVisibilityChanged?: boolean;
 }>;
 
 export type MbdExternalSync = Readonly<{
   /**
    * 按 URL 参数把 MBD 图元同步进目标系统：`mbd_refno` → 实时 API；
-   * 无 `mbd_refno` → 清空来源（离线 parquet 通道已随 legacy 数据源退役）。
+   * 无 `mbd_refno` → 跟随可见模型，停用或无对象时清空来源（离线 parquet 通道已随 legacy 数据源退役）。
    *
-   * 多 BRAN（2026-11-02）：`mbd_refno=A,B` 逐包取数（并发上限
-   * {@link MBD_FETCH_CONCURRENCY}，后端没有批量接口），所有成功包的记录合并后
+   * 多 BRAN 优先批量取数，旧接口逐包读取。所有成功包的记录合并后
    * 一次性 `replaceExternalSource`——它是整槽覆盖，逐包提交会互相顶掉。
    * 某一包取数或映射失败只剔除那一包（逐包拒绝），其余包照常显示、失败原因进
    * 逐源诊断；每个失败 refno 的同一句原因只弹一次错误提示，成功后复位。
@@ -103,6 +112,12 @@ export function parseMbdObjectLimit(raw: string | null): number {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : MBD_INITIAL_OBJECT_LIMIT;
 }
 
+/** 跟随可见模型要覆盖整条管线。显式列表仍分批，显式上限始终优先。 */
+export function mbdObjectLimitForSearch(search: string): number {
+  const raw = new URLSearchParams(search).get('mbd_limit');
+  return raw === null && followsMbdModel(search) ? Number.POSITIVE_INFINITY : parseMbdObjectLimit(raw);
+}
+
 /**
  * 包级原子拒绝（ADR 0046，2026-11-02 改为逐包生效）：单包内映射未全量成功时
  * 该包不提交任何部分记录。错误对象携带该包的诊断明细，在包级 catch 里转成
@@ -127,7 +142,7 @@ class MbdAtomicRejectionError extends Error {
 type MbdSourceLoadOutcome = MbdDiagnosticsSourceSnapshot & Readonly<{
   records: readonly ExternalDimensionRecord[];
   /**
-   * 规范化后的归属对象键（`subject.refno ?? branch_refno ?? refno`），用于多输入子构件去重。
+   * 只有显式归属对象参与跨输入去重，旧包按各自的输入号隔离。
    */
   subjectKey?: string;
   /**
@@ -162,9 +177,8 @@ function isMbdLodDisabled(raw: string | null): boolean {
 
 function withoutLod(record: ExternalDimensionRecord): ExternalDimensionRecord {
   const layout = record.layout;
-  // `lod` only exists on explicit layouts, so the `in` check narrows the union.
-  if (!('lod' in layout)) return record;
-  const { lod: _lod, ...rest } = layout;
+  if (!('lines' in layout) || (!layout.lod && !layout.canGroup)) return record;
+  const { lod: _lod, canGroup: _group, ...rest } = layout;
   return { ...record, layout: rest };
 }
 
@@ -207,14 +221,18 @@ function withoutPresentation3d(record: ExternalDimensionRecord): ExternalDimensi
   const has3dDeclutter = layout.declutter?.movable !== undefined
     || layout.declutter?.parentId !== undefined;
   if (
-    layout.dimension3d === undefined
+    layout.pipe3d === undefined
+    && layout.dimension3d === undefined
     && layout.tag === undefined
     && layout.label3d === undefined
     && !has3dDeclutter
   ) {
     return record;
   }
-  const { dimension3d: _dimension3d, tag: _tag, label3d: _label3d, declutter, ...rest } = layout;
+  const {
+    pipe3d: _pipe3d, pipeSubject: _pipeSubject, pipeAttaOnly: _attaOnly,
+    canGroup: _group, dimension3d: _dimension3d, tag: _tag, label3d: _label3d, declutter, ...rest
+  } = layout;
   const flatDeclutter = declutter && declutter.parentId === undefined
     ? {
       rank: declutter.rank,
@@ -270,6 +288,7 @@ export function createMbdExternalSync(
   deps: MbdExternalSyncDeps,
 ): MbdExternalSync {
   let syncVersion = 0;
+  let lastSource: string | null = null;
   let activeAbortController: AbortController | null = null;
 
   const isAbortError = (error: unknown): boolean =>
@@ -307,16 +326,13 @@ export function createMbdExternalSync(
     outcome: MbdSourceLoadOutcome;
   }>>();
 
-  const normalizeRefnoToken = (raw: string): string =>
-    raw.trim().replace(/^=+/, '').replace(/\//g, '_');
-
   const toNormalizedRefnoSet = (
     input: ReadonlySet<string> | readonly string[] | undefined,
   ): ReadonlySet<string> | null => {
     if (!input) return null;
     const out = new Set<string>();
     for (const item of input) {
-      const norm = normalizeRefnoToken(item);
+      const norm = toRefnoKey(item);
       if (norm) out.add(norm);
     }
     return out;
@@ -363,7 +379,7 @@ export function createMbdExternalSync(
       return true;
     }
     if (affectedRefnos?.has(refno)) return true;
-    const subjectRefno = cached.subject?.refno ? normalizeRefnoToken(cached.subject.refno) : null;
+    const subjectRefno = cached.subjectKey;
     if (subjectRefno && affectedRefnos?.has(subjectRefno)) return true;
     const sv = cached.sourceVersion;
     if (affectedDbnums && sv) {
@@ -404,11 +420,12 @@ export function createMbdExternalSync(
 
       const search = deps.getSearch();
       const params = new URLSearchParams(search);
-      const requestedRefnos = parseMbdRefnos(search);
+      const requestedRefnos = parseMbdRefnos(search, deps.getModelRefnos?.());
 
       if (requestedRefnos.length === 0) {
         if (cancelled()) return;
         target.replaceExternalSource('mbd', []);
+        lastSource = null;
         deps.diagnostics.clear();
         failureToasts.clear();
         cachedOutcomes.clear();
@@ -420,7 +437,7 @@ export function createMbdExternalSync(
         if (!activeSet.has(key)) cachedOutcomes.delete(key);
       }
 
-      const objectLimit = parseMbdObjectLimit(params.get('mbd_limit'));
+      const objectLimit = mbdObjectLimitForSearch(search);
       const refnos = Number.isFinite(objectLimit)
         ? requestedRefnos.slice(0, objectLimit)
         : requestedRefnos;
@@ -459,6 +476,7 @@ export function createMbdExternalSync(
       const fileLatestSessionsByDbnum = normalizeModelSessions(latestRefresh?.fileLatestSessionsByDbnum);
       const modelSessionsByDbnum = normalizeModelSessions(latestRefresh?.modelSessionsByDbnum);
 
+      const discoveredPipes: string[] = [];
       const processParsedOutcome = (
         refno: string,
         parsed: MbdV2ParseResult,
@@ -466,6 +484,9 @@ export function createMbdExternalSync(
       ): MbdSourceLoadOutcome => {
         try {
           if (!parsed.ok) {
+            if (parsed.pipeContainerRefno && toRefnoKey(parsed.pipeContainerRefno) === refno) {
+              discoveredPipes.push(refno);
+            }
             if (
               latestRefresh !== undefined
               && previousCached !== undefined
@@ -505,38 +526,55 @@ export function createMbdExternalSync(
               skipped,
             );
           }
-          const kindById = new Map<string, string>(
-            payload.primitives.map(primitive => [primitive.id, primitive.kind]),
-          );
+          const primitiveById = new Map(payload.primitives.map(primitive => [primitive.id, primitive]));
+          const pipe = isPipePackage(payload.annotation_type) && !presentation3dDisabled;
           const filtered = kindFilter
-            ? mapped.records.filter(record => kindFilter.has(kindById.get(record.id) ?? ''))
+            ? mapped.records.filter(record => {
+              if (!kindFilter.has(primitiveById.get(record.id)?.kind ?? '')) return false;
+              const parentId = presentation3dDisabled ? undefined : mbdCompanionParentId(record);
+              const parentKind = parentId && primitiveById.get(parentId)?.kind;
+              return !parentKind || kindFilter.has(parentKind);
+            })
             : mapped.records;
-          const withLod = lodDisabled ? filtered.map(withoutLod) : filtered;
-          const stripped = presentation3dDisabled ? withLod.map(withoutPresentation3d) : withLod;
+          const auxiliaryOnly = pipe && !filtered.some(r => 'pipe3d' in r.layout && r.layout.pipe3d)
+            && (mapped.records.some(r => 'pipe3d' in r.layout && r.layout.pipe3d)
+              || (payload.annotation_type !== undefined && filtered.every(r => r.category === 'annotation')));
+          const stripped = filtered.map(record => {
+            const item = lodDisabled ? withoutLod(record) : record;
+            if (presentation3dDisabled) return withoutPresentation3d(item);
+            if (!pipe) return item;
+            if (lodDisabled) return { ...item, pipeUnrestricted: true };
+            if (auxiliaryOnly) return { ...item, pipeAuxiliary: true };
+            const source = primitiveById.get(record.id);
+            if (!source) return item;
+            const nodes = new Set([...(source.node_refnos ?? []), source.object_refno]
+              .map(node => toRefnoKey(node)).filter(Boolean));
+            return nodes.size ? { ...item, pipeNodes: [...nodes] } : item;
+          });
           // 只有通用端点明确声明了 `payload.subject.refno` 时才按归属对象跨输入去重；
           // 未声明 `subject` 的老管道包 / 合成夹具按输入 `refno` 各自隔离，避免被占位 `branch_refno` 误并。
-          const declaredSubjectKey = payload.subject?.refno
-            ? normalizeRefnoToken(payload.subject.refno)
-            : '';
+          const declaredSubjectKey = toRefnoKey(payload.subject?.refno);
           const qualifyPrefix = declaredSubjectKey || refno;
           const qualify = (id: string): string =>
             id.startsWith(`${qualifyPrefix}:`) ? id : `${qualifyPrefix}:${id}`;
           const records = multiRefnos
             ? stripped.map(record => ({
               ...record,
+              mbdSubjectRefno: qualifyPrefix,
               id: qualify(record.id),
               sourceLabel: `MBD: ${qualify(record.id)}`,
               ...(record.chainId !== undefined ? { chainId: qualify(record.chainId) } : {}),
               layout: qualifyGroups({ ...record.layout, id: qualify(record.id) }, qualify),
             }))
-            : stripped;
-          const empty = payload.primitives.length === 0;
+            : stripped.map(record => ({ ...record, mbdSubjectRefno: qualifyPrefix }));
+          const empty = payload.primitives.length === 0 && channelSkipped.length === 0;
           const okOutcome: MbdSourceLoadOutcome = {
             refno,
             ...(declaredSubjectKey ? { subjectKey: declaredSubjectKey } : {}),
             records,
             empty,
             issues: payload.issues,
+            ...(mapped.pipeReference ? { pipeReference: mapped.pipeReference } : {}),
             skipped,
             layoutMode: payload.meta.layout_mode ?? null,
             sourceVersion: payload.meta.source_version ?? null,
@@ -629,16 +667,17 @@ export function createMbdExternalSync(
         const refno = refnos[i]!;
         const previousCached = cachedOutcomes.get(refno);
         if (
-          latestRefresh !== undefined
-          && previousCached !== undefined
+          previousCached !== undefined
           && previousCached.optionsSignature === optionsSignature
-          && !isSourceAffectedByRefresh(
-            refno,
-            previousCached.outcome,
-            affectedRefnoSet,
-            affectedDbnumSet,
-            fileLatestSessionsByDbnum,
-          )
+          && (latestRefresh === undefined
+            ? options.modelVisibilityChanged === true
+            : !isSourceAffectedByRefresh(
+              refno,
+              previousCached.outcome,
+              affectedRefnoSet,
+              affectedDbnumSet,
+              fileLatestSessionsByDbnum,
+            ))
         ) {
           outcomes[i] = previousCached.outcome;
         } else {
@@ -646,12 +685,17 @@ export function createMbdExternalSync(
         }
       }
 
+      const fetchOptions: MbdV2FetchOptions = {
+        partial: partialEnabled,
+        signal: abortController.signal,
+        ...(followsMbdModel(search) ? { retryOnTimeout: true } : {}),
+      };
       let batchFallbackNote: string | undefined;
       if (toFetch.length >= 2 && deps.fetchObjectsData) {
         try {
           const batch = await deps.fetchObjectsData(
             toFetch.map(item => item.refno),
-            { partial: partialEnabled, signal: abortController.signal },
+            fetchOptions,
           );
           if (cancelled()) return;
           batchFallbackNote = batch.fallbackNote;
@@ -677,10 +721,7 @@ export function createMbdExternalSync(
               nextCursor += 1;
               const { index, refno } = toFetch[cursor]!;
               try {
-                const parsed = await deps.fetchPipeData(refno, {
-                  partial: partialEnabled,
-                  signal: abortController.signal,
-                });
+                const parsed = await deps.fetchPipeData(refno, fetchOptions);
                 if (cancelled()) return;
                 outcomes[index] = processParsedOutcome(refno, parsed, cachedOutcomes.get(refno));
               } catch (error) {
@@ -695,6 +736,8 @@ export function createMbdExternalSync(
 
       // 中途被顶替 / 宿主作废 / 任一包因取消而中途收手：整体放弃，不提交半批。
       if (cancelled() || outcomes.includes(null)) return;
+      // 先确认整批仍属当前模型。只有自动模式可以把直接装载的 PIPE 换成 BRAN。
+      if (discoveredPipes.length && followsMbdModel(search) && deps.discoverPipes?.(discoveredPipes)) return;
 
       // 归属对象去重：多个子构件（例如同一台设备下的多个 NOZZ，或同一支架下的多根 SCTN）
       // 解析到同一个 `subjectKey` 时，只保留首次出现的记录，后续包归并说明而不重复提交图元。
@@ -710,10 +753,7 @@ export function createMbdExternalSync(
               records: [],
               empty: false,
               deduplicatedInto: subjectKey,
-              notes: [
-                ...result.notes,
-                `已归并至归属对象 ${subjectKey}，不重复绘制图元`,
-              ],
+              notes: [`已归并至归属对象 ${subjectKey}，不重复绘制图元`],
             };
           }
           seenSubjects.add(subjectKey);
@@ -725,10 +765,14 @@ export function createMbdExternalSync(
       const sources: MbdDiagnosticsSourceSnapshot[] = results.map(
         ({ records: _records, subjectKey: _subjectKey, ...source }) => source,
       );
-      const failed = sources.filter(source => source.loadError !== null);
+      const { packages, failed, empty, accepted } = mbdPackages(sources);
 
       // 合并所有成功包的记录，一次性整槽提交。合并级失败（理论上只剩跨包
       // 重复 id 之外的情形）兜底成整槽清空 + 失败进诊断，不抛给调用方。
+      const sourceId = refnos.join(',');
+      // 隔离属于查看器。关闭面板后换源，即使新旧输入指向相同归属，也应解除隔离。
+      if (lastSource !== null && lastSource !== sourceId) target.externalRegistry?.isolatePipe(null);
+      lastSource = sourceId;
       let commitError: string | null = null;
       try {
         target.replaceExternalSource('mbd', allRecords);
@@ -745,7 +789,7 @@ export function createMbdExternalSync(
         const details = failed
           .map(source => `${source.refno} — ${source.loadError}`)
           .join('；');
-        return `${failed.length}/${refnos.length} 个包装载失败：${details}`;
+        return `${failed.length}/${packages.length} 个包装载失败：${details}`;
       };
       const loadError = commitError ?? summarizeFailures();
       const sourceNotes = sources.flatMap(
@@ -753,15 +797,15 @@ export function createMbdExternalSync(
       );
       deps.diagnostics.set({
         channel,
-        sourceId: refnos.join(','),
+        sourceId,
         sources,
         deferredRefnos,
-        issues: sources.flatMap(source => source.issues),
-        skipped: sources.flatMap(source => source.skipped),
-        layoutMode: sources.find(source => source.layoutMode !== null)?.layoutMode ?? null,
+        issues: packages.flatMap(source => source.issues),
+        skipped: packages.flatMap(source => source.skipped),
+        layoutMode: packages.find(source => source.layoutMode !== null)?.layoutMode ?? null,
         notes: batchFallbackNote ? [...sourceNotes, batchFallbackNote] : sourceNotes,
-        sourceVersion: sources.find(source => source.sourceVersion !== null)?.sourceVersion ?? null,
-        isolines: sources.flatMap(source => source.isolines),
+        sourceVersion: packages.find(source => source.sourceVersion !== null)?.sourceVersion ?? null,
+        isolines: packages.flatMap(source => source.isolines),
         ...(modelSessionsByDbnum !== undefined ? { modelSessionsByDbnum } : {}),
         ...(loadError !== null ? { loadError } : {}),
       });
@@ -780,17 +824,16 @@ export function createMbdExternalSync(
         console.warn('[dimension-v2] MBD annotations unavailable', commitError);
       }
 
-      const emptySources = results.filter(result => result.empty && !result.deduplicatedInto);
       const describeEmpty = (): string | null => {
-        if (emptySources.length === 0) return null;
-        if (emptySources.length === 1) {
-          const [only] = emptySources;
-          return `MBD 标注：${only!.refno} 没有可显示的标注（后端返回 0 个图元），`
+        if (empty.length === 0) return null;
+        if (empty.length === 1) {
+          const [only] = empty;
+          return `MBD 标注：${mbdSubjectRefno(only!)} 没有可显示的标注（后端返回 0 个图元），`
             + (only!.issues.length > 0 ? '原因见尺寸面板' : '后端没有给出原因');
         }
-        const listed = emptySources.slice(0, 3).map(source => source.refno).join('、');
-        return `MBD 标注：${emptySources.length} 个对象没有可显示的标注（${listed}`
-          + `${emptySources.length > 3 ? ' 等' : ''}），详见尺寸面板`;
+        const listed = empty.slice(0, 3).map(mbdSubjectRefno).join('、');
+        return `MBD 标注：${empty.length} 个对象没有可显示的标注（${listed}`
+          + `${empty.length > 3 ? ' 等' : ''}），详见尺寸面板`;
       };
       const emptyToast = describeEmpty();
       if (emptyToast !== null && emptyToast !== lastEmptyToast) {
@@ -798,8 +841,7 @@ export function createMbdExternalSync(
       }
       lastEmptyToast = emptyToast;
 
-      const errorCount = sources
-        .filter(source => source.loadError === null)
+      const errorCount = accepted
         .flatMap(source => source.issues)
         .filter(issue => issue.severity === 'error')
         .length;

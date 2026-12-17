@@ -117,17 +117,25 @@ export function mbdFunctionGroupRecords(
 export function mbdFunctionGroupVisibility(
   hiddenIds: () => readonly string[],
   port: () => ExternalHidingPort | null | undefined,
+  hiddenByParent?: () => ReadonlySet<string>,
 ): Readonly<{
   visibility: (items: readonly DimensionListItem[]) => GroupVisibility | null;
   toggle: (items: readonly DimensionListItem[]) => void;
 }> {
+  const actionable = (items: readonly DimensionListItem[]) => {
+    const records = mbdFunctionGroupRecords(items);
+    const inherited = hiddenByParent?.();
+    if (!records || !inherited?.size) return records;
+    const independent = records.filter(record => !inherited.has(record.id));
+    return independent.length > 0 ? independent : null;
+  };
   return {
     visibility: (items) => {
-      const records = mbdFunctionGroupRecords(items);
+      const records = actionable(items);
       return records ? groupVisibility(records, new Set(hiddenIds())) : null;
     },
     toggle: (items) => {
-      const records = mbdFunctionGroupRecords(items);
+      const records = actionable(items);
       const target = port();
       if (records && target) toggleGroupHidden(target, records, new Set(hiddenIds()));
     },

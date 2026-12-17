@@ -1,0 +1,266 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { DEFAULT_DIMENSION_FORMAT } from '../kernel/format';
+import { createTestFont, createTestProjector } from '../kernel/testUtils';
+import { SOLVESPACE_DIMENSION_THEME } from '../kernel/theme';
+
+import { DimensionViewport } from './dimensionViewport';
+
+import type { ExternalDimensionRecord } from '../adapters/normalizeExternalDimensions';
+import type { ExplicitLayoutInput } from '../kernel/types';
+
+function record(id: string, subject: string, y = 0, extra: Partial<ExplicitLayoutInput> = {}): ExternalDimensionRecord {
+  return {
+    id, source: 'mbd', role: 'external', sourceLabel: id, mbdSubjectRefno: subject,
+    layout: {
+      id, pipe3d: 'dimension', labelPinned: true, role: 'external', formattedLabel: '1000',
+      lines: [], arrowLines: [], labelAnchor: [0, y, 0], lod: { tier: 'primary', hideShort: true },
+      dimension3d: { from: [-0.5, y, 0], to: [0.5, y, 0], direction: [0, 1, 0], surfaceM: 0.05, row: 0 },
+      ...extra,
+    },
+  };
+}
+
+const active: DimensionViewport[] = [];
+function setup(records: ExternalDimensionRecord[], px = 100) {
+  const queue: FrameRequestCallback[] = [];
+  const viewport = new DimensionViewport({
+    font: createTestFont(), theme: SOLVESPACE_DIMENSION_THEME, format: DEFAULT_DIMENSION_FORMAT,
+    requestFrame: fn => queue.push(fn), cancelFrame: () => {}, requestRender: () => {},
+  });
+  active.push(viewport);
+  const flush = () => { while (queue.length) queue.shift()!(performance.now()); };
+  const zoom = (scale: number) => {
+    viewport.setProjector(createTestProjector(scale));
+    viewport.flushProjection();
+    flush();
+  };
+  const ids = () => viewport.getLayouts().filter(l => l.primitives.length).map(l => l.dimensionId);
+  const registry = viewport.externalRegistry;
+  registry.replaceSource('mbd', records);
+  zoom(px);
+  return { viewport, flush, registry, zoom, ids };
+}
+afterEach(() => {
+  active.splice(0).forEach(v => v.dispose());
+  vi.useRealTimers();
+});
+
+describe('管道视距与聚焦', () => {
+  it('远景整包隐藏，含无标记辅助线，保留其他专业和来源数据', () => {
+    const aid = record('aid', 'p', 0, { pipe3d: undefined, dimension3d: undefined,
+      formattedLabel: '', lines: [{ from: [-1, 0, 0], to: [1, 0, 0], part: 'dimension' }] });
+    const { viewport, ids, registry } = setup([record('main', 'p'), aid,
+      record('other', 'wall', -1, { pipe3d: undefined, dimension3d: undefined })], 55);
+    expect(ids()).toEqual(['other']);
+    expect(viewport.hitTest([200, 200], 0)).toBeNull();
+    expect(viewport.getLayouts().slice(0, 2).every(l => !l.hitRegions.length && !l.scenePrimitives.length)).toBe(true);
+    expect(registry.snapshot.visibleRecords).toHaveLength(3);
+  });
+
+  it('以 CSS 像素作 90/70 双门槛，越过远景门槛退出单段', () => {
+    const { viewport, zoom, ids, flush } = setup([record('a', 'a')], 80);
+    expect(ids()).toEqual([]);
+    zoom(91);
+    expect(ids()).toEqual(['a']);
+    viewport.setSelection('a');
+    flush();
+    zoom(78);
+    expect(ids()).toEqual(['a']);
+    zoom(69);
+    expect(ids()).toEqual([]);
+    expect(viewport.getSelection()).toBeNull();
+    zoom(89);
+    expect(ids()).toEqual([]);
+  });
+
+  it('只聚焦一支，选中一段后恢复该支，尊重隔离及手动隐藏', () => {
+    const { viewport, ids, registry, flush } = setup([
+      record('a', 'left'), record('b', 'right', 0.8), record('c', 'right', -0.8),
+    ]);
+    expect(ids()).toEqual(['a']);
+    viewport.setSelection('b');
+    flush();
+    expect(ids()).toEqual(['b']);
+    viewport.setSelection(null);
+    flush();
+    expect(ids()).toEqual(['b', 'c']);
+    registry.isolatePipe('right');
+    registry.setHidden('b', true);
+    flush();
+    expect(ids()).toEqual(['c']);
+    expect(registry.snapshot.hiddenIds.has('b')).toBe(true);
+  });
+
+  it('平移后新目标连续占优 250 ms 才切换，静止时也能完成切换', () => {
+    vi.useFakeTimers();
+    const { viewport, ids, flush } = setup([record('a', 'a'), record('b', 'b', 1)]);
+    const p = createTestProjector();
+    viewport.setProjector({ ...p, project: ([x, y, z]) => p.project([x, y - 1, z]),
+      unproject: point => { const [x, y, z] = p.unproject(point); return [x, y + 1, z]; } });
+    viewport.flushProjection();
+    flush();
+    expect(ids()).toEqual(['a']);
+    vi.advanceTimersByTime(249);
+    flush();
+    expect(ids()).toEqual(['a']);
+    vi.advanceTimersByTime(2);
+    flush();
+    expect(ids()).toEqual(['b']);
+  });
+
+  it('退出单段后允许重新聚焦，手动隔离则继续生效', () => {
+    vi.useFakeTimers();
+    const { viewport, flush, ids, registry } = setup([record('a', 'a'), record('b', 'b', 1)]);
+    viewport.activateDimension('a');
+    flush();
+    viewport.leavePipeSegment();
+    flush();
+    expect(ids()).toEqual(['a']);
+    const p = createTestProjector();
+    viewport.setProjector({ ...p, project: ([x, y, z]) => p.project([x, y - 1, z]),
+      unproject: point => { const [x, y, z] = p.unproject(point); return [x, y + 1, z]; } });
+    viewport.flushProjection();
+    flush();
+    vi.advanceTimersByTime(251);
+    flush();
+    expect(ids()).toEqual(['b']);
+    registry.isolatePipe('a');
+    flush();
+    vi.advanceTimersByTime(500);
+    flush();
+    expect(ids()).toEqual(['a']);
+  });
+
+  it('仅保留辅助线的管道包在远景仍不可见', () => {
+    const auxiliary = { ...record('aid', 'p', 0, {
+      pipe3d: undefined, dimension3d: undefined, formattedLabel: '',
+      lines: [{ from: [-1, 0, 0], to: [1, 0, 0], part: 'dimension' }],
+    }), pipeAuxiliary: true };
+    const { viewport, ids } = setup([auxiliary], 30);
+    expect(ids()).toEqual([]);
+    expect(viewport.hitTest([200, 200], 0)).toBeNull();
+  });
+
+  it('选中后快速拉远或换源均不恢复旧标注', () => {
+    const { viewport, registry, flush, ids } = setup([record('old', 'a')]);
+    viewport.activateDimension('old');
+    viewport.setProjector(createTestProjector(35));
+    flush();
+    expect(ids()).toEqual([]);
+    expect(viewport.getSelection()).toBeNull();
+    registry.replaceSource('mbd', [record('new', 'b')]);
+    viewport.setProjector(createTestProjector(180));
+    viewport.flushProjection();
+    flush();
+    expect(ids()).toEqual(['new']);
+    expect(viewport.getPipeFocus()?.subject).toBe('b');
+  });
+
+  it('仅在深度近景显示次级尺寸，纯支架包可独立显示', () => {
+    const secondary = { lod: { tier: 'secondary' as const } };
+    const { ids, zoom, flush, registry } = setup([record('a', 'p'), record('b', 'p', 0.7, secondary)]);
+    expect(ids()).toEqual(['a']);
+    zoom(190);
+    expect(ids()).toEqual(['a', 'b']);
+    registry.replaceSource('mbd', [record('atta', 'q', 0, { ...secondary, pipeAttaOnly: true })]);
+    zoom(110);
+    flush();
+    expect(ids()).toEqual(['atta']);
+  });
+});
+
+describe('近景标注排版', () => {
+  it('连续短段对齐同侧，过滤拥挤标注，选中项目能再次取消', () => {
+    const rows = Array.from({ length: 9 }, (_, i) => {
+      const x = (i - 4.5) * 0.4;
+      return { ...record('d' + i, 'p', 0, { dimension3d: {
+        from: [x, 0, 0], to: [x + 0.4, 0, 0], direction: [0, i % 2 ? 1 : -1, 0], surfaceM: 0.02, row: i,
+      }, formattedLabel: '400' }), chainId: 'c', chainSeq: i };
+    });
+    const { viewport, ids, flush } = setup(rows, 150);
+    expect(ids().length).toBeLessThanOrEqual(6);
+    expect(ids().length).toBeGreaterThanOrEqual(3);
+    const shown = viewport.getLayouts().filter(l => l.primitives.length);
+    expect(new Set(shown.map(l => Math.round(l.labelBounds.y))).size).toBe(1);
+    for (const row of shown) {
+      const glyph = row.primitives.find(p => p.kind === 'glyph-run')!;
+      expect(glyph.capHeightPx).toBeGreaterThanOrEqual(16);
+      expect(glyph.capHeightPx).toBeLessThanOrEqual(18);
+    }
+    viewport.activateDimension(ids()[0]!);
+    flush();
+    expect(ids()).toHaveLength(1);
+    expect(viewport.getLayouts().find(l => l.primitives.length)!.primitives.find(p => p.kind === 'glyph-run')!.capHeightPx)
+      .toBeGreaterThanOrEqual(20);
+    viewport.activateDimension(ids()[0]!);
+    flush();
+    expect(ids().length).toBeGreaterThan(1);
+  });
+
+  it('近看大管径时读数仍留在屏内，测量端点保持不变', () => {
+    const spec = { from: [-0.13, 0, 0], to: [0.13, 0, 0], direction: [0, 1, 0], surfaceM: 0.94, row: 0 } as const;
+    const { viewport, ids, flush } = setup([record('wide', 'p', 0, {
+      dimension3d: spec, formattedLabel: '260',
+    })], 720);
+    viewport.setSelection('wide');
+    flush();
+    expect(ids()).toEqual(['wide']);
+    const row = viewport.getLayouts()[0]!;
+    expect(row.scenePrimitives[0]).toMatchObject({ from: { anchor: spec.from }, to: { anchor: spec.to } });
+    const b = row.labelBounds;
+    expect(b.y).toBeGreaterThanOrEqual(0);
+    expect(b.y + b.height).toBeLessThanOrEqual(400);
+    expect(viewport.hitTest([b.x + b.width / 2, b.y + b.height / 2], 0)?.dimensionId).toBe('wide');
+  });
+
+  it('长立管两端都在屏外时，读数位于可见跨度且保持原始测点', () => {
+    const spec = { from: [0, -25, 0], to: [0, 3, 0], direction: [1, 0, 0], surfaceM: 0.02, row: 0 } as const;
+    const { viewport, ids, flush } = setup([record('vertical', 'a', 0, {
+      dimension3d: spec, formattedLabel: '28000',
+    })], 140);
+    for (const id of [null, 'vertical']) {
+      viewport.setSelection(id);
+      flush();
+      expect(ids()).toEqual(['vertical']);
+      const row = viewport.getLayouts()[0]!;
+      const box = row.labelBounds;
+      expect(box.y + box.height / 2).toBeCloseTo(200);
+      expect(row.derived.formattedLabel).toBe('28000');
+      expect(row.scenePrimitives[0]).toMatchObject({ from: { anchor: spec.from }, to: { anchor: spec.to } });
+    }
+  });
+
+  it('用构件和拾取位置切换管段，共用测点不猜所属段', () => {
+    const a = { ...record('first', 'a'), pipeNodes: ['2_9'] };
+    const b = { ...record('second', 'a', 0.5), pipeNodes: ['2_9'] };
+    const { viewport, ids, flush } = setup([a, b]);
+    expect(viewport.pickPipe('2_9', [200, 150])).toBe(true);
+    flush();
+    expect(ids()).toEqual(['second']);
+    expect(viewport.pickPipe('2_9', [200, 200])).toBe(true);
+    flush();
+    expect(ids()).toEqual(['first']);
+    expect(viewport.pickPipe('2_9', [200, 200])).toBe(true);
+    flush();
+    expect(ids()).toHaveLength(2);
+    expect(viewport.pickPipe('unknown', [200, 200])).toBe(false);
+    expect(viewport.pickPipe('2_9', [200, 175])).toBe(true);
+    flush();
+    expect(viewport.getPipeFocus()?.mode).toBe('branch');
+  });
+
+  it('保留可信端点参考，关闭分级时绕过焦点筛选', () => {
+    const ref = record('tip', 'p', 0, {
+      pipe3d: 'tag', dimension3d: undefined, tag: { style: 'card', pipeReference: true,
+        target: [0, 0, 0], lines: [{ text: '400' }] },
+    });
+    const { ids, zoom, registry, flush } = setup([ref]);
+    expect(ids()).toEqual(['tip']);
+    zoom(50);
+    expect(ids()).toEqual([]);
+    registry.replaceSource('mbd', [{ ...ref, pipeUnrestricted: true }]);
+    flush();
+    expect(ids()).toEqual(['tip']);
+  });
+});

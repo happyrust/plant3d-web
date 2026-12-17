@@ -1,3 +1,4 @@
+import { quadBracketsLabel } from '../geometry/inkQuad';
 import { EPSILON } from '../vec';
 
 import { emptyLayout } from './linear';
@@ -30,7 +31,9 @@ type Group = {
   members: Candidate[];
 };
 
-const declutterAlternatesRegistry = new WeakMap<LayoutResult, () => readonly LayoutResult[]>();
+type Obstacle = 'label' | 'stroke' | 'dense' | 'ink-overlap';
+type BuildAlternates = (obstacle: Obstacle) => Iterable<LayoutResult>;
+const declutterAlternatesRegistry = new WeakMap<LayoutResult, BuildAlternates>();
 
 /**
  * Register lazy alternate 3D placements for a layout without embedding closures
@@ -38,10 +41,17 @@ const declutterAlternatesRegistry = new WeakMap<LayoutResult, () => readonly Lay
  */
 export function registerDeclutterAlternates(
   layout: LayoutResult,
-  buildAlternates: () => readonly LayoutResult[],
+  buildAlternates: BuildAlternates,
 ): LayoutResult {
   declutterAlternatesRegistry.set(layout, buildAlternates);
   return layout;
+}
+
+export function declutterAlternates(
+  layout: LayoutResult,
+  obstacle: Obstacle = 'label',
+): Iterable<LayoutResult> {
+  return declutterAlternatesRegistry.get(layout)?.(obstacle) ?? [];
 }
 
 function movableGroupOffsetsPx(members: readonly Candidate[]): readonly Vec2[] {
@@ -81,7 +91,7 @@ function shiftRect(rect: ScreenRect, dx: number, dy: number): ScreenRect {
   return { x: rect.x + dx, y: rect.y + dy, width: rect.width, height: rect.height };
 }
 
-function shiftGlyphsInLayout(layout: LayoutResult, dx: number, dy: number): LayoutResult {
+export function shiftGlyphsInLayout(layout: LayoutResult, dx: number, dy: number): LayoutResult {
   if (Math.abs(dx) <= EPSILON && Math.abs(dy) <= EPSILON) return layout;
   const scenePrimitives: ScenePrimitive[] = layout.scenePrimitives.map(prim => {
     if (prim.kind !== 'scene-glyph-run') return prim;
@@ -167,28 +177,6 @@ function boxesOverlap(a: ScreenRect, b: ScreenRect): boolean {
     && a.y < b.y + b.height && a.y + a.height > b.y;
 }
 
-/** Twice the signed area of a quad, absolute. */
-function quadArea(quad: Quad): number {
-  let twice = 0;
-  for (let index = 0; index < 4; index += 1) {
-    const point = quad[index]!;
-    const next = quad[(index + 1) % 4]!;
-    twice += point[0] * next[1] - next[0] * point[1];
-  }
-  return Math.abs(twice) / 2;
-}
-
-/**
- * Whether the projected text quad still describes the text's footprint, so a
- * separating-axis verdict on it can be trusted.
- */
-function quadBracketsLabel(quad: Quad, box: ScreenRect): boolean {
-  const area = box.width * box.height;
-  if (!(area > 0)) return false;
-  const ratio = quadArea(quad) / area;
-  return ratio >= 0.05 && ratio <= 1.2;
-}
-
 function projectedRange(quad: Quad, axis: Vec2): readonly [number, number] {
   let min = Number.POSITIVE_INFINITY;
   let max = Number.NEGATIVE_INFINITY;
@@ -201,7 +189,7 @@ function projectedRange(quad: Quad, axis: Vec2): readonly [number, number] {
 }
 
 /** Separating-axis test for two convex quads; touching edges do not overlap. */
-export function convexQuadsOverlap(a: Quad, b: Quad): boolean {
+export function convexQuadsOverlap(a: Quad, b: Quad, clearancePx = 0): boolean {
   for (const [subject, other] of [[a, b], [b, a]] as const) {
     for (let index = 0; index < 4; index += 1) {
       const from = subject[index]!;
@@ -210,7 +198,8 @@ export function convexQuadsOverlap(a: Quad, b: Quad): boolean {
       if (Math.abs(axis[0]) + Math.abs(axis[1]) <= EPSILON) continue;
       const [minA, maxA] = projectedRange(subject, axis);
       const [minB, maxB] = projectedRange(other, axis);
-      if (maxA <= minB || maxB <= minA) return false;
+      const padding = clearancePx === 0 ? 0 : clearancePx * Math.hypot(...axis);
+      if (maxA + padding <= minB || maxB + padding <= minA) return false;
     }
   }
   return true;
@@ -252,6 +241,7 @@ function candidateOf(index: number, layout: LayoutResult): Candidate | null {
  */
 export function declutterOverlaps(
   layouts: readonly LayoutResult[],
+  preferredId?: string,
 ): readonly LayoutResult[] {
   const groups = new Map<string, Group>();
   const companions: { index: number; layout: LayoutResult; parentId: string }[] = [];
@@ -290,8 +280,11 @@ export function declutterOverlaps(
   const kept: Candidate[] = [];
 
   if (groups.size >= 2) {
+    const preferred = preferredId && [...groups.values()].find(group =>
+      group.members.some(member => member.layout.dimensionId === preferredId));
     const ordered = [...groups.values()].sort((a, b) =>
-      b.rank - a.rank
+      Number(b === preferred) - Number(a === preferred)
+      || b.rank - a.rank
       || compareIds(a.sortKey, b.sortKey)
       || a.firstIndex - b.firstIndex);
 
@@ -307,17 +300,14 @@ export function declutterOverlaps(
       // 1) Single-record 3D layouts with registered geometric alternates (dimension3d.ts)
       if (group.members.length === 1) {
         const only = group.members[0]!;
-        const buildAlternates = declutterAlternatesRegistry.get(only.layout);
-        if (buildAlternates) {
-          for (const altLayout of buildAlternates()) {
-            const altCand = candidateOf(only.index, altLayout);
-            if (!altCand) continue;
-            if (!kept.some(winner => candidatesCollide(winner, altCand))) {
-              results[only.index] = altLayout;
-              kept.push(altCand);
-              resolved = true;
-              break;
-            }
+        for (const altLayout of declutterAlternates(only.layout)) {
+          const altCand = candidateOf(only.index, altLayout);
+          if (!altCand) continue;
+          if (!kept.some(winner => candidatesCollide(winner, altCand))) {
+            results[only.index] = altLayout;
+            kept.push(altCand);
+            resolved = true;
+            break;
           }
         }
       }

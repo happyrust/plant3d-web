@@ -435,9 +435,9 @@ export function usePdmsOwnerTree(viewerRef: { value: DtxCompatViewer | null }) {
       if (resp.view === 'stored' && parent.type.toUpperCase() === 'GPSET') nextParent.groupViewUnsupported = true;
       nextNodes[parentKey] = nextParent;
 
+      childrenLoadedById.add(parentKey);
       nodesById.value = nextNodes;
       childrenCountById.value = nextChildrenCount;
-      childrenLoadedById.add(parentKey);
 
       // 按需加载：新加载到树里的节点也需要继承可见性状态，以便后续实例加载时能回放状态
       sceneGraph.setVisible(inheritedIds, inheritState !== 'unchecked');
@@ -1054,6 +1054,14 @@ export function usePdmsOwnerTree(viewerRef: { value: DtxCompatViewer | null }) {
     sceneGraph.clearIsolation();
   }
 
+  // 搜索定位可能只挂上一条路径，children 接口也可能被截断。
+  function hasCompleteChildren(id: string): boolean {
+    const node = nodesById.value[id];
+    if (!node || !childrenLoadedById.has(id)) return false;
+    const count = childrenCountById.value.get(id);
+    return count == null || node.childrenIds.length >= count;
+  }
+
   function getCheckState(id: string): CheckState {
     return checkStateById.value.get(id) || 'checked';
   }
@@ -1497,6 +1505,7 @@ export function usePdmsOwnerTree(viewerRef: { value: DtxCompatViewer | null }) {
     expandPathToNode,
 
     getCheckState,
+    hasCompleteChildren,
     setVisible,
     hasAncestorWhere,
     hiddenScopeUnder,

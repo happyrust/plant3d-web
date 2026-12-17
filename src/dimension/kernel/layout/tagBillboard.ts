@@ -1,9 +1,11 @@
+import { projectedGlyphStrokes } from '../geometry/inkQuad';
 import {
   convexHull,
   polygonBounds,
   rectPolygonOverlapArea,
   rectsOverlapArea,
   segmentLengthInsideRect,
+  segmentsCross,
   type ScreenPolygon,
   type ScreenSegment,
 } from '../geometry/obstacleGeometry';
@@ -33,6 +35,7 @@ import {
   lodTierHiddenReason,
 } from './shared/lod';
 
+import type { LffFont } from '../glyph/lffParser';
 import type { ViewportProjector } from '../projector';
 import type { DimensionTheme } from '../theme';
 import type {
@@ -79,6 +82,13 @@ export type TagBillboardPlan = Readonly<{
   anchor: Vec3;
   /** Placement order among tags on one view: lower goes first (cards, then frames, then pills). */
   priority: number;
+  /** Same segment for scoring, drawing and registering a placed pipe leader. */
+  pipeLeader?: (candidate: number) => ScreenSegment | null;
+  /** Preserve the anchor and the tag's own size when exchanging crossed leaders. */
+  pipeAt?: (centre: Vec2, edge?: Vec2) => LayoutResult;
+  /** Straight portions of the outline facing the anchor, excluding rounded corners. */
+  pipeEdges?: (body: ScreenRect) => ScreenSegment[];
+  pipeLeaderAt?: (centre: Vec2) => ScreenSegment | null;
   materialize(candidate: number): LayoutResult;
 }>;
 
@@ -229,6 +239,7 @@ export function planTagBillboard(
   input: ExplicitLayoutInput,
   spec: ExplicitTagInput,
   context: LayoutContext,
+  compact = false,
 ): TagBillboardPlan | LayoutResult {
   const { theme, projector, font } = context;
   const rules = theme.tag;
@@ -243,19 +254,20 @@ export function planTagBillboard(
   // target) can actually appear when the camera focuses on `anchor3` (#138).
   const anchor3 = spec.target ?? input.labelAnchor;
   const labelScale = projector.worldPerPixelAt(input.labelAnchor);
-  const metresPerPixel = input.textHeightM !== undefined
-    && input.textHeightM > 0
-    && input.textHeightM < LOD_EFFECTIVE_SOURCE_TEXT_MIN_M
-    && anchor3 !== input.labelAnchor
+  const tiny = input.textHeightM !== undefined && input.textHeightM > 0
+    && input.textHeightM < LOD_EFFECTIVE_SOURCE_TEXT_MIN_M;
+  const pipeDetail = input.pipe3d === 'tag' && input.lod?.tier === 'detail';
+  const metresPerPixel = (tiny || pipeDetail) && anchor3 !== input.labelAnchor
     ? Math.min(labelScale, projector.worldPerPixelAt(anchor3))
     : labelScale;
   const projectedPx = lodProjectedSourceTextHeightPx(input.textHeightM, metresPerPixel);
   const tierHidden = input.lod ? lodTierHiddenReason(input.lod, projectedPx, theme) : null;
-  if (tierHidden) return hidden(tierHidden);
+  const selectedPipeTag = input.pipe3d === 'tag' && context.interaction === 'selected';
+  if (tierHidden && !selectedPipeTag) return hidden(tierHidden);
   // `closeUp` follows the same gate as the detail tier itself, so a tag never
   // shows its detail lines at a distance where detail records are still
   // elided (2026-10-29).
-  const closeUp = !input.lod || projectedPx === null || projectedPx >= theme.lodDetailMinPx;
+  const closeUp = selectedPipeTag || !input.lod || projectedPx === null || projectedPx >= theme.lodDetailMinPx;
   const lines = spec.lines
     .filter(line => closeUp || !line.detail)
     .map(line => line.text)
@@ -277,10 +289,22 @@ export function planTagBillboard(
   // Body size from the text.
   const pill = spec.style === 'pill';
   const capHeightPx = pill ? rules.pillTextHeightPx : rules.textHeightPx;
-  const paddingPx = pill ? rules.pillPaddingPx : rules.paddingPx;
-  const advancePx = capHeightPx * rules.lineAdvance;
+  const paddingPx = pill || compact ? rules.pillPaddingPx : rules.paddingPx;
+  const advancePx = compact ? Math.min(capHeightPx * rules.lineAdvance, capHeightPx + paddingPx) : capHeightPx * rules.lineAdvance;
   const lineWidths = lines.map(text => font.getWidth(capHeightPx, text));
-  const height = lines.length * advancePx + 2 * paddingPx;
+  const available = Math.max(...lineWidths);
+  const offsets: Vec2[] = [];
+  let lineCount = 0;
+  let used = available;
+  for (const [i, w] of lineWidths.entries()) {
+    const beside = compact && i > 0 && /^X\s/.test(lines[i - 1]!) && /^Y\s/.test(lines[i]!)
+      && used + capHeightPx + w <= available;
+    if (!beside) lineCount++;
+    const left = beside ? used + capHeightPx : 0;
+    offsets.push([left + w / 2, paddingPx + advancePx * (lineCount - 0.5)]);
+    used = left + w;
+  }
+  const height = lineCount * advancePx + 2 * paddingPx;
   // A pill's ends are semicircles of radius height / 2, so on a body of two
   // or more rows the first and last rows' cap corners would sit outside the
   // arcs at the plain padding (three rows: 6 px out); the side padding grows
@@ -288,7 +312,7 @@ export function planTagBillboard(
   const sidePaddingPx = pill
     ? Math.max(paddingPx, pillEndInsetPx(height / 2, paddingPx + (advancePx - capHeightPx) / 2))
     : paddingPx;
-  const width = Math.max(...lineWidths) + 2 * sidePaddingPx;
+  const width = available + 2 * sidePaddingPx;
 
   // Preferred direction on screen.
   let base: Vec2 | null = null;
@@ -320,18 +344,34 @@ export function planTagBillboard(
   const centres: { centre: Vec2; ring: number; own: boolean }[] = spec.target
     ? []
     : [{ centre: anchor, ring: 0, own: true }];
-  for (const [ring, scale] of rules.candidateDistanceScales.entries()) {
-    for (const degrees of rules.candidateAnglesDeg) {
-      const turned = rotate2(direction, degrees);
-      centres.push({
-        centre: [
-          anchor[0] + turned[0] * standoff * scale,
-          anchor[1] + turned[1] * standoff * scale,
-        ],
-        ring,
-        own: false,
-      });
+  const scales = input.pipe3d === 'tag' && rules.candidateDistanceScales.length > 1
+    && anchor[0] >= 0 && anchor[0] <= projector.widthCssPx
+    && anchor[1] >= 0 && anchor[1] <= projector.heightCssPx
+    ? [...rules.candidateDistanceScales, rules.candidateDistanceScales.at(-1)! + 1.2]
+    : rules.candidateDistanceScales;
+  const addRays = (angles: readonly number[]) => {
+    for (const [ring, scale] of scales.entries()) {
+      for (const angle of angles) {
+        const turned = rotate2(direction, angle);
+        centres.push({
+          centre: [
+            anchor[0] + turned[0] * standoff * scale,
+            anchor[1] + turned[1] * standoff * scale,
+          ],
+          ring,
+          own: false,
+        });
+      }
     }
+  };
+  addRays(rules.candidateAnglesDeg);
+  // A reference may be a branch's only reading. Fill the gaps between
+  // the usual rays after trying the preferred directions on every ring.
+  const flexible = input.pipe3d === 'tag' && scales.length > 1;
+  if (flexible && spec.pipeReference) {
+    const preferred = new Set(rules.candidateAnglesDeg.map(angle => (angle % 360 + 360) % 360));
+    const extra = Array.from({ length: 36 }, (_, i) => i * 10);
+    addRays(extra.filter(angle => !preferred.has(angle)));
   }
   const bodies = centres.map(({ centre, ring, own }) => ({ body: bodyAt(centre), ring, own }));
   // Stable partition: positions that keep the whole body — margin included,
@@ -343,6 +383,39 @@ export function planTagBillboard(
     projector.heightCssPx,
   );
   const onScreenBodies = bodies.filter(({ body }) => onScreen(body));
+  // An off-screen anchor may only have one usable direction. Give a
+  // visible callout more room along its edge without pulling remote
+  // annotations into the viewport.
+  const nearX = anchor[0] < width || anchor[0] > projector.widthCssPx - width;
+  const nearY = anchor[1] < height || anchor[1] > projector.heightCssPx - height;
+  if (input.pipe3d === 'tag' && onScreenBodies.length && (nearX || nearY)) {
+    const margin = rules.bodyMarginPx + 2;
+    const stepX = width + 2 * margin;
+    const stepY = height + 2 * margin;
+    const left = Math.max(margin, Math.min(projector.widthCssPx - width - margin, anchor[0] - width / 2));
+    const top = Math.max(margin, Math.min(projector.heightCssPx - height - margin, anchor[1] - height / 2));
+    const ring = scales.length;
+    const add = (x: number, y: number) => {
+      const body = { x, y, width, height };
+      if (onScreen(body)) onScreenBodies.push({ body, ring, own: false });
+    };
+    // Prefer the nearest usable row along the edge. Preserve its initial
+    // standoff from the anchor before opening more rows towards the model.
+    const first = onScreenBodies[0]!.body;
+    const offsets = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6];
+    for (const delta of offsets) {
+      if (nearY) add(first.x + delta * stepX, first.y);
+      if (nearX) add(first.x, first.y + delta * stepY);
+    }
+    for (const delta of offsets) {
+      for (let level = 0; level < 5; level++) {
+        if (nearY) add(left + delta * stepX / 2, anchor[1] < height ? margin + level * stepY
+          : projector.heightCssPx - margin - height - level * stepY);
+        if (nearX) add(anchor[0] < width ? margin + level * stepX
+          : projector.widthCssPx - margin - width - level * stepX, top + delta * stepY / 2);
+      }
+    }
+  }
   const ordered = [
     ...onScreenBodies,
     ...bodies.filter(({ body }) => !onScreen(body)),
@@ -363,9 +436,19 @@ export function planTagBillboard(
     ? 'tag-border'
     : spec.style === 'frame' ? 'tag-frame' : null;
 
-  const materialize = (candidate: number): LayoutResult => {
+  const connect = (body: ScreenRect, own: boolean): ScreenSegment | null => {
+    if (!spec.target && own) return null;
+    const centre: Vec2 = [body.x + width / 2, body.y + height / 2];
+    const edge = rectEdgeTowards(anchor, centre, width / 2, height / 2);
+    return edge && Math.hypot(edge[0] - anchor[0], edge[1] - anchor[1]) > rules.bodyMarginPx
+      ? { from: anchor, to: edge }
+      : null;
+  };
+
+  const leaderAt = (index: number) => connect(ordered[index]!.body, ordered[index]!.own);
+  const materialize = (candidate: number, adjacent?: ScreenRect, edge?: Vec2): LayoutResult => {
     const index = Math.min(Math.max(0, candidate), ordered.length - 1);
-    const { body, own } = ordered[index]!;
+    const body = adjacent ?? ordered[index]!.body;
     // Every vertex hangs off the 3D anchor with a screen offset, so the whole
     // tag follows the anchor rigidly as the camera moves between layouts.
     const at = (screen: Vec2): SceneVertex =>
@@ -379,38 +462,35 @@ export function planTagBillboard(
     }
     // A leaderless tag pushed off its own position leads back to it, or a
     // displaced room number reads as belonging somewhere else.
-    if (spec.target || !own) {
-      const centre: Vec2 = [body.x + width / 2, body.y + height / 2];
-      const edge = rectEdgeTowards(anchor, centre, width / 2, height / 2);
-      if (edge && Math.hypot(edge[0] - anchor[0], edge[1] - anchor[1]) > rules.bodyMarginPx) {
-        if (spec.dot) {
-          primitives.push(sceneFill(
-            Array.from({ length: DOT_SEGMENTS }, (_, step) => {
-              const angle = (step / DOT_SEGMENTS) * Math.PI * 2;
-              return sceneVertex(anchor3, [
-                Math.cos(angle) * rules.dotRadiusPx,
-                Math.sin(angle) * rules.dotRadiusPx,
-              ]);
-            }),
-            'tag',
-            styleRole,
-            'tag-leader',
-          ));
-        }
-        primitives.push(makeSceneLine(
-          sceneVertex(anchor3),
-          at(edge),
-          'leader',
+    const leader = edge ? { from: anchor, to: edge } : adjacent ? connect(adjacent, false) : leaderAt(index);
+    if (leader) {
+      if (spec.dot) {
+        primitives.push(sceneFill(
+          Array.from({ length: DOT_SEGMENTS }, (_, step) => {
+            const angle = (step / DOT_SEGMENTS) * Math.PI * 2;
+            return sceneVertex(anchor3, [
+              Math.cos(angle) * rules.dotRadiusPx,
+              Math.sin(angle) * rules.dotRadiusPx,
+            ]);
+          }),
+          'tag',
           styleRole,
-          undefined,
           'tag-leader',
         ));
       }
+      primitives.push(makeSceneLine(
+        sceneVertex(anchor3),
+        at(leader.to),
+        'leader',
+        styleRole,
+        undefined,
+        'tag-leader',
+      ));
     }
     lines.forEach((text, row) => {
       primitives.push(sceneGlyph(
         text,
-        at(bodyPoint([sidePaddingPx + lineWidths[row]! / 2, paddingPx + advancePx * (row + 0.5)])),
+        at(bodyPoint([sidePaddingPx + offsets[row]![0], offsets[row]![1]])),
         capHeightPx,
         styleRole,
         0,
@@ -431,12 +511,12 @@ export function planTagBillboard(
       scenePrimitives: primitives,
       primitives: projected,
       hitRegions,
-      labelBounds: candidates[index]!,
+      labelBounds: adjacent ? expandRect(body, rules.bodyMarginPx) : candidates[index]!,
       labelPinned: input.labelPinned,
       derived: {
         formattedLabel: lines[0]!,
         tag: {
-          candidate: index,
+          candidate: adjacent ? -1 : index,
           body,
           ...(spec.subject ? { subject: spec.subject } : {}),
         },
@@ -452,6 +532,25 @@ export function planTagBillboard(
     envelope,
     anchor: anchor3,
     priority: STYLE_PRIORITY[spec.style],
+    ...(input.pipe3d === 'tag' ? { pipeLeader: leaderAt } : {}),
+    ...(flexible && rules.blockedFallback !== 'first-ring'
+      ? {
+        pipeAt: (centre: Vec2, edge?: Vec2) => materialize(0, bodyAt(centre), edge),
+        pipeEdges: ({ x, y }: ScreenRect) => {
+          const edges: ScreenSegment[] = [];
+          const dx = anchor[0] - x, dy = anchor[1] - y;
+          if (width > 2 * radius && (dy < -rules.bodyMarginPx || dy > height + rules.bodyMarginPx)) {
+            const row = dy < 0 ? y : y + height;
+            edges.push({ from: [x + radius, row], to: [x + width - radius, row] });
+          }
+          if (height > 2 * radius && (dx < -rules.bodyMarginPx || dx > width + rules.bodyMarginPx)) {
+            const col = dx < 0 ? x : x + width;
+            edges.push({ from: [col, y + radius], to: [col, y + height - radius] });
+          }
+          return edges;
+        },
+        pipeLeaderAt: (centre: Vec2) => connect(bodyAt(centre), false),
+      } : {}),
     materialize,
   };
 }
@@ -467,7 +566,35 @@ export type PlannedTag = Readonly<{
   index: number;
   id: string;
   plan: TagBillboardPlan;
+  /** Dense pipe overview. Mandatory tags are placed before optional context. */
+  overview?: 'required' | 'optional';
+  order?: number;
+  coverage?: number;
 }>;
+
+export function tagPlacementOrder(planned: readonly PlannedTag[]) {
+  return [...planned].sort((a, b) =>
+    (a.order ?? 0) - (b.order ?? 0)
+    || a.plan.priority - b.plan.priority
+    || compareIds(a.id, b.id)
+    || a.index - b.index);
+}
+
+function pointInside([x, y]: Vec2, box: ScreenRect): boolean {
+  return x >= box.x && x <= box.x + box.width && y >= box.y && y <= box.y + box.height;
+}
+
+// A leader starting inside an existing 3D value cannot be cut at its target.
+// Score these rare candidates against actual glyph strokes to find a way out
+// between characters. Cache the strokes only for affected values in this view.
+function leaderThroughValue(layout: LayoutResult, font: LffFont) {
+  const ink: ScreenSegment[] = [];
+  for (const glyph of layout.primitives) {
+    if (glyph.kind !== 'glyph-run' || !glyph.perspective) continue;
+    for (const stroke of projectedGlyphStrokes(font, glyph.text, glyph.perspective)) ink.push(stroke);
+  }
+  return (leader: ScreenSegment) => ink.some(line => segmentsCross(leader, line));
+}
 
 function compareIds(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -494,7 +621,11 @@ export function tagObstacleRegion(
   for (const plan of plans) {
     const anchor = projector.project(plan.anchor);
     const metresPerPixel = projector.worldPerPixelAt(plan.anchor);
-    const { envelope } = plan;
+    // A pipe may occupy a free gap beyond the last candidate ring.
+    // Include that search area when asking the host for model geometry.
+    const envelope = plan.pipeAt && plan.onScreen
+      ? unionRects([plan.envelope, { x: 0, y: 0, width: projector.widthCssPx, height: projector.heightCssPx }])
+      : plan.envelope;
     const reachM = Math.hypot(envelope.width, envelope.height) * metresPerPixel;
     if (!Number.isFinite(anchor.depth) || !Number.isFinite(reachM)) continue;
     const corners: Vec2[] = [
@@ -617,6 +748,7 @@ export function placeTagBillboards(
   planned: readonly PlannedTag[],
   obstacles: TagObstacles = {},
   rules: DimensionTheme['tag'] = SOLVESPACE_DIMENSION_THEME.tag,
+  font?: LffFont,
 ): readonly LayoutResult[] {
   if (planned.length === 0) return layouts;
   const plannedIndices = new Set(planned.map(tag => tag.index));
@@ -628,6 +760,8 @@ export function placeTagBillboards(
   // as `x + width`, a segment's from its end points.
   const viewport = obstacles.viewport ?? null;
   const labels: ScreenRect[] = [];
+  const fixedLabels: LayoutResult[] = [];
+  const valueTests = new Map<number, ReturnType<typeof leaderThroughValue>>();
   const labelGrid = createRectGrid(viewport);
   const addLabel = (rect: ScreenRect): void => {
     labelGrid.insert(labels.length, rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
@@ -636,10 +770,12 @@ export function placeTagBillboards(
   for (const [index, layout] of layouts.entries()) {
     if (plannedIndices.has(index)) continue;
     if (layout.primitives.length === 0 || layout.derived.formattedLabel.length === 0) continue;
+    fixedLabels.push(layout);
     addLabel(layout.labelBounds);
   }
   const boxes = (obstacles.polygons ?? []).map(polygon => ({ polygon, bounds: polygonBounds(polygon) }));
-  const segments = obstacles.segments ?? [];
+  const segments = [...(obstacles.segments ?? [])];
+  const initialStrokes = segments.length;
   const strokeExtents = segments.map(({ from, to }) => [
     Math.min(from[0], to[0]),
     Math.min(from[1], to[1]),
@@ -650,34 +786,83 @@ export function placeTagBillboards(
   strokeExtents.forEach(([minX, minY, maxX, maxY], index) => strokeGrid.insert(index, minX, minY, maxX, maxY));
   const overlays = obstacles.overlays ?? [];
   const results = [...layouts];
-  const order = [...planned].sort((a, b) =>
-    a.plan.priority - b.plan.priority
-    || compareIds(a.id, b.id)
-    || a.index - b.index);
-  for (const tag of order) {
+  let used = 0;
+  for (const tag of tagPlacementOrder(planned)) {
     const { envelope } = tag.plan;
+    const optional = tag.overview === 'optional';
+    const coverage = tag.coverage ?? 0;
+    const fold = () => {
+      const item = layouts[tag.index]!;
+      results[tag.index] = emptyLayout(tag.id, item.labelPinned, item.derived.formattedLabel, 'dense-tag');
+    };
+    if (optional && used + coverage > 1) {
+      fold();
+      continue;
+    }
     const nearBoxes = boxes.filter(box => rectsOverlap(box.bounds, envelope));
     const nearOverlays = overlays.filter(overlay => rectsOverlap(overlay, envelope));
     // Every term is non-negative, so a positive running score at or past
     // `cutoff` can no longer change the choice and the rest is skipped.
-    const intrusion = (candidate: ScreenRect, cutoff: number): number => {
+    const intrusion = (candidate: ScreenRect, position: number, cutoff: number): number => {
       const settled = (score: number): boolean => score > 0 && score >= cutoff;
       const right = candidate.x + candidate.width;
       const bottom = candidate.y + candidate.height;
       let score = 0;
       for (const index of labelGrid.query(candidate.x, candidate.y, right, bottom)) {
-        score += rules.intrusionWeights.label * rectsOverlapArea(candidate, labels[index]!);
+        const area = rectsOverlapArea(candidate, labels[index]!);
+        if (optional && area) return Infinity;
+        score += rules.intrusionWeights.label * area;
       }
       if (settled(score)) return score;
+      const leader = tag.plan.pipeLeader?.(position);
+      if (leader) {
+        const { from, to } = leader;
+        for (const index of labelGrid.query(
+          Math.min(from[0], to[0]), Math.min(from[1], to[1]),
+          Math.max(from[0], to[0]), Math.max(from[1], to[1]),
+        )) {
+          if (optional && segmentLengthInsideRect(leader, labels[index]!) > 0) return Infinity;
+          // Preserve the body first. A crossing through the interior of a
+          // leader can still be cleared after every tag has been placed.
+          const box = labels[index]!;
+          const value = fixedLabels[index];
+          if (font && value && pointInside(from, box)) {
+            const hits = valueTests.get(index) ?? leaderThroughValue(value, font);
+            valueTests.set(index, hits);
+            if (hits(leader)) score += rules.intrusionWeights.label * rules.textHeightPx ** 2;
+          }
+          score += rules.intrusionWeights.stroke * rules.leaderWidthPx
+            * segmentLengthInsideRect(leader, box);
+          if (settled(score)) return score;
+        }
+        for (const index of strokeGrid.query(
+          Math.min(from[0], to[0]), Math.min(from[1], to[1]),
+          Math.max(from[0], to[0]), Math.max(from[1], to[1]),
+        )) {
+          if (index < initialStrokes || !segmentsCross(leader, segments[index]!)) continue;
+          if (optional) return Infinity;
+          // Reserve a text-height corridor over one card standoff in
+          // dense views. Outside them, favour a clear ray on the same ring.
+          const span = tag.overview ? rules.standoffPx.card : rules.textHeightPx;
+          score += rules.intrusionWeights.stroke * rules.textHeightPx * span;
+        }
+      }
       for (const overlay of nearOverlays) {
+        if (optional && rectsOverlap(overlay, candidate)) return Infinity;
         score += rules.intrusionWeights.overlay * rectsOverlapArea(candidate, overlay);
       }
       if (settled(score)) return score;
       for (const index of strokeGrid.query(candidate.x, candidate.y, right, bottom)) {
+        if (index >= initialStrokes && !tag.plan.pipeLeader) continue;
         const [minX, minY, maxX, maxY] = strokeExtents[index]!;
         if (minX > right || maxX < candidate.x || minY > bottom || maxY < candidate.y) continue;
-        score += rules.intrusionWeights.stroke * rules.strokeBandPx
-          * segmentLengthInsideRect(segments[index]!, candidate);
+        const stroke = segments[index]!;
+        if (optional && segmentLengthInsideRect(stroke, candidate) > 0) return Infinity;
+        const endpoint = tag.plan.pipeLeader && (
+          pointInside(stroke.from, candidate) || pointInside(stroke.to, candidate)
+        );
+        score += (endpoint ? rules.intrusionWeights.label : rules.intrusionWeights.stroke)
+          * rules.strokeBandPx * segmentLengthInsideRect(stroke, candidate);
         if (settled(score)) return score;
       }
       for (const box of nearBoxes) {
@@ -698,7 +883,7 @@ export function placeTagBillboards(
         bestScore,
         tag.plan.rings[index] === 0 ? bestNearScore : Number.NEGATIVE_INFINITY,
       ) - rules.intrusionTiePx2;
-      const score = intrusion(candidate, cutoff);
+      const score = intrusion(candidate, index, cutoff);
       if (score === 0) {
         best = index;
         bestScore = 0;
@@ -719,9 +904,25 @@ export function placeTagBillboards(
     if (bestScore !== 0 && tag.plan.blockedFallback === 'first-ring' && bestNear >= 0) {
       best = bestNear;
     }
+    if (optional && best < 0) {
+      fold();
+      continue;
+    }
+    used += coverage;
     const result = tag.plan.materialize(Math.max(0, best));
     results[tag.index] = result;
     addLabel(result.labelBounds);
+    const leader = tag.plan.pipeLeader?.(Math.max(0, best));
+    if (leader) {
+      const { from, to } = leader;
+      const bounds = [
+        Math.min(from[0], to[0]), Math.min(from[1], to[1]),
+        Math.max(from[0], to[0]), Math.max(from[1], to[1]),
+      ] as const;
+      strokeGrid.insert(segments.length, ...bounds);
+      segments.push(leader);
+      strokeExtents.push(bounds);
+    }
   }
   return results;
 }

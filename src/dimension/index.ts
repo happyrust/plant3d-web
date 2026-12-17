@@ -19,6 +19,7 @@ export * from './domain/reducer';
 export * from './domain/types';
 export * from './export/svgOverlay';
 export * from './facade/createDimensionSystem';
+export { PIPE_DISPLAY_POLICY, type PipeFocusState } from './viewport/pipeDisplayPolicy';
 export * from './interaction/editSession';
 // 主题常量给视口里的其它叠层对齐（云线 inspection 淡化取 `theme.inspection`，方案 §10），不暴露内核其余部分
 export { SOLVESPACE_DIMENSION_THEME, type DimensionTheme } from './kernel/theme';

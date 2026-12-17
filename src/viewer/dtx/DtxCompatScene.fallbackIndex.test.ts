@@ -89,3 +89,27 @@ describe('DtxCompatScene 兜底索引', () => {
     expect(minX(scene, '1_1')).toBe(0);
   });
 });
+
+describe('三维管道聚焦着色', () => {
+  it('只处理已映射的可见管件，保留校审、手动颜色和选择', () => {
+    const { layer, scene } = makeScene();
+    const ids = ['1_1', '1_2', '1_3'];
+    const a = 'o:1_1:0', b = 'o:1_2:1', c = 'o:1_3:2';
+    const orange = new Color('#ff8421');
+    layer.setObjectColor(c, orange);
+    scene.setPipeFocus('1_1', ids);
+    expect(layer.getObjectColor(a)?.getHexString()).toBe('008e96');
+    expect(layer.getObjectColor(b)?.getHexString()).toBe('c6d1db');
+    expect(layer.getObjectColor(c)).toEqual(orange);
+    expect(scene.selectedObjectIds).toEqual([]);
+    layer.setObjectColor(b, orange);
+    scene.setPipeFocus(null);
+    expect(layer.getObject(a)?.hasColorOverride).toBe(false);
+    expect(layer.getObjectColor(b)).toEqual(orange);
+    expect(layer.getObjectColor(c)).toEqual(orange);
+    scene.setPipeFocus('1_9', ids);
+    expect(layer.getObject(a)?.hasColorOverride).toBe(false);
+    scene.setPipeFocus('1_1', ids, []);
+    expect(layer.getObject(a)?.hasColorOverride).toBe(false);
+  });
+});

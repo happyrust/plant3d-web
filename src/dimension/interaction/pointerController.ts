@@ -54,6 +54,8 @@ type DimensionPointerViewport = Readonly<{
   flushProjection?: () => void;
   setHover(id: string | null): void;
   setSelection(id: string | null): void;
+  activateDimension?(id: string): void;
+  leavePipeSegment?(): boolean;
   setPreview(input: null): void;
 }>;
 
@@ -177,7 +179,8 @@ export class DimensionPointerController {
       this.input.hitTolerancePx ?? 6,
     );
     if (!hit) return NOT_CONSUMED;
-    this.input.viewport.setSelection(hit.dimensionId);
+    if (this.input.viewport.activateDimension) this.input.viewport.activateDimension(hit.dimensionId);
+    else this.input.viewport.setSelection(hit.dimensionId);
     const editSession = this.editSessionFactory?.(hit, screen) ?? null;
     if (editSession) this.start(editSession);
     return CONSUMED;
@@ -227,6 +230,8 @@ export class DimensionPointerController {
   keyDown(event: KeyboardLikeEvent): PointerDispatchResult {
     if (event.key === 'Backspace') return this.backActiveSession();
     if (event.key !== 'Escape') return NOT_CONSUMED;
+    if (!this.disposed && !this.activeSession && (!this.interactionGate || this.interactionGate())
+      && this.input.viewport.leavePipeSegment?.()) return CONSUMED;
     return this.pointerCancel();
   }
 

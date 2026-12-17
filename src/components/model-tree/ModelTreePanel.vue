@@ -15,6 +15,7 @@ import ModelVersionAttrDiffPanel from '@/components/model-tree/ModelVersionAttrD
 import PbsTreePanel from '@/components/model-tree/PbsTreePanel.vue';
 import PendingDeletesPanel from '@/components/model-tree/PendingDeletesPanel.vue';
 import RoomTreePanel from '@/components/model-tree/RoomTreePanel.vue';
+import { activeMbdRefnos } from '@/composables/mbdModelTargets';
 import { isGetWorkRoot } from '@/composables/modelGetWorkRegistry';
 import { consumeModelLoadStopped, requestStopModelLoad } from '@/composables/modelLoadSession';
 import { type NodeModelStatusAction } from '@/composables/nodeModelStatus';
@@ -47,7 +48,7 @@ import {
 import { requestUpdateToLatest } from '@/composables/useUpdateToLatest';
 import { cn } from '@/lib/utils';
 import { emitToast } from '@/ribbon/toastBus';
-import { appendMbdRefno, formatMbdRefnos, parseMbdRefnos } from '@/utils/mbdRefnoParam';
+import { appendMbdRefno, formatMbdRefnos } from '@/utils/mbdRefnoParam';
 import { MODEL_UNIT_VERSION_COMPARE_EVENT, requestModelVersionInspect } from '@/utils/modelUnitVersionCompare';
 import { nounLabel } from '@/utils/propertyDisplay';
 import { parseTreeSearchRefno } from '@/utils/refnoKey';
@@ -1429,7 +1430,7 @@ function viewMbdDimensions() {
  * 对象**还不在**视图里（已在里面就没得加，`appendMbdRefno` 会原样返回，点了没反应）。
  *
  * 为什么把 `window.location.search` 的读取挂在 `contextNodeId` 上：`window.location` 不是响应式的，
- * 直接写 `computed(() => parseMbdRefnos(window.location.search))` 会永远返回首次求值的缓存。
+ * 直接写 `computed(() => activeMbdRefnos(window.location.search))` 会永远返回首次求值的缓存。
  * 这里让它依赖 `contextNodeId`（`contextNodeIsMbdAnnotatable` 与 `treeNodeRefno(id)` 都依赖它），而
  * `closeContextMenu()` 会把 `contextNodeId` 清成 `null`，所以**每次右键打开菜单都会重算一次**，
  * 读到的是当次 URL 的真实状态。菜单开着的时候 URL 不会被别处改（改 URL 的入口都伴随关菜单），
@@ -1440,7 +1441,7 @@ const contextNodeCanJoinMbdView = computed(() => {
   const id = contextNodeId.value;
   const refno = id ? treeNodeRefno(id) : '';
   if (!refno) return false;
-  const existing = parseMbdRefnos(window.location.search);
+  const existing = activeMbdRefnos(window.location.search);
   // 视图里一个标注对象都没有时，「加入」和「查看」效果一样，多一项只会让用户以为两个按钮有区别。
   if (existing.length === 0) return false;
   return !existing.includes(normalizeRefnoKeyLike(refno));
@@ -1458,7 +1459,7 @@ function addMbdDimensionsToView() {
   if (!contextNodeId.value) return;
   const refno = treeNodeRefno(contextNodeId.value);
   if (!refno) return;
-  const next = appendMbdRefno(parseMbdRefnos(window.location.search), normalizeRefnoKeyLike(refno));
+  const next = appendMbdRefno(activeMbdRefnos(window.location.search), normalizeRefnoKeyLike(refno));
   const encoded = formatMbdRefnos(next);
   selection.setSelectedRefno(refno);
   const url = new URL(window.location.href);

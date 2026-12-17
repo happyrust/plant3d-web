@@ -329,6 +329,8 @@ export type LayoutResult = Readonly<{
      * 不是退回了一份错的几何。
      */
     validationErrors?: readonly string[];
+    /** 本次排版无法安全移位或断线时保留的冲突对象。 */
+    pipeConflicts?: readonly string[];
     valueM?: number;
     valueRad?: number;
     formattedLabel: string;
@@ -365,6 +367,7 @@ export type LayoutResult = Readonly<{
      * tags).
      */
     tag?: Readonly<{
+      /** A negative index denotes a position fitted between the planned rays. */
       candidate: number;
       body: ScreenRect;
       /** The model object the tag names (`ExplicitTagInput.subject`), when known. */
@@ -398,6 +401,12 @@ export type LayoutResult = Readonly<{
 export type ExplicitLodHiddenReason =
   | 'secondary-far'
   | 'detail-far'
+  | 'pipe-far'
+  | 'pipe-other'
+  | 'pipe-single'
+  | 'pipe-density'
+  | 'pipe-detail'
+  | 'dense-tag'
   | 'short-line'
   | 'overlap';
 
@@ -672,11 +681,21 @@ export type ExplicitTagInput = Readonly<{
    * (`OcclusionProbeHints.onModel`).
    */
   subject?: string;
+  /** 当前支管没有线性尺寸时，卡片中唯一的端点参考。 */
+  pipeReference?: boolean;
   /** Mark `target` with a filled dot. */
   dot?: boolean;
 }>;
 
 export type ExplicitLayoutInput = Readonly<{
+  /** 三维管道归属键，与标牌所指的管件编号相互独立。 */
+  pipeSubject?: string;
+  /** 来源包只有支架定位尺寸。手动隐藏主尺寸不会改变这个标志。 */
+  pipeAttaOnly?: boolean;
+  /** 允许密集总览收纳辅助标牌，端点参考只能调整行距和坐标排列。 */
+  canGroup?: boolean;
+  /** 管道三维避让的呈现提示，平贴时与 dimension3d、tag 一并去掉。 */
+  pipe3d?: 'dimension' | 'tag' | 'slope' | 'angle' | 'skew';
   id: string;
   role: DimensionSemanticRole;
   labelPinned: boolean;

@@ -186,7 +186,12 @@ const MBD_SOURCE_CHANGED_MAX_RETRY_MS = 5_000;
 const MBD_BATCH_FALLBACK_CONCURRENCY = 4;
 
 /** `partial` 只放宽「不认识的图元 kind」一件事（面板「允许部分显示」）。 */
-export type MbdV2FetchOptions = Readonly<{ signal?: AbortSignal; partial?: boolean }>;
+export type MbdV2FetchOptions = Readonly<{
+  signal?: AbortSignal;
+  partial?: boolean;
+  /** 自动跟随时，超时的只读请求最多重试一次。 */
+  retryOnTimeout?: boolean;
+}>;
 
 /**
  * 一次受护栏请求的结局：拿到了契约解析结果（超时、超限、契约错误也在这里，是 `ok: false`），
@@ -314,8 +319,9 @@ async function fetchMbdV2JsonOnce(
   const mbdApiBase = getMbdApiBaseUrl();
   const url = mbdApiBase ? `${mbdApiBase}${path}` : buildBackendUrl(path);
 
-  const controller = new AbortController();
   const callerSignal = options.signal;
+  if (callerSignal?.aborted) throw createAbortError(callerSignal.reason);
+  const controller = new AbortController();
   let timedOut = false;
   let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
   let onCallerAbort: () => void = () => {};
@@ -330,11 +336,7 @@ async function fetchMbdV2JsonOnce(
       reject(createAbortError(callerSignal?.reason));
     };
   });
-  if (callerSignal?.aborted) {
-    onCallerAbort();
-  } else {
-    callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
-  }
+  callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
 
   const load = async (): Promise<MbdV2RawJsonOutcome> => {
     const response = await fetch(url, { ...init, signal: controller.signal });
@@ -376,6 +378,15 @@ async function fetchMbdV2JsonOnce(
   }
 }
 
+async function readMbdJson(
+  path: string, init: RequestInit, maxBytes: number, options: MbdV2FetchOptions,
+): Promise<MbdV2RawJsonOutcome> {
+  const result = await fetchMbdV2JsonOnce(path, init, maxBytes, options);
+  if (result.kind !== 'timeout' || !options.retryOnTimeout) return result;
+  await waitWithAbort(1_000, options.signal);
+  return fetchMbdV2JsonOnce(path, init, maxBytes, options);
+}
+
 /**
  * 管道端点与通用端点共用的单次取数（含 `503 SOURCE_CHANGED` 自动退避重拉最多 2 次）。
  */
@@ -384,7 +395,7 @@ async function fetchMbdV2Guarded(
   options: MbdV2FetchOptions,
 ): Promise<MbdV2GuardedOutcome> {
   for (let attempt = 0; attempt <= MBD_SOURCE_CHANGED_MAX_RETRIES; attempt += 1) {
-    const raw = await fetchMbdV2JsonOnce(path, {}, MBD_RESPONSE_MAX_BYTES, options);
+    const raw = await readMbdJson(path, {}, MBD_RESPONSE_MAX_BYTES, options);
     if (raw.kind === 'http_error') {
       if (attempt < MBD_SOURCE_CHANGED_MAX_RETRIES
         && isSourceChangedHttpError(raw.status, raw.bodyText)) {
@@ -426,6 +437,7 @@ function toParseResult(outcome: MbdV2GuardedOutcome): MbdV2ParseResult {
   if (outcome.kind === 'result') return outcome.result;
   let issues: readonly MbdV2Issue[] = [];
   let notFound = false;
+  let pipeContainerRefno: string | undefined;
   const trimmed = outcome.bodyText.trim();
   if (trimmed) {
     try {
@@ -434,6 +446,11 @@ function toParseResult(outcome: MbdV2GuardedOutcome): MbdV2ParseResult {
         const env = parsed as { code?: unknown; detail?: unknown };
         issues = extractEnvelopeIssues(env.detail);
         notFound = outcome.status === 404 && env.code === 'not_found';
+        if (outcome.status === 422 && env.code === 'not_annotatable'
+          && env.detail && typeof env.detail === 'object') {
+          const { noun, refno } = env.detail as { noun?: unknown; refno?: unknown };
+          if (noun === 'PIPE' && typeof refno === 'string') pipeContainerRefno = refno;
+        }
       }
     } catch {
       // ignore
@@ -442,6 +459,7 @@ function toParseResult(outcome: MbdV2GuardedOutcome): MbdV2ParseResult {
   const result: MbdV2ParseResult = {
     ok: false,
     error: describeMbdV2HttpFailure(outcome.status, outcome.bodyText),
+    ...(pipeContainerRefno ? { pipeContainerRefno } : {}),
     ...(issues.length > 0 ? { issues } : {}),
   };
   if (notFound) {
@@ -548,6 +566,17 @@ function batchBaseCacheKey(): string {
   return getMbdApiBaseUrl() || '__default__';
 }
 
+// 一次请求失败只影响这次请求的输入。换源取消仍终止整次装载。
+function batchReadFailure(error: unknown, signal?: AbortSignal): MbdV2ParseResult {
+  if (signal?.aborted) throw createAbortError(signal.reason);
+  if (error instanceof Error && error.name === 'AbortError') throw error;
+  return { ok: false, error: (error instanceof Error ? error.message : String(error)).trim() || '标注读取失败' };
+}
+
+function fetchBatchMember(refno: string, options: MbdV2FetchOptions) {
+  return fetchMbdV2ObjectData(refno, options).catch(error => batchReadFailure(error, options.signal));
+}
+
 async function fetchObjectsFallbackPool(
   refnos: readonly string[],
   options: MbdV2FetchOptions,
@@ -562,7 +591,7 @@ async function fetchObjectsFallbackPool(
       }
       const index = nextIndex;
       nextIndex += 1;
-      results[index] = await fetchMbdV2ObjectData(refnos[index]!, options);
+      results[index] = await fetchBatchMember(refnos[index]!, options);
     }
   });
   await Promise.all(workers);
@@ -616,16 +645,23 @@ export async function fetchMbdV2ObjectsData(
   const results: MbdV2ParseResult[] = [];
   for (let offset = 0; offset < refnos.length; offset += MBD_BATCH_MAX_SIZE) {
     const chunk = refnos.slice(offset, offset + MBD_BATCH_MAX_SIZE);
-    const raw = await fetchMbdV2JsonOnce(
-      mbdV2BatchPath(),
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refnos: chunk }),
-      },
-      MBD_BATCH_RESPONSE_MAX_BYTES,
-      options,
-    );
+    let raw: MbdV2RawJsonOutcome;
+    try {
+      raw = await readMbdJson(
+        mbdV2BatchPath(),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refnos: chunk }),
+        },
+        MBD_BATCH_RESPONSE_MAX_BYTES,
+        options,
+      );
+    } catch (error) {
+      const failure = batchReadFailure(error, options.signal);
+      results.push(...chunk.map(() => failure));
+      continue;
+    }
 
     if (raw.kind === 'http_error') {
       if ((raw.status === 404 || raw.status === 405) && !isMbdV2ErrorEnvelope(raw.bodyText)) {
@@ -693,7 +729,7 @@ export async function fetchMbdV2ObjectsData(
       const code = typeof item.code === 'string' ? item.code : undefined;
       if (status === 503 && code === 'SOURCE_CHANGED') {
         await waitWithAbort(MBD_SOURCE_CHANGED_DEFAULT_RETRY_MS, options.signal);
-        results.push(await fetchMbdV2ObjectData(chunk[i]!, options));
+        results.push(await fetchBatchMember(chunk[i]!, options));
         continue;
       }
       results.push(batchErrorItemToParseResult(

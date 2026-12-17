@@ -1,4 +1,4 @@
-import { Box3, Vector3, type Scene } from 'three';
+import { Box3, Color, Vector3, type Scene } from 'three';
 
 import {
   clampCivilTranslucentOpacity,
@@ -139,6 +139,7 @@ export class DtxCompatScene {
   private _selection: DTXSelectionController | null;
   private _onDirty: (() => void) | null;
 
+  private readonly pipeTints = new Map<string, { object: object; color: Color }>();
   private _fallbackRefnoToObjectIds: Map<string, string[]> | null = null;
   private _fallbackIndexObjectCount = 0;
   /** 兜底索引建到的最后一个对象：图层里对象被拿掉过（重载 / 加载中叫停）就对不上，索引整个重建 */
@@ -190,6 +191,50 @@ export class DtxCompatScene {
 
   get objectIds(): string[] {
     return Object.keys(this.objects);
+  }
+
+  /** Only tint resolved, loaded pipe objects. A review or later user override always wins. */
+  setPipeFocus(
+    subject: string | null, siblings: readonly string[] = [], nodes?: readonly string[], members: readonly string[] = [],
+  ): void {
+    const layer = this._dtxLayer;
+    const targets = new Set<string>();
+    if (subject) {
+      if (nodes) {
+        for (const ref of nodes) for (const id of this._getDtxObjectIds(ref)) targets.add(id);
+      } else {
+        for (const id of this._getDtxSubtreeObjectIds(subject)) targets.add(id);
+        for (const ref of members) for (const id of this._getDtxObjectIds(ref)) targets.add(id);
+      }
+    }
+    const active = new Color('#008e96');
+    const muted = new Color('#c6d1db');
+    const desired = new Map<string, Color>();
+    if (targets.size) {
+      for (const ref of siblings) {
+        for (const id of this._getDtxSubtreeObjectIds(ref)) desired.set(id, muted);
+      }
+      for (const id of targets) desired.set(id, active);
+    }
+    let changed = false;
+    for (const [id, tint] of this.pipeTints) {
+      const obj = layer.getObject(id);
+      const owns = obj && obj === tint.object && obj.hasColorOverride && obj.colorOverride.equals(tint.color);
+      if (owns && desired.get(id)?.equals(tint.color) && obj.visible && !obj.selected && !obj.highlighted) continue;
+      if (owns) {
+        layer.resetObjectColor(id);
+        changed = true;
+      }
+      this.pipeTints.delete(id);
+    }
+    for (const [id, color] of desired) {
+      const obj = layer.getObject(id);
+      if (!obj?.visible || obj.selected || obj.highlighted || obj.hasColorOverride) continue;
+      layer.setObjectColor(id, color);
+      this.pipeTints.set(id, { object: obj, color });
+      changed = true;
+    }
+    if (changed) this._onDirty?.();
   }
 
   getLoadedRefnos(): string[] {

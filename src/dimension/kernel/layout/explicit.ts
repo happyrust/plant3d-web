@@ -1053,14 +1053,17 @@ export function layoutExplicit(
       makePathHitRegions(path, context.theme.dimensionStrokeWidthPx),
     ),
     ...markers.map(makeMarkerHitRegion),
-    makeGlyphHitRegion(glyph),
+    ...(glyph.text || !input.pipe3d ? [makeGlyphHitRegion(glyph)] : []),
     ...extraGlyphs.map(makeGlyphHitRegion),
   ];
 
+  // A line-only pipe record must not leave a phantom label hit in the gap,
+  // either in this frame or when reprojecting the same geometry during a drag.
+  const omitEmptyLabel = input.pipe3d && !glyph.text;
   return {
     dimensionId: input.id,
-    scenePrimitives,
-    primitives,
+    scenePrimitives: omitEmptyLabel ? scenePrimitives.filter(p => p !== labelGlyphScenes[0]) : scenePrimitives,
+    primitives: omitEmptyLabel ? primitives.filter(p => p !== glyph) : primitives,
     hitRegions,
     labelBounds,
     labelPinned: input.labelPinned,

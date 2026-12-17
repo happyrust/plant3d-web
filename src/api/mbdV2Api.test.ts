@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  MBD_BATCH_MAX_SIZE,
   MBD_BATCH_ROUTE_FALLBACK_NOTE,
   MBD_FETCH_TIMEOUT_MS,
   MBD_RESPONSE_MAX_BYTES,
@@ -389,6 +390,110 @@ describe('fetchMbdV2PipeData', () => {
 });
 
 describe('fetchMbdV2ObjectsData', () => {
+  function success(refno: string) {
+    return {
+      ok: true,
+      data: {
+        version: 'v2', input_refno: refno, branch_refno: refno, primitives: [],
+        meta: { geometry_space: 'design_m', notes: [] }, issues: [],
+      },
+    };
+  }
+
+  it('自动标注只重试超时的批次，不重复取已到达的标注', async () => {
+    vi.useFakeTimers();
+    const refs = Array.from({ length: MBD_BATCH_MAX_SIZE + 2 }, (_, i) => '1_' + (i + 1));
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ items: refs.slice(0, MBD_BATCH_MAX_SIZE).map(success) }))
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce(Response.json({ items: refs.slice(-2).map(success) }));
+    vi.stubGlobal('fetch', fetchMock);
+    const pending = fetchMbdV2ObjectsData(refs, { retryOnTimeout: true });
+    await vi.runAllTimersAsync();
+    const { results } = await pending;
+    expect(results.map(r => r.ok && r.data.input_refno)).toEqual(refs);
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body).refnos))
+      .toEqual([refs.slice(0, -2), refs.slice(-2), refs.slice(-2)]);
+  });
+
+  it('自动标注单支持续超时也只多试一次，仍可诊断', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(() => new Promise(() => {}));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = fetchMbdV2ObjectData('1_2', { retryOnTimeout: true });
+    await vi.runAllTimersAsync();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await expect(result).resolves.toMatchObject({ ok: false, error: expect.stringContaining('超时') });
+  });
+
+  it('自动重试等待中切换模型，取消旧请求并停止重试', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const fetchMock = vi.fn(() => new Promise(() => {}));
+    vi.stubGlobal('fetch', fetchMock);
+    const pending = fetchMbdV2ObjectsData(['1_1', '1_2'], { retryOnTimeout: true, signal: controller.signal });
+    await vi.advanceTimersByTimeAsync(MBD_FETCH_TIMEOUT_MS);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.runAllTimersAsync();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('中间一批网络中断时，保留前后成功支管及失败项的输入位置', async () => {
+    const refs = Array.from({ length: 2 * MBD_BATCH_MAX_SIZE + 1 }, (_, i) => '2_' + (i + 1));
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ items: refs.slice(0, MBD_BATCH_MAX_SIZE).map(success) }))
+      .mockRejectedValueOnce(new TypeError('连接中断'))
+      .mockResolvedValueOnce(Response.json({ items: [success(refs.at(-1)!)] }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { results } = await fetchMbdV2ObjectsData(refs);
+    expect(results).toHaveLength(refs.length);
+    expect(results.map(r => r.ok ? r.data.branch_refno : r.error)).toEqual(
+      refs.map((id, index) => index >= MBD_BATCH_MAX_SIZE && index < 2 * MBD_BATCH_MAX_SIZE ? '连接中断' : id),
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('旧后端逐个读取时，一个支管报错不丢弃其余支管', async () => {
+    const refs = ['1_1', '1_2', '1_3', '1_4', '1_5'];
+    const fetchMock = vi.fn(async (url: string) => {
+      const ref = url.split('/').at(-1)!;
+      if (ref === 'objects') return new Response('', { status: 405 });
+      if (ref === refs[1]) throw new TypeError('读失败');
+      return Response.json(success(ref).data);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const { results, fallbackNote } = await fetchMbdV2ObjectsData(refs);
+    expect(fallbackNote).toBe(MBD_BATCH_ROUTE_FALLBACK_NOTE);
+    expect(results.map(r => r.ok ? r.data.branch_refno : r.error)).toEqual(['1_1', '读失败', '1_3', '1_4', '1_5']);
+  });
+
+  it('来源变动后单支重取失败时继续解析同批其他支管', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ items: [
+        success('1_1'), { status: 503, code: 'SOURCE_CHANGED' }, success('1_3'),
+      ] }))
+      .mockRejectedValueOnce(new TypeError('重取失败'));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = expect(fetchMbdV2ObjectsData(['1_1', '1_2', '1_3'])).resolves.toMatchObject({
+      results: [success('1_1'), { ok: false, error: '重取失败' }, success('1_3')],
+    });
+    await Promise.all([result, vi.advanceTimersByTimeAsync(1_000)]);
+  });
+
+  it('换源取消仍终止整批，不再发下一块请求', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn(() => new Promise(() => {}));
+    vi.stubGlobal('fetch', fetchMock);
+    const pending = fetchMbdV2ObjectsData(Array.from({ length: MBD_BATCH_MAX_SIZE + 1 }, (_, i) => '2_' + i),
+      { signal: controller.signal });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   afterEach(() => {
     resetMbdBatchFallbackCacheForTests();
     vi.unstubAllGlobals();
@@ -434,7 +539,7 @@ describe('fetchMbdV2ObjectsData', () => {
     expect(out.fallbackNote).toBeUndefined();
     expect(out.results).toHaveLength(2);
     expect(out.results[0]?.ok).toBe(true);
-    expect(out.results[1]).toEqual({ ok: false, error: 'PIPE B 没有 MBD 标注' });
+    expect(out.results[1]).toEqual({ ok: false, error: 'PIPE B 没有 MBD 标注', pipeContainerRefno: 'B' });
   });
 
   it('老后端批量端点回裸 404 时透明回退到逐对象 GET /object/{refno} 并记住降级', async () => {

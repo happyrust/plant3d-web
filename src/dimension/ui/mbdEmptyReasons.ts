@@ -2,6 +2,8 @@ import { MBD_EMPTY_REASON_WORDINGS } from '../adapters/mbdRuleWordings';
 
 import type { MbdDiagnosticsSnapshot } from '@/composables/useMbdDiagnosticsStore';
 
+import { mbdPackages, mbdSubjectRefno } from '@/composables/mbdPackages';
+
 export { MBD_EMPTY_REASON_WORDINGS };
 
 /**
@@ -109,9 +111,9 @@ export function mbdEmptyReasonLines(issues: readonly Issue[]): readonly MbdEmpty
  * 422）有自己的提示，不在这里；没说是不是空包的老快照不猜。一个都没有时返回 `null`。
  */
 export function summarizeMbdEmptyReasons(snapshot: MbdDiagnosticsSnapshot): MbdEmptyReasonSummary | null {
-  const sources = snapshot.sources
-    .filter(source => source.empty === true && source.loadError === null && !source.deduplicatedInto)
-    .map(source => ({ refno: source.refno, lines: mbdEmptyReasonLines(source.issues) }));
+  const { packages, empty } = mbdPackages(snapshot.sources);
+  const sources = empty
+    .map(source => ({ refno: mbdSubjectRefno(source), lines: mbdEmptyReasonLines(source.issues) }));
   if (sources.length === 0) return null;
-  return { multiSource: snapshot.sources.length > 1, sources };
+  return { multiSource: packages.length > 1, sources };
 }

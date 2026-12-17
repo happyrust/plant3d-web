@@ -48,6 +48,12 @@ export type ExternalDimensionRecord = Readonly<{
    * 只有 MBD 生产者写，面板据它分组；缺省 = 不按直段归类。
    */
   isolineIndex?: number;
+  /** 标注包归属键，旧包回退到输入对象。单包保留原始图元 ID，换源时仍需区分归属。 */
+  mbdSubjectRefno?: string;
+  pipeNodes?: readonly string[];
+  pipeUnrestricted?: boolean;
+  /** A kind filter can leave only aid lines from a 3D pipe package. */
+  pipeAuxiliary?: boolean;
   /**
    * PML FUNCTION 类别（MBD `function`，#103 M1-3），如「一级尺寸」「定位尺寸」，原样是求解器给的
    * 文本。只有 MBD 生产者写，面板据它按类别成组、整组临时显隐；缺省 = 未声明，回落到原有分组。
@@ -59,6 +65,8 @@ export type ExternalDimensionRecord = Readonly<{
    * 只有 MBD 生产者写；缺省 = 不属于任何链。
    */
   chainId?: string;
+  /** 求解器给出的链内段序，0 是有效序号。 */
+  chainSeq?: number;
   layout: NormalizedDimensionInput | ExplicitLayoutInput;
 }>;
 
@@ -66,6 +74,15 @@ export function externalDimensionCategory(
   record: ExternalDimensionRecord,
 ): ExternalDimensionCategory {
   return record.category ?? 'dimension';
+}
+
+/** 平贴模式已去除 parentId 和 movable。安装角方向文字随三维角度组的主尺寸显隐。 */
+export function mbdCompanionParentId(record: ExternalDimensionRecord): string | undefined {
+  if (record.source !== 'mbd' || record.category !== 'annotation' || !('lines' in record.layout)) {
+    return undefined;
+  }
+  const hint = record.layout.declutter;
+  return hint?.parentId ?? (hint?.movable ? hint.group : undefined);
 }
 
 /** 显式字段优先；缺省按 `layout.labelPinned` 推导（true → solver，false → screen）。 */
@@ -86,6 +103,8 @@ export function normalizeExternalDimension(
   return {
     ...record.layout,
     ...('authoritativeText' in record.layout ? { textSource: 'external' } : {}),
+    ...('pipe3d' in record.layout && record.layout.pipe3d && record.mbdSubjectRefno
+      ? { pipeSubject: record.mbdSubjectRefno } : {}),
     id: record.id,
     role: record.role,
     labelPinned: externalLayoutAuthority(record) === 'solver',
@@ -99,6 +118,7 @@ export function normalizeExternalDimension(
  */
 export function externalDimensionBounds(
   records: readonly ExternalDimensionRecord[],
+  mode: 'all' | 'measurement' = 'all',
 ): Readonly<{ min: Vec3; max: Vec3 }> | null {
   const min: [number, number, number] = [
     Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY,
@@ -118,6 +138,34 @@ export function externalDimensionBounds(
   for (const record of records) {
     const layout = record.layout;
     if ('lines' in layout) {
+      // For a single 3D pipe measurement the camera rotates about the
+      // actual feature. A solver's displaced text can be several rows away.
+      if (mode === 'measurement' && record.source === 'mbd' && layout.pipe3d) {
+        if (layout.dimension3d) {
+          const { from, to, surfaceM } = layout.dimension3d;
+          // Symmetric padding for the surface, standoff and value. This
+          // keeps the actual midpoint fixed even on a very short segment.
+          const pad = surfaceM + 3 * (layout.textHeightM ?? 0);
+          add(from, pad);
+          add(to, pad);
+          continue;
+        }
+        if (layout.tag) {
+          add(layout.tag.target ?? layout.labelAnchor);
+          continue;
+        }
+        const shaft = layout.pipe3d === 'slope' && layout.lines.find(line => line.part === 'dimension');
+        if (shaft) {
+          add(shaft.from);
+          add(shaft.to);
+          continue;
+        }
+        const arc = layout.pipe3d === 'angle' && layout.arcs?.[0];
+        if (arc) {
+          add(arc.center, Math.abs(arc.radiusM));
+          continue;
+        }
+      }
       add(layout.labelAnchor);
       for (const line of layout.lines) {
         add(line.from);
