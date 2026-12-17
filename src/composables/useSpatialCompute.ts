@@ -11,6 +11,7 @@ import { genModelV1SpatialNearestClearance, genModelV1SurfaceClearance } from '@
 import {
   BRAN_ACCURACY,
   BRAN_COORDINATE_SPACE,
+  isApproximateBranClearance,
   isConfirmedIntersection,
   surfaceMethod,
   validBranPoint,
@@ -395,7 +396,7 @@ function toBranResultRow(
     && candidate.distance_mm > queriedRadius + 1e-3;
   const fallback = verticalFallbackLabel(candidate, provenance);
   const confirmedIntersection = isConfirmedIntersection(candidate, provenance);
-  const approximate = !!fallback || !provenance || provenance.accuracyClass.startsWith('approximate-');
+  const approximate = isApproximateBranClearance(candidate, provenance);
   return {
     refno: candidate.refno,
     noun: candidate.noun,
@@ -522,8 +523,8 @@ const EXPANDED_LIMIT = 100;
 
 function querySignature(state: SpatialComputeScenarioState) {
   const nouns = (raw: string) => [...new Set(splitCsv(raw).map(noun => noun.toUpperCase()))].sort();
-  return JSON.stringify([normalizeBranComputeRefno(state.suppoRefno), Number(state.searchRadius || 5000),
-    state.structureCategory, Number(state.structuralAngleDeg || 5), state.structureCategory === 'all' ? nouns(state.targetNouns) : [],
+  return JSON.stringify([normalizeBranComputeRefno(state.suppoRefno), Number(String(state.searchRadius).trim() || 5000),
+    state.structureCategory, Number(String(state.structuralAngleDeg).trim() || 5), state.structureCategory === 'all' ? nouns(state.targetNouns) : [],
     nouns(state.verticalNouns), nouns(state.excludeNouns)]);
 }
 
@@ -594,12 +595,17 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
       && !expanding.value && !refiningAll.value && !state.refiningKeys.length && state.nounFacets.some(f => f.selected);
   });
 
+  const queryEpoch = ref(0);
+  const draftSignature = computed(() => querySignature(scenarios.branNearestClearance));
+
   function invalidateRequests() {
+    queryEpoch.value++;
     queried.value = null;
     expanding.value = false;
     clearAutoFollowTimer();
     requestTokens.branNearestClearance = ++nextRequestToken;
     requestGate.cancel();
+    if (pendingSourceRefno && autoQueriedBranRefno === pendingSourceRefno) autoQueriedBranRefno = '';
     pendingSourceRefno = '';
     refiningAll.value = false;
     refinements.clear();
@@ -815,6 +821,7 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
       return;
     }
 
+    const signature = querySignature(state);
     pendingSourceRefno = refno;
     state.loading = true;
     state.error = '';
@@ -826,7 +833,6 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
       if (structuralAngleDeg < 0 || structuralAngleDeg > 45) throw new Error('分类角度必须在 0 到 45 度之间');
       const radius = parseOptionalNumber(state.searchRadius, 'radius') ?? 5000;
       const requestedVerticalNouns = [...new Set(splitCsv(state.verticalNouns).map((noun) => noun.toUpperCase()))];
-      const signature = querySignature(state);
       const query: BranNearestClearanceQuery = {
         structureCategory: state.structureCategory,
         structuralAngleDeg,
@@ -838,6 +844,10 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
       };
       const outcome = await requestGate.run(`query:${key}`, signal => fetchBranNearestClearance(query, signal));
       if (outcome.status === 'superseded' || requestTokens[key] !== token) return;
+      if (signature !== querySignature(state)) {
+        state.error = '查询条件已变，请重新计算。';
+        return;
+      }
       const branResponse = outcome.value;
       state.responseText = JSON.stringify(branResponse, null, 2);
       if (!branResponse.success) {
@@ -885,6 +895,7 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
     } finally {
       if (requestTokens[key] === token) {
         pendingSourceRefno = '';
+        if (!state.queriedSourceRefno && autoQueriedBranRefno === refno) autoQueriedBranRefno = '';
         state.loading = false;
       }
     }
@@ -1152,7 +1163,15 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
   async function autoSubmitForSelection(rawRefno: string | null): Promise<void> {
     const generation = followGeneration;
     const refno = rawRefno ? normalizeBranComputeRefno(rawRefno) : '';
-    const branRefno = refno ? await resolveOwnerBranRefno(refno) : null;
+    let branRefno: string | null;
+    try {
+      branRefno = refno ? await resolveOwnerBranRefno(refno) : null;
+    } catch (error) {
+      if (generation === followGeneration && autoFollowSelection.value) {
+        scenarios.branNearestClearance.error = modelOperationError(error, '无法读取管道归属，请重新选择。');
+      }
+      return;
+    }
     if (generation !== followGeneration || !calculationsAllowed || !autoFollowSelection.value
       || !branRefno || branRefno === autoQueriedBranRefno) return;
     autoQueriedBranRefno = branRefno;
@@ -1373,6 +1392,8 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
     expanding,
     canExpand,
     queryChanged,
+    draftSignature,
+    queryEpoch,
     refineBranCandidate,
     refiningAll,
     refineAllProgress,

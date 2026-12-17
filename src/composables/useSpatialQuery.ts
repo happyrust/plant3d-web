@@ -2529,7 +2529,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     return { targets, refnos: scene.refnos.filter(wanted), branRoots: scene.roots };
   }
 
-  type LoadResultsOptions = { onlyUnloaded?: boolean; flyTo?: boolean; pages?: BatchPages } & BatchScope;
+  type LoadResultsOptions = { signal?: AbortSignal; onlyUnloaded?: boolean; flyTo?: boolean; pages?: BatchPages } & BatchScope;
 
   /**
    * `loadResults(options)` 会去加载多少个模型——与它同一套取法（全集 / 当前页、按库 / 按专业、只算未加载），
@@ -2542,7 +2542,9 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
   async function loadResults(options: LoadResultsOptions = {}) {
     const id = queryId;
     const request = resultSet.value?.request;
-    const isCurrent = () => queryId === id && resultSet.value?.request === request;
+    const sameQuery = () => queryId === id && resultSet.value?.request === request;
+    const isCurrent = () => sameQuery() && !options.signal?.aborted;
+    if (!isCurrent()) return;
     const { targets, refnos, branRoots } = pickResultItems(options);
     if (refnos.length === 0) {
       status.value = 'ready';
@@ -2554,7 +2556,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
       status.value = 'loading-results-batch';
       const dbnumByRefno = collectDbnumHints(targets);
       const loadOptions = {
-        flyTo: options.flyTo, isCurrent, branRoots, signal: queryController?.signal,
+        flyTo: options.flyTo, isCurrent, branRoots, signal: options.signal ?? queryController?.signal,
         ...(dbnumByRefno.size > 0 ? { dbnumByRefno } : {}),
       };
       const result = await batchLoadRefnos(refnos, loadOptions);
@@ -2632,7 +2634,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
           && list.findIndex((candidate) => normalizeRefno(candidate.refno) === refno) === index;
       });
 
-      if (viewer && options.flyTo && okSet.size > 0) {
+      if (isCurrent() && viewer && options.flyTo && okSet.size > 0) {
         const flyTargets = Array.from(okSet).filter((refno) => hasRenderableSpatialResult(viewer, refno));
         const aabb = flyTargets.length ? viewer.scene.getAABB(flyTargets.slice(0, 5000)) : null;
         if (aabb) {
@@ -2662,6 +2664,8 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
       if (!isCurrent()) return;
       error.value = modelOperationError(err, '模型加载失败');
       status.value = 'error';
+    } finally {
+      if (options.signal?.aborted && sameQuery() && status.value === 'loading-results-batch') status.value = 'ready';
     }
   }
 

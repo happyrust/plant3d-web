@@ -3198,6 +3198,25 @@ describe('房间层级树（ADR 0068，plan 2026-09-20 spatial-room-hierarchy-tr
     expect(store.resultSet.value?.tree?.rooms).toEqual([]);
   });
 
+  it('恢复场景后丢弃在途范围加载，不再飞行或停留在加载状态', async () => {
+    let done!: () => void;
+    const pending = new Promise<void>(resolve => { done = resolve; });
+    const { store, viewer } = makeStore({ fetchTree: async () => treeResult(), queryNearbyByPosition: async () => facetResult(),
+      batchLoadRefnos: async () => {
+        await pending;
+        return { ok: ['loaded_a'], fail: [] };
+      } });
+    await store.submitQuery();
+    const controller = new AbortController();
+    const task = store.loadResults({ flyTo: true, signal: controller.signal });
+    expect(store.status.value).toBe('loading-results-batch');
+    controller.abort();
+    done();
+    await task;
+    expect(viewer.cameraFlight.flyTo).not.toHaveBeenCalled();
+    expect(store.status.value).toBe('ready');
+  });
+
   it.each(['reject', 'failure'])('重查后旧加载的 %s 回执不修改新状态', async (mode) => {
     let done!: () => void;
     const pending = new Promise<void>(resolve => { done = resolve; });

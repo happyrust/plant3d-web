@@ -397,6 +397,28 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
     return surfaceResponse(new URL(String(input), 'http://localhost').searchParams.get('target_refno')!);
   }
 
+  it('在途修改查询条件后不再提交旧查询及精算结果', async () => {
+    const fetchMock = vi.fn().mockImplementationOnce(async () => freshNounGroupedResponse())
+      .mockImplementationOnce(async () => freshNounGroupedResponse())
+      .mockImplementationOnce(async () => Response.json(surfaceResponse()));
+    vi.stubGlobal('fetch', fetchMock);
+    const store = createSpatialComputeStore();
+    const state = store.currentScenarioState.value;
+    const pending = store.submitScenario();
+    state.excludeNouns = 'WELD';
+    await pending;
+    expect(state.error).toContain('重新计算');
+    expect(state.resultRows).toHaveLength(0);
+    await store.submitScenario();
+    const task = store.refineAllListedCandidates(1);
+    state.verticalNouns = 'WALL';
+    await task;
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(state.candidateProvenance).toEqual({});
+    expect(state.refiningKeys).toEqual([]);
+    store.dispose();
+  });
+
   it('refines using the queried source, updates both points and distance, and preserves the annotation key', async () => {
     const fetchMock = vi.fn().mockImplementationOnce(async () => freshNounGroupedResponse())
       .mockImplementationOnce(async () => new Response(JSON.stringify(surfaceResponse()), { status: 200 }));
@@ -1392,6 +1414,19 @@ describe('useSpatialCompute 跟随选中自动计算（autoFollowSelection）', 
     // 每类默认画最近 1 条 → annotationCandidates 各桶 1 条
     expect(state.drawnCandidateKeys).toEqual(['WALL:24381_1', 'SCTN:24381_3']);
     expect(state.annotationCandidates).toHaveLength(2);
+  });
+
+  it('自动跟随失败后再次选择同一管道可以重试', async () => {
+    const selected = await selectedRefnoProbe();
+    const fetchMock = stubAutoFetch().mockRejectedValueOnce(new Error('offline'));
+    const store = makeStore({ resolveOwnerBran: refno => refno, autoFollowDebounceMs: 0 });
+    selected.value = '24381_145018';
+    store.setAutoFollowSelection(true);
+    await vi.waitFor(() => expect(store.currentScenarioState.value.error).not.toBe(''));
+    selected.value = null;
+    selected.value = '24381_145018';
+    await vi.waitFor(() => expect(store.currentScenarioState.value.queriedSourceRefno).toBe('24381_145018'));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('开着开关时：同一根 BRAN 的构件不重复查，非 BRAN 不清结果，换 BRAN 才重查', async () => {

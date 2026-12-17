@@ -38,6 +38,10 @@ export function verticalFallbackLabel(candidate: BranNearestClearanceCandidate, 
   return '';
 }
 
+export function isApproximateBranClearance(candidate: BranNearestClearanceCandidate, provenance?: BranClearanceProvenance) {
+  return !provenance || provenance.accuracyClass.startsWith('approximate-') || !!verticalFallbackLabel(candidate, provenance);
+}
+
 function hasSurfaceIntersection(candidate: BranNearestClearanceCandidate, provenance?: BranClearanceProvenance) {
   return candidate.intersects === true && candidate.distance_mm === 0 && provenance?.method === 'surface-to-surface'
     && provenance.accuracyClass === 'exact-surface' && !verticalFallbackLabel(candidate, provenance);
