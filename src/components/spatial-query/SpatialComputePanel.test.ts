@@ -133,6 +133,31 @@ describe('SpatialComputePanel · BRAN 净距的类型 facet', () => {
     resetSpatialComputeStore();
   });
 
+  it('扩展核查按预置组内的 NOUN 去重计数，保留截断提示', async () => {
+    const response = {
+      success: true, truncated_candidates: true, noun_counts: { WALL: 4, PANE: 6 },
+      nearest_by_group: [{
+        group: 'wall', nouns: ['WALL', 'PANE', 'WALL'],
+        candidates: [candidate('24381_1', 'WALL', 10), candidate('24381_2', 'PANE', 20), candidate('24381_3', 'PANE', 30)],
+      }],
+    };
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => Response.json(response)));
+    mounted = mountPanel();
+    const store = useSpatialCompute();
+    store.currentScenarioState.value.structureCategory = 'wall';
+    await store.submitScenario();
+    await nextTick();
+    const coverage = mounted.host.querySelector('[data-testid="bran-clearance-coverage"]')!;
+    expect(coverage.textContent).toContain('7 项未列出');
+    expect(coverage.textContent).toContain('候选总量未知');
+    expect(mounted.host.querySelector<HTMLButtonElement>('[data-testid="bran-expand-refine"]')!.disabled).toBe(false);
+    response.nearest_by_group.push({ group: 'extra', nouns: ['PANE'], candidates: [candidate('24381_4', 'PANE', 60)] });
+    await store.submitScenario();
+    await nextTick();
+    expect(mounted.host.querySelector('[data-testid="bran-clearance-coverage"]')!.textContent).toContain('6 项未列出');
+    expect(store.currentScenarioState.value.candidateCount).toBe(10);
+  });
+
   it('offers wall/column/beam/slab choices and shows classification and query warnings', async () => {
     mounted = mountPanel();
     const select = mounted.host.querySelector<HTMLSelectElement>('[data-testid="structure-category"]')!;

@@ -177,10 +177,10 @@
         <details class="m-inline-fold">
           <summary>
             {{ computeState.structureCategory === 'all' ? '半径内' : '返回' }} {{ computeState.nounFacets.length }} 类 /
-            {{ branFacetTotal }} 个候选
+            {{ computeState.coverageUnknown ? '已知' : '' }}{{ branFacetTotal }} 个候选
           </summary>
           <p class="m-help">
-            每类最多 3 项，默认标注估算最近项。已排除自身构件 {{ computeState.excludedSelfMembers }} 个。
+            默认每类 3 项，标注估算最近项。扩展核查最多查找每类 100 项，补充估算为零的候选。已排除自身构件 {{ computeState.excludedSelfMembers }} 个。
           </p>
         </details>
         <div class="m-row">
@@ -205,9 +205,10 @@
         </button>
       </div>
       <div class="m-actions">
-        <template v-if="refiningAll">
+        <template v-if="refiningAll || expanding">
           <span data-testid="bran-refine-all-progress" role="status">
-            精算中 {{ refineAllProgress.done }}/{{ refineAllProgress.total }}
+            <template v-if="expanding">正在查找零值并列项…</template>
+            <template v-else>精算中 {{ refineAllProgress.done }}/{{ refineAllProgress.total }}</template>
           </span>
           <button type="button" data-testid="bran-refine-all-cancel" @click="cancelRefineAllDrawn">停止</button>
         </template>
@@ -217,6 +218,10 @@
             data-testid="bran-refine-all"
             @click="refineAllDrawnCandidates()">
             精算已标注项 ({{ refinableDrawnCount }})
+          </button>
+          <button type="button" data-testid="bran-expand-refine" :disabled="!canExpand || sourceChanged"
+            title="每类最多查询 100 项，补齐勾选类型的估算零值并核实列表" @click="expandAndRefine">
+            扩展核查
           </button>
           <button v-if="refinableListedCount > refinableDrawnCount"
             type="button"
@@ -228,7 +233,10 @@
         </template>
       </div>
       <p class="m-warning" data-testid="bran-clearance-coverage">
-        {{ unverifiedCount }} 项待核实<template v-if="unreturnedCount">，{{ unreturnedCount }} 项未列出</template>。其他构件仍可能相交。
+        当前列表 {{ verifiedCount }} 项已核实，{{ unverifiedCount }} 项待核实<template v-if="failedCount">，{{ failedCount }} 项失败</template><template v-if="unreturnedCount">，{{ unreturnedCount }} 项未列出</template>。
+        <template v-if="computeState.coverageUnknown">候选总量未知。</template>
+        <template v-if="computeState.limitedGroups.length">{{ computeState.limitedGroups.join('、') }} 超过每类 100 项上限。</template>
+        其他构件仍可能相交。
       </p>
     </div>
     <div v-if="displayWarnings.length" class="m-section m-warning" data-testid="clearance-warnings">
@@ -264,6 +272,7 @@
         </strong>
         <strong v-if="row.exceedsRadius" data-testid="bran-exceeds-radius-badge" class="m-warning">超出半径</strong>
         <span v-if="isBranTargetMissing(row.refno)" class="m-error">构件已移出场景</span>
+        <span v-if="row.candidateKey && computeState.failedKeys.includes(row.candidateKey)" class="m-error">精算失败，保留上次结果</span>
         <span class="m-subtle">{{ row.label }}</span>
       </div>
       <div class="m-actions">
@@ -349,6 +358,9 @@ const {
   isBranTargetMissing,
   refinableKeys,
   refineAllListedCandidates,
+  expandAndRefine,
+  expanding,
+  canExpand,
   refiningAll,
   refineAllProgress,
   refineAllDrawnCandidates,
@@ -371,13 +383,17 @@ const displayWarnings = computed(() => [...new Set([
 const warningSummary = computed(() => summarizeClearanceWarnings(displayWarnings.value));
 const isBranScenario = computed(() => activeScenario.value === 'branNearestClearance');
 /** facet 上的候选总数（`noun_counts` 之和，截断前口径）。 */
-const branFacetTotal = computed(() => computeState.value.nounFacets.reduce((sum, facet) => sum + facet.count, 0));
+const branFacetTotal = computed(() => computeState.value.candidateCount);
 const refinableDrawnCount = computed(() => refinableKeys('drawn').length);
 const refinableListedCount = computed(() => refinableKeys('listed').length);
-const unverifiedCount = computed(() => computeState.value.resultRows.filter(row => !row.parallel && (row.approximate
-  || isBranTargetMissing(row.refno) || (row.candidateKey && computeState.value.candidateProvenance[row.candidateKey]?.status === 'stale'))).length);
+const listedRows = computed(() => computeState.value.resultRows.filter(row => !row.parallel));
+const failedCount = computed(() => listedRows.value.filter(row => computeState.value.failedKeys.includes(row.candidateKey!)).length);
+const unverifiedCount = computed(() => listedRows.value.filter(row => !computeState.value.failedKeys.includes(row.candidateKey!)
+  && (row.approximate || isBranTargetMissing(row.refno)
+    || computeState.value.candidateProvenance[row.candidateKey!]?.status === 'stale')).length);
+const verifiedCount = computed(() => listedRows.value.length - unverifiedCount.value - failedCount.value);
 const unreturnedCount = computed(() => Math.max(0, branFacetTotal.value
-  - computeState.value.branGroups.reduce((sum, group) => sum + group.candidates.length, 0)));
+  - new Set(computeState.value.branGroups.flatMap(group => group.candidates.map(item => normalizeBranComputeRefno(item.refno)))).size));
 
 let focusTransformTimer: number | null = null;
 
