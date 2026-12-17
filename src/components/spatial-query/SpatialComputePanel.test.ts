@@ -181,6 +181,7 @@ describe('SpatialComputePanel · BRAN 净距的类型 facet', () => {
       const hit = new URL(url, 'http://localhost').searchParams.get('target_refno') === '24381/11';
       return Response.json({
         success: true, unit: 'mm', method: 'surface_to_surface', accuracy_class: 'exact-surface', error_bound_mm: 0.5,
+        source: { refno: '24381/145018' }, target: { refno: new URL(url, 'http://localhost').searchParams.get('target_refno') },
         warnings: hit ? ['按重叠中心定位'] : [],
         result: {
           distance_mm: hit ? 0 : 200, intersects: hit, witness: hit ? 'aabb-overlap-center' : 'closest-points',

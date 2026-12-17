@@ -106,6 +106,10 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
     source: ObjectMeasureCandidate,
     target: ObjectMeasureCandidate,
   ): boolean {
+    if (!ctx.clearanceStore.canMeasure()) {
+      setObjectMeasureStatus('请退出版本对比后测量');
+      return false;
+    }
     const layer = ctx.dtxLayerRef.value;
     if (!layer) {
       setObjectMeasureStatus('模型图层未就绪');
@@ -407,7 +411,10 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
     target: PipeToPipeBranCandidate,
     requestSeq: number,
   ): Promise<boolean> {
+    const current = ctx.clearanceStore.measurementGuard();
+    const annotation = ctx.store.activeAnnotationContext.value;
     const isStale = () =>
+      !current() || annotation !== ctx.store.activeAnnotationContext.value ||
       requestSeq !== pipeMeasureRequestSeq || ctx.store.toolMode.value !== 'measure_pipe_to_pipe';
     const pair = `${source.branRefno} ↔ ${target.branRefno}`;
     setPipeMeasureStatus(`正在读取中心线 ${pair}…`);
@@ -416,6 +423,13 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
       genModelV1SpatialCenterline(target.branRefno),
     ]);
     if (isStale()) return false;
+    if (!ctx.clearanceStore.acceptCenterlines({
+      [source.branRefno]: sourceLine.source_version?.sesno ?? null,
+      [target.branRefno]: targetLine.source_version?.sesno ?? null,
+    })) {
+      setPipeMeasureStatus('中心线版本过旧，请重新测量');
+      return false;
+    }
     const sourceRuns = buildStraightRuns(sourceLine);
     const targetRuns = buildStraightRuns(targetLine);
     const pairs = findParallelRunPairs(sourceRuns, targetRuns);
@@ -504,6 +518,10 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
    * 不再是两个网格采样出的最近点对。
    */
   async function runPipeToPipeMeasurement(canvas: HTMLCanvasElement, e: PointerEvent): Promise<void> {
+    if (!ctx.clearanceStore.canMeasure()) {
+      setPipeMeasureStatus('请退出版本对比后测量');
+      return;
+    }
     if (pipeMeasureBusy.value) {
       setPipeMeasureStatus('正在计算上一条间距，请稍候…');
       return;
@@ -547,6 +565,10 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
   }
 
   async function runPipeToStructureMeasurement(canvas: HTMLCanvasElement, e: PointerEvent): Promise<void> {
+    if (!ctx.clearanceStore.canMeasure()) {
+      setPipeMeasureStatus('请退出版本对比后测量');
+      return;
+    }
     if (pipeMeasureBusy.value) {
       setPipeMeasureStatus('正在计算上一条净距，请稍候…');
       return;
@@ -579,7 +601,10 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
     }
 
     const requestSeq = ++pipeMeasureRequestSeq;
+    const current = ctx.clearanceStore.measurementGuard();
+    const annotation = ctx.store.activeAnnotationContext.value;
     const isStale = () =>
+      !current() || annotation !== ctx.store.activeAnnotationContext.value ||
       requestSeq !== pipeMeasureRequestSeq || ctx.store.toolMode.value !== 'measure_pipe_to_structure';
     pipeMeasureBusy.value = true;
     try {

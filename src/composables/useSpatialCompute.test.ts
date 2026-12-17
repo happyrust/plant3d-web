@@ -386,11 +386,16 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
     store.dispose();
   });
 
-  const surfaceResponse = () => ({
+  const surfaceResponse = (target = '24381/1') => ({
+    source: { refno: '24381/145018' }, target: { refno: target },
     success: true, unit: 'mm', method: 'surface_to_surface', accuracy_class: 'exact-surface', error_bound_mm: 0.5, warnings: [],
     result: { distance_mm: 600, intersects: false, witness: 'closest-points',
       source_leaf_refno: '24381/145019', source_point: { x: 100, y: 0, z: 0 }, target_point: { x: 100, y: 600, z: 0 } },
   });
+
+  function responseFor(input: RequestInfo | URL) {
+    return surfaceResponse(new URL(String(input), 'http://localhost').searchParams.get('target_refno')!);
+  }
 
   it('refines using the queried source, updates both points and distance, and preserves the annotation key', async () => {
     const fetchMock = vi.fn().mockImplementationOnce(async () => freshNounGroupedResponse())
@@ -429,7 +434,7 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
       noun_counts: { FLOOR: 2, WALL: 3 },
     };
     const verticalSurface = () => ({
-      ...surfaceResponse(),
+      ...surfaceResponse('24381/40'),
       result: { ...surfaceResponse().result, vertical: true, witness: 'vertical-ray', distance_mm: 607 },
     });
     const fetchMock = vi.fn()
@@ -466,7 +471,7 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
     const floor = { ...nounCandidate('24381_40', 'FLOOR', 1188, 2), vertical: true };
     const nearest = { success: true, nearest_by_group: [{ group: 'FLOOR', candidates: [floor] }], noun_counts: { FLOOR: 1 } };
     const response = {
-      ...surfaceResponse(), warnings: ['本条后端提示'],
+      ...surfaceResponse('24381/40'), warnings: ['本条后端提示'],
       result: { ...surfaceResponse().result, vertical: true, witness, target_point: { x: 100, y: 0, z: 600 } },
     };
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json(nearest)).mockResolvedValueOnce(Response.json(response)));
@@ -519,7 +524,7 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
 
   it('accepts true mesh intersection (witness=aabb-overlap-center with intersects=true, distance_mm=0) and re-sorts group candidates by refined distance (D2a)', async () => {
     const intersectResponse = {
-      ...surfaceResponse(),
+      ...surfaceResponse('24381/2'),
       result: {
         distance_mm: 0,
         intersects: true,
@@ -588,7 +593,7 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
       },
     };
     const inRadiusResponse = {
-      ...surfaceResponse(),
+      ...surfaceResponse('24381/2'),
       result: {
         distance_mm: 4999.9,
         intersects: false,
@@ -701,11 +706,36 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
     store.dispose();
   });
 
+  it('同一目标更换分组后拒绝旧版本和相交距离矛盾的回包', async () => {
+    const store = createSpatialComputeStore();
+    const state = store.currentScenarioState.value;
+    const wall = nounGroupedResponse.nearest_by_group.find(group => group.group === 'WALL')!;
+    const exact = (sesno: number, intersects = false) => Response.json({
+      ...surfaceResponse(), model: { source_sesno: sesno, target_sesno: 7 },
+      result: { ...surfaceResponse().result, intersects },
+    });
+    vi.stubGlobal('fetch', vi.fn().mockImplementationOnce(freshNounGroupedResponse)
+      .mockResolvedValueOnce(exact(10))
+      .mockResolvedValueOnce(Response.json({ ...nounGroupedResponse, nearest_by_group: [{ ...wall, group: 'wall' }] }))
+      .mockResolvedValueOnce(exact(9)).mockResolvedValueOnce(exact(11, true)));
+    await store.submitScenario();
+    await store.refineBranCandidate('WALL:24381_1');
+    expect(state.error).toBe('');
+    state.structureCategory = 'wall';
+    await store.submitScenario();
+    await store.refineBranCandidate('wall:24381_1');
+    expect(state.error).toContain('版本过旧');
+    await store.refineBranCandidate('wall:24381_1');
+    expect(state.error).toContain('无法精算');
+    expect(state.resultRows[0]?.confirmedIntersection).toBeFalsy();
+    store.dispose();
+  });
+
   it('连续取最新使在途重测分别作废，旧请求收尾不清新请求或未变候选', async () => {
     const key = 'WALL:24381_1';
     const replies: (() => void)[] = [];
     vi.stubGlobal('fetch', vi.fn().mockImplementationOnce(freshNounGroupedResponse)
-      .mockImplementation(() => new Promise<Response>(resolve => { replies.push(() => resolve(Response.json(surfaceResponse()))); })));
+      .mockImplementation((url: string) => new Promise<Response>(resolve => { replies.push(() => resolve(Response.json(responseFor(url)))); })));
     const store = createSpatialComputeStore();
     await store.submitScenario();
     const state = store.currentScenarioState.value;
@@ -732,7 +762,7 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
     let release!: () => void;
     const fetchMock = vi.fn().mockImplementationOnce(freshNounGroupedResponse)
       .mockImplementationOnce(() => new Promise<Response>(resolve => { release = () => resolve(Response.json(surfaceResponse())); }))
-      .mockImplementation(() => Response.json(surfaceResponse()));
+      .mockImplementation((url: string) => Response.json(responseFor(url)));
     vi.stubGlobal('fetch', fetchMock);
     const store = createSpatialComputeStore();
     await store.submitScenario();
@@ -769,7 +799,7 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
       refineCalls.push(new URL(url, 'http://localhost').searchParams.get('target_refno') ?? '');
       await new Promise((resolve) => setTimeout(resolve, 0));
       inFlight -= 1;
-      return new Response(JSON.stringify(surfaceResponse()), { status: 200 });
+      return Response.json(responseFor(input));
     });
     vi.stubGlobal('fetch', fetchMock);
     const store = createSpatialComputeStore();
@@ -790,7 +820,7 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
     const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL) =>
       String(input).includes('/nearest-clearance')
         ? freshNounGroupedResponse()
-        : new Response(JSON.stringify(surfaceResponse()), { status: 200 }));
+        : Response.json(responseFor(input)));
     vi.stubGlobal('fetch', fetchMock);
     const store = createSpatialComputeStore();
     await store.submitScenario();

@@ -215,10 +215,9 @@ describe('useGetWorkMeasurementSync（#159 取最新后测量与净距核对与�
 
     const fetchSurfaceClearance = vi.fn().mockResolvedValueOnce({
       ...boxToStraightWallResponse(),
-      source_refno: deletedBran,
-      target_refno: wall,
-      source_leaf_refno: deletedBran,
-      target_leaf_refno: wall,
+      source: { ...boxToStraightWallResponse().source, refno: deletedBran },
+      target: { ...boxToStraightWallResponse().target, refno: wall },
+      result: { ...boxToStraightWallResponse().result!, source_leaf_refno: deletedBran, target_leaf_refno: wall },
     });
     const service = createClearanceService({ fetchSurfaceClearance });
     const cDel = await clearanceStore.compute({ sourceRefno: deletedBran, targetRefno: wall, targetKind: 'wall' }, { service });

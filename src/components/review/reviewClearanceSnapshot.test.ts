@@ -186,9 +186,10 @@ describe('reviewClearanceSnapshot (#214)', () => {
     const at = { x: 1425, y: -2625, z: 4150 };
     const response = {
       success: true, unit: 'mm', method: 'surface_to_surface', accuracy_class: 'exact-surface', error_bound_mm: 0.5,
+      source: { refno: '24381/145018' }, target: { refno: '17496/105912' },
       warnings: ['按包围盒重叠中心定位'], model: { source_sesno: 16, target_sesno: null },
       result: { distance_mm: 0, intersects: true, witness: 'aabb-overlap-center',
-        source_leaf_refno: '24381/145019', source_point: at, target_point: at },
+        source_leaf_refno: '24381/145019', target_leaf_refno: '17496/777', source_point: at, target_point: at },
     };
     try {
       vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(branNearestResponse(['WALL'])).mockResolvedValueOnce(Response.json(response)));
@@ -203,6 +204,7 @@ describe('reviewClearanceSnapshot (#214)', () => {
       expect(item.candidate.annotation).toEqual({ start_point: at, end_point: at, label_mm: 0 });
       expect(item.provenance).toMatchObject({
         modelVersion: { sourceSesno: 16, targetSesno: null }, witness: 'aabb-overlap-center',
+        sourceLeafRefno: '24381_145019', targetLeafRefno: '17496_777', errorBoundM: 0.0005,
         warnings: response.warnings, status: 'stale',
       });
       expect(reviewClearanceSnapshotKey(captureReviewClearanceSnapshot(context, stores))).toBe(reviewClearanceSnapshotKey(saved));

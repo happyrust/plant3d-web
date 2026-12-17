@@ -33,6 +33,19 @@ describe('useClearanceStore', () => {
   });
   afterEach(() => { useClearanceStore().detachPersistence(); });
 
+  it.each([9, 11])('未知版本不覆盖上次可信的会话 10，重测会话 %i', async version => {
+    const store = useClearanceStore();
+    const service = serviceReturning([10, null, version].map(source_sesno => ({
+      ...boxToStraightWallResponse(), model: { source_sesno, target_sesno: 7 },
+    })));
+    const run = () => store.compute({ sourceRefno: '24384_24830', targetRefno: '17496_105812' }, { service });
+    expect((await run())?.modelVersion.sourceSesno).toBe(10);
+    expect((await run())?.modelVersion.sourceSesno).toBeNull();
+    const last = await run();
+    if (version === 9) expect(last).toBeNull();
+    else expect(last?.modelVersion.sourceSesno).toBe(11);
+  });
+
   function memoryStorage() {
     const data = new Map<string, string>();
     return { data, getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => { data.set(key, value); } };

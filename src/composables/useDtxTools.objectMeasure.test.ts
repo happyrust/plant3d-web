@@ -89,6 +89,7 @@ import { useDtxTools } from './useDtxTools';
 import { useToolStore } from './useToolStore';
 
 import { useClearanceStore } from '@/clearance/stores/useClearanceStore';
+import { useGetWorkMeasurementSync } from '@/composables/useGetWorkMeasurementSync';
 import { DTXLayer } from '@/utils/three/dtx';
 
 function createLayerWithBoxes(distance = 3): DTXLayer {
@@ -393,6 +394,50 @@ describe('useDtxTools object measure tree flow', () => {
     store.setToolMode(mode);
     return tools;
   }
+
+  function pickParallelPipes() {
+    installTwoParallelBrans();
+    return createPipeMeasureTools('measure_pipe_to_pipe', [
+      { objectId: 'o:24381_1001:0', point: new Vector3() },
+      { objectId: 'o:24381_1002:0', point: new Vector3(3, 0, 0) },
+    ]);
+  }
+
+  it('历史对比时不请求中心线', async () => {
+    const clearance = useClearanceStore();
+    clearance.bindPersistence('compare', null, false);
+    try {
+      const tools = pickParallelPipes();
+      await nextTick();
+      await clickTwoPipes(tools);
+      expect(genModelV1SpatialCenterline).not.toHaveBeenCalled();
+      expect(clearance.records.value).toHaveLength(0);
+    } finally { clearance.detachPersistence(); }
+  });
+
+  it.each(['清空', '取最新', '切换作用域', '退出工具'])('%s 后忽略迟到的点测请求', async action => {
+    const clearance = useClearanceStore();
+    const tools = pickParallelPipes();
+    const sync = useGetWorkMeasurementSync();
+    const line = centerlineByRefno.get('24381_1000');
+    let finish!: () => void;
+    centerlineByRefno.set('24381_1000', new Promise(resolve => { finish = () => resolve(line); }));
+    try {
+      await nextTick();
+      await clickTwoPipes(tools);
+      expect(genModelV1SpatialCenterline).toHaveBeenCalledTimes(2);
+      if (action === '清空') clearance.clearRecords();
+      if (action === '取最新') sync.captureBeforeGetWork();
+      if (action === '切换作用域') clearance.bindPersistence('new-project', null);
+      if (action === '退出工具') useToolStore().setToolMode('none');
+      finish();
+      await flushAsyncToolWork();
+      expect(clearance.records.value).toHaveLength(0);
+    } finally {
+      sync.resetForTests();
+      clearance.detachPersistence();
+    }
+  });
 
   it('管-管间距：两次点选解到两条 BRAN，取两条中心线，一对平行直段一条 ClearanceRecord（#63）', async () => {
     installTwoParallelBrans();
