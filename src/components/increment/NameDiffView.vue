@@ -78,7 +78,7 @@ watch(
 );
 
 const CATEGORY_CHIPS: { key: NameDiffFilterCategory; label: string }[] = [
-  { key: '', label: '全部' },
+  { key: '', label: '变化及换号' },
   { key: 'added', label: '新增' },
   { key: 'modified', label: '修改' },
   { key: 'deleted', label: '删除' },
@@ -274,15 +274,15 @@ defineExpose({ pickBatch: store.pickBatch });
 
           <label class="ml-1 inline-flex cursor-pointer items-center gap-1 text-[11px] text-foreground/80">
             <input v-model="store.renumberedOnly.value" type="checkbox" class="rounded" data-testid="name-diff-renumbered-only" />
-            只看换号
+            本页只看换号
           </label>
 
           <div class="relative ml-auto min-w-[160px]">
             <Search class="pointer-events-none absolute left-2 top-1.5 h-3.5 w-3.5 text-muted-foreground" />
             <input v-model="store.search.value"
               type="search"
-              placeholder="搜名称 / refno / 单元 / 变化…"
-              aria-label="筛选结果行"
+              placeholder="本页搜名称 / 参考号 / 单元…"
+              aria-label="按关键字筛选当前页"
               data-testid="name-diff-search"
               class="h-7 w-full rounded border border-border bg-background pl-7 pr-6 text-[11px] focus:border-primary focus:outline-none" />
             <button v-if="store.search.value"
@@ -321,6 +321,7 @@ defineExpose({ pickBatch: store.pickBatch });
               </span>
               <span v-if="formatNameDiffUnitBaseline(u)" class="text-muted-foreground">{{ formatNameDiffUnitBaseline(u) }}</span>
               <span v-if="formatNameDiffUnitRowCounts(u)" class="text-muted-foreground">{{ formatNameDiffUnitRowCounts(u) }}</span>
+              <span v-if="u.changes?.length" class="text-muted-foreground">{{ u.changes.join(' · ') }}</span>
               <button v-if="nameDiffTargetRefno(u)"
                 type="button"
                 class="ml-auto inline-flex h-5 items-center gap-0.5 rounded border border-border bg-background px-1.5 text-[10px] text-primary hover:bg-muted"
@@ -331,8 +332,16 @@ defineExpose({ pickBatch: store.pickBatch });
                 定位
               </button>
             </div>
+            <button v-if="store.unitSummary.value.shown.length < store.unitSummary.value.total"
+              type="button" class="w-full py-1.5 text-xs text-primary hover:bg-muted"
+              data-testid="name-diff-more-units" @click="store.moreUnits()">
+              继续显示交付单元（已显示 {{ store.unitSummary.value.shown.length }} / {{ store.unitSummary.value.total }}）
+            </button>
           </div>
         </section>
+        <p v-if="store.report.value?.stale_predecessors?.length" class="mb-1.5 text-xs text-muted-foreground">
+          已排除的同名旧记录 · {{ store.report.value.stale_predecessors.join('、') }}
+        </p>
 
         <!-- 有名构件行列表 -->
         <div class="rounded-md border border-border">
@@ -382,14 +391,16 @@ defineExpose({ pickBatch: store.pickBatch });
                   · {{ line }}
                 </div>
                 <div v-if="formatNameDiffChangeLines(r).length === 0" class="text-muted-foreground">
-                  仅参考号变化，几何与提资属性无差异
+                  {{ r.category === 'unchanged' && r.renumbered ? '仅参考号变化，几何与提资属性无差异'
+                    : r.category === 'added' ? '目标会话新增' : r.category === 'deleted' ? '目标会话已删除'
+                      : r.category === 'unchanged' ? '内容未变' : '未提供属性变化明细' }}
                 </div>
               </div>
             </div>
           </div>
 
           <div class="flex items-center justify-between border-t border-border bg-muted/20 px-3 py-1.5 text-[11px] text-muted-foreground">
-            <span>第 {{ store.pageNumber.value }} 页 · 显示 {{ store.visibleRows.value.length }} / {{ store.rawRows.value.length }} 条</span>
+            <span>第 {{ store.pageNumber.value }} 页 · 当前页匹配 {{ store.visibleRows.value.length }} / {{ store.rawRows.value.length }} 条</span>
             <div class="flex items-center gap-1.5">
               <button type="button"
                 class="inline-flex h-6 items-center gap-0.5 rounded border border-border bg-background px-2 hover:bg-muted disabled:opacity-40"

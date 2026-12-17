@@ -538,6 +538,7 @@ export async function genModelV1Fetch<T>(path: string, request: InternalRequest 
       headers: { Accept: 'application/json', ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}) },
       body: method === 'POST' ? JSON.stringify({ ...identity, ...(request.body ?? {}) }) : undefined,
       signal: controller.signal,
+      ...(request.cache ? { cache: request.cache } : {}),
     });
     // fetch 在响应头到达后就会 resolve；正文仍属于同一次请求预算，也必须继续响应外部 abort。
     body = await readBody(resp);
@@ -4142,6 +4143,7 @@ export type NameDiffReportDto = {
   rules: NameDiffRulesEchoDto;
   counts: NameDiffCountsDto;
   units: NameDiffUnitDto[];
+  stale_predecessors?: string[];
   rows: NameDiffRowDto[];
   duplicates: NameDiffDuplicateDto[];
   same_name_elsewhere: NameDiffSameNameElsewhereDto[];
@@ -4196,5 +4198,45 @@ export function genModelV1NameDiff(
       limit: req.limit,
       cursor: req.cursor,
     },
+  });
+}
+
+// 增量筛选（spec §4.19）。时间为 [since, until)，翻页及切换口径沿用首查返回的 a/b。
+export type GenModelV1IncrementViewRequest = {
+  dbnum: number;
+  site?: string;
+  since?: string;
+  until?: string;
+  a?: number;
+  from?: number;
+  b?: number;
+  by_name: boolean;
+  by_unit: boolean;
+  ignore_coordinate_roundoff?: boolean;
+  limit?: number;
+  cursor?: number;
+};
+
+export type IncrementViewItemDto = {
+  name: string; noun: string; category: 'added' | 'deleted' | 'modified';
+  old_refno: string | null; new_refno: string | null; reasons: string[];
+};
+export type IncrementViewReportDto = {
+  dbnum: number; a: number | null; b: number | null; by_name: boolean; by_unit: boolean;
+  first_save: string | null; last_save: string | null; sites: { name: string; refno: string; paired_refno?: string; previous_name?: string }[];
+  total: number; added: number; deleted: number; modified: number; hidden_renumbered: number;
+  hidden_coordinate_roundoff?: number;
+  unassigned: number; items: IncrementViewItemDto[]; next_cursor: number | null; warnings: string[];
+};
+
+export function genModelV1IncrementView(
+  req: GenModelV1IncrementViewRequest,
+  options?: GenModelV1RequestOptions,
+): Promise<IncrementViewReportDto> {
+  return genModelV1Fetch<IncrementViewReportDto>('/api/v1/increment-view', {
+    ...options,
+    timeoutMs: options?.timeoutMs ?? 320_000,
+    cache: 'no-store',
+    query: { ...req, site: req.site?.trim() },
   });
 }

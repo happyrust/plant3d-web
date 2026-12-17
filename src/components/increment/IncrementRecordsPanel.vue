@@ -51,6 +51,8 @@ import {
   warningsOf,
   type RecordKind,
 } from './incrementRecordFormat';
+import IncrementView from './IncrementView.vue';
+import { extractNameDiffBatches, nameDiffBatch } from './nameDiffFormat';
 import NameDiffView from './NameDiffView.vue';
 
 import type { NameDiffBatchOption } from './nameDiffFormat';
@@ -65,32 +67,15 @@ const incremental = useIncrementalRvmCheck();
 /** `loaded` 还没成功取到过一次时为 false（画「还没连上」而不是空账本） */
 const { tasks, loaded, loading, error, autoEnabled, autoQueued, autoSkipped, waitingLogin, refresh } = incremental;
 const rvm = useRvmCheckStore();
-const mode = ref<'batch' | 'name'>('batch');
+const mode = ref<'batch' | 'name' | 'filter'>('batch');
 const pendingNameBatch = ref<NameDiffBatchOption | null>(null);
 const selected = ref(new Set<string>());
-
-function canCompareByName(entry: TaskListEntryDto): boolean {
-  return (
-    entry.kind === 'data_batch'
-    && typeof entry.dbnum === 'number'
-    && entry.dbnum > 0
-    && typeof entry.start_sesno === 'number'
-    && typeof entry.end_sesno === 'number'
-    && entry.start_sesno <= entry.end_sesno
-  );
-}
+const viewBatches = computed(() => extractNameDiffBatches(tasks.value));
 
 function openBatchByName(entry: TaskListEntryDto): void {
-  if (!canCompareByName(entry)) return;
-  pendingNameBatch.value = {
-    key: `${entry.dbnum!}|${entry.start_sesno!}|${entry.end_sesno!}|${entry.task_id}`,
-    taskId: entry.task_id,
-    dbnum: entry.dbnum!,
-    from: entry.start_sesno!,
-    to: entry.end_sesno!,
-    ok: entry.state === 'succeeded',
-    at: entry.finished_at ?? entry.created_at ?? '',
-  };
+  const batch = nameDiffBatch(entry);
+  if (!batch) return;
+  pendingNameBatch.value = batch;
   mode.value = 'name';
 }
 const expanded = ref(new Set<string>());
@@ -272,13 +257,19 @@ const chipTone: Record<string, string> = {
               @click="pendingNameBatch = null; mode = 'name'">
               按名称
             </button>
+            <button type="button" role="tab" :aria-selected="mode === 'filter'"
+              class="rounded px-2 py-0.5 font-medium transition-colors"
+              :class="mode === 'filter' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+              data-testid="increment-mode-filter" @click="mode = 'filter'">
+              增量筛选
+            </button>
           </div>
         </div>
         <div class="mt-0.5 text-[11px] text-muted-foreground">
           {{
             mode === 'batch'
               ? '每一轮保存窗口落地的账：数据批次、模型生成、房间重算。`/tasks` 每类只留最近 160 条。'
-              : '按 E3D 名称（NAME）配对构件、不看参考号（ADR-098）；结果按需计算、只读不落库。'
+              : mode === 'filter' ? '按 E3D 保存时间比较范围首尾，只显示净变化。' : '同库内按真实名称和类型配对，包含换号和提资基准明细。'
           }}
         </div>
       </div>
@@ -292,14 +283,16 @@ const chipTone: Record<string, string> = {
             <span class="absolute left-0.5 h-2.5 w-2.5 rounded-full bg-white transition-transform" :class="autoEnabled ? 'translate-x-2.5' : ''" />
           </span>
         </label>
-        <button type="button"
-          class="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-2.5 py-1 text-[11px] font-semibold text-gray-700 hover:bg-white"
-          @click="refresh">
+        <button v-if="mode !== 'filter'"
+          type="button"
+          class="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-2.5 py-1 text-[11px] font-semibold text-gray-700 hover:bg-white" @click="refresh">
           <RefreshCw class="h-3 w-3" /> 刷新
         </button>
       </div>
     </div>
 
+    <IncrementView v-if="mode === 'filter'" :dbnums="availableDbnums" :batches="viewBatches"
+      :initial-db="dbnumFilter === 'all' ? undefined : dbnumFilter" />
     <NameDiffView v-if="mode === 'name'"
       :tasks="tasks"
       :initial-batch="pendingNameBatch" />
@@ -448,7 +441,7 @@ const chipTone: Record<string, string> = {
             </div>
           </button>
           <div class="mr-3 mt-2 flex shrink-0 items-center gap-1">
-            <button v-if="canCompareByName(entry)" type="button"
+            <button v-if="nameDiffBatch(entry)" type="button"
               class="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-2 py-0.5 text-[11px] font-medium text-gray-700 hover:bg-gray-50"
               title="按名称口径对比该批次的会话变化（ADR-098）"
               data-testid="increment-batch-name-diff"

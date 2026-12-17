@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { genModelV1NameDiff, type NameDiffReportDto } from '@/api/genModelV1Api';
+import { genModelV1IncrementView, genModelV1NameDiff, type NameDiffReportDto } from '@/api/genModelV1Api';
 
 const BASE = 'http://gm.test:8022';
 
@@ -83,5 +83,37 @@ describe('genModelV1NameDiff', () => {
     await genModelV1NameDiff({ dbnum: 8000 }, { baseUrl: BASE, fetchImpl });
     const pubUrl = new URL(String(fetchImpl.mock.calls[1]![0]));
     expect(Object.fromEntries(pubUrl.searchParams)).toEqual({ dbnum: '8000' });
+  });
+});
+
+describe('genModelV1IncrementView', () => {
+  it('保留 SITE 原名、时间边界、两种勾选和第 0 页，使用只读请求', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ items: [] }));
+    const since = '2026-12-01T00:00:00+08:00';
+    const until = '2026-12-02T00:00:00+08:00';
+    await genModelV1IncrementView(
+      { dbnum: 8000, site: ' /SITE&A ', since, until, by_name: true, by_unit: false, cursor: 0, limit: 100 },
+      { baseUrl: BASE, fetchImpl, identity: { project: 'Sample' } },
+    );
+    const [input, init] = fetchImpl.mock.calls[0]!;
+    const url = new URL(String(input));
+    expect(init).toMatchObject({ method: 'GET', cache: 'no-store' });
+    expect(url.pathname).toBe('/api/v1/increment-view');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      dbnum: '8000', project: 'Sample', site: '/SITE&A', since, until,
+      by_name: 'true', by_unit: 'false', cursor: '0', limit: '100',
+    });
+  });
+
+  it('批次用 from/b，固定会话对用 a/b，空白 SITE 不传', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ items: [] }));
+    const common = { dbnum: 8000, site: ' ', b: 31, by_name: false, by_unit: true };
+    await genModelV1IncrementView({ ...common, from: 29 }, { baseUrl: BASE, fetchImpl });
+    await genModelV1IncrementView({ ...common, a: 25, cursor: 100 }, { baseUrl: BASE, fetchImpl });
+    const params = fetchImpl.mock.calls.map(([input]) => Object.fromEntries(new URL(String(input)).searchParams));
+    expect(params).toEqual([
+      { dbnum: '8000', from: '29', b: '31', by_name: 'false', by_unit: 'true' },
+      { dbnum: '8000', a: '25', b: '31', by_name: 'false', by_unit: 'true', cursor: '100' },
+    ]);
   });
 });

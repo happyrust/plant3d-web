@@ -10,6 +10,7 @@ import {
 import {
   filterNameDiffRowsLocally,
   NAME_DIFF_PAGE_SIZE,
+  NAME_DIFF_UNIT_LIMIT,
   nameDiffRowKey,
   parseManualNameDiffInput,
   sortNameDiffUnits,
@@ -17,6 +18,7 @@ import {
   type NameDiffFilterCategory,
   type NameDiffQuerySpec,
 } from '@/components/increment/nameDiffFormat';
+import { subscribeGenModelV1GenerationChange } from '@/model-source/genModelV1/serviceLifecycle';
 
 export type NameDiffFetcher = (
   req: GenModelV1NameDiffRequest,
@@ -46,6 +48,7 @@ export function useNameDiff(options: UseNameDiffOptions = {}) {
   const renumberedOnly = ref(false);
   const cursors = ref<string[]>(['']);
   const expandedRowKey = ref('');
+  const unitLimit = ref(NAME_DIFF_UNIT_LIMIT);
 
   const formDb = ref('');
   const formA = ref('');
@@ -65,9 +68,22 @@ export function useNameDiff(options: UseNameDiffOptions = {}) {
     activeController = null;
   }
 
-  onScopeDispose(() => {
+  onScopeDispose(abortInFlight);
+  onScopeDispose(subscribeGenModelV1GenerationChange(() => {
+    generation++;
     abortInFlight();
-  });
+    report.value = null;
+    query.value = null;
+    loading.value = false;
+    error.value = null;
+    pickedBatchKey.value = '';
+    cursors.value = [''];
+    formDb.value = '';
+    formA.value = '';
+    formB.value = '';
+    formScope.value = '';
+    formError.value = '模型服务已切换或重启，请重新选择批次或填写查询条件';
+  }));
 
   async function load(): Promise<void> {
     const q = query.value;
@@ -98,7 +114,13 @@ export function useNameDiff(options: UseNameDiffOptions = {}) {
     try {
       const res = await fetcher(req, { signal: controller.signal });
       if (seq !== generation || controller.signal.aborted) return;
+      unitLimit.value = NAME_DIFF_UNIT_LIMIT;
       report.value = res;
+      // 批次起点是首个保存，手工重查的 a 必须取服务端解析出的前一会话。
+      if (q.kind === 'window' && res.a != null && !formA.value
+        && formDb.value === String(q.dbnum) && formB.value === String(q.b)) {
+        formA.value = String(res.a);
+      }
       expandedRowKey.value = '';
     } catch (err) {
       if (seq !== generation || controller.signal.aborted) return;
@@ -129,7 +151,8 @@ export function useNameDiff(options: UseNameDiffOptions = {}) {
   function pickBatch(batch: NameDiffBatchOption): Promise<void> {
     formError.value = '';
     formDb.value = String(batch.dbnum);
-    formA.value = String(batch.from);
+    formA.value = '';
+    formScope.value = '';
     formB.value = String(batch.to);
     return startQuery(
       { kind: 'window', dbnum: batch.dbnum, from: batch.from, b: batch.to, refnos: [] },
@@ -176,7 +199,10 @@ export function useNameDiff(options: UseNameDiffOptions = {}) {
     }),
   );
 
-  const unitSummary = computed(() => sortNameDiffUnits(report.value?.units ?? []));
+  const unitSummary = computed(() => sortNameDiffUnits(report.value?.units ?? [], unitLimit.value));
+  function moreUnits() {
+    unitLimit.value += NAME_DIFF_UNIT_LIMIT;
+  }
 
   const pageNumber = computed(() => cursors.value.length);
   const canGoPrev = computed(() => cursors.value.length > 1 && !loading.value);
@@ -201,6 +227,7 @@ export function useNameDiff(options: UseNameDiffOptions = {}) {
     rawRows,
     visibleRows,
     unitSummary,
+    moreUnits,
     pageNumber,
     canGoPrev,
     canGoNext,

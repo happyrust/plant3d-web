@@ -103,6 +103,34 @@ describe('NameDiffView', () => {
     locateRefnoSpy.mockClear();
   });
 
+  it('先显示 200 个单元，再展开剩余单元和变化原因', async () => {
+    const units = Array.from({ length: 201 }, (_, i) => ({
+      ...SAMPLE_REPORT.units[0], name: '/U' + i, refno: '8000/' + i, changes: ['移入成员 BOX'],
+    }));
+    const fetcher = vi.fn(async () => ({ ...SAMPLE_REPORT, units, stale_predecessors: ['8000/400'] }));
+    const tasks: TaskListEntryDto[] = [
+      { task_id: 'a', kind: 'data_batch', state: 'succeeded', dbnum: 8000, start_sesno: 1170, end_sesno: 1171 },
+    ];
+    const host = document.createElement('div');
+    const app = createApp(NameDiffView, { tasks, fetcher });
+    app.mount(host);
+    await flushUi();
+    const click = async (selector: string) => {
+      host.querySelector<HTMLButtonElement>(selector)!.click();
+      await flushUi();
+    };
+    await click('[data-testid="name-diff-batch-chip"]');
+    await click('[data-testid="name-diff-units"] button');
+    expect(host.textContent).toContain('变化及换号');
+    expect(host.textContent).toContain('8000/400');
+    expect(host.querySelectorAll('[data-testid="name-diff-unit-row"]')).toHaveLength(200);
+    await click('[data-testid="name-diff-more-units"]');
+    expect(host.querySelectorAll('[data-testid="name-diff-unit-row"]')).toHaveLength(201);
+    expect(host.textContent).toContain('/U200');
+    expect(host.textContent).toContain('移入成员 BOX');
+    app.unmount();
+  });
+
   it('渲染批次、规则清单、换号行，支持只看换号与三维定位', async () => {
     const fetcher = vi.fn(async () => SAMPLE_REPORT);
     const tasks: TaskListEntryDto[] = [
