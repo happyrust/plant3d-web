@@ -1121,6 +1121,28 @@ test('在演示模型上实测两点距离，退出后仍可在两点之间悬�
   await expect.poll(() => visibleDimensionLabels(page)).toContain(value + ' mm');
 });
 
+test('悬停管道距离时，同一管对的提示随重测和隐藏更新', async ({ page }) => {
+  await startMeasurement(page, '管道距离');
+  const replacePair = (distance: number) => page.evaluate(mm => {
+    const api = (window as Window & { __plant3dPipeDistanceE2E: { setDebugResults(rows: unknown[]): void } }).__plant3dPipeDistanceE2E;
+    api.setDebugResults([{
+      id: 'pair', pipeA: '8000_6', pipeB: '8000_7', distance: mm, measurementKind: 'surface',
+      start: [0, 0, 0], end: [mm, 0, 0], designPoints: { start: [0, 0, 0], end: [mm, 0, 0] },
+    }]);
+  }, distance);
+  const row = page.getByTestId('pipe-distance-result');
+  const tooltip = page.getByTestId('dimension-hover-tooltip');
+  await replacePair(125);
+  await expect.poll(() => visibleDimensionLabels(page)).toContain('125mm');
+  await row.hover();
+  await expect(tooltip).toContainText('125mm');
+  await replacePair(350);
+  await expect.poll(() => visibleDimensionLabels(page)).toContain('350mm');
+  await expect(tooltip).toContainText('350mm');
+  await row.getByTitle('隐藏该条标注').click();
+  await expect(tooltip).toBeHidden();
+});
+
 test('管道距离切换连排、点选、框选和结构净距，单条显隐和筛选保持独立', async ({ page }) => {
   await startMeasurement(page, '距离');
   await startMeasurement(page, '管道距离');
