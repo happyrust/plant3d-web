@@ -1332,10 +1332,8 @@ export function usePipeDistanceStore() {
       if (sequence !== detectionSequence) return false;
       if (applied) {
         const notices = [coverage, ...extraWarnings, detectNotice.value].filter(Boolean);
-        detectReport.value = {
-          notice: notices.length > 0 ? notices.join('；') : null,
-          diagnostics: detectDiagnostics.value,
-        };
+        // 失败明细由当前未解决的管对派生，不能回写到原始诊断中。
+        detectReport.value = { ...detectReport.value, notice: notices.length > 0 ? notices.join('；') : null };
       }
       return applied;
     } catch (error) {
