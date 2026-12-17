@@ -1227,10 +1227,14 @@ function updateDimensionHoverTooltip(dimensionId: string | null): void {
   const layout = dimensionSystem.viewport.getLayouts().find(
     item => item.dimensionId === dimensionId,
   );
-  const valueText = layout?.derived.formattedLabel ?? '';
+  if (!layout) {
+    dimensionHoverTooltip.value = null;
+    return;
+  }
+  const valueText = layout.derived.formattedLabel;
   const container = containerRef.value;
   const rect = container?.getBoundingClientRect();
-  const labelBounds = layout?.labelBounds;
+  const labelBounds = layout.labelBounds;
   const hasVisibleBounds = !!labelBounds && labelBounds.width > 0 && labelBounds.height > 0 && !!rect;
   const followPointer = pointerInsideDimensionCanvas && lastDimensionPointerCss !== null;
   if (!hasVisibleBounds && !followPointer) {
@@ -3386,9 +3390,16 @@ async function initializeDimensionViewport(): Promise<void> {
     }
     xeokitMeasurementToolsRef.value?.handleDimensionSelectionChange(id);
   });
-  offDimensionHoverBinding = result.system.viewport.subscribeHover((id) => {
-    updateDimensionHoverTooltip(id);
+  const hoverViewport = result.system.viewport;
+  const stopHover = hoverViewport.subscribeHover(updateDimensionHoverTooltip);
+  // 同一尺寸重测后 ID 不变，等新布局就绪再读取标签。移开鼠标后不要重开提示。
+  const stopHoverLayout = hoverViewport.subscribeLayouts(() => {
+    if (dimensionHoverTooltip.value) updateDimensionHoverTooltip(hoverViewport.getHover());
   });
+  offDimensionHoverBinding = () => {
+    stopHover();
+    stopHoverLayout();
+  };
   viewerContext.dimensionSystem.value = result.system;
   result.system.notifyViewerChanged();
   syncBranClearanceDimensions();
