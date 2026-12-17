@@ -40,13 +40,15 @@ import RuleCheckViolationRow from './RuleCheckViolationRow.vue';
 import type {
   RuleCheckEngine,
   UnifiedPreciseStats,
-  UnifiedPreciseSummary,
   UnifiedRuleCatalogRow,
   UnifiedRuleRelation,
   UnifiedRuleResult,
   UnifiedRuleViolation,
 } from '@/api/ruleCheckApi';
 
+import { normalizeRuleRefnoToken } from '@/api/ruleCheckApi';
+import { ruleCheckReportUrl } from '@/api/ruleCheckRuns';
+import { activeRun } from '@/composables/ruleCheckExecution';
 import {
   parseScopeRefnoList,
   RULE_CHECK_DISCIPLINES,
@@ -70,6 +72,7 @@ import {
   buildRuleCheckJson,
   formatExportTimestamp,
   triggerTextDownload,
+  type RuleViewSnapshot,
 } from '@/utils/ruleCheckExport';
 import {
   countViolationsByAccuracy,
@@ -85,6 +88,7 @@ import {
   type RuleCheckResultAccuracyFilter,
   type RuleCheckResultSeverityFilter,
 } from '@/utils/ruleCheckResultView';
+import { coverageText, hasCoverageGap, reasonLabel, ruleVerdict, runStatusLabels, verdictLabels } from '@/utils/ruleCheckVerdict';
 
 const ruleCheck = useRuleCheck();
 const {
@@ -95,6 +99,11 @@ const {
   disciplineCounts,
   allViolations,
   summaryStats,
+  coverageSummary,
+  resultStatus,
+  loadHistory,
+  loadDetailPage,
+  runFormal,
   loadCatalogs,
   toggleRuleSelection,
   selectAllFiltered,
@@ -117,6 +126,7 @@ const OVERLAY_LEGEND_CATEGORIES: RuleCheckOverlayCategory[] = [
   'firezone_red',
   'firezone_yellow',
   'violation',
+  'warning',
   'semi_auto',
   'reminder',
 ];
@@ -126,6 +136,7 @@ type SeverityCellKey = Exclude<RuleCheckResultSeverityFilter, 'all'>;
 /** 火灾分区的检出同时计在它的严重度里，所以不与这三项并列，另作「其中」展示。 */
 const SEVERITY_CHIPS: { key: SeverityCellKey; label: string; dot: string }[] = [
   { key: 'violation', label: '违规', dot: 'bg-red-600' },
+  { key: 'warning', label: '警告', dot: 'bg-amber-600' },
   { key: 'reminder', label: '提醒', dot: 'bg-sky-600' },
   { key: 'semi_auto', label: '半自动', dot: 'bg-violet-600' },
 ];
@@ -133,6 +144,7 @@ const SEVERITY_CHIPS: { key: SeverityCellKey; label: string; dot: string }[] = [
 const SEVERITY_LABELS: Record<RuleCheckResultSeverityFilter, string> = {
   all: '全部',
   violation: '违规',
+  warning: '警告',
   reminder: '提醒',
   semi_auto: '半自动',
   firezone: '火灾分区',
@@ -159,7 +171,16 @@ const OVERLAY_SEGMENTS: { key: OverlaySegmentKey; label: string; title: string; 
   { key: 'all', label: '严重度', title: '按严重度给全部涉事构件着色', testid: 'rule-check-all-overlay-btn' },
 ];
 
-const activeTab = ref<'catalog' | 'results'>('catalog');
+const activeTab = ref<'catalog' | 'results' | 'history'>('catalog');
+const pageEnd = computed(() => state.detailPage.offset + state.detailPage.count);
+const orderedInputs = computed(() => parseScopeRefnoList(state.attrScopeText));
+const supportResult = computed(() => state.results.find((row) => row.id === 'hvac-006'));
+const pendingLimit = ref(50);
+const canDownloadReport = computed(() => {
+  const run = state.formalRun;
+  return run && !state.running && (run.status === 'completed' || run.status === 'degraded')
+    && state.detailsLoaded && run.durable && run.summary.details_complete === true && !!run.summary.rule_results?.length;
+});
 const panelEl = ref<HTMLElement | null>(null);
 const settingsOpen = ref(state.engineRuns.length === 0 && state.results.length === 0);
 const filterTrayOpen = ref(false);
@@ -189,7 +210,7 @@ const flatLimit = ref(PAGE_SIZE);
 const groupLimits = ref<Record<string, number>>({});
 
 const runLabel = computed(() =>
-  state.catalog.length > 0 && state.selectedRuleIds.length > 0
+  state.mode === 'formal' ? '发起正式校验' : state.selectedRuleIds.length > 0
     ? `运行已选 (${effectiveRunPlan.value.runnableCount})`
     : '执行校验',
 );
@@ -273,7 +294,7 @@ const displayedSummaryStats = computed(() => {
   let uncheckedRules = 0;
   for (const r of activeResults.value) {
     totalReported += r.violationTotal;
-    if (r.violationTotal === 0 && r.checkedCount === 0) {
+    if (hasCoverageGap(r)) {
       uncheckedRules += 1;
     }
     for (const v of r.violations) {
@@ -281,37 +302,6 @@ const displayedSummaryStats = computed(() => {
       if (v.severity === 'reminder') reminders += 1;
       else if (v.severity === 'semi_auto') semiAuto += 1;
       else violations += 1;
-    }
-  }
-  let precise: UnifiedPreciseSummary | null = null;
-  const basePrecise = summaryStats.value.precise;
-  if (basePrecise) {
-    precise = {
-      status: basePrecise.status === 'failed' ? 'failed' : 'full',
-      refinableRules: 0,
-      aabbFindings: 0,
-      cleared: 0,
-      dedupMerged: 0,
-      kept: 0,
-      candidates: 0,
-      exact: 0,
-      unavailable: 0,
-      capped: 0,
-    };
-    for (const r of activeResults.value) {
-      if (!r.precise?.refinable) continue;
-      precise.refinableRules += 1;
-      precise.aabbFindings += r.precise.aabbFindings;
-      precise.cleared += r.precise.cleared;
-      precise.dedupMerged += r.precise.dedupMerged;
-      precise.kept += r.precise.kept;
-      precise.candidates += r.precise.candidates;
-      precise.exact += r.precise.exact;
-      precise.unavailable += r.precise.unavailable;
-      precise.capped += r.precise.capped;
-    }
-    if (precise.capped > 0 && precise.status === 'full') {
-      precise.status = 'partial';
     }
   }
   return {
@@ -324,12 +314,12 @@ const displayedSummaryStats = computed(() => {
     reminders,
     semiAuto,
     firezones,
-    precise,
   };
 });
 
 const settingsSummary = computed(() => {
   const parts = [
+    state.mode === 'formal' ? '正式校验' : '快速检查',
     state.activeEngine === 'all' ? '全部引擎' : RULE_CHECK_ENGINE_LABELS[state.activeEngine],
     state.activeDiscipline === 'all' ? '全专业' : state.activeDiscipline,
   ];
@@ -447,7 +437,7 @@ const activeNavIndex = computed(() =>
 );
 
 const truncatedResults = computed(() =>
-  activeResults.value.filter((r) => r.truncated || r.violationTotal > r.violations.length),
+  activeResults.value.filter((r) => r.truncated || (!state.formalRun && r.violationTotal > r.violations.length)),
 );
 
 const truncatedByRule = computed(() => new Map(truncatedResults.value.map((r) => [`${r.engine}:${r.id}`, r])));
@@ -506,7 +496,7 @@ const activeFilterChips = computed(() => {
   return chips;
 });
 
-const hasEngineRuns = computed(() => state.engineRuns.length > 0);
+const hasEngineRuns = computed(() => state.engineRuns.length > 0 || state.resultMode === 'formal');
 
 const failedRuns = computed(() => (state.running ? [] : state.engineRuns.filter((r) => r.status === 'failed')));
 
@@ -670,14 +660,15 @@ function engineRunTime(run: RuleCheckEngineRun): string {
   return run.elapsedMs === null ? '' : formatRuleCheckDuration(run.elapsedMs);
 }
 
-type RuleOutcomeKind = 'hit' | 'pass' | 'unchecked' | 'failed' | 'none';
+type RuleOutcomeKind = 'hit' | 'pass' | 'unchecked' | 'failed' | 'none' | 'partial' | 'manual_required' | 'not_applicable' | 'unknown';
 
 function ruleOutcome(row: UnifiedRuleCatalogRow): { kind: RuleOutcomeKind; count: number } {
   const res = ruleOutcomes.value.get(`${row.engine}:${row.id}`);
   if (res !== undefined) {
     if (res.violationTotal > 0) return { kind: 'hit', count: res.violationTotal };
-    if (res.checkedCount === 0) return { kind: 'unchecked', count: 0 };
-    return { kind: 'pass', count: 0 };
+    const verdict = ruleVerdict(res);
+    if (verdict === 'passed') return { kind: 'pass', count: 0 };
+    return { kind: verdict === 'uncheckable' || verdict === 'violated' ? 'unchecked' : verdict, count: 0 };
   }
   if (failedEngines.value.has(row.engine)) return { kind: 'failed', count: 0 };
   return { kind: 'none', count: 0 };
@@ -687,6 +678,7 @@ function outcomeLabel(outcome: { kind: RuleOutcomeKind; count: number }): string
   if (outcome.kind === 'hit') return `${outcome.count} 项`;
   if (outcome.kind === 'pass') return '通过';
   if (outcome.kind === 'unchecked') return '未检查';
+  if (outcome.kind !== 'failed' && outcome.kind !== 'none') return verdictLabels[outcome.kind];
   if (outcome.kind === 'failed') return '失败';
   return '未运行';
 }
@@ -813,6 +805,7 @@ function clearAllFilters() {
 
 function resetResultView() {
   catalogOnlyHit.value = false;
+  pendingLimit.value = 50;
   onlyViolationsFilter.value = true;
   clearAllFilters();
   collapsedGroups.value = [];
@@ -876,8 +869,82 @@ async function setOverlayMode(key: OverlaySegmentKey) {
   await applyOverlay(visibleViolations.value, { mode: key, xrayOthers: overlayState.xrayOthers });
 }
 
+function viewSnapshot(): RuleViewSnapshot {
+  const run = state.formalRun;
+  const truncated = state.results.some((row) => row.truncated || (!run && row.violationTotal > row.violations.length));
+  return {
+    mode: state.resultMode,
+    runId: run?.run_id,
+    page: run ? { ...state.detailPage } : undefined,
+    omissionReason: truncated ? 'preview_limit' : run && !run.summary.details_complete ? 'incomplete_run'
+      : run && (state.detailPage.pendingOnly || state.detailPage.count < state.detailPage.total) ? 'current_page'
+        : visibleViolations.value.length < allViolations.value.length ? 'view_filter' : undefined,
+    status: resultStatus.value,
+    request: state.request,
+    engineRuns: state.engineRuns,
+    filters: {
+      severity: resultSeverityFilter.value, accuracy: resultAccuracyFilter.value,
+      disciplines: resultDisciplines.value, keyword: resultKeyword.value,
+      ruleKey: onlyRuleKey.value, copyOnly: copyOnly.value,
+    },
+    foldExactDuplicates: foldExactDuplicates.value,
+    foldedRuleKeys: [...foldedSecondaryRuleKeys.value],
+    totalCount: summaryStats.value.totalReported,
+    retainedCount: allViolations.value.length,
+    exportedCount: visibleViolations.value.length,
+    pendingCount: state.results.reduce((sum, r) => sum + (r.coverage?.pending ?? r.pendingReviews?.length ?? 0), 0),
+    truncated,
+    detailsComplete: !truncated && !state.running && (run ? run.summary.details_complete === true && state.detailsLoaded
+      : state.engineRuns.every((engine) => engine.status === 'done') && state.batches.every((b) => b.detailsComplete === true)),
+    coverageComplete: !coverageSummary.value.incompleteRun,
+    rulePackRevision: run?.rule_pack_revision ?? state.batches[0]?.rulePackRevision,
+    rulePackChecksum: run?.rule_pack_checksum ?? state.batches[0]?.rulePackChecksum,
+    error: state.runError,
+  };
+}
+
+function prepareSupportCheck() {
+  state.activeEngine = 'attrs';
+  state.selectedRuleIds = ['hvac-006'];
+  state.activeDiscipline = 'all';
+  state.searchKeyword = '';
+  settingsOpen.value = true;
+  activeTab.value = 'catalog';
+}
+
+function turnPage(offset: number, pending = state.detailPage.pendingOnly) {
+  clearOverlay();
+  resetResultView();
+  void loadDetailPage(offset, pending);
+}
+
+function rerunStored() {
+  if (state.running || !state.request || !state.formalRun) return;
+  const { project, mdb, namespace } = state.formalRun;
+  void runFormal({ ...state.request }, { identity: { project, mdb, namespace } }, () => {
+    clearOverlay();
+    resetResultView();
+    settingsOpen.value = false;
+  });
+}
+
+function openHistory() {
+  activeTab.value = 'history';
+  settingsOpen.value = false;
+  void loadHistory();
+}
+
+function openStoredRun(id: string) {
+  void runFormal(id, {}, () => {
+    clearOverlay();
+    resetResultView();
+    settingsOpen.value = false;
+    activeTab.value = 'results';
+  });
+}
+
 function handleExportCsv() {
-  const csv = buildRuleCheckCsv(visibleViolations.value);
+  const csv = buildRuleCheckCsv(visibleViolations.value, viewSnapshot());
   triggerTextDownload(
     csv,
     `rule-check-report-${formatExportTimestamp()}.csv`,
@@ -890,13 +957,14 @@ function handleExportJson() {
     .filter((r) => r.status === 'failed')
     .map((r) => `${r.label} 执行失败：${r.error ?? ''}`);
   const json = buildRuleCheckJson({
+    snapshot: viewSnapshot(),
     summary: {
-      ...displayedSummaryStats.value,
+      ...summaryStats.value,
       totalElapsedMs: state.totalElapsedMs,
     },
     warnings: [...state.catalogWarnings, ...state.runWarnings, ...failures],
     batches: state.batches,
-    results: activeResults.value,
+    results: state.results,
     violations: visibleViolations.value,
   });
   triggerTextDownload(
@@ -930,6 +998,7 @@ function handleAppendScopeFromSelection() {
 function groupPreciseLabel(groupKey: string): string | null {
   const stats = preciseStatsByRule.value.get(groupKey);
   if (!stats) return null;
+  if (stats.exact < stats.cleared || state.batches.some((b) => b.legacy)) return `已精算 ${stats.exact} 对 · 保留 ${stats.kept}`;
   const merged = stats.dedupMerged > 0 ? ` · 合并 ${stats.dedupMerged}` : '';
   const capped = stats.capped > 0 ? ` · 超限未算 ${stats.capped}` : '';
   return `估算 ${stats.aabbFindings} → 精算剔除 ${stats.cleared}${merged} → 保留 ${stats.kept}${capped}`;
@@ -937,7 +1006,7 @@ function groupPreciseLabel(groupKey: string): string | null {
 
 /** 装载/可见/高亮指定构件集合，并将三维相机飞至联合包围盒。 */
 async function focusRefnos(rawRefnos: string[], options?: { selectObjects?: boolean }) {
-  const refnos = rawRefnos.filter(Boolean);
+  const refnos = rawRefnos.map(normalizeRuleRefnoToken).filter(Boolean);
   if (refnos.length === 0) return;
 
   const shouldSelect = options?.selectObjects ?? true;
@@ -999,9 +1068,10 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
         <button type="button"
           data-testid="rule-check-cancel-btn"
           class="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] hover:bg-muted"
+          :disabled="state.cancelRequested || !!(state.formalRun && !activeRun(state.formalRun))"
           @click="cancelRun()">
           <X class="h-3 w-3" />
-          取消
+          {{ state.cancelRequested ? '正在取消' : '取消' }}
         </button>
       </template>
       <template v-else>
@@ -1042,6 +1112,19 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
           收起
           <ChevronUp class="h-3.5 w-3.5" />
         </button>
+      </div>
+
+      <div class="flex items-center gap-1 text-xs" role="group" aria-label="校验模式">
+        <button v-for="mode in (['quick', 'formal'] as const)" :key="mode" type="button"
+          :data-testid="`rule-check-mode-${mode}`" :aria-pressed="state.mode === mode" :disabled="state.running"
+          class="rounded border px-2 py-1 font-medium disabled:opacity-50"
+          :class="state.mode === mode ? 'border-primary bg-primary/10 text-primary' : 'border-border hover:bg-muted'"
+          @click="state.mode = mode">
+          {{ mode === 'quick' ? '快速检查' : '正式校验' }}
+        </button>
+        <span class="min-w-0 flex-1 text-[11px] leading-4 text-muted-foreground">
+          {{ state.mode === 'quick' ? '不留档，每条规则最多展示 500 项' : '按项目规则包运行，留档供校审查询' }}
+        </span>
       </div>
 
       <div class="rule-dropdowns">
@@ -1113,7 +1196,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
         <details class="rule-precision">
           <summary class="cursor-pointer text-primary">说明</summary>
           <p class="pb-1 leading-5 text-muted-foreground">
-            净距先按包围盒初筛，再用网格精算，耗时较长。缺少网格时保留估算结果。
+            净距先按包围盒初筛，再用网格精算，耗时较长。缺网格时标明估算，无法确认的接头需复核。
           </p>
         </details>
       </div>
@@ -1183,6 +1266,10 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
       </div>
     </div>
 
+    <div v-if="settingsOpen && showScopeInput && orderedInputs.length" class="break-all px-2.5 pb-1 text-[11px]" data-testid="rule-check-ordered">
+      点选顺序 {{ orderedInputs.join(' → ') }}
+    </div>
+
     <!-- 主视图切换 Tab -->
     <div class="flex shrink-0 items-center gap-4 border-b px-2.5">
       <button type="button"
@@ -1211,6 +1298,12 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
           :class="displayedSummaryStats.totalReported > 0 ? 'bg-red-50 text-red-700' : 'bg-muted text-foreground/70'">
           {{ displayedSummaryStats.totalReported }}
         </span>
+      </button>
+      <button type="button" data-testid="rule-check-history-tab" :aria-pressed="activeTab === 'history'"
+        class="border-b-2 py-1.5 text-xs font-medium"
+        :class="activeTab === 'history' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground'"
+        @click="openHistory">
+        正式历史
       </button>
     </div>
 
@@ -1380,17 +1473,48 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
                   </span>
                 </div>
                 <div class="text-sm font-medium">{{ row.title }}</div>
-                <div class="text-xs leading-5 text-muted-foreground">{{ row.requirement }}</div>
+                <div class="text-xs leading-5 text-muted-foreground">{{ ruleOutcomes.get(`${row.engine}:${row.id}`)?.requirement || row.requirement }}</div>
+                <span v-if="ruleOutcomes.has(`${row.engine}:${row.id}`)" class="text-[11px] text-muted-foreground">
+                  {{ coverageText(ruleOutcomes.get(`${row.engine}:${row.id}`)!) }}
+                </span>
               </div>
             </div>
           </template>
         </section>
       </div>
     </div>
+    <div v-else-if="activeTab === 'history'" class="min-h-44 flex-1 overflow-y-auto text-xs" data-testid="rule-check-history">
+      <div class="flex items-center gap-2 border-b px-3 py-2">
+        <span class="flex-1">正式批次 · {{ state.formalHistoryTotal }} 次</span>
+        <button type="button" class="text-primary" @click="loadHistory()">刷新</button>
+      </div>
+      <p v-if="state.historyError" role="alert" class="p-3 text-red-700">{{ describeRuleCheckError(state.historyError) }}</p>
+      <p v-else-if="!state.formalHistory.length && !state.historyLoading" class="p-3 text-muted-foreground">暂无正式校验记录</p>
+      <button v-for="run in state.formalHistory" :key="run.run_id" type="button"
+        :disabled="state.running" :data-testid="`rule-check-history-${run.run_id}`"
+        class="block w-full border-b px-3 py-2 text-left hover:bg-muted disabled:opacity-50" @click="openStoredRun(run.run_id)">
+        <span class="flex justify-between gap-2 font-medium">
+          <span>{{ new Date(run.created_at).toLocaleString('zh-CN') }}</span>
+          <span>{{ runStatusLabels[run.status] }}</span>
+        </span>
+        <span class="block break-all font-mono text-[11px] text-muted-foreground">{{ run.run_id }} · {{ run.project }} / {{ run.mdb }} / {{ run.namespace }}</span>
+        <span class="mt-1 block">{{ run.summary.rules_run }} 条规则 · {{ run.summary.total_findings }} 项 · {{ run.summary.rule_results?.length && run.summary.verdict ? verdictLabels[run.summary.verdict] : '历史覆盖未知' }}{{ run.durable ? '' : ' · 临时存储' }}</span>
+      </button>
+      <p v-if="state.historyLoading" class="p-3 text-muted-foreground">正在加载…</p>
+      <button v-else-if="state.formalHistoryTotal > state.formalHistory.length" class="w-full py-2 text-primary" type="button"
+        @click="loadHistory(true)">
+        加载更多批次
+      </button>
+    </div>
     <!-- Tab 2: 校验结果与三维高亮定位 -->
     <div v-else class="flex min-h-64 flex-1 flex-col overflow-y-auto text-xs">
       <!-- 运行中：分引擎进度（固定在顶部） -->
-      <div v-if="state.running && hasEngineRuns" data-testid="rule-check-progress" class="space-y-1.5 border-b border-border px-3 py-2">
+      <div v-if="state.running && state.resultMode === 'formal'" data-testid="rule-check-progress" class="flex items-center gap-2 border-b px-3 py-2">
+        <LoaderCircle class="h-3.5 w-3.5 animate-spin text-primary" />
+        <span>{{ !state.formalRun ? '正在提交或恢复正式批次' : activeRun(state.formalRun) ? runStatusLabels[state.formalRun.status] : '正在读取批次明细' }}</span>
+        <span class="truncate font-mono text-muted-foreground">{{ state.formalRun?.run_id }}</span>
+      </div>
+      <div v-else-if="state.running && hasEngineRuns" data-testid="rule-check-progress" class="space-y-1.5 border-b border-border px-3 py-2">
         <div class="flex items-center gap-1.5">
           <LoaderCircle class="h-3.5 w-3.5 animate-spin text-primary" aria-hidden="true" />
           <span class="text-[13px] font-semibold">正在校验</span>
@@ -1490,11 +1614,13 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
         </div>
 
         <!-- 本次结果概览 -->
-        <div v-if="state.batches.length > 0 || (!state.running && hasEngineRuns)"
+        <div v-if="state.batches.length > 0 || hasEngineRuns"
           data-testid="rule-check-overview"
           class="space-y-1.5 px-2.5 py-2">
           <div class="flex flex-wrap items-center gap-1.5">
-            <span class="shrink-0 text-[13px] font-semibold">本次结果</span>
+            <span class="shrink-0 text-[13px] font-semibold">{{ state.resultMode === 'formal' ? '正式校验' : '快速检查' }}</span>
+            <span data-testid="rule-check-status" class="rounded bg-muted px-1 text-xs"
+              :class="{ 'text-amber-800': resultStatus === 'degraded' }">{{ runStatusLabels[resultStatus] }}</span>
             <span v-if="state.running" class="truncate text-[11px] text-muted-foreground">正在汇总…</span>
             <span v-else
               data-testid="rule-check-run-meta"
@@ -1503,11 +1629,12 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
               {{ lastRunTime }} · 共运行 {{ summaryStats.rulesRun }} 条<template v-if="summaryStats.rulesRun > displayedSummaryStats.rulesRun">（已折叠 {{ summaryStats.rulesRun - displayedSummaryStats.rulesRun }} 条重复）</template><template v-if="displayedSummaryStats.uncheckedRules > 0">（{{ displayedSummaryStats.uncheckedRules }} 条未检查）</template> · 用时 {{ formatRuleCheckDuration(state.runElapsedMs) }}
             </span>
             <span class="flex-1" />
-            <template v-if="state.results.length > 0">
+            <template v-if="hasEngineRuns">
+              <span class="text-[11px] text-muted-foreground">当前视图快照</span>
               <button type="button"
                 data-testid="rule-check-export-csv-btn"
                 class="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-border bg-background px-2 text-[11px] hover:bg-muted"
-                title="导出表格（CSV）"
+                title="导出当前视图快照（CSV）"
                 @click="handleExportCsv()">
                 <Download class="h-3 w-3" aria-hidden="true" />
                 CSV
@@ -1515,7 +1642,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
               <button type="button"
                 data-testid="rule-check-export-json-btn"
                 class="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-border bg-background px-2 text-[11px] hover:bg-muted"
-                title="导出完整报告（JSON）"
+                title="导出当前视图快照（JSON）"
                 @click="handleExportJson()">
                 <FileJson class="h-3 w-3" aria-hidden="true" />
                 JSON
@@ -1523,9 +1650,89 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
             </template>
           </div>
 
+          <div v-if="state.results.length && (state.formalRun || truncatedResults.length || summaryStats.warnings)"
+            data-testid="rule-check-total-severity" class="break-words text-[11px] text-muted-foreground">
+            本批检出 {{ summaryStats.totalReported }} 项
+            <template v-if="summaryStats.violations + summaryStats.warnings + summaryStats.reminders + summaryStats.semiAuto === summaryStats.totalReported">
+              · 违规 {{ summaryStats.violations }} · 警告 {{ summaryStats.warnings }} · 提醒 {{ summaryStats.reminders }} · 半自动 {{ summaryStats.semiAuto }}
+            </template>
+          </div>
+          <div v-if="state.formalRun" data-testid="rule-check-formal-batch" class="space-y-1 rounded bg-muted/50 p-2">
+            <div class="break-all font-mono text-xs">{{ state.formalRun.run_id }} · {{ state.formalRun.project }} / {{ state.formalRun.mdb }} / {{ state.formalRun.namespace }}</div>
+            <div class="text-[11px]">{{ state.formalRun.durable ? '持久存储' : '临时存储，不能用于校审' }} · {{ state.formalRun.summary.rule_results?.length && state.formalRun.summary.verdict ? verdictLabels[state.formalRun.summary.verdict] : '历史覆盖未知' }}</div>
+            <div v-if="canDownloadReport" class="flex flex-wrap items-center gap-2">
+              <span>全量明细（不受筛选影响）</span>
+              <iframe name="rule-report-file" title="正式报告下载" hidden />
+              <a v-for="format in (['json', 'csv'] as const)" :key="format"
+                :data-testid="`rule-check-report-${format}`" :href="ruleCheckReportUrl(state.formalRun, format)"
+                :download="`rule-check-${state.formalRun.run_id}.${format}`" target="rule-report-file"
+                class="rounded border bg-background px-2 py-1 text-primary">{{ format.toUpperCase() }}</a>
+            </div>
+            <span v-else-if="!state.running" class="text-amber-800">仅支持状态快照。未完成或历史截断的批次需重新校验。</span>
+            <button v-if="!state.running && !activeRun(state.formalRun) && state.request" class="text-primary" type="button"
+              data-testid="rule-check-rerun" @click="rerunStored">
+              按原范围重新校验（当前规则包）
+            </button>
+            <div v-if="state.detailsLoaded && (state.detailPage.total > state.detailPage.count || state.formalRun.summary.pending_count)"
+              class="flex flex-wrap items-center gap-2 border-t pt-1" data-testid="rule-check-pager">
+              <span>当前页 {{ state.detailPage.count ? state.detailPage.offset + 1 : 0 }}–{{ pageEnd }} / {{ state.detailPage.total }}，筛选仅作用于本页</span>
+              <button type="button" class="text-primary disabled:opacity-40" :disabled="state.loadingPage || !state.detailPage.offset"
+                @click="turnPage(Math.max(0, state.detailPage.offset - state.detailPage.limit))">
+                上一页
+              </button>
+              <button type="button" class="text-primary disabled:opacity-40" :disabled="state.loadingPage || pageEnd >= state.detailPage.total"
+                @click="turnPage(pageEnd)">
+                下一页
+              </button>
+              <button v-if="state.formalRun.summary.pending_count" type="button" class="text-primary" :disabled="state.loadingPage"
+                @click="turnPage(0, !state.detailPage.pendingOnly)">
+                {{ state.detailPage.pendingOnly ? '查看全部类型' : '仅看待复核' }}
+              </button>
+            </div>
+          </div>
+          <div v-if="supportResult" class="break-all rounded bg-muted/50 p-1.5 text-[11px]" data-testid="rule-check-support-summary">
+            <template v-if="ruleVerdict(supportResult) === 'manual_required'">
+              支吊架间距需按顺序点选。
+              <button type="button" class="text-primary" :disabled="state.running" @click="prepareSupportCheck">单独检查支吊架</button>
+            </template>
+            <template v-else>
+              支吊架顺序 {{ state.request?.attr_refnos?.join(' → ') }} · {{ coverageText(supportResult) }}
+            </template>
+          </div>
+          <div v-if="state.batches.some((b) => b.legacy)" data-testid="rule-check-legacy" class="rounded bg-amber-50 p-1.5 text-amber-900">
+            {{ state.resultMode === 'quick' ? '旧版内置规则 · ' : '' }}历史覆盖未知，不能据此判为通过。
+          </div>
+          <div v-if="coverageSummary.mixedPacks" role="alert" class="rounded bg-amber-50 p-1.5 text-amber-900">
+            各引擎规则包版本不一致，请重新执行整批校验。
+          </div>
+          <div v-else-if="state.batches[0]?.rulePackRevision !== undefined" data-testid="rule-check-pack"
+            class="break-all text-[11px] text-muted-foreground" :title="state.batches[0]?.rulePackChecksum">
+            规则包 v{{ state.batches[0]?.rulePackRevision }} · {{ state.batches[0]?.rulePackChecksum?.slice(0, 12) }}
+          </div>
+          <details v-if="state.results.length" data-testid="rule-check-coverage" class="rounded border px-2 py-1">
+            <summary class="cursor-pointer text-xs">
+              检查覆盖 · {{ coverageSummary.passed.length }} 条通过 · {{ coverageSummary.incomplete.length }} 条覆盖不完整
+              <span v-if="coverageSummary.pending.length" class="text-amber-800"> · {{ coverageSummary.pending.length }} 对待复核</span>
+            </summary>
+            <div v-for="row in state.results" :key="row.engine + row.id" class="mt-1 border-t pt-1 text-[11px]">
+              <span class="font-mono font-semibold">{{ row.id }}</span> {{ row.title }}
+              <div :class="hasCoverageGap(row) ? 'text-amber-800' : 'text-muted-foreground'">{{ coverageText(row) }}</div>
+            </div>
+          </details>
+          <details v-if="coverageSummary.pending.length" data-testid="rule-check-pending" class="rounded border border-amber-200 bg-amber-50 px-2 py-1 text-amber-900">
+            <summary class="cursor-pointer">待复核 {{ coverageSummary.pending.length }} 对（未计入违规或精算剔除）</summary>
+            <button v-for="(p, index) in coverageSummary.pending.slice(0, pendingLimit)" :key="index" type="button"
+              class="flex w-full flex-wrap items-center gap-1 border-t border-amber-200 py-1 text-left hover:underline"
+              @click="focusRefnos([p.source_refno, p.target_refno])">
+              <Crosshair class="h-3 w-3" /> {{ p.ruleId }} · {{ p.source_refno }} ↔ {{ p.target_refno }}
+              <span v-if="p.measured_mm != null">估算 {{ p.measured_mm.toFixed(1) }} mm</span>
+              {{ reasonLabel(p.reason) }}
+            </button>
+            <button v-if="pendingLimit < coverageSummary.pending.length" type="button" @click="pendingLimit += 50">显示更多待复核项</button>
+          </details>
           <div v-if="state.results.length > 0 || !state.running" class="flex flex-wrap items-center gap-x-1">
             <div v-if="state.results.length > 0" class="rule-severities contents" role="group" aria-label="按严重度筛选">
-              <button v-for="chip in SEVERITY_CHIPS"
+              <button v-for="chip in SEVERITY_CHIPS.filter((item) => item.key !== 'warning' || resultSeverityCounts.warning > 0)"
                 :key="chip.key"
                 type="button"
                 :data-testid="`rule-check-result-filter-${chip.key}`"
@@ -1587,7 +1794,8 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
               </span>
               <span class="font-mono tabular-nums text-foreground/80">估算 {{ preciseSummary.aabbFindings }}</span>
               <ArrowRight class="h-3 w-3 text-muted-foreground" aria-hidden="true" />
-              <span class="font-mono tabular-nums text-emerald-800">精算剔除 {{ preciseSummary.cleared }}</span>
+              <span class="font-mono tabular-nums">已精算 {{ preciseSummary.exact }} 对</span>
+              <span v-if="preciseSummary.exact >= preciseSummary.cleared && !state.batches.some((b) => b.legacy)" class="font-mono tabular-nums text-emerald-800">精算剔除 {{ preciseSummary.cleared }}</span>
               <template v-if="preciseSummary.dedupMerged > 0">
                 <span class="text-muted-foreground" aria-hidden="true">·</span>
                 <span class="font-mono tabular-nums text-foreground/80">合并 {{ preciseSummary.dedupMerged }}</span>
@@ -1595,10 +1803,10 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
               <ArrowRight class="h-3 w-3 text-muted-foreground" aria-hidden="true" />
               <span class="font-mono font-semibold tabular-nums">保留 {{ preciseSummary.kept }}</span>
               <span v-if="preciseSummary.capped > 0" class="text-[11px] font-medium text-amber-800">
-                · 超限未算 {{ preciseSummary.capped }} 对，保留估算
+                · 超限未算 {{ preciseSummary.capped }} 对
               </span>
               <span class="text-[11px]" :class="preciseSummary.unavailable > 0 ? 'text-amber-800' : 'text-muted-foreground'">
-                · 缺网格 {{ preciseSummary.unavailable }} 对{{ preciseSummary.unavailable > 0 ? '，保留估算' : '' }}
+                · 缺网格 {{ preciseSummary.unavailable }} 对
               </span>
             </template>
           </div>
@@ -1840,7 +2048,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
           正在执行规范校验…
         </div>
         <div v-else-if="state.results.length === 0 && hasEngineRuns" class="py-8 text-center text-muted-foreground">
-          本次没有返回规则结果
+          {{ state.formalRun?.status === 'cancelled' ? '正式校验已取消' : '本次没有返回规则结果，无法判断覆盖情况' }}
         </div>
         <div v-else-if="state.results.length === 0"
           data-testid="rule-check-empty-not-run"
@@ -1863,35 +2071,34 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
           <div class="text-[11px] text-muted-foreground">{{ settingsSummary }}</div>
         </div>
         <template v-else>
-          <div v-if="!state.running && allViolations.length === 0 && onlyViolationsFilter && displayedSummaryStats.uncheckedRules === 0 && failedRuns.length === 0 && cancelledRuns.length === 0"
+          <div v-if="coverageSummary.automaticPassed && onlyViolationsFilter"
             data-testid="rule-check-all-passed"
             class="flex flex-col items-center gap-1.5 px-6 py-8 text-center">
             <span class="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-50">
               <CircleCheck class="h-5 w-5 text-emerald-700" aria-hidden="true" />
             </span>
-            <div class="text-[13px] font-semibold text-emerald-800">{{ displayedSummaryStats.rulesRun }} 条规则全部通过</div>
+            <div class="text-[13px] font-semibold text-emerald-800">{{ coverageSummary.allPassed ? summaryStats.rulesRun + ' 条规则全部通过' : '自动规则检查通过' }}</div>
             <div class="text-[12px] text-muted-foreground">
-              用时 {{ formatRuleCheckDuration(state.runElapsedMs) }}<template v-if="preciseSummary"> · 精确复核剔除 {{ preciseSummary.cleared }} 项误报</template>
+              用时 {{ formatRuleCheckDuration(state.runElapsedMs) }}<template v-if="preciseSummary"> · 已精算 {{ preciseSummary.exact }} 对</template>
             </div>
             <button type="button" class="text-[12px] font-medium text-primary hover:underline" @click="onlyViolationsFilter = false">
               查看通过的规则
             </button>
           </div>
-          <div v-else-if="!state.running && allViolations.length === 0 && onlyViolationsFilter && displayedSummaryStats.uncheckedRules > 0"
+          <div v-else-if="!state.running && allViolations.length === 0 && onlyViolationsFilter && !failedRuns.length && !cancelledRuns.length && !coverageSummary.allPassed"
             data-testid="rule-check-unchecked-summary"
             class="flex flex-col items-center gap-1.5 px-6 py-8 text-center">
             <span class="flex h-10 w-10 items-center justify-center rounded-full bg-amber-50">
               <TriangleAlert class="h-5 w-5 text-amber-700" aria-hidden="true" />
             </span>
             <div class="text-[13px] font-semibold text-foreground">
-              {{
-                displayedSummaryStats.checkedRules > 0
-                  ? `${displayedSummaryStats.checkedRules} 条通过，${displayedSummaryStats.uncheckedRules} 条未检查到构件`
-                  : `${displayedSummaryStats.rulesRun} 条规则均未检查到构件`
-              }}
+              <template v-if="coverageSummary.excluded.length === state.results.length && !coverageSummary.incompleteRun">当前范围内的规则均不适用</template>
+              <template v-else-if="state.formalRun && summaryStats.totalReported">本批次有 {{ summaryStats.totalReported }} 项检出，当前页无违规明细</template>
+              <template v-else>{{ coverageSummary.passed.length }} 条通过，{{ coverageSummary.incomplete.length }} 条检查不完整</template>
+              <span v-if="state.results.length > coverageSummary.incomplete.length + coverageSummary.passed.length"> · 其余规则不适用或需手动选择</span>
             </div>
             <div class="text-[12px] text-muted-foreground">
-              未检查的规则不计入通过<template v-if="failedRuns.length > 0 || cancelledRuns.length > 0">（部分引擎未完成，结果不完整）</template> · 用时 {{ formatRuleCheckDuration(state.runElapsedMs) }}
+              仅统计已完成的检查，其余规则请查看覆盖详情 · 用时 {{ formatRuleCheckDuration(state.runElapsedMs) }}
             </div>
             <div class="flex items-center gap-3 text-[12px] font-medium text-primary">
               <button type="button" class="hover:underline" @click="activeTab = 'catalog'">
@@ -1910,7 +2117,7 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
             </span>
             <div class="text-[13px] font-semibold text-foreground">本次校验未全部完成</div>
             <div class="text-[12px] text-muted-foreground">
-              已完成 {{ displayedSummaryStats.rulesRun }} 条，未发现违规。部分校验失败或取消，结果不完整。
+              已返回 {{ summaryStats.rulesRun }} 条规则，部分校验失败或取消，结果不完整。
             </div>
             <button type="button" class="text-[12px] font-medium text-primary hover:underline" @click="onlyViolationsFilter = false">
               查看已完结规则
@@ -2034,23 +2241,23 @@ function handleOnlyRule(violation: UnifiedRuleViolation) {
 
           <!-- 显示通过的规则与未检查规则 -->
           <div v-if="!onlyViolationsFilter" class="space-y-2 bg-muted/20 px-3 py-2" data-testid="rule-check-non-violation-rules">
-            <div v-if="state.results.some((x) => x.violationTotal === 0 && x.checkedCount !== 0)">
+            <div v-if="coverageSummary.passed.length">
               <div class="mb-1 text-[12px] font-medium text-foreground/80">通过规则（0 违规）</div>
               <div class="flex flex-wrap gap-1">
-                <span v-for="r in state.results.filter((x) => x.violationTotal === 0 && x.checkedCount !== 0)"
+                <span v-for="r in coverageSummary.passed"
                   :key="`${r.engine}:${r.id}`"
                   class="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[11px] text-emerald-800">
                   {{ r.id }}
                 </span>
               </div>
             </div>
-            <div v-if="state.results.some((x) => x.violationTotal === 0 && x.checkedCount === 0)">
-              <div class="mb-1 text-[12px] font-medium text-muted-foreground">未检查规则（无匹配构件）</div>
+            <div v-if="state.results.some((x) => !x.violationTotal && ruleVerdict(x) !== 'passed')">
+              <div class="mb-1 text-[12px] font-medium text-muted-foreground">未检查、待复核或不适用</div>
               <div class="flex flex-wrap gap-1">
-                <span v-for="r in state.results.filter((x) => x.violationTotal === 0 && x.checkedCount === 0)"
+                <span v-for="r in state.results.filter((x) => !x.violationTotal && ruleVerdict(x) !== 'passed')"
                   :key="`${r.engine}:${r.id}`"
                   class="rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600">
-                  {{ r.id }}
+                  {{ r.id }} · {{ coverageText(r) }}
                 </span>
               </div>
             </div>

@@ -16,6 +16,12 @@ const {
   runAttrRuleCheckMock: vi.fn(),
 }));
 
+// The pre-existing GET fixtures exercise the legacy compatibility path.
+vi.mock('@/api/ruleCheckRuns', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/api/ruleCheckRuns')>(),
+  tryQuickRuleRun: vi.fn(async () => null),
+}));
+
 vi.mock('@/api/ruleCheckApi', async () => {
   const actual = await vi.importActual<typeof import('@/api/ruleCheckApi')>('@/api/ruleCheckApi');
   return {
@@ -243,7 +249,7 @@ describe('useRuleCheck', () => {
       { precise: true },
     );
     expect(store.summaryStats.value.precise).toEqual({
-      status: 'full',
+      status: 'partial',
       refinableRules: 1,
       aabbFindings: 4,
       cleared: 3,
@@ -383,21 +389,23 @@ describe('useRuleCheck', () => {
     await store.loadCatalogs();
     store.state.branScope = 'all';
     store.appendSiteZoneScopeRefno('24381/42520');
+    expect(await store.runChecks()).toBe(false);
+    expect(store.state.runError).toContain('房间规则不支持');
+    expect(runRoomRuleCheckMock).not.toHaveBeenCalled();
+    store.state.selectedRuleIds = store.state.catalog.filter((r) => ['spatial', 'bran'].includes(r.engine)).map((r) => r.id);
     await store.runChecks();
 
     expect(runSpatialRuleCheckMock).toHaveBeenCalledWith(
-      undefined,
+      expect.any(Array),
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
       { precise: false, scope: ['24381_42520'] },
     );
     expect(runBranRuleCheckAllMock).toHaveBeenCalledWith(
-      undefined,
+      expect.any(Array),
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
       { scope: ['24381_42520'] },
     );
     expect(store.summaryStats.value.branAll?.bransMissingDb).toBe(1);
-    expect(store.summaryStats.value.roomDiagnostics?.roomsCheckedTotal).toBe(0);
-    expect(store.summaryStats.value.roomDiagnostics?.topEquipmentSuffixes[0]).toEqual({ suffix: 'SWG', count: 6 });
   });
 
   it('records each engine run, keeps the other engines when one fails, and retries only the failed one', async () => {
@@ -578,7 +586,7 @@ describe('useRuleCheck', () => {
     }
   });
 
-  it('tracks uncheckedRules separately when checkedCount is 0 and excludes omitted counts', async () => {
+  it('counts missing evidence and zero measured legacy sources as unknown coverage', async () => {
     runSpatialRuleCheckMock.mockResolvedValueOnce({
       tree_state: 'ready',
       rules_run: 2,
@@ -619,8 +627,8 @@ describe('useRuleCheck', () => {
     await store.runChecks();
 
     expect(store.summaryStats.value.rulesRun).toBe(2);
-    expect(store.summaryStats.value.uncheckedRules).toBe(1);
-    expect(store.summaryStats.value.checkedRules).toBe(1);
+    expect(store.summaryStats.value.uncheckedRules).toBe(2);
+    expect(store.summaryStats.value.checkedRules).toBe(0);
   });
 
   it('computes effectiveRunPlan counts across engine/filter scopes and errors cleanly on empty plans without wiping prior results', async () => {

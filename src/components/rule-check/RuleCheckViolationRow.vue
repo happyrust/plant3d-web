@@ -44,6 +44,9 @@ const severity = computed(() => {
   if (x.highlightColor === 'yellow') {
     return { label: '局部性火灾', badge: 'border-amber-200 bg-amber-50 text-amber-800', dot: 'bg-amber-500' };
   }
+  if (x.severity === 'warning') {
+    return { label: '警告', badge: 'border-amber-200 bg-amber-50 text-amber-800', dot: 'bg-amber-600' };
+  }
   if (x.severity === 'reminder') {
     return { label: '提醒', badge: 'border-sky-200 bg-sky-50 text-sky-800', dot: 'bg-sky-600' };
   }
@@ -85,7 +88,8 @@ const exactSurfaceNote = computed(() => {
   return `外表面 ${withUnit(x.exactSurfaceMm, 'mm')}`;
 });
 
-const gap = computed(() => violationGapLabel(v.value));
+const multipleValues = computed(() => v.value.ruleId.toLowerCase() === 'hvac-007');
+const gap = computed(() => multipleValues.value ? null : violationGapLabel(v.value));
 const gauge = computed(() => violationGaugeRatio(v.value));
 
 const accuracyText = computed(() => {
@@ -183,7 +187,8 @@ onBeforeUnmount(() => {
 
       <div v-if="showMetrics && violation.measuredMm !== undefined" class="flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-3.5 font-mono text-[11px] tabular-nums">
         <span class="whitespace-nowrap" :class="gap ? 'font-semibold text-red-700' : 'text-foreground'">实测 {{ withUnit(violation.measuredMm) }}</span>
-        <span v-if="violation.thresholdMm !== undefined" class="whitespace-nowrap text-muted-foreground">/ 阈值 {{ withUnit(violation.thresholdMm) }}</span>
+        <span v-if="multipleValues" class="text-muted-foreground">/ {{ violation.requirement }}</span>
+        <span v-else-if="violation.thresholdMm !== undefined" class="whitespace-nowrap text-muted-foreground">/ 阈值 {{ withUnit(violation.thresholdMm) }}</span>
         <span v-if="gap" class="inline-flex items-center gap-2 whitespace-nowrap text-[12px] font-semibold text-red-700">
           <span v-if="gauge !== null"
             class="flex h-1 w-12 shrink-0 overflow-hidden bg-muted"

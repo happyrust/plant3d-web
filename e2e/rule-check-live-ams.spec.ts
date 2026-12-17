@@ -89,17 +89,17 @@ test.describe('AvevaMarineSample 真机联调端到端验收 (#207)', () => {
     expect(relationTexts.some((t) => t.includes('≈ hyd-001-2'))).toBe(true);
 
     // 切到「空间净距」引擎，填入 AMS 真实 SITE /1CAM-HVACHB（24381/46775），保持「精确复核」默认关闭
-    await settings.getByRole('button', { name: /空间净距/ }).click();
+    await settings.getByTestId('rule-check-engine-select').selectOption('spatial');
     await expect(page.getByTestId('rule-check-precise-input')).not.toBeChecked();
     await page.getByTestId('rule-check-site-zone-scope-input').fill(AMS_HVAC_SITE_SCOPE);
 
     const spatialRespPromise = page.waitForResponse(
-      (res) => res.url().includes('/api/v1/rule-check/run') && res.status() === 200,
+      (res) => res.url().includes('/api/v1/rule-check/quick-run') && res.status() === 200,
       { timeout: 120_000 },
     );
     await page.getByTestId('rule-check-run-btn').click();
     const spatialResp = await spatialRespPromise;
-    const liveRun = (await spatialResp.json()) as SpatialRuleCheckResponse;
+    const liveRun = (await spatialResp.json()).spatial as SpatialRuleCheckResponse;
 
     await expect(page.getByTestId('rule-check-overview')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('rule-check-progress')).toHaveCount(0, { timeout: 30_000 });
@@ -119,18 +119,18 @@ test.describe('AvevaMarineSample 真机联调端到端验收 (#207)', () => {
     const pageErrors = await openLiveRuleCheckWorkbench(page);
 
     const settings = page.getByTestId('rule-check-settings');
-    await settings.getByRole('button', { name: /空间净距/ }).click();
+    await settings.getByTestId('rule-check-engine-select').selectOption('spatial');
     await page.getByTestId('rule-check-site-zone-scope-input').fill(AMS_HVAC_SITE_SCOPE);
     await page.getByTestId('rule-check-precise-toggle').click();
     await expect(page.getByTestId('rule-check-precise-input')).toBeChecked();
 
     const spatialRespPromise = page.waitForResponse(
-      (res) => res.url().includes('/api/v1/rule-check/run') && res.url().includes('precise=1') && res.status() === 200,
+      (res) => res.url().includes('/api/v1/rule-check/quick-run') && res.status() === 200,
       { timeout: 140_000 },
     );
     await page.getByTestId('rule-check-run-btn').click();
     const spatialResp = await spatialRespPromise;
-    const liveRun = (await spatialResp.json()) as SpatialRuleCheckResponse;
+    const liveRun = (await spatialResp.json()).spatial as SpatialRuleCheckResponse;
     const normalized = normalizeSpatialResponse(liveRun, { precise: true, scope: [AMS_HVAC_SITE_SCOPE] });
 
     await expect(page.getByTestId('rule-check-precise-summary')).toBeVisible({ timeout: 30_000 });
@@ -149,8 +149,9 @@ test.describe('AvevaMarineSample 真机联调端到端验收 (#207)', () => {
       { aabbFindings: 0, cleared: 0, dedupMerged: 0, kept: 0 },
     );
 
-    // 验证 #422 闭环公式：aabbFindings === cleared + dedupMerged + kept
-    expect(stats.aabbFindings).toBe(stats.cleared + stats.dedupMerged + stats.kept);
+    // 未精算的接头需独立复核，不能计入剔除数。
+    expect(stats.aabbFindings).toBeGreaterThanOrEqual(stats.cleared + stats.dedupMerged + stats.kept);
+    expect(stats.cleared).toBeLessThanOrEqual(refinable.reduce((sum, row) => sum + row.precise!.exact, 0));
 
     // 概览统计行与后端汇总数字逐项一致
     const summaryText = (await page.getByTestId('rule-check-precise-summary').textContent()) ?? '';
@@ -178,7 +179,7 @@ test.describe('AvevaMarineSample 真机联调端到端验收 (#207)', () => {
       if (!p?.refinable) continue;
       const merged = p.dedup_merged ?? 0;
       const kept = p.kept ?? ruleRes.violation_total;
-      expect(p.aabb_findings).toBe(p.cleared + merged + kept);
+      expect(p.aabb_findings).toBeGreaterThanOrEqual(p.cleared + merged + kept);
       if (ruleRes.violation_total > 0 && !ruleRes.relation?.is_secondary) {
         expect(
           groupPreciseLabels.some(
@@ -197,21 +198,30 @@ test.describe('AvevaMarineSample 真机联调端到端验收 (#207)', () => {
     const pageErrors = await openLiveRuleCheckWorkbench(page);
 
     const settings = page.getByTestId('rule-check-settings');
-    await settings.getByRole('button', { name: /管道拓扑/ }).click();
+    await settings.getByTestId('rule-check-engine-select').selectOption('bran');
     await page.getByTestId('rule-check-bran-scope-all').click();
 
     const branRespPromise = page.waitForResponse(
-      (res) => res.url().includes('/api/v1/rule-check/bran/run-all') && res.status() === 200,
+      (res) => res.url().includes('/api/v1/rule-check/quick-run') && res.status() === 200,
       { timeout: 90_000 },
     );
     await page.getByTestId('rule-check-run-btn').click();
     const branResp = await branRespPromise;
-    const branRun = (await branResp.json()) as BranRunAllResponse;
+    const branRun = (await branResp.json()).bran as BranRunAllResponse;
 
     await expect(page.getByTestId('rule-check-bran-all-summary')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('rule-check-progress')).toHaveCount(0, { timeout: 30_000 });
 
-    expect(branRun.brans_total).toBeGreaterThan(1000);
+    // AMS 的发布包覆盖不同专业库，按当前项目的索引总数核对，空索引必须失败。
+    const audit = await page.request.get(LIVE_URL + '/api/v1/rule-check/readiness-audit');
+    expect(audit.ok()).toBe(true);
+    const branchCount = (await audit.json()).checks.find(
+      (check: { code: string }) => check.code === 'missing_db_branches',
+    )?.details.tube_branch_count;
+    expect(branchCount).toBeGreaterThan(0);
+    expect(branRun.brans_total).toBe(branchCount);
+    expect(branRun.brans_checked + (branRun.brans_skipped ?? 0) + (branRun.brans_missing_db ?? 0)
+      + branRun.brans_failed).toBe(branchCount);
     expect(branRun.brans_failed).toBe(0);
 
     // 验证概览区「全项目 BRAN」汇总行与后端一致（含 #416 缺依赖库拆分）
@@ -242,15 +252,15 @@ test.describe('AvevaMarineSample 真机联调端到端验收 (#207)', () => {
     const pageErrors = await openLiveRuleCheckWorkbench(page);
 
     const settings = page.getByTestId('rule-check-settings');
-    await settings.getByRole('button', { name: /房间语义/ }).click();
+    await settings.getByTestId('rule-check-engine-select').selectOption('rooms');
 
     const roomsRespPromise = page.waitForResponse(
-      (res) => res.url().includes('/api/v1/rule-check/rooms/run') && res.status() === 200,
+      (res) => res.url().includes('/api/v1/rule-check/quick-run') && res.status() === 200,
       { timeout: 90_000 },
     );
     await page.getByTestId('rule-check-run-btn').click();
     const roomsResp = await roomsRespPromise;
-    const roomsRun = (await roomsResp.json()) as RoomRuleCheckResponse;
+    const roomsRun = (await roomsResp.json()).rooms as RoomRuleCheckResponse;
 
     await expect(page.getByTestId('rule-check-overview')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('rule-check-progress')).toHaveCount(0, { timeout: 30_000 });
@@ -285,15 +295,15 @@ test.describe('AvevaMarineSample 真机联调端到端验收 (#207)', () => {
     const pageErrors = await openLiveRuleCheckWorkbench(page);
 
     const settings = page.getByTestId('rule-check-settings');
-    await settings.getByRole('button', { name: /属性/ }).click();
+    await settings.getByTestId('rule-check-engine-select').selectOption('attrs');
 
     const attrsRespPromise = page.waitForResponse(
-      (res) => res.url().includes('/api/v1/rule-check/attrs/run') && res.status() === 200,
+      (res) => res.url().includes('/api/v1/rule-check/quick-run') && res.status() === 200,
       { timeout: 120_000 },
     );
     await page.getByTestId('rule-check-run-btn').click();
     const attrsResp = await attrsRespPromise;
-    const attrsRun = (await attrsResp.json()) as AttrRuleCheckResponse;
+    const attrsRun = (await attrsResp.json()).attrs as AttrRuleCheckResponse;
 
     await expect(page.getByTestId('rule-check-overview')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('rule-check-progress')).toHaveCount(0, { timeout: 30_000 });
@@ -314,5 +324,53 @@ test.describe('AvevaMarineSample 真机联调端到端验收 (#207)', () => {
 
     await saveScreenshotIfConfigured(page, '05-live-ams-attrs.png');
     expect(pageErrors).toEqual([]);
+  });
+
+  test('正式批次支持翻页、三维定位、全量报告和历史恢复', async ({ page }) => {
+    test.setTimeout(180_000);
+    const errors = await openLiveRuleCheckWorkbench(page);
+    await page.getByTestId('rule-check-engine-select').selectOption('spatial');
+    await page.getByTestId('rule-check-catalog-search').fill('layout-001');
+    await page.getByTestId('rule-check-catalog-row').filter({ hasText: 'layout-001' }).first().click();
+    await page.getByTestId('rule-check-mode-formal').click();
+    const [submitted] = await Promise.all([
+      page.waitForResponse((resp) => resp.url().endsWith('/rule-check/runs') && resp.request().method() === 'POST'),
+      page.getByTestId('rule-check-run-btn').click(),
+    ]);
+    expect(submitted.status()).toBe(202);
+    const { run_id: id } = await submitted.json();
+    const pager = page.getByTestId('rule-check-pager');
+    await expect(pager).toContainText('1–200 /', { timeout: 60_000 });
+    await expect(page.getByTestId('rule-check-formal-batch')).toContainText(id);
+    await page.getByTestId('rule-check-focus-btn').first().click();
+    await expect.poll(() => page.evaluate(async () => {
+      // @ts-expect-error browser-side Vite import
+      const viewer = (await import('/src/composables/useViewerContext.ts')).useViewerContext().viewerRef.value;
+      return viewer?.scene?.getLoadedRefnos?.().length ?? 0;
+    }), { timeout: 45_000 }).toBeGreaterThan(0);
+    await saveScreenshotIfConfigured(page, '06-formal-focus.png');
+    await pager.getByText('下一页').click();
+    await expect(pager).toContainText('201–400 /');
+    const file = async (format: string) => {
+      const [download] = await Promise.all([
+        page.waitForEvent('download', { timeout: 30_000 }),
+        page.getByTestId('rule-check-report-' + format).click(),
+      ]);
+      expect(await download.failure()).toBeNull();
+      return fs.readFile((await download.path())!, 'utf8');
+    };
+    const report = JSON.parse(await file('json'));
+    expect(report.run.run_id).toBe(id);
+    expect(report.run.summary.details_complete).toBe(true);
+    expect(report.run.summary.total_findings).toBeGreaterThan(500);
+    expect(report.findings).toHaveLength(report.run.summary.total_findings);
+    expect(report.findings.every((row: { seq: number; run_id: string }, i: number) => row.seq === i && row.run_id === id)).toBe(true);
+    const csv = await file('csv');
+    expect(csv).toContain(id);
+    expect(csv).toContain(report.findings.at(-1).fingerprint);
+    await page.getByTestId('rule-check-history-tab').click();
+    await page.getByTestId('rule-check-history-' + id).click();
+    await expect(pager).toContainText('1–200 /');
+    expect(errors).toEqual([]);
   });
 });

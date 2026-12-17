@@ -13,7 +13,39 @@ import { genModelV1Fetch, type GenModelV1RequestOptions } from '@/api/genModelV1
 
 export type RuleCheckEngine = 'spatial' | 'bran' | 'rooms' | 'attrs';
 
-export type RuleCheckSeverity = 'violation' | 'reminder' | 'semi_auto';
+export type RuleCheckSeverity = 'violation' | 'warning' | 'reminder' | 'semi_auto';
+
+export type RuleVerdict = 'passed' | 'violated' | 'partial' | 'uncheckable' | 'not_applicable' | 'manual_required';
+
+export interface RuleCoverage {
+  unit: string;
+  applicable: number;
+  checked: number;
+  measured?: number;
+  proven_safe?: number;
+  from_baseline?: number;
+  unchecked: number;
+  not_applicable: number;
+  pending: number;
+  reasons: Record<string, number>;
+}
+
+export interface RuleResultEvidence {
+  coverage?: RuleCoverage;
+  verdict?: RuleVerdict;
+  effective_requirement?: string;
+  retained_count?: number;
+  reason_codes?: string[];
+  severity?: string;
+  severity_counts?: Record<string, number>;
+}
+
+export interface RulePendingReview {
+  source_refno: string;
+  target_refno: string;
+  measured_mm?: number;
+  reason: string;
+}
 
 export type RuleCheckHighlightColor = 'red' | 'yellow';
 
@@ -78,7 +110,7 @@ export interface SpatialPreciseStatsJson {
   kept?: number;
 }
 
-export interface SpatialRuleResultJson {
+export interface SpatialRuleResultJson extends RuleResultEvidence {
   id: string;
   issue: number;
   discipline: string;
@@ -91,6 +123,7 @@ export interface SpatialRuleResultJson {
   violations: SpatialViolationJson[];
   truncated: boolean;
   precise?: SpatialPreciseStatsJson;
+  pending_reviews?: RulePendingReview[];
   relation?: SpatialRuleRelationJson;
 }
 
@@ -138,7 +171,7 @@ export interface BranViolationJson {
   detail: string;
 }
 
-export interface BranRuleResultJson {
+export interface BranRuleResultJson extends RuleResultEvidence {
   id: string;
   issue: number;
   discipline: string;
@@ -165,7 +198,7 @@ export interface BranRunAllViolationJson extends BranViolationJson {
   branch_refno: string;
 }
 
-export interface BranRunAllRuleResultJson {
+export interface BranRunAllRuleResultJson extends RuleResultEvidence {
   id: string;
   issue: number;
   discipline: string;
@@ -173,6 +206,7 @@ export interface BranRunAllRuleResultJson {
   requirement: string;
   unit: string;
   brans_checked: number;
+  warnings?: string[];
   checked_pairs: number;
   violation_total: number;
   violations: BranRunAllViolationJson[];
@@ -213,7 +247,7 @@ export interface RoomViolationJson {
   detail: string;
 }
 
-export interface RoomRuleResultJson {
+export interface RoomRuleResultJson extends RuleResultEvidence {
   id: string;
   issue: number;
   discipline: string;
@@ -270,7 +304,7 @@ export interface AttrViolationJson {
   detail: string;
 }
 
-export interface AttrRuleResultJson {
+export interface AttrRuleResultJson extends RuleResultEvidence {
   id: string;
   issue: number;
   discipline: string;
@@ -356,11 +390,18 @@ export interface UnifiedPreciseStats {
   cleared: number;
   /** 互检规则两个方向合并成一条所折掉的源物项数。 */
   dedupMerged: number;
-  /** 实际保留的检出数（满足 aabbFindings = cleared + dedupMerged + kept）。 */
+  /** 最终检出数。仅有待复核候选的源对象单独统计。 */
   kept: number;
 }
 
 export interface UnifiedRuleResult {
+  coverage?: RuleCoverage;
+  verdict?: RuleVerdict;
+  retainedCount?: number;
+  reasonCodes?: string[];
+  severity?: RuleCheckSeverity;
+  severityCounts?: Record<string, number>;
+  pendingReviews?: RulePendingReview[];
   engine: RuleCheckEngine;
   id: string;
   issue: number;
@@ -390,6 +431,12 @@ export interface UnifiedRoomDiagnostics {
 }
 
 export interface UnifiedRuleCheckBatchResult {
+  rulePackRevision?: number;
+  rulePackChecksum?: string;
+  readinessStatus?: string;
+  legacy?: boolean;
+  verdict?: RuleVerdict;
+  detailsComplete?: boolean;
   engine: RuleCheckEngine;
   treeState?: string;
   branchRefno?: string;
@@ -646,7 +693,7 @@ export function resolveSpatialRuleRelation(
 /** 并行加载四套规则引擎的全部内置规则目录（任一端点暂不可用时记录告警，不阻塞其余引擎）。 */
 export async function fetchAllRuleCatalogs(
   options?: GenModelV1RequestOptions,
-): Promise<{ rules: UnifiedRuleCatalogRow[]; warnings: string[] }> {
+): Promise<{ rules: UnifiedRuleCatalogRow[]; warnings: string[]; failedEngines: RuleCheckEngine[] }> {
   const warnings: string[] = [];
   const rules: UnifiedRuleCatalogRow[] = [];
 
@@ -723,14 +770,20 @@ export async function fetchAllRuleCatalogs(
     warnings.push(`属性/通道/火灾分区规则目录加载失败：${String(attrs.reason?.message ?? attrs.reason)}`);
   }
 
-  return { rules, warnings };
+  const failedEngines: RuleCheckEngine[] = [];
+  if (spatial.status === 'rejected') failedEngines.push('spatial');
+  if (bran.status === 'rejected') failedEngines.push('bran');
+  if (rooms.status === 'rejected') failedEngines.push('rooms');
+  if (attrs.status === 'rejected') failedEngines.push('attrs');
+  return { rules, warnings, failedEngines };
 }
 
 // ---------------------------------------------------------------------------
 // 响应标准化映射
 // ---------------------------------------------------------------------------
 
-function normalizeSeverity(raw?: string): RuleCheckSeverity {
+export function normalizeSeverity(raw?: string): RuleCheckSeverity {
+  if (raw === 'warning') return 'warning';
   if (raw === 'reminder') return 'reminder';
   if (raw === 'semi_auto') return 'semi_auto';
   return 'violation';
@@ -741,13 +794,13 @@ function normalizeHighlightColor(raw?: string): RuleCheckHighlightColor | undefi
   return undefined;
 }
 
-function normalizeAccuracy(raw?: string): RuleCheckAccuracy | undefined {
-  if (raw === 'exact-surface') return 'exact';
+export function normalizeAccuracy(raw?: string): RuleCheckAccuracy | undefined {
+  if (raw === 'exact' || raw === 'exact-surface' || raw === 'exact_surface') return 'exact';
   if (raw === 'aabb') return 'aabb';
   return undefined;
 }
 
-function normalizePreciseStats(
+export function normalizePreciseStats(
   raw?: SpatialPreciseStatsJson,
   violationTotal = 0,
 ): UnifiedPreciseStats | undefined {
@@ -785,6 +838,17 @@ function normalizePreciseStatus(
   return undefined;
 }
 
+export function normalizeRuleEvidence(r: RuleResultEvidence) {
+  return {
+    coverage: r.coverage,
+    verdict: r.verdict,
+    retainedCount: r.retained_count,
+    reasonCodes: r.reason_codes ?? [],
+    severity: r.severity ? normalizeSeverity(r.severity) : undefined,
+    severityCounts: r.severity_counts,
+  };
+}
+
 export function normalizeSpatialResponse(
   res: SpatialRuleCheckResponse,
   runOptions?: SpatialRuleCheckRunOptions,
@@ -796,17 +860,21 @@ export function normalizeSpatialResponse(
     issue: r.issue,
     discipline: r.discipline,
     title: r.title,
-    requirement: r.requirement,
-    checkedCount: r.source_items,
+    requirement: r.effective_requirement || r.requirement,
+    ...normalizeRuleEvidence(r),
+    checkedCount: r.coverage?.checked ?? 0,
     violationTotal: r.violation_total,
     truncated: r.truncated,
     warnings: [],
     precise: normalizePreciseStats(r.precise, r.violation_total),
+    pendingReviews: r.pending_reviews ?? [],
     relation: resolveSpatialRuleRelation(r.id, r.relation),
     violations: (r.violations ?? []).map((v, idx) => {
       const srcRef = v.highlight_refnos?.[0] ?? String(v.source.refno);
       const tgtRef = v.highlight_refnos?.[1] ?? String(v.target.refno);
       const accuracy = normalizeAccuracy(v.accuracy);
+      const multipleValues = r.id.toLowerCase() === 'hvac-007';
+      const threshold = multipleValues ? '' : `，阈值 ${v.threshold_mm.toFixed(1)} ${r.unit}`;
       const basis = accuracy === 'exact' ? '网格精算；' : accuracy === 'aabb' && precise ? '包围盒估算；' : '';
       return {
         key: `spatial:${r.id}:${idx}:${srcRef}:${tgtRef}`,
@@ -815,19 +883,19 @@ export function normalizeSpatialResponse(
         issue: r.issue,
         discipline: r.discipline,
         title: r.title,
-        requirement: r.requirement,
+        requirement: r.effective_requirement || r.requirement,
         sourceLabel: `${v.source.noun} ${srcRef}`,
         targetLabel: `${v.target.noun} ${tgtRef}`,
         measuredMm: v.measured_mm,
         thresholdMm: v.threshold_mm,
         marginMm: v.margin_mm,
         unit: r.unit,
-        severity: 'violation' as const,
+        severity: normalizeSeverity(r.severity),
         highlightRefnos: (v.highlight_refnos ?? []).map(normalizeRuleRefnoToken).filter(Boolean),
         accuracy,
         exactSurfaceMm: v.exact_surface_mm,
         copyNamed: v.copy_named === true || undefined,
-        detail: `${v.source.noun} ${srcRef} ↔ ${v.target.noun} ${tgtRef} 实测 ${v.measured_mm.toFixed(1)} ${r.unit}（${basis}规范 ${r.requirement}，阈值 ${v.threshold_mm.toFixed(1)} ${r.unit}）`,
+        detail: `${v.source.noun} ${srcRef} ↔ ${v.target.noun} ${tgtRef} 实测 ${v.measured_mm.toFixed(1)} ${r.unit}（${basis}规范 ${r.effective_requirement || r.requirement}${threshold}）`,
       };
     }),
   }));
@@ -891,8 +959,9 @@ export function normalizeBranResponse(res: BranRuleCheckResponse): UnifiedRuleCh
       issue: r.issue,
       discipline: r.discipline,
       title: r.title,
-      requirement: r.requirement,
-      checkedCount: r.checked_pairs,
+      requirement: r.effective_requirement || r.requirement,
+      ...normalizeRuleEvidence(r),
+      checkedCount: r.coverage?.checked ?? r.checked_pairs ?? 0,
       violationTotal: r.violation_total,
       truncated: r.truncated,
       warnings: r.warnings ?? [],
@@ -921,11 +990,12 @@ export function normalizeBranRunAllResponse(res: BranRunAllResponse): UnifiedRul
       issue: r.issue,
       discipline: r.discipline,
       title: r.title,
-      requirement: r.requirement,
-      checkedCount: r.checked_pairs,
+      requirement: r.effective_requirement || r.requirement,
+      ...normalizeRuleEvidence(r),
+      checkedCount: r.coverage?.checked ?? r.checked_pairs ?? 0,
       violationTotal: r.violation_total,
       truncated: r.truncated,
-      warnings: [],
+      warnings: r.warnings ?? [],
       violations: (r.violations ?? []).map((v, idx) => ({
         ...toUnifiedBranViolation(
           r,
@@ -940,7 +1010,7 @@ export function normalizeBranRunAllResponse(res: BranRunAllResponse): UnifiedRul
 }
 
 function toUnifiedBranViolation(
-  rule: BranRuleCatalogRow,
+  rule: BranRuleCatalogRow & RuleResultEvidence,
   v: BranViolationJson,
   key: string,
   branchRefno: string,
@@ -952,14 +1022,14 @@ function toUnifiedBranViolation(
     issue: rule.issue,
     discipline: rule.discipline,
     title: rule.title,
-    requirement: rule.requirement,
+    requirement: rule.effective_requirement || rule.requirement,
     sourceLabel: `${v.source.noun} ${v.source.refno}`,
     targetLabel: `${v.target.noun} ${v.target.refno}`,
     measuredMm: v.measured_mm,
     thresholdMm: v.threshold_mm,
     marginMm: v.margin_mm,
     unit: rule.unit,
-    severity: normalizeSeverity(v.severity),
+    severity: normalizeSeverity(rule.severity || v.severity),
     highlightRefnos: resolveBranHighlightRefnos(v, branchRefno),
     detail: v.detail,
   };
@@ -994,8 +1064,9 @@ export function normalizeRoomResponse(res: RoomRuleCheckResponse): UnifiedRuleCh
       issue: r.issue,
       discipline: r.discipline,
       title: r.title,
-      requirement: r.requirement,
-      checkedCount: r.rooms_checked,
+      requirement: r.effective_requirement || r.requirement,
+      ...normalizeRuleEvidence(r),
+      checkedCount: r.coverage?.checked ?? r.rooms_checked ?? 0,
       violationTotal: r.violation_total,
       truncated: r.truncated,
       warnings: [],
@@ -1006,7 +1077,7 @@ export function normalizeRoomResponse(res: RoomRuleCheckResponse): UnifiedRuleCh
         issue: r.issue,
         discipline: r.discipline,
         title: r.title,
-        requirement: r.requirement,
+        requirement: r.effective_requirement || r.requirement,
         sourceLabel: v.source_refnos.join(', ') || v.room_num,
         targetLabel: v.target_refnos.join(', ') || '-',
         roomNum: v.room_num,
@@ -1015,7 +1086,7 @@ export function normalizeRoomResponse(res: RoomRuleCheckResponse): UnifiedRuleCh
         marginMm: v.margin_mm,
         unit: r.unit,
         hasColumn: v.has_column,
-        severity: 'violation',
+        severity: normalizeSeverity(r.severity),
         highlightRefnos: (v.highlight_refnos ?? []).map(normalizeRuleRefnoToken).filter(Boolean),
         detail: v.detail,
       })),
@@ -1036,8 +1107,9 @@ export function normalizeAttrResponse(res: AttrRuleCheckResponse): UnifiedRuleCh
       issue: r.issue,
       discipline: r.discipline,
       title: r.title,
-      requirement: r.requirement,
-      checkedCount: r.checked_items,
+      requirement: r.effective_requirement || r.requirement,
+      ...normalizeRuleEvidence(r),
+      checkedCount: r.coverage?.checked ?? r.checked_items ?? 0,
       violationTotal: r.violation_total,
       truncated: r.truncated,
       warnings: [],
@@ -1048,14 +1120,14 @@ export function normalizeAttrResponse(res: AttrRuleCheckResponse): UnifiedRuleCh
         issue: r.issue,
         discipline: r.discipline,
         title: r.title,
-        requirement: r.requirement,
+        requirement: r.effective_requirement || r.requirement,
         sourceLabel: `${v.source_noun} ${v.source_refno}`,
         targetLabel: v.target_refno ?? (v.room_num ?? '-'),
         roomNum: v.room_num,
         measuredMm: v.measured_mm,
         thresholdMm: v.threshold_mm,
         unit: r.unit,
-        severity: 'violation',
+        severity: normalizeSeverity(r.severity),
         highlightColor: normalizeHighlightColor(v.highlight_color),
         highlightRefnos: (v.highlight_refnos ?? []).map(normalizeRuleRefnoToken).filter(Boolean),
         detail: v.detail,

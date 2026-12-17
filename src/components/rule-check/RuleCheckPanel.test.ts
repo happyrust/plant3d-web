@@ -17,6 +17,12 @@ const {
   runAttrRuleCheckMock: vi.fn(),
 }));
 
+// The pre-existing GET fixtures exercise the legacy compatibility path.
+vi.mock('@/api/ruleCheckRuns', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/api/ruleCheckRuns')>(),
+  tryQuickRuleRun: vi.fn(async () => null),
+}));
+
 vi.mock('@/api/ruleCheckApi', async () => {
   const actual = await vi.importActual<typeof import('@/api/ruleCheckApi')>('@/api/ruleCheckApi');
   return {
@@ -57,13 +63,11 @@ vi.mock('@/composables/useSpatialQuery', () => ({
 
 import RuleCheckPanel from './RuleCheckPanel.vue';
 
-import { resetRuleCheckStore } from '@/composables/useRuleCheck';
+import { resetRuleCheckStore, useRuleCheck } from '@/composables/useRuleCheck';
 import { resetRuleCheckOverlayStore, useRuleCheckOverlay } from '@/composables/useRuleCheckOverlay';
 
 async function flushUi() {
-  await Promise.resolve();
-  await nextTick();
-  await Promise.resolve();
+  for (let i = 0; i < 6; i++) await nextTick();
   await nextTick();
 }
 
@@ -370,7 +374,7 @@ describe('RuleCheckPanel', () => {
     await flushUi();
 
     expect(runSpatialRuleCheckMock).toHaveBeenCalledWith(undefined, expect.anything(), { precise: true });
-    expect(host.querySelector('[data-testid="rule-check-precise-summary"]')?.textContent).toContain('精算剔除');
+    expect(host.querySelector('[data-testid="rule-check-precise-summary"]')?.textContent).toContain('已精算 6 对');
     const badges = Array.from(host.querySelectorAll('[data-testid="rule-check-accuracy-badge"]')).map((el) =>
       el.textContent?.trim(),
     );
@@ -664,7 +668,7 @@ describe('RuleCheckPanel', () => {
 
     const outcomes = Array.from(host.querySelectorAll('[data-testid="rule-check-catalog-result"]'))
       .map((el) => el.getAttribute('data-outcome'));
-    expect(outcomes).toEqual(['hit', 'pass', 'hit']);
+    expect(outcomes).toEqual(['hit', 'unknown', 'hit']);
     expect(host.querySelector('[data-testid="rule-check-catalog-section"]')?.textContent).toContain('1 条有检出');
 
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-catalog-only-hit"]')!.click();
@@ -714,7 +718,7 @@ describe('RuleCheckPanel', () => {
     expect(host.querySelectorAll('[data-testid="rule-check-warnings-list"] li').length).toBe(3);
   });
 
-  it('says when every rule passed and links to the passed rules', async () => {
+  it('does not claim zero legacy findings are a pass even for non-empty sources', async () => {
     runSpatialRuleCheckMock.mockResolvedValue({
       tree_state: 'ready',
       rules_run: 1,
@@ -762,11 +766,9 @@ describe('RuleCheckPanel', () => {
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
     await flushUi();
 
-    const passed = host.querySelector('[data-testid="rule-check-all-passed"]');
-    expect(passed?.textContent).toContain('2 条规则全部通过');
-    passed!.querySelector<HTMLButtonElement>('button')!.click();
-    await flushUi();
-    expect(host.textContent).toContain('通过规则（0 违规）');
+    expect(host.querySelector('[data-testid="rule-check-all-passed"]')).toBeNull();
+    expect(host.querySelector('[data-testid="rule-check-legacy"]')?.textContent).toContain('历史覆盖未知');
+    expect(host.querySelector('[data-testid="rule-check-unchecked-summary"]')?.textContent).toContain('2 条检查不完整');
   });
 
   it('shows exact kept and dedupMerged counts on partial precise runs and warns visibly when precise falls back', async () => {
@@ -820,7 +822,7 @@ describe('RuleCheckPanel', () => {
     const summary = host.querySelector('[data-testid="rule-check-precise-summary"]')?.textContent ?? '';
     expect(summary).toContain('精确复核（部分精算）');
     expect(summary).toContain('估算 30');
-    expect(summary).toContain('精算剔除 14');
+    expect(summary).not.toContain('精算剔除 14');
     expect(summary).toContain('合并 4');
     expect(summary).toContain('保留 12');
     expect(summary).toContain('超限未算 5 对');
@@ -903,10 +905,21 @@ describe('RuleCheckPanel', () => {
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
     await flushUi();
 
+    const { state } = useRuleCheck();
+    expect(state.runError).toContain('房间规则不支持');
+    expect(runRoomRuleCheckMock).not.toHaveBeenCalled();
+    const run = async () => {
+      await flushUi();
+      host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
+      await flushUi();
+    };
+    state.activeEngine = 'spatial';
+    await run();
     expect(runSpatialRuleCheckMock).toHaveBeenCalledWith(undefined, expect.anything(), {
-      precise: false,
-      scope: ['24381_777'],
+      precise: false, scope: ['24381_777'],
     });
+    state.activeEngine = 'bran';
+    await run();
     expect(runBranRuleCheckAllMock).toHaveBeenCalledWith(undefined, expect.anything(), {
       scope: ['24381_777'],
     });
@@ -914,6 +927,9 @@ describe('RuleCheckPanel', () => {
     expect(branSummary).toContain('范围内管道');
     expect(branSummary).toContain('不适用 1 根');
     expect(branSummary).toContain('缺依赖库 1 根');
+    state.siteZoneScopeText = '';
+    state.activeEngine = 'rooms';
+    await run();
     const roomDiag = host.querySelector('[data-testid="rule-check-room-diagnostics"]')?.textContent ?? '';
     expect(roomDiag).toContain('房间语义 0 间命中');
     expect(roomDiag).toContain('常见设备后缀 SWG(12)');
@@ -1302,7 +1318,7 @@ describe('RuleCheckPanel', () => {
     expect(setObjectsXRayed).toHaveBeenCalledWith(['24381_30'], true);
   });
 
-  it('keeps tab badge, summary counts, and JSON export synchronized when folding exact duplicates', async () => {
+  it('keeps source totals and precision intact and records folded rows in the view snapshot', async () => {
     runSpatialRuleCheckMock.mockResolvedValueOnce({
       tree_state: 'ready',
       precise: true,
@@ -1385,12 +1401,16 @@ describe('RuleCheckPanel', () => {
 
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-export-json-btn"]')!.click();
     const foldedJson = JSON.parse(await blobs[0]!.text());
-    expect(foldedJson.summary.rulesRun).toBe(1);
-    expect(foldedJson.summary.totalReported).toBe(2);
-    expect(foldedJson.summary.violations).toBe(1);
-    expect(foldedJson.summary.precise.aabbFindings).toBe(2);
-    expect(foldedJson.summary.precise.kept).toBe(1);
-    expect(foldedJson.results).toHaveLength(1);
+    expect(foldedJson.summary.rulesRun).toBe(2);
+    expect(foldedJson.summary.totalReported).toBe(4);
+    expect(foldedJson.summary.violations).toBe(2);
+    expect(foldedJson.summary.precise.aabbFindings).toBe(4);
+    expect(foldedJson.summary.precise.kept).toBe(2);
+    expect(foldedJson.results).toHaveLength(2);
+    expect(foldedJson.snapshot).toMatchObject({
+      totalCount: 4, retainedCount: 2, exportedCount: 1, truncated: true, detailsComplete: false,
+      foldedRuleKeys: ['spatial:layout-023'], filters: { severity: 'violation' },
+    });
     expect(foldedJson.violations).toHaveLength(1);
 
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-filter-toggle"]')!.click();
@@ -1470,8 +1490,8 @@ describe('RuleCheckPanel', () => {
 
     expect(host.querySelector('[data-testid="rule-check-all-passed"]')).toBeNull();
     const uncheckedSummary = host.querySelector('[data-testid="rule-check-unchecked-summary"]')?.textContent ?? '';
-    expect(uncheckedSummary).toContain('1 条未检查到构件');
-    expect(uncheckedSummary).toContain('1 条通过');
+    expect(uncheckedSummary).toContain('2 条检查不完整');
+    expect(uncheckedSummary).toContain('0 条通过');
 
     const treeWarning = host.querySelector('[data-testid="rule-check-tree-state-warning"]')?.textContent ?? '';
     expect(treeWarning).toContain('空间净距索引构建中，结果可能不完整');
@@ -1483,8 +1503,8 @@ describe('RuleCheckPanel', () => {
     const outcomes = Array.from(host.querySelectorAll('[data-testid="rule-check-catalog-result"]'))
       .map((el) => ({ kind: el.getAttribute('data-outcome'), text: el.textContent?.trim() }));
     expect(outcomes).toEqual([
-      { kind: 'unchecked', text: '未检查' },
-      { kind: 'pass', text: '通过' },
+      { kind: 'unknown', text: '覆盖未知' },
+      { kind: 'unknown', text: '覆盖未知' },
     ]);
 
     // ReadyEmpty must NOT trigger non-ready tree warning, and unchecked rules must not list under passed rules
@@ -1534,8 +1554,8 @@ describe('RuleCheckPanel', () => {
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-view-non-violation-rules"]')!.click();
     await flushUi();
     const nonViolationBlock = host.querySelector('[data-testid="rule-check-non-violation-rules"]')?.textContent ?? '';
-    expect(nonViolationBlock).toContain('通过规则（0 违规）ELEC-282');
-    expect(nonViolationBlock).toContain('未检查规则（无匹配构件）LAY-189');
+    expect(nonViolationBlock).toContain('ELEC-282 · 历史覆盖未知');
+    expect(nonViolationBlock).toContain('LAY-189 · 历史覆盖未知');
   });
 
   it('keeps top select-all scoped to visible catalog rows, reflects runnable count + excluded hint, shows keyword in summary, and reports run count in overview (P1-2)', async () => {

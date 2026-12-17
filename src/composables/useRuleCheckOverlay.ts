@@ -13,6 +13,7 @@ export type RuleCheckOverlayCategory =
   | 'firezone_red'
   | 'firezone_yellow'
   | 'violation'
+  | 'warning'
   | 'semi_auto'
   | 'reminder';
 
@@ -48,6 +49,12 @@ export const RULE_CHECK_OVERLAY_PALETTE: Record<
     hex: '#f97316',
     priority: 3,
   },
+  warning: {
+    category: 'warning',
+    label: '警告',
+    hex: '#d97706',
+    priority: 2.5,
+  },
   semi_auto: {
     category: 'semi_auto',
     label: '半自动复核',
@@ -72,6 +79,7 @@ export function classifyViolationOverlayCategory(
 ): RuleCheckOverlayCategory {
   if (violation.highlightColor === 'red') return 'firezone_red';
   if (violation.highlightColor === 'yellow') return 'firezone_yellow';
+  if (violation.severity === 'warning') return 'warning';
   if (violation.severity === 'semi_auto') return 'semi_auto';
   if (violation.severity === 'reminder') return 'reminder';
   return 'violation';
@@ -106,6 +114,7 @@ export function planRuleCheckColorAssignments(
     firezone_red: 0,
     firezone_yellow: 0,
     violation: 0,
+    warning: 0,
     semi_auto: 0,
     reminder: 0,
   };
@@ -155,6 +164,7 @@ function createInitialOverlayState() {
       firezone_red: 0,
       firezone_yellow: 0,
       violation: 0,
+      warning: 0,
       semi_auto: 0,
       reminder: 0,
     } as Record<RuleCheckOverlayCategory, number>,
@@ -203,6 +213,7 @@ export function useRuleCheckOverlay() {
       firezone_red: 0,
       firezone_yellow: 0,
       violation: 0,
+      warning: 0,
       semi_auto: 0,
       reminder: 0,
     };
@@ -308,6 +319,7 @@ export function useRuleCheckOverlay() {
         firezone_red: new Color(RULE_CHECK_OVERLAY_PALETTE.firezone_red.hex),
         firezone_yellow: new Color(RULE_CHECK_OVERLAY_PALETTE.firezone_yellow.hex),
         violation: new Color(RULE_CHECK_OVERLAY_PALETTE.violation.hex),
+        warning: new Color(RULE_CHECK_OVERLAY_PALETTE.warning.hex),
         semi_auto: new Color(RULE_CHECK_OVERLAY_PALETTE.semi_auto.hex),
         reminder: new Color(RULE_CHECK_OVERLAY_PALETTE.reminder.hex),
       };

@@ -11,7 +11,7 @@ import { expect, test, type Page } from '@playwright/test';
  * - 四引擎目录自动加载、五专业与关键词/#工单号过滤
  * - BRAN refno 与交互有序选集参数规整透传、四引擎并发评测与徽标渲染
  * - 火灾分区红/黄三维着色覆盖层图例与还原
- * - UTF-8 BOM CSV 与 Schema v1 JSON 真实文件下载内容校验
+ * - UTF-8 BOM CSV 与 Schema v2 JSON 真实文件下载内容校验
  * - 单引擎 503 容错降级与 BRAN 必填校验错误提示
  */
 
@@ -189,10 +189,96 @@ test('从 Ribbon 空间计算打开规范校验面板，自动拉取四套引擎
 
   expect(pageErrors).toEqual([]);
 });
+test('新版快速检查单列未测与待复核，正式校验恢复原批次并独立下载完整报告', async ({ page }) => {
+  test.setTimeout(120_000);
+  await mockAllRuleCheckCatalogs(page);
+  const row = SPATIAL_CATALOG[0]!;
+  const coverage = { unit: 'source', applicable: 2, checked: 1, unchecked: 1, pending: 1, not_applicable: 0, reasons: { mesh_unavailable: 1 } };
+  const assessed = { ...row, coverage, effective_requirement: '≥ 600 mm', engine: 'spatial', verdict: 'partial',
+    rule_id: row.id, violation_total: 0, retained_count: 0, truncated: false };
+  const summary = { verdict: 'partial', details_complete: true, total_findings: 0, pending_count: 1,
+    rule_results: [assessed], rules_run: 1 };
+  const meta = { summary, warnings: [], readiness_status: 'passed', rule_pack_revision: 8, rule_pack_checksum: 'pack8' };
+  let quickCount = 0;
+  await page.route('**/api/v1/rule-check/quick-run', (route) => {
+    quickCount++;
+    expect(route.request().postDataJSON()).toMatchObject({ engines: ['spatial'], rules: [row.id], precise: true });
+    return route.fulfill({ json: { ...meta, spatial: {
+      rules_run: 1, tree_state: 'Ready', elapsed_ms: 14, warnings: [], precise: true, precise_status: 'partial',
+      results: [{
+        ...assessed, source_items: 2, target_items: 2, violations: [],
+        precise: { refinable: true, aabb_findings: 2, candidates: 2, exact: 0, unavailable: 2, cleared: 0, kept: 0 },
+        pending_reviews: [{ source_refno: '1/2', target_refno: '1/3', measured_mm: 0, reason: 'mesh_unavailable' }],
+      }],
+    } } });
+  });
+  const formal = {
+    ...meta, run_id: 'rc-e2e', project: 'AMS', namespace: 'N', mdb: 'M', rules: [row.id],
+    engines: ['spatial'], status: 'completed', durable: true, precise: true,
+    created_at: '2026-12-17T00:00:00Z', elapsed_ms: 123,
+    summary: { ...summary, verdict: 'violated', total_findings: 2, pending_count: 0,
+      rule_results: [{ ...assessed, coverage: { ...coverage, checked: 2, pending: 0, unchecked: 0, reasons: {} },
+        verdict: 'violated', violation_total: 2, retained_count: 2 }] },
+  };
+  const findings = [0, 1].map((seq) => ({
+    seq, kind: 'violation', engine: 'spatial', source_refno: `1/${seq}`, target_refno: '2/1', rule_id: row.id,
+    run_id: 'rc-e2e', severity: 'violation', measured_mm: 501, threshold_mm: 600,
+    discipline: row.discipline, detail: `少于 600 mm · ${seq}`, issue: row.issue,
+  }));
+  let created = 0;
+  await page.route('**/api/v1/rule-check/runs**', (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/report')) {
+      expect([...url.searchParams.keys()].sort()).toEqual(['format', 'mdb', 'namespace', 'project']);
+      return route.fulfill({ headers: { 'Content-Disposition': 'attachment; filename=report.json' }, json: { run: formal, findings } });
+    }
+    if (url.pathname.endsWith('/findings')) {
+      const offset = Number(url.searchParams.get('offset'));
+      return route.fulfill({ json: { total: 2, items: [findings[offset]], offset, limit: 1, run_id: 'rc-e2e' } });
+    }
+    if (url.pathname.endsWith('/rc-e2e')) return route.fulfill({ json: formal });
+    if (route.request().method() === 'POST') {
+      created++;
+      expect(route.request().postDataJSON()).toMatchObject({ engines: ['spatial'], rules: [row.id] });
+      return route.fulfill({ status: 202, json: { ...formal, status: 'queued' } });
+    }
+    return route.fulfill({ json: { items: [formal], total: 1, offset: 0, limit: 20 } });
+  });
+
+  const pageErrors = await openRuleCheckWorkbench(page);
+  await page.getByTestId('rule-check-catalog-row').filter({ hasText: row.id }).click();
+  await page.getByTestId('rule-check-precise-input').check();
+  await page.getByTestId('rule-check-run-btn').click();
+  await expect(page.getByTestId('rule-check-pending')).toContainText('待复核 1 对');
+  await expect(page.getByTestId('rule-check-all-passed')).toHaveCount(0);
+  await expect(page.getByTestId('rule-check-precise-summary')).toContainText('已精算 0 对');
+  await page.getByTestId('rule-check-pending').locator('summary').click();
+  await expect(page.getByTestId('rule-check-pending')).toContainText('1/2 ↔ 1/3');
+  await page.getByTestId('rule-check-settings-summary').click();
+  await page.getByTestId('rule-check-mode-formal').click();
+  await page.getByTestId('rule-check-run-btn').click();
+  await expect(page.getByTestId('rule-check-violation-row')).toHaveCount(1);
+  await expect(page.getByTestId('rule-check-pager')).toContainText('1–1 / 2');
+  await expect(page.getByTestId('rule-check-pack')).toContainText('v8');
+  await page.getByTestId('rule-check-pager').getByText('下一页').click();
+  await expect(page.getByTestId('rule-check-pager')).toContainText('2–2 / 2');
+  await page.getByTestId('rule-check-result-search').fill('1/1');
+  await expect(page.getByTestId('rule-check-violation-row')).toHaveCount(1);
+  const [report] = await Promise.all([page.waitForEvent('download', { timeout: 15000 }), page.getByTestId('rule-check-report-json').click()]);
+  expect(JSON.parse(await fs.readFile((await report.path())!, 'utf8')).findings).toHaveLength(2);
+  await page.getByTestId('rule-check-history-tab').click();
+  await page.getByTestId('rule-check-history-rc-e2e').click();
+  await expect(page.getByTestId('rule-check-violation-row')).toHaveCount(1);
+  await expect(page.getByTestId('rule-check-pager')).toContainText('1–1 / 2');
+  expect(created).toBe(1);
+  expect(quickCount).toBe(1);
+  expect(pageErrors).toEqual([]);
+});
 
 test('全量运行四套引擎校验，验证徽标渲染、火灾分区着色图例/还原及 CSV/JSON 文件下载内容', async ({ page }) => {
   await mockAllRuleCheckCatalogs(page);
 
+  await page.route('**/api/v1/rule-check/quick-run', (route) => route.fulfill({ status: 404, body: '' }));
   const capturedUrls: Record<string, URL> = {};
 
   await page.route('**/api/v1/rule-check/run*', (route) => {
@@ -459,7 +545,7 @@ test('全量运行四套引擎校验，验证徽标渲染、火灾分区着色�
   expect(csvText).toContain('黄(局部性火灾)');
   expect(csvText).toContain(',R101,是,');
 
-  // 验证真实 JSON 文件下载（Schema v1 结构与汇总数）
+  // 验证真实 JSON 文件下载（Schema v2 结构与汇总数）
   const [jsonDownload] = await Promise.all([
     page.waitForEvent('download'),
     page.getByTestId('rule-check-export-json-btn').click(),
@@ -472,7 +558,9 @@ test('全量运行四套引擎校验，验证徽标渲染、火灾分区着色�
     summary: { firezones: number; reminders: number; totalReported: number };
     violations: unknown[];
   };
-  expect(report.schemaVersion).toBe(1);
+  expect(report.schemaVersion).toBe(2);
+  expect(report).toMatchObject({ snapshot: { mode: 'quick', status: 'degraded', totalCount: 5, retainedCount: 5, exportedCount: 5 } });
+  await expect(page.getByTestId('rule-check-legacy')).toContainText('历史覆盖未知');
   expect(report.summary.firezones).toBe(2);
   expect(report.summary.reminders).toBe(1);
   expect(report.summary.totalReported).toBe(5);
@@ -482,6 +570,10 @@ test('全量运行四套引擎校验，验证徽标渲染、火灾分区着色�
   await page.getByTestId('rule-check-result-filter-firezone').click();
   await expect(page.getByTestId('rule-check-result-filtered-count')).toHaveText('2/5');
   await expect(page.getByTestId('rule-check-violation-row')).toHaveCount(2);
+  const [view] = await Promise.all([page.waitForEvent('download'), page.getByTestId('rule-check-export-json-btn').click()]);
+  const filtered = JSON.parse(await fs.readFile((await view.path())!, 'utf8'));
+  expect(filtered.snapshot).toMatchObject({ filters: { severity: 'firezone' }, totalCount: 5, retainedCount: 5, exportedCount: 2 });
+  expect(filtered.violations).toHaveLength(2);
 
   await page.getByTestId('rule-check-group-toggle-btn').click();
   await expect(page.getByTestId('rule-check-violation-group')).toHaveCount(1);
@@ -491,7 +583,7 @@ test('全量运行四套引擎校验，验证徽标渲染、火灾分区着色�
   expect(pageErrors).toEqual([]);
 });
 
-test('单引擎目录 503 时容错降级加载其余三引擎，单独运行 BRAN 缺 refno 时提示错误', async ({ page }) => {
+test('单引擎目录 503 时容错降级加载其余三引擎，阻止运行目录缺失的引擎', async ({ page }) => {
   await mockAllRuleCheckCatalogs(page, { failBran: true });
   const pageErrors = await openRuleCheckWorkbench(page);
 
@@ -502,7 +594,7 @@ test('单引擎目录 503 时容错降级加载其余三引擎，单独运行 BR
 
   await page.getByTestId('rule-check-engine-select').selectOption('bran');
   await page.getByTestId('rule-check-run-btn').click();
-  await expect(page.getByTestId('rule-check-run-error')).toContainText('管道编号');
+  await expect(page.getByTestId('rule-check-run-error')).toContainText('目录不可用');
 
   expect(pageErrors).toEqual([]);
 });
