@@ -1,3 +1,5 @@
+import { reasonLabel } from './ruleCheckVerdict';
+
 import type { RuleCheckEngine, UnifiedRuleViolation } from '@/api/ruleCheckApi';
 
 import { modelOperationError } from '@/utils/modelOperationError';
@@ -6,6 +8,7 @@ import { nounLabel } from '@/utils/propertyDisplay';
 export type RuleCheckResultSeverityFilter =
   | 'all'
   | 'violation'
+  | 'warning'
   | 'reminder'
   | 'semi_auto'
   | 'firezone';
@@ -48,13 +51,15 @@ export function countViolationsByResultSeverity(
   const counts: RuleCheckResultSeverityCounts = {
     all: violations.length,
     violation: 0,
+    warning: 0,
     reminder: 0,
     semi_auto: 0,
     firezone: 0,
   };
   for (const v of violations) {
     if (v.highlightColor) counts.firezone += 1;
-    if (v.severity === 'reminder') counts.reminder += 1;
+    if (v.severity === 'warning') counts.warning += 1;
+    else if (v.severity === 'reminder') counts.reminder += 1;
     else if (v.severity === 'semi_auto') counts.semi_auto += 1;
     else counts.violation += 1;
   }
@@ -87,6 +92,17 @@ export function ruleCatalogWarning(message: string): string {
 
 /** 界面只显示校验失败的原因，导出保留原始信息。 */
 export function describeRuleCheckError(message: string): string {
+  if (/^(?:readiness_degraded|preflight_readiness=degraded)$/.test(message)) {
+    return '模型数据未完全就绪，检查结果仅覆盖可用数据';
+  }
+  if (message.startsWith('spatial precise_status=')) {
+    return message.endsWith('failed') ? '网格精算失败，请核对估算和待复核项' : '部分候选未能完成网格精算';
+  }
+  if (message.endsWith('findings truncated at per-rule cap')) return '快速检查仅展示每条规则的前 500 项，完整明细请运行正式校验';
+  const branchGap = /^bran brans_(failed|missing_db)=(\d+)$/.exec(message);
+  if (branchGap) return branchGap[2] + (branchGap[1] === 'failed' ? ' 根管道读取失败' : ' 根管道缺少依赖库');
+  const gap = /^([\w-]+-\d+): ([a-z_,]+)$/.exec(message);
+  if (gap) return gap[1] + ' · ' + gap[2]!.split(',').map(reasonLabel).join('、');
   if (/Failed to fetch|NetworkError|ECONNREFUSED|ERR_CONNECTION|fetch failed/i.test(message)) {
     return '无法连接校验服务';
   }
@@ -203,6 +219,7 @@ export function filterRuleViolations(
   const kw = options.keyword.trim().toLowerCase();
   return violations.filter((v) => {
     if (options.severity === 'firezone' && !v.highlightColor) return false;
+    if (options.severity === 'warning' && v.severity !== 'warning') return false;
     if (options.severity === 'reminder' && v.severity !== 'reminder') return false;
     if (options.severity === 'semi_auto' && v.severity !== 'semi_auto') return false;
     if (options.severity === 'violation' && v.severity !== 'violation') return false;

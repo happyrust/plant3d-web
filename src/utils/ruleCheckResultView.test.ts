@@ -59,6 +59,7 @@ describe('ruleCheckResultView', () => {
     expect(countViolationsByResultSeverity(sample)).toEqual({
       all: 5,
       violation: 3,
+      warning: 0,
       reminder: 1,
       semi_auto: 1,
       firezone: 1,
@@ -148,6 +149,9 @@ describe('ruleCheckResultView', () => {
     expect(describeRuleCheckError('request timed out after 120s')).toBe('请求超时');
     expect(describeRuleCheckError('请先输入 BRAN refno')).toBe('请先输入管道编号');
     expect(describeRuleCheckError('spatial tree not ready')).toBe('空间索引尚未就绪');
+    expect(describeRuleCheckError('preflight_readiness=degraded')).toContain('模型数据未完全就绪');
+    expect(describeRuleCheckError('hvac-007: missing_reference')).toContain('未找到参照物');
+    expect(describeRuleCheckError('hyd-007: missing_diameter_or_table')).toContain('缺少外径');
     expect(describeRuleCheckError('unexpected response')).toBe('校验异常，请重试');
     expect(ruleCatalogWarning('BRAN 拓扑规则目录加载失败：HTTP 503 Service Unavailable')).toBe('管道拓扑规则加载失败');
   });

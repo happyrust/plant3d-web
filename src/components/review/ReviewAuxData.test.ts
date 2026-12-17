@@ -237,4 +237,110 @@ describe('ReviewAuxData', () => {
 
     mounted.unmount();
   });
+
+  const sample = {
+    'code': 200,
+    'message': 'ok',
+    'page': 1,
+    'page_size': 100,
+    'total': 1,
+    'data': {
+      'collision': [],
+      'quality': [],
+      'otverification': [],
+      'rules': [
+        {
+          'fingerprint': 'v1:abcdef0123456789abcdef01',
+          'run_id': 'rc-handoff-1',
+          'seq': 0,
+          'engine': 'spatial',
+          'rule_id': 'layout-001',
+          'discipline': '布置',
+          'severity': 'error',
+          'source_refno': '7997/100',
+          'target_refno': '7997/200',
+          'measured_mm': 30.0,
+          'threshold_mm': 100.0,
+          'detail': 'pipe 30mm to wall',
+          'geom_hash': 'gh1:7df80b3090b0d3ff',
+          'witness': {
+            'source_point': [
+              100.0,
+              200.0,
+              300.0
+            ],
+            'target_point': [
+              130.0,
+              200.0,
+              300.0
+            ],
+            'intersects': false,
+            'method': 'mesh_surface'
+          }
+        }
+      ]
+    }
+  };
+  async function clickButton(host: HTMLElement, name: string) {
+    const button = Array.from(host.querySelectorAll('button')).find(node => node.textContent?.includes(name));
+    expect(button).toBeDefined();
+    button!.click();
+    await flushUi();
+  }
+
+  it('renders a serialized Rust finding and pins the run across pages', async () => {
+    const mounted = mountReviewAuxData();
+    await flushUi();
+    reviewGetAuxDataMock.mockResolvedValue({ ...sample, rules_total: 101, rule_source: {
+      run_id: 'rc-handoff-1', status: 'matched', rule_pack_revision: 0, newer_incomplete: true,
+    } });
+    await clickButton(mounted.host, '获取当前任务辅助数据');
+    await clickButton(mounted.host, '规则');
+    for (const value of ['7997/100', '7997/200', '布置', 'layout-001', '30 mm', '100 mm', 'pipe 30mm to wall', 'rc-handoff-1', '101']) {
+      expect(mounted.host.textContent).toContain(value);
+    }
+    await clickButton(mounted.host, '下一页');
+    expect(reviewGetAuxDataMock).toHaveBeenLastCalledWith(expect.objectContaining({page: 2, rule_run_id: 'rc-handoff-1'}), expect.any(Object));
+    mounted.unmount();
+  });
+
+  it('ignores late task A even if transport cancellation races with task B and renders PMS columns', async () => {
+    const mounted = mountReviewAuxData();
+    await flushUi();
+    let finish!: (value: unknown) => void;
+    reviewGetAuxDataMock.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    await clickButton(mounted.host, '获取当前任务辅助数据');
+    const signal = reviewGetAuxDataMock.mock.calls.at(-1)![1].signal;
+    currentTask.value = createTask({id:'task-B',formId:'FORM-B'});
+    await flushUi();
+    expect(signal.aborted).toBe(true);
+    reviewGetAuxDataMock.mockResolvedValueOnce({ ...sample, data: {...sample.data, rules: [
+      { ChkElmName:'设备-B', ChkElmOwnerName:'区域-B', Department:'机械', Message:'校审信息-B', Status:'已处理' },
+    ]}});
+    await clickButton(mounted.host, '获取当前任务辅助数据');
+    finish(sample);
+    await flushUi();
+    await clickButton(mounted.host, '规则');
+    expect(mounted.host.textContent).toContain('校审信息-B');
+    expect(mounted.host.textContent).not.toContain('7997/100');
+    mounted.unmount();
+  });
+
+  it('distinguishes absent current coverage from an empty result and browses history read-only', async () => {
+    const mounted = mountReviewAuxData();
+    await flushUi();
+    reviewGetAuxDataMock.mockResolvedValueOnce({...sample, data:{...sample.data, rules:[]}, rules_total:0,
+      rule_source:{status:'unavailable',reason:'请重新执行正式校验',history:[{run_id:'rc-old',status:'degraded',scope_complete:false}]}});
+    await clickButton(mounted.host, '获取当前任务辅助数据');
+    await clickButton(mounted.host, '规则');
+    expect(mounted.host.textContent).toContain('请重新执行正式校验');
+    const picker = mounted.host.querySelector('select[aria-label="查看历史校验批次"]') as HTMLSelectElement;
+    picker.value='rc-old';
+    reviewGetAuxDataMock.mockResolvedValueOnce({...sample,rule_source:{status:'history',run_id:'rc-old'}});
+    picker.dispatchEvent(new Event('change'));
+    await flushUi();
+    expect(reviewGetAuxDataMock).toHaveBeenLastCalledWith(expect.objectContaining({ history_run_id:'rc-old'}),expect.any(Object));
+    expect(mounted.host.textContent).toContain('历史批次（只读）');
+    mounted.unmount();
+  });
 });

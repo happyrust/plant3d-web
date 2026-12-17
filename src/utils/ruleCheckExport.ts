@@ -1,5 +1,7 @@
 import { hasViolationDisplayMetrics, resolveRuleViolationUnit } from './ruleCheckResultView';
+import { ruleVerdict } from './ruleCheckVerdict';
 
+import type { RuleCheckResultFilterOptions } from './ruleCheckResultView';
 import type {
   RuleCheckEngine,
   UnifiedBranRunAllSummary,
@@ -9,6 +11,8 @@ import type {
   UnifiedRuleResult,
   UnifiedRuleViolation,
 } from '@/api/ruleCheckApi';
+import type { RuleCheckRequest, RuleRunStatus } from '@/api/ruleCheckRuns';
+import type { RuleCheckEngineRun } from '@/composables/useRuleCheck';
 
 const ENGINE_ZH_LABEL: Record<RuleCheckEngine, string> = {
   spatial: '空间净距',
@@ -19,6 +23,7 @@ const ENGINE_ZH_LABEL: Record<RuleCheckEngine, string> = {
 
 const SEVERITY_ZH_LABEL: Record<UnifiedRuleViolation['severity'], string> = {
   violation: '违规',
+  warning: '警告',
   reminder: '提醒',
   semi_auto: '半自动复核',
 };
@@ -26,6 +31,7 @@ const SEVERITY_ZH_LABEL: Record<UnifiedRuleViolation['severity'], string> = {
 export type RuleCheckExportSummary = {
   rulesRun: number;
   totalReported: number;
+  warnings?: number;
   violations: number;
   reminders: number;
   semiAuto: number;
@@ -36,7 +42,31 @@ export type RuleCheckExportSummary = {
   roomDiagnostics?: (UnifiedRoomDiagnostics & { roomsCheckedTotal?: number }) | null;
 }
 
+export type RuleViewSnapshot = {
+  mode: 'quick' | 'formal' | null;
+  runId?: string;
+  page?: { offset: number; count: number; total: number; pendingOnly: boolean };
+  omissionReason?: 'preview_limit' | 'current_page' | 'incomplete_run' | 'view_filter';
+  status: RuleRunStatus;
+  request: RuleCheckRequest | null;
+  engineRuns: RuleCheckEngineRun[];
+  filters: RuleCheckResultFilterOptions;
+  foldExactDuplicates: boolean;
+  foldedRuleKeys: string[];
+  totalCount: number;
+  retainedCount: number;
+  exportedCount: number;
+  pendingCount: number;
+  truncated: boolean;
+  detailsComplete: boolean;
+  coverageComplete: boolean;
+  rulePackRevision?: number;
+  rulePackChecksum?: string;
+  error?: string | null;
+}
+
 export type RuleCheckExportPayload = {
+  snapshot?: RuleViewSnapshot;
   summary: RuleCheckExportSummary;
   warnings: string[];
   batches: UnifiedRuleCheckBatchResult[];
@@ -47,7 +77,8 @@ export type RuleCheckExportPayload = {
 
 export function escapeCsvCell(value: string | number | boolean | undefined | null): string {
   if (value === undefined || value === null) return '';
-  const text = String(value);
+  const raw = String(value);
+  const text = typeof value === 'string' && raw.trim() !== '-' && /^\s*[=+@-]/.test(raw) && !Number.isFinite(Number(raw)) ? '\'' + raw : raw;
   if (/[",\r\n]/.test(text)) {
     return `"${text.replace(/"/g, '""')}"`;
   }
@@ -97,8 +128,20 @@ function formatAccuracy(accuracy?: UnifiedRuleViolation['accuracy']): string {
 }
 
 /** 构造带 UTF-8 BOM 的 RFC 4180 CSV 字符串（确保中文在 Excel 直接打开不乱码）。 */
-export function buildRuleCheckCsv(violations: UnifiedRuleViolation[]): string {
-  const lines: string[] = [CSV_HEADERS.map(escapeCsvCell).join(',')];
+export function buildRuleCheckCsv(violations: UnifiedRuleViolation[], snapshot?: RuleViewSnapshot): string {
+  const extraColumns = snapshot
+    ? ['模式', '批次', '状态', '总数', '保留数', '导出数', '待复核数', '已截断', '覆盖完整', '明细完整', '规则包版本', '运行范围', '筛选条件', '折叠规则', '引擎状态', '当前页', '省略原因']
+    : [];
+  const extraValues = snapshot
+    ? [snapshot.mode, snapshot.runId, snapshot.status, snapshot.totalCount, snapshot.retainedCount,
+      snapshot.exportedCount, snapshot.pendingCount, snapshot.truncated, snapshot.coverageComplete, snapshot.detailsComplete,
+      snapshot.rulePackRevision, JSON.stringify(snapshot.request), JSON.stringify(snapshot.filters),
+      snapshot.foldedRuleKeys.join('|'), JSON.stringify(snapshot.engineRuns), JSON.stringify(snapshot.page), snapshot.omissionReason]
+    : [];
+  const lines: string[] = [[...CSV_HEADERS, ...extraColumns].map(escapeCsvCell).join(',')];
+  if (snapshot && violations.length === 0) {
+    lines.push([...CSV_HEADERS.map(() => ''), ...extraValues].map(escapeCsvCell).join(','));
+  }
 
   for (const v of violations) {
     const showMetrics = hasViolationDisplayMetrics(v)
@@ -126,6 +169,7 @@ export function buildRuleCheckCsv(violations: UnifiedRuleViolation[]): string {
       formatNumber(v.exactSurfaceMm),
       v.branchRefno ?? '',
       v.copyNamed ? '是' : '',
+      ...extraValues,
     ];
     lines.push(row.map(escapeCsvCell).join(','));
   }
@@ -136,12 +180,19 @@ export function buildRuleCheckCsv(violations: UnifiedRuleViolation[]): string {
 /** 构造结构化 JSON 校验报告（包含汇总统计、告警、分引擎批次与逐条违规清单）。 */
 export function buildRuleCheckJson(payload: RuleCheckExportPayload): string {
   const doc = {
-    schemaVersion: 1,
+    schemaVersion: payload.snapshot ? 2 : 1,
+    snapshot: payload.snapshot,
     exportedAt: payload.exportedAt ?? new Date().toISOString(),
     summary: payload.summary,
     warnings: payload.warnings,
     batches: payload.batches.map((b) => ({
       engine: b.engine,
+      legacy: b.legacy,
+      rulePackRevision: b.rulePackRevision,
+      rulePackChecksum: b.rulePackChecksum,
+      readinessStatus: b.readinessStatus,
+      detailsComplete: b.detailsComplete,
+      verdict: b.verdict,
       treeState: b.treeState,
       branchRefno: b.branchRefno,
       roomCount: b.roomCount,
@@ -168,6 +219,12 @@ export function buildRuleCheckJson(payload: RuleCheckExportPayload): string {
       title: r.title,
       requirement: r.requirement,
       checkedCount: r.checkedCount,
+      coverage: r.coverage,
+      verdict: ruleVerdict(r),
+      reasonCodes: r.reasonCodes,
+      pendingReviews: r.pendingReviews,
+      severityCounts: r.severityCounts,
+      retainedCount: r.retainedCount ?? r.violations.length,
       violationTotal: r.violationTotal,
       truncated: r.truncated,
       warnings: r.warnings,

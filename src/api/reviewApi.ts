@@ -2745,6 +2745,9 @@ export async function reviewGetCollisionData(params: CollisionQueryParams = {}):
 }
 
 export type AuxDataRequest = {
+  task_id?: string;
+  rule_run_id?: string;
+  history_run_id?: string;
   project_id: string;
   model_refnos: string[];
   major: string;
@@ -2756,7 +2759,41 @@ export type AuxDataRequest = {
 };
 
 /** 后端代理响应格式 */
+export interface ReviewRuleFinding {
+  rule_id: string;
+  run_id: string;
+  seq: number;
+  fingerprint: string;
+  discipline: string;
+  severity: string;
+  source_refno: string;
+  target_refno?: string;
+  measured_mm?: number;
+  threshold_mm?: number;
+  effective_requirement?: string;
+  detail: string;
+  waiver_status?: string;
+}
+
 export type AuxDataResponse = {
+  rules_total?: number;
+  rule_source?: {
+    status: 'bound' | 'matched' | 'unavailable' | 'history';
+    reason?: string | null;
+    run_id?: string | null;
+    rule_pack_revision?: number | null;
+    verdict?: string | null;
+    newer_incomplete?: boolean;
+    history?: {
+      run_id: string;
+      created_at: string;
+      status: string;
+      rule_pack_revision: number;
+      scope_complete: boolean;
+      model_current: boolean;
+      pack_current: boolean;
+    }[];
+  };
   code: number;
   message: string;
   page: number;
@@ -2766,7 +2803,7 @@ export type AuxDataResponse = {
     collision: (CollisionItem | PmsCollisionItem)[];
     quality: PmsQualityItem[];
     otverification: PmsOtVerificationItem[];
-    rules: PmsRuleItem[];
+    rules: (PmsRuleItem | ReviewRuleFinding)[];
   };
 };
 
@@ -2793,10 +2830,11 @@ export type PmsAuxDataResponse = {
  */
 export async function reviewGetAuxData(
   request: AuxDataRequest,
-  auth: { uCode: string; uKey: string } = AUX_DATA_DEFAULT_AUTH,
+  auth: { uCode: string; uKey: string; signal?: AbortSignal } = AUX_DATA_DEFAULT_AUTH,
 ): Promise<AuxDataResponse> {
   return await fetchJson<AuxDataResponse>('/api/review/aux-data', {
     method: 'POST',
+    signal: auth.signal,
     headers: {
       UCode: auth.uCode,
       UKey: auth.uKey,

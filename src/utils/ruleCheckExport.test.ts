@@ -11,6 +11,11 @@ import {
 import type { UnifiedRuleViolation } from '@/api/ruleCheckApi';
 
 describe('ruleCheckExport', () => {
+  it('prevents spreadsheet formulas without changing placeholders or signed measurements', () => {
+    expect(escapeCsvCell(' =1+1')).toBe('\' =1+1');
+    expect(escapeCsvCell('-')).toBe('-');
+    expect(escapeCsvCell('-15.2')).toBe('-15.2');
+  });
   it('escapes commas, double quotes, and newlines according to RFC 4180', () => {
     expect(escapeCsvCell('plain')).toBe('plain');
     expect(escapeCsvCell('a,b')).toBe('"a,b"');

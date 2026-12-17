@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 
 import CollisionResultList from './CollisionResultList.vue';
 
@@ -123,19 +123,22 @@ async function queryCollision() {
     return;
   }
 
+  const ticket = ++collisionGeneration;
   collisionLoading.value = true;
   collisionError.value = null;
   try {
     const fallbackRefno = currentTaskRefnos.value[0] || undefined;
-    collisionData.value = await reviewGetCollisionData({
+    const response = await reviewGetCollisionData({
       refno: collisionRefno.value.trim() || fallbackRefno,
       limit: 100,
       offset: 0,
     });
+    if (ticket === collisionGeneration) collisionData.value = response;
   } catch (e) {
+    if (ticket !== collisionGeneration) return;
     collisionError.value = e instanceof Error ? e.message : '查询失败';
   } finally {
-    collisionLoading.value = false;
+    if (ticket === collisionGeneration) collisionLoading.value = false;
   }
 }
 
@@ -179,39 +182,73 @@ const auxError = ref<string | null>(null);
 const auxData = ref<AuxDataResponse | null>(null);
 const activeAuxTab = ref<'collision' | 'quality' | 'otverification' | 'rules'>('collision');
 
-async function fetchAuxDataForCurrentTask() {
-  if (!currentTask.value) return;
-  if (!canQueryAuxData.value) {
-    auxData.value = null;
-    auxError.value = `缺少${auxContextSummary.value.missingFields.join('、')}`;
-    return;
-  }
+const ruleSource = computed(() => auxData.value?.rule_source);
+const rulesCountLabel = computed(() => ruleSource.value?.status === 'unavailable' ? '不可用' : String(rulesTotal.value));
+const rulesTotal = computed(() => auxData.value?.rules_total ?? auxData.value?.data.rules.length ?? 0);
+const historyId = ref('');
+const sourceLabels = { bound: '任务原批次', matched: '匹配的正式批次', unavailable: '当前结果不可用', history: '历史批次（只读）' };
+const severityLabels: Record<string, string> = { error: '违规', warning: '警告', reminder: '提醒', semi_auto: '半自动' };
+const ruleRows = computed(() => (auxData.value?.data.rules ?? []).map(item => {
+  if ('rule_id' in item) return {
+    key: item.run_id + '/' + item.seq, rule: item.rule_id, source: item.source_refno, target: item.target_refno,
+    discipline: item.discipline, severity: severityLabels[item.severity] ?? item.severity, detail: item.detail,
+    measured: item.measured_mm == null ? undefined : item.measured_mm + ' mm',
+    requirement: item.effective_requirement || (item.threshold_mm == null ? undefined : item.threshold_mm + ' mm'),
+    status: item.waiver_status || '未豁免',
+  };
+  return { key: '', rule: 'PMS', source: item.ChkElmName, target: item.ChkElmOwnerName, discipline: item.Department,
+    severity: undefined, detail: item.Message, measured: undefined, requirement: undefined, status: item.Status };
+}));
 
+let generation = 0;
+let activeRequest: AbortController | undefined;
+let collisionGeneration = 0;
+function invalidateQuery() {
+  generation++;
+  activeRequest?.abort();
+  auxData.value = null;
+  auxError.value = null;
+  auxLoading.value = false;
+  historyId.value = '';
+}
+onBeforeUnmount(() => { invalidateQuery(); collisionGeneration++; });
+watch([auxProjectId, auxMajor, currentFormId, currentRequesterId, () => currentTask.value?.id, () => currentTaskRefnos.value.join(',')], invalidateQuery, { flush: 'sync' });
+
+async function fetchAuxDataForCurrentTask(page = 1, history = '', pinned = false) {
+  if (!currentTask.value || !canQueryAuxData.value) return;
+  const ticket = ++generation;
+  activeRequest?.abort();
+  const controller = new AbortController();
+  activeRequest = controller;
+  const timeout = setTimeout(() => controller.abort(), 30000);
+  const context = auxContextSummary.value;
   auxLoading.value = true;
   auxError.value = null;
   try {
-    auxData.value = await reviewGetAuxData(
-      {
-        project_id: auxContextSummary.value.projectId!,
-        model_refnos: auxContextSummary.value.refnos,
-        major: auxMajor.value.trim() || 'general',
-        requester_id: auxContextSummary.value.requesterId!,
-        page: 1,
-        page_size: 100,
-        form_id: auxContextSummary.value.formId!,
-        new_search: true,
-      },
-      { uCode: auxUCode.value.trim(), uKey: auxUKey.value.trim() }
-    );
+    const response = await reviewGetAuxData({
+      project_id: context.projectId!, task_id: currentTask.value.id, form_id: context.formId!,
+      model_refnos: context.refnos, major: auxMajor.value.trim() || 'general', requester_id: context.requesterId!,
+      page, page_size: 100, new_search: !pinned,
+      rule_run_id: pinned ? ruleSource.value?.run_id ?? undefined : undefined,
+      history_run_id: history || undefined,
+    }, { uCode: auxUCode.value.trim(), uKey: auxUKey.value.trim(), signal: controller.signal });
+    if (ticket !== generation) return;
+    if (response.code !== 200 && response.code !== 0) throw new Error(response.message || '查询失败');
+    historyId.value = history;
+    auxData.value = response;
   } catch (e) {
+    if (ticket !== generation) return;
     auxData.value = null;
     auxError.value = e instanceof Error ? e.message : '请求失败';
   } finally {
-    auxLoading.value = false;
+    clearTimeout(timeout);
+    if (ticket === generation) auxLoading.value = false;
   }
 }
 
 watch(currentTask, () => {
+  invalidateQuery();
+  collisionGeneration++;
   collisionRefno.value = '';
   collisionLoading.value = false;
   collisionError.value = null;
@@ -284,7 +321,7 @@ watch(currentTask, () => {
           <button type="button"
             class="h-8 flex-1 rounded-md border px-3 text-xs hover:bg-muted disabled:opacity-50"
             :disabled="!currentTask || auxLoading || !canQueryAuxData"
-            @click="fetchAuxDataForCurrentTask">
+            @click="fetchAuxDataForCurrentTask()">
             获取当前任务辅助数据
           </button>
         </div>
@@ -298,8 +335,29 @@ watch(currentTask, () => {
               :class="activeAuxTab === tab ? 'bg-primary text-primary-foreground' : 'bg-muted/50 text-muted-foreground hover:bg-muted'"
               @click="activeAuxTab = tab">
               {{ { collision: '碰撞', quality: '质量', otverification: '二三维', rules: '规则' }[tab] }}
-              ({{ auxData!.data[tab]?.length || 0 }})
+              ({{ tab === 'rules' ? rulesCountLabel : auxData!.data[tab]?.length || 0 }})
             </button>
+          </div>
+          <div v-if="activeAuxTab === 'rules' && ruleSource" class="mt-2 space-y-1 text-xs">
+            <div>
+              {{ sourceLabels[ruleSource.status] }} {{ ruleSource.run_id }}
+              <span v-if="ruleSource.rule_pack_revision != null"> · 规则包 v{{ ruleSource.rule_pack_revision }}</span>
+            </div>
+            <p v-if="ruleSource.reason" class="text-amber-800">{{ ruleSource.reason }}</p>
+            <p v-if="ruleSource.newer_incomplete && ruleSource.status === 'matched'" class="text-amber-800">有更新的批次未满足当前任务的完整校验条件。</p>
+            <select v-if="ruleSource.history?.length" aria-label="查看历史校验批次" class="w-full rounded border p-1"
+              :value="historyId" @change="fetchAuxDataForCurrentTask(1, ($event.target as HTMLSelectElement).value)">
+              <option value="">返回当前任务结果</option>
+              <option v-for="run in ruleSource.history" :key="run.run_id" :value="run.run_id">
+                {{ run.created_at }} · v{{ run.rule_pack_revision }} · {{ run.run_id }}
+                {{ run.scope_complete ? '' : '局部或覆盖不完整' }} {{ run.model_current ? '' : '模型版本不同或未知' }} {{ run.pack_current ? '' : '规则包已变化' }}
+              </option>
+            </select>
+            <div v-if="rulesTotal > auxData.page_size && ruleSource.run_id" class="flex items-center justify-between">
+              <button type="button" :disabled="auxData.page <= 1" @click="fetchAuxDataForCurrentTask(auxData.page - 1, historyId, true)">上一页</button>
+              <span>第 {{ auxData.page }} 页，共 {{ rulesTotal }} 条</span>
+              <button type="button" :disabled="auxData.page * auxData.page_size >= rulesTotal" @click="fetchAuxDataForCurrentTask(auxData.page + 1, historyId, true)">下一页</button>
+            </div>
           </div>
           <div class="mt-2 max-h-64 overflow-auto rounded-md border text-[11px]">
             <table v-if="activeAuxTab === 'collision' && auxData!.data.collision.length > 0" class="w-full min-w-[420px]">
@@ -368,32 +426,33 @@ watch(currentTask, () => {
                 </tr>
               </tbody>
             </table>
-            <table v-else-if="activeAuxTab === 'rules' && auxData!.data.rules.length > 0" class="w-full min-w-[420px]">
+            <table v-else-if="activeAuxTab === 'rules' && ruleRows.length" class="w-full min-w-[720px]">
               <thead class="sticky top-0 bg-muted">
                 <tr>
-                  <th class="px-2 py-1 text-left font-medium">所属</th>
-                  <th class="px-2 py-1 text-left font-medium">元素</th>
-                  <th class="px-2 py-1 text-left font-medium">专业</th>
-                  <th class="px-2 py-1 text-left font-medium">错误信息</th>
-                  <th class="px-2 py-1 text-left font-medium">状态</th>
+                  <th v-for="name in ['规则', '源构件', '目标 / 所属', '专业', '严重度', '实测', '要求', '说明', '状态']"
+                    :key="name" class="px-2 py-1 text-left font-medium">
+                    {{ name }}
+                  </th>
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="(item, i) in auxData!.data.rules" :key="i" class="border-t hover:bg-muted/30">
-                  <td class="px-2 py-1">{{ item.ChkElmOwnerName }}</td>
-                  <td class="px-2 py-1">{{ item.ChkElmName }}</td>
-                  <td class="px-2 py-1">{{ item.Department }}</td>
-                  <td class="px-2 py-1">{{ item.Message }}</td>
-                  <td class="px-2 py-1">{{ item.Status }}</td>
+                <tr v-for="(item, i) in ruleRows" :key="item.key || i" class="border-t hover:bg-muted/30">
+                  <td v-for="(value, col) in [item.rule, item.source, item.target, item.discipline, item.severity, item.measured, item.requirement, item.detail, item.status]"
+                    :key="col" class="px-2 py-1">
+                    {{ value || '—' }}
+                  </td>
                 </tr>
               </tbody>
             </table>
+            <div v-else-if="activeAuxTab === 'rules' && ruleSource?.status === 'unavailable'" class="p-3 text-center text-muted-foreground">
+              暂无可核验的规则结果
+            </div>
             <div v-else class="p-3 text-center text-muted-foreground">
               该类别暂无数据
             </div>
           </div>
           <div class="mt-1 text-[10px] text-muted-foreground">
-            合计：碰撞 {{ auxData!.data.collision.length }}，质量 {{ auxData!.data.quality.length }}，二三维 {{ auxData!.data.otverification.length }}，规则 {{ auxData!.data.rules.length }}
+            合计：碰撞 {{ auxData!.data.collision.length }}，质量 {{ auxData!.data.quality.length }}，二三维 {{ auxData!.data.otverification.length }}，规则 {{ rulesCountLabel }}
           </div>
         </template>
       </div>

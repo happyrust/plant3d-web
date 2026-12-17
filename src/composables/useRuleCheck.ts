@@ -1,20 +1,15 @@
 import { computed, reactive, shallowRef } from 'vue';
 
+import {
+  activeRun, checkRunIdentity, combineEngineRequests, readStoredPage, requestCancellation, runQuickEngine,
+  waitForNextPoll, type EngineRunPlan,
+} from './ruleCheckExecution';
+
 import type { GenModelV1RequestOptions } from '@/api/genModelV1Api';
 
 import {
   fetchAllRuleCatalogs,
-  normalizeAttrResponse,
-  normalizeBranResponse,
-  normalizeBranRunAllResponse,
-  normalizeRoomResponse,
   normalizeRuleRefnoToken,
-  normalizeSpatialResponse,
-  runAttrRuleCheck,
-  runBranRuleCheck,
-  runBranRuleCheckAll,
-  runRoomRuleCheck,
-  runSpatialRuleCheck,
   type RuleCheckEngine,
   type UnifiedBranRunAllSummary,
   type UnifiedPreciseSummary,
@@ -24,6 +19,11 @@ import {
   type UnifiedRuleResult,
   type UnifiedRuleViolation,
 } from '@/api/ruleCheckApi';
+import {
+  getRuleCheckRun, listRuleCheckRuns, normalizeStoredBatches, startRuleCheckRun, tryQuickRuleRun,
+  type CheckRunRecord, type RuleCheckRequest, type RuleRunStatus,
+} from '@/api/ruleCheckRuns';
+import { batchHasGap, hasCoverageGap, ruleVerdict } from '@/utils/ruleCheckVerdict';
 
 export type RuleCheckEngineFilter = 'all' | RuleCheckEngine;
 
@@ -46,12 +46,6 @@ export interface RuleCheckEngineRun {
 
 export const RULE_CHECK_ENGINE_ORDER: RuleCheckEngine[] = ['spatial', 'bran', 'rooms', 'attrs'];
 
-interface EngineRunPlan {
-  engine: RuleCheckEngine;
-  label: string;
-  run: (options: GenModelV1RequestOptions) => Promise<UnifiedRuleCheckBatchResult>;
-}
-
 export const RULE_CHECK_DISCIPLINES = ['水工', '布置', '仪控', '通风', '电气'] as const;
 
 export const RULE_CHECK_ENGINE_LABELS: Record<RuleCheckEngineFilter, string> = {
@@ -66,6 +60,20 @@ function createInitialState() {
   return {
     catalog: [] as UnifiedRuleCatalogRow[],
     catalogLoaded: false,
+    failedCatalogs: [] as RuleCheckEngine[],
+    mode: 'quick' as 'quick' | 'formal',
+    resultMode: null as 'quick' | 'formal' | null,
+    request: null as RuleCheckRequest | null,
+    formalRun: null as CheckRunRecord | null,
+    formalHistory: [] as CheckRunRecord[],
+    formalHistoryTotal: 0,
+    historyError: null as string | null,
+    historyLoading: false,
+    cancelRequested: false,
+    incompletePlan: false,
+    detailsLoaded: false,
+    detailPage: { offset: 0, count: 0, total: 0, limit: 200, pendingOnly: false },
+    loadingPage: false,
     catalogLoading: false,
     catalogError: null as string | null,
     catalogWarnings: [] as string[],
@@ -102,6 +110,11 @@ const activeController = shallowRef<AbortController | null>(null);
 const controllerInFlight = new WeakMap<AbortController, number>();
 let lastPlans: EngineRunPlan[] = [];
 let planWarnings: string[] = [];
+let historySequence = 0;
+let pageController: AbortController | null = null;
+let pageOptions: GenModelV1RequestOptions = {};
+let catalogSequence = 0;
+let savedRequestOptions: GenModelV1RequestOptions = {};
 
 function acquireController(controller: AbortController) {
   controllerInFlight.set(controller, (controllerInFlight.get(controller) ?? 0) + 1);
@@ -122,6 +135,11 @@ export function resetRuleCheckStore() {
   activeController.value = null;
   lastPlans = [];
   planWarnings = [];
+  pageController?.abort();
+  pageOptions = {};
+  historySequence++;
+  catalogSequence++;
+  savedRequestOptions = {};
   Object.assign(state, createInitialState());
 }
 
@@ -185,8 +203,42 @@ export function useRuleCheck() {
     state.results.flatMap((r) => r.violations),
   );
 
+  const coverageSummary = computed(() => {
+    const rows = state.results;
+    const passed = rows.filter((r) => ruleVerdict(r) === 'passed');
+    const incomplete = rows.filter(hasCoverageGap);
+    const pending = rows.flatMap((row) => (row.pendingReviews ?? []).map((pair) => ({ ...pair, ruleId: row.id })));
+    const packs = [...new Set(state.batches.map((b) => [b.rulePackRevision, b.rulePackChecksum, b.legacy].join('/')))];
+    const mixedPacks = packs.length > 1;
+    const run = state.formalRun;
+    const incompleteRun = state.incompletePlan || mixedPacks || state.engineRuns.some((r) => r.status !== 'done')
+      || state.batches.some(batchHasGap)
+      || (run !== null && (run.status !== 'completed' || !run.summary.details_complete || !state.detailsLoaded))
+      || !rows.length;
+    const manual = rows.filter((r) => ruleVerdict(r) === 'manual_required');
+    const excluded = rows.filter((r) => ruleVerdict(r) === 'not_applicable');
+    const automaticPassed = !state.running && !incompleteRun && passed.length > 0
+      && passed.length + excluded.length + manual.length === rows.length
+      && (!run || run.summary.verdict === 'passed')
+      && state.batches.every((b) => ['passed', 'not_applicable', 'manual_required'].includes(b.verdict ?? ''));
+    return {
+      passed, pending, incomplete, mixedPacks, incompleteRun, automaticPassed, manual, excluded,
+      allPassed: !state.running && !incompleteRun && passed.length === rows.length
+        && (!run || run.summary.verdict === 'passed') && state.batches.every((b) => b.verdict === 'passed'),
+    };
+  });
+
+  const resultStatus = computed<RuleRunStatus>(() => {
+    if (state.formalRun) return state.formalRun.status;
+    if (state.running) return 'running';
+    if (state.engineRuns.some((r) => r.status === 'cancelled')) return 'cancelled';
+    if (state.engineRuns.every((r) => r.status === 'failed')) return 'failed';
+    return coverageSummary.value.incompleteRun ? 'degraded' : 'completed';
+  });
+
   const summaryStats = computed(() => {
     let violations = 0;
+    let warnings = 0;
     let reminders = 0;
     let semiAuto = 0;
     let firezones = 0;
@@ -194,12 +246,21 @@ export function useRuleCheck() {
     let uncheckedRules = 0;
     for (const r of state.results) {
       totalReported += r.violationTotal;
-      if (r.violationTotal === 0 && r.checkedCount === 0) {
+      if (hasCoverageGap(r)) {
         uncheckedRules += 1;
+      }
+      const counts = r.severityCounts;
+      if (counts) {
+        violations += counts.error ?? 0;
+        warnings += counts.warning ?? 0;
+        reminders += counts.reminder ?? 0;
+        semiAuto += counts.semi_auto ?? 0;
       }
       for (const v of r.violations) {
         if (v.highlightColor) firezones += 1;
-        if (v.severity === 'reminder') reminders += 1;
+        if (counts) continue;
+        if (v.severity === 'warning') warnings += 1;
+        else if (v.severity === 'reminder') reminders += 1;
         else if (v.severity === 'semi_auto') semiAuto += 1;
         else violations += 1;
       }
@@ -231,7 +292,7 @@ export function useRuleCheck() {
         precise.unavailable += r.precise.unavailable;
         precise.capped += r.precise.capped;
       }
-      if (precise.capped > 0 && precise.status === 'full') {
+      if ((precise.capped > 0 || precise.unavailable > 0) && precise.status === 'full') {
         precise.status = 'partial';
       }
     }
@@ -258,6 +319,7 @@ export function useRuleCheck() {
       checkedRules: state.results.length - uncheckedRules,
       uncheckedRules,
       totalReported,
+      warnings,
       violations,
       reminders,
       semiAuto,
@@ -301,17 +363,20 @@ export function useRuleCheck() {
 
   async function loadCatalogs(options?: GenModelV1RequestOptions): Promise<void> {
     if (state.catalogLoading) return;
+    const seq = ++catalogSequence;
     state.catalogLoading = true;
     state.catalogError = null;
     try {
-      const { rules, warnings } = await fetchAllRuleCatalogs(options);
+      const { rules, warnings, failedEngines } = await fetchAllRuleCatalogs(options);
+      if (seq !== catalogSequence) return;
+      state.failedCatalogs = failedEngines ?? [];
       state.catalog = rules;
       state.catalogWarnings = warnings;
       state.catalogLoaded = true;
     } catch (err) {
-      state.catalogError = err instanceof Error ? err.message : String(err);
+      if (seq === catalogSequence) state.catalogError = errorMessage(err);
     } finally {
-      state.catalogLoading = false;
+      if (seq === catalogSequence) state.catalogLoading = false;
     }
   }
 
@@ -360,6 +425,17 @@ export function useRuleCheck() {
   }
 
   function clearResults() {
+    if (state.running) return;
+    lastPlans = [];
+    state.resultMode = null;
+    state.request = null;
+    state.formalRun = null;
+    state.cancelRequested = false;
+    state.incompletePlan = false;
+    pageController?.abort();
+    state.loadingPage = false;
+    state.detailPage = createInitialState().detailPage;
+    state.detailsLoaded = false;
     state.batches = [];
     state.results = [];
     state.engineRuns = [];
@@ -373,6 +449,10 @@ export function useRuleCheck() {
   }
 
   function cancelRun() {
+    if (state.resultMode === 'formal') {
+      if (state.running && (!state.formalRun || activeRun(state.formalRun))) state.cancelRequested = true;
+      return;
+    }
     activeController.value?.abort();
     activeController.value = null;
     const now = Date.now();
@@ -387,7 +467,12 @@ export function useRuleCheck() {
 
   /** 按当前筛选与勾选拆出要跑的引擎；显式只跑 BRAN 却没填 refno 时抛错。 */
   function buildRunPlans(): { plans: EngineRunPlan[]; warnings: string[] } {
+    if (state.catalogLoading || state.catalogError || !state.catalog.length) {
+      throw new Error('请先重新加载规则目录，已保留勾选项');
+    }
     const selectedSet = new Set(state.selectedRuleIds);
+    const missing = [...selectedSet].filter((id) => !state.catalog.some((row) => row.id === id));
+    if (missing.length) throw new Error(`所选规则目录不可用，请重新加载或清除选择（${missing.join('、')}）`);
     const targetRows = selectedSet.size > 0
       ? state.catalog.filter((r) => selectedSet.has(r.id))
       : filteredCatalog.value;
@@ -411,74 +496,63 @@ export function useRuleCheck() {
     const scopeRefnos = parseScopeRefnoList(state.attrScopeText);
     const siteZoneScope = parseScopeRefnoList(state.siteZoneScopeText);
     const precise = state.precise;
-    const runAllForEngine = state.catalog.length === 0
-      || (selectedSet.size === 0 && state.activeDiscipline === 'all' && !state.searchKeyword.trim());
-
-    for (const eng of explicitEngines) {
-      const ids = byEngine[eng];
-      if (!runAllForEngine && ids.length === 0) continue;
-      const passIds = runAllForEngine ? undefined : ids;
-      const label = RULE_CHECK_ENGINE_LABELS[eng];
-
-      if (eng === 'spatial') {
-        const spatialRunOpts = siteZoneScope.length > 0 ? { precise, scope: siteZoneScope } : { precise };
-        plans.push({
-          engine: eng,
-          label,
-          run: (opts) => runSpatialRuleCheck(passIds, opts, spatialRunOpts).then((res) => normalizeSpatialResponse(res, spatialRunOpts)),
-        });
-      } else if (eng === 'bran') {
-        const respectScope = selectedSet.size === 0 && passIds !== undefined;
-        if (state.branScope === 'all') {
-          const hasAllRunOpts = respectScope || siteZoneScope.length > 0;
-          const allRunOpts = hasAllRunOpts
-            ? {
-              ...(respectScope ? { respectScope: true } : {}),
-              ...(siteZoneScope.length > 0 ? { scope: siteZoneScope } : {}),
+    const runAllForEngine = !selectedSet.size && state.activeDiscipline === 'all' && !state.searchKeyword.trim();
+    if (!selectedSet.size && explicitEngines.some((engine) => state.failedCatalogs.includes(engine))) {
+      throw new Error('部分规则目录不可用，请重新加载或明确勾选可用规则');
+    }
+    for (const engine of explicitEngines) {
+      const ids = byEngine[engine];
+      if (!ids.length && !runAllForEngine) continue;
+      const params: RuleCheckRequest = {
+        engines: [engine],
+        rules: runAllForEngine ? undefined : ids,
+        precise: engine === 'spatial' && precise,
+        respect_scope: engine === 'bran' && !selectedSet.size && !runAllForEngine,
+      };
+      let label = RULE_CHECK_ENGINE_LABELS[engine];
+      if (engine === 'bran') {
+        if (state.branScope === 'single') {
+          const bran = normalizeRuleRefnoToken(state.branRefno);
+          if (!bran) {
+            if (state.activeEngine === 'bran' || selectedSet.size || state.mode === 'formal') {
+              throw new Error('请选择管道或输入管道编号，或切换至“全项目”');
             }
-            : undefined;
-          plans.push({
-            engine: eng,
-            label: '全项目管道',
-            run: (opts) => (
-              allRunOpts
-                ? runBranRuleCheckAll(passIds, opts, allRunOpts)
-                : runBranRuleCheckAll(passIds, opts)
-            ).then(normalizeBranRunAllResponse),
-          });
-          continue;
-        }
-        const bran = state.branRefno.trim();
-        if (!bran) {
-          if (state.activeEngine === 'bran') {
-            throw new Error('请选择管道或输入管道编号');
+            warnings.push('未填管道编号，已跳过管道拓扑规则');
+            continue;
           }
-          warnings.push('未填管道编号，已跳过管道拓扑规则');
-          continue;
+          if (!/^\d+_\d+$/.test(bran)) throw new Error('请输入有效的管道编号');
+          params.bran_refno = bran;
+        } else {
+          label = '全项目管道';
         }
-        plans.push({
-          engine: eng,
-          label,
-          run: (opts) => (
-            respectScope
-              ? runBranRuleCheck(bran, passIds, opts, { respectScope: true })
-              : runBranRuleCheck(bran, passIds, opts)
-          ).then(normalizeBranResponse),
-        });
-      } else if (eng === 'rooms') {
-        plans.push({
-          engine: eng,
-          label,
-          run: (opts) => runRoomRuleCheck(passIds, opts).then(normalizeRoomResponse),
-        });
-      } else if (eng === 'attrs') {
-        const scope = scopeRefnos.length > 0 ? scopeRefnos : undefined;
-        plans.push({
-          engine: eng,
-          label,
-          run: (opts) => runAttrRuleCheck(passIds, scope, opts).then(normalizeAttrResponse),
-        });
       }
+      if (engine === 'spatial' || (engine === 'bran' && !params.bran_refno)) {
+        if (state.siteZoneScopeText.trim() && (!siteZoneScope.length || !siteZoneScope.every((v) => /^\d+_\d+$/.test(v)))) {
+          throw new Error('厂区或分区编号无效，请检查范围');
+        }
+        if (siteZoneScope.length) params.scope = siteZoneScope;
+      }
+      if (engine === 'attrs') {
+        if (state.attrScopeText.trim() && (!scopeRefnos.length || !scopeRefnos.every((v) => /^\d+_\d+$/.test(v)))) {
+          throw new Error('有序选集包含无效构件编号');
+        }
+        if (ids.includes('hvac-006') && new Set(scopeRefnos).size < 2) {
+          if (selectedSet.has('hvac-006')) throw new Error('支吊架间距需要按顺序选择至少两个不同构件');
+          if (params.rules) {
+            params.rules = params.rules.filter((id) => id !== 'hvac-006');
+            warnings.push('支吊架间距需手动选择至少两个构件，本次筛选已跳过');
+            if (!params.rules.length) throw new Error('支吊架间距需要按顺序选择至少两个不同构件');
+          }
+        }
+        if (scopeRefnos.length) params.attr_refnos = scopeRefnos;
+      }
+      plans.push({ engine, label, params });
+    }
+    if (plans.some((p) => p.params.scope) && plans.some((p) => p.engine === 'rooms')) {
+      throw new Error('房间规则不支持厂区或分区范围，请分开执行或清除范围');
+    }
+    if (plans.some((p) => p.params.scope) && plans.some((p) => p.engine === 'attrs' && !p.params.attr_refnos)) {
+      throw new Error('厂区或分区范围不适用于属性规则，请指定属性选集或分开执行');
     }
     if (plans.length === 0) {
       if (byEngine.bran.length > 0 && state.activeEngine === 'all' && state.branScope === 'single' && !state.branRefno.trim()) {
@@ -494,7 +568,7 @@ export function useRuleCheck() {
     batches.sort((a, b) => RULE_CHECK_ENGINE_ORDER.indexOf(a.engine) - RULE_CHECK_ENGINE_ORDER.indexOf(b.engine));
     state.batches = batches;
     state.results = batches.flatMap((b) => b.results);
-    state.runWarnings = [...planWarnings, ...batches.flatMap((b) => b.warnings)];
+    state.runWarnings = [...new Set([...planWarnings, ...batches.flatMap((b) => b.warnings)])];
     state.totalElapsedMs = batches.reduce((acc, b) => acc + (b.elapsedMs ?? 0), 0);
   }
 
@@ -503,6 +577,7 @@ export function useRuleCheck() {
     plan: EngineRunPlan,
     options: GenModelV1RequestOptions,
     signal: AbortSignal,
+    shared?: ReturnType<typeof tryQuickRuleRun>,
   ): Promise<boolean> {
     const run = state.engineRuns.find((r) => r.engine === plan.engine);
     if (!run) return false;
@@ -511,7 +586,7 @@ export function useRuleCheck() {
     run.elapsedMs = null;
     run.error = null;
     try {
-      const batch = await plan.run(options);
+      const batch = await runQuickEngine(plan, options, shared);
       if (signal.aborted) {
         run.status = 'cancelled';
         return false;
@@ -538,6 +613,7 @@ export function useRuleCheck() {
     options?: GenModelV1RequestOptions & { onStart?: () => void },
   ): Promise<boolean> {
     const { onStart, ...reqBase } = options ?? {};
+    if (state.running && state.resultMode === 'formal') return false;
     let built: { plans: EngineRunPlan[]; warnings: string[] };
     try {
       built = buildRunPlans();
@@ -548,6 +624,8 @@ export function useRuleCheck() {
       return false;
     }
 
+    const request = combineEngineRequests(built.plans);
+    if (state.mode === 'formal') return runFormal(request, reqBase, onStart);
     try {
       onStart?.();
     } catch (err) {
@@ -563,6 +641,15 @@ export function useRuleCheck() {
     state.running = true;
     state.runError = null;
     state.runWarnings = [...built.warnings];
+    state.resultMode = 'quick';
+    state.formalRun = null;
+    pageController?.abort();
+    state.loadingPage = false;
+    state.detailPage = createInitialState().detailPage;
+    state.detailsLoaded = false;
+    state.request = request;
+    state.incompletePlan = built.warnings.length > 0;
+    savedRequestOptions = { ...reqBase, identity: reqBase.identity ? { ...reqBase.identity } : undefined, signal: undefined };
     state.batches = [];
     state.results = [];
     state.totalElapsedMs = 0;
@@ -588,13 +675,15 @@ export function useRuleCheck() {
     };
 
     try {
-      const outcomes = await Promise.all(built.plans.map((plan) => executePlan(plan, reqOptions, controller.signal)));
+      // 所有引擎共享一次预检与规则包快照。仅在旧服务缺少该路由时分引擎回退。
+      const shared = tryQuickRuleRun(request, reqOptions);
+      const outcomes = await Promise.all(built.plans.map((plan) => executePlan(plan, reqOptions, controller.signal, shared)));
 
       if (!controller.signal.aborted && outcomes.length > 0 && outcomes.every((ok) => !ok)) {
         const failed = state.engineRuns.find((r) => r.status === 'failed');
         if (failed?.error) state.runError = failed.error;
       }
-      state.lastRunAt = Date.now();
+      if (!controller.signal.aborted) state.lastRunAt = Date.now();
       return true;
     } catch (err) {
       if (!isAbortError(err)) {
@@ -608,6 +697,8 @@ export function useRuleCheck() {
 
   /** 单独重跑上一轮里的某个引擎，结果替换该引擎原有的结果。 */
   async function retryEngine(engine: RuleCheckEngine, options?: GenModelV1RequestOptions): Promise<void> {
+    if (state.resultMode !== 'quick') return;
+    options = { ...options, ...savedRequestOptions, signal: options?.signal };
     const plan = lastPlans.find((p) => p.engine === engine);
     const run = state.engineRuns.find((r) => r.engine === engine);
     if (!plan || !run || run.status === 'running') return;
@@ -637,9 +728,128 @@ export function useRuleCheck() {
     }
   }
 
+  async function loadHistory(more = false, options?: GenModelV1RequestOptions) {
+    const seq = ++historySequence;
+    state.historyError = null;
+    state.historyLoading = true;
+    try {
+      const offset = more ? state.formalHistory.length : 0;
+      const page = await listRuleCheckRuns(offset, options);
+      if (seq !== historySequence) return;
+      state.formalHistory = more ? [...state.formalHistory, ...page.items] : page.items;
+      state.formalHistoryTotal = page.total;
+    } catch (err) {
+      if (seq === historySequence) state.historyError = errorMessage(err);
+    } finally {
+      if (seq === historySequence) state.historyLoading = false;
+    }
+  }
+
+  async function loadDetailPage(offset: number, pendingOnly = false) {
+    const run = state.formalRun;
+    if (!run || offset < 0 || !['completed', 'degraded'].includes(run.status)) return;
+    pageController?.abort();
+    const controller = new AbortController();
+    pageController = controller;
+    state.loadingPage = true;
+    state.runError = null;
+    try {
+      const page = await readStoredPage(run, offset, { ...pageOptions, signal: controller.signal },
+        pendingOnly ? 'pending_review' : undefined);
+      if (controller.signal.aborted || state.formalRun !== run) return;
+      state.batches = normalizeStoredBatches(run, page.items, state.catalog);
+      state.results = state.batches.flatMap((batch) => batch.results);
+      state.detailPage = { offset, count: page.items.length, total: page.total,
+        limit: page.limit || page.items.length || 200, pendingOnly };
+      state.activeViolationKey = null;
+      state.detailsLoaded = true;
+    } catch (error) {
+      if (!controller.signal.aborted) state.runError = errorMessage(error);
+    } finally {
+      if (pageController === controller) state.loadingPage = false;
+    }
+  }
+
+  async function runFormal(
+    source: string | RuleCheckRequest,
+    options: GenModelV1RequestOptions = {},
+    onStart?: () => void,
+  ): Promise<boolean> {
+    if (state.running) return false;
+    onStart?.();
+    clearResults();
+    state.running = true;
+    state.runStartedAt = Date.now();
+    state.lastRunAt = null;
+    state.resultMode = 'formal';
+    state.mode = 'formal';
+    const controller = new AbortController();
+    activeController.value = controller;
+    acquireController(controller);
+    const requestOptions = { ...options, signal: controller.signal };
+    const starting = typeof source !== 'string';
+    state.request = starting ? source : null;
+    try {
+      let run = starting
+        ? await startRuleCheckRun(source, requestOptions)
+        : await getRuleCheckRun(source, requestOptions);
+      const id = starting ? run.run_id : source;
+      checkRunIdentity(run, id, options);
+      requestOptions.identity = { project: run.project, mdb: run.mdb, namespace: run.namespace };
+      while (!controller.signal.aborted) {
+        checkRunIdentity(run, id, requestOptions);
+        state.formalRun = run;
+        state.request = {
+          engines: run.engines, rules: run.rules, scope: run.scope,
+          bran_refno: run.bran_refno, attr_refnos: run.attr_refnos,
+          precise: run.precise, respect_scope: run.respect_scope,
+        };
+        state.runWarnings = [...new Set([...(run.warnings ?? []), ...(run.summary.degraded_reasons ?? [])])];
+        if (!activeRun(run)) break;
+        if (!state.cancelRequested) await waitForNextPoll(controller.signal);
+        if (controller.signal.aborted) return false;
+        if (state.cancelRequested) {
+          try {
+            run = await requestCancellation(run, requestOptions);
+          } catch (error) {
+            state.runError = `取消未确认，将继续查询批次。${errorMessage(error)}`;
+          } finally {
+            if (!controller.signal.aborted) state.cancelRequested = false;
+          }
+        } else {
+          run = await getRuleCheckRun(id, requestOptions);
+        }
+      }
+      if (controller.signal.aborted) return false;
+      state.runError = run.error ?? null;
+      state.totalElapsedMs = run.elapsed_ms;
+      state.lastRunAt = Date.parse(run.finished_at ?? run.created_at);
+      if (run.status === 'completed' || run.status === 'degraded') {
+        pageOptions = { ...requestOptions, signal: undefined };
+        await loadDetailPage(0);
+        if (controller.signal.aborted || !state.detailsLoaded) return false;
+      }
+      return true;
+    } catch (error) {
+      if (!controller.signal.aborted) state.runError = errorMessage(error);
+      return false;
+    } finally {
+      if (activeController.value === controller) {
+        state.cancelRequested = false;
+        releaseController(controller);
+        if (state.formalRun) state.runElapsedMs = state.formalRun.elapsed_ms;
+      }
+    }
+  }
+
   return {
     state,
     filteredCatalog,
+    coverageSummary,
+    resultStatus,
+    loadHistory,
+    loadDetailPage,
+    runFormal,
     effectiveRunPlan,
     engineCounts,
     disciplineCounts,
