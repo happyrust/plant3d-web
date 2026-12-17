@@ -107,6 +107,18 @@ describe('mbdV2ToExternalRecords', () => {
     }
   });
 
+  it('opts only the pipe skew component text into late placement', () => {
+    const data = fixtureData();
+    const id = 'pipe:isoline:0:skew:x-text';
+    const skew: MbdPrimitive = { kind: 'aid_text', id, text: 'X:416', position: [0.2, 0.5, 0] };
+    const primitives = [skew, { ...skew, id: 'ordinary-note' }];
+    const pipe = mbdV2ToExternalRecords({ ...data, annotation_type: 'em4_pipe', primitives });
+    expect(explicitLayout(pipe, id).pipe3d).toBe('skew');
+    expect(explicitLayout(pipe, 'ordinary-note').pipe3d).toBeUndefined();
+    const support = mbdV2ToExternalRecords({ ...data, annotation_type: 'em4_supp', primitives });
+    expect(explicitLayout(support, id).pipe3d).toBeUndefined();
+  });
+
   it('maps arc frames onto the kernel arc, re-basing the start angle (ADR 0055)', () => {
     const result = mbdV2ToExternalRecords(fixtureData());
     const expectVec3Close = (
@@ -129,6 +141,9 @@ describe('mbdV2ToExternalRecords', () => {
     // angle_dim: arc from x_axis (+X) sweeping 90° towards +Y, two legs, value text along the arc.
     const angle = explicitLayout(result, 'angle-1');
     expect(angle.formattedLabel).toBe('90°');
+    expect(angle.pipe3d).toBe('angle');
+    const support = mbdV2ToExternalRecords({ ...fixtureData(), annotation_type: 'em4_supp' });
+    expect(explicitLayout(support, 'angle-1').pipe3d).toBeUndefined();
     expect(angle.labelAnchor).toEqual([1.4, 0.15, 0]);
     expect(angle.lines.map(line => line.part)).toEqual(['extension', 'extension']);
     expect(angle.arcs).toHaveLength(1);
@@ -854,6 +869,9 @@ describe('mbdV2ToExternalRecords', () => {
         { kind: 'aid_text', id: 'plain-text', text: 'EL +1', position: [0, 0, 0] },
       ],
     });
+    expect(explicitLayout(result, 'b:isoline:0:slope:mark:a~b').pipe3d).toBe('slope');
+    expect(explicitLayout(result, 'b:isoline:0:slope:rise:a~b').pipe3d).toBeUndefined();
+    expect(explicitLayout(result, 'plain-text').pipe3d).toBeUndefined();
     for (const id of ['b:isoline:0:slope:mark:a~b', 'b:isoline:0:slope:rise:a~b', 'b:isoline:4:skew:x-text', 'b:isoline:4:skew:x']) {
       expect(explicitLayout(result, id).lod).toEqual({ tier: 'detail' });
     }
@@ -1026,7 +1044,7 @@ describe('mbdV2ToExternalRecords', () => {
     const ANGLE_IN_PLANE = '24383_91813:angle:24383_91819';
     const SLOPE = '24383_91813:slope:24383_91816';
 
-    it('carries function and chain_id onto the record as mbdFunction / chainId', () => {
+    it('preserves the source category, chain and segment order including zero', () => {
       const result = mbdV2ToExternalRecords(envelopeData());
 
       // The leader travels inside its label's record, as on pipe payloads.
@@ -1034,16 +1052,18 @@ describe('mbdV2ToExternalRecords', () => {
         .toEqual([SEG_0, SEG_1, PIPE_TAG, PLATE_TEXT, ANGLE, ANGLE_IN_PLANE, SLOPE]);
       expect(result.skipped).toEqual([]);
       const record = (id: string) => result.records.find(item => item.id === id)!;
-      expect(record(SEG_0)).toMatchObject({ mbdFunction: '一级尺寸', chainId: '24383_91813:chain:0' });
+      expect(record(SEG_0)).toMatchObject({ mbdFunction: '一级尺寸', chainId: '24383_91813:chain:0', chainSeq: 0 });
       expect(record(PIPE_TAG)).toMatchObject({ mbdFunction: '管道信息' });
       expect(record(ANGLE)).toMatchObject({ mbdFunction: '二级尺寸' });
       expect(record(ANGLE_IN_PLANE)).toMatchObject({ mbdFunction: '二级尺寸' });
       // Both segments of the chain share its id; the second declares no category.
       expect(record(SEG_1).chainId).toBe('24383_91813:chain:0');
+      expect(record(SEG_1).chainSeq).toBe(1);
       // Nothing undeclared shows up, not even as an `undefined` key.
       for (const id of [SEG_1, PLATE_TEXT, SLOPE]) expect(record(id)).not.toHaveProperty('mbdFunction');
       for (const id of [PIPE_TAG, PLATE_TEXT, ANGLE, ANGLE_IN_PLANE, SLOPE]) {
         expect(record(id)).not.toHaveProperty('chainId');
+        expect(record(id)).not.toHaveProperty('chainSeq');
       }
     });
 
@@ -1169,7 +1189,7 @@ describe('mbdV2ToExternalRecords', () => {
 
     /**
      * CT-9：求解器给管道图元补齐信封字段——PML FUNCTION、LINDIM 尺寸链与归属节点、逐图元字高（管道名称
-     * 3 倍直段字高，其余就是直段字高）——之后，管道包的记录除透传的 `chainId` 外逐条不变：字高、LOD、
+     * 3 倍直段字高，其余就是直段字高）——之后，管道包的记录除透传的链号与段序外逐条不变：字高、LOD、
      * 摆位、文字都原样，类别也不进记录（面板照旧按直段分组）。
      */
     it('maps a pipe payload stamped with every envelope field exactly like the bare one (CT-9)', () => {
@@ -1244,11 +1264,11 @@ describe('mbdV2ToExternalRecords', () => {
             ...(annotationType ? { annotation_type: annotationType } : {}),
           });
           expect(result.skipped).toEqual([]);
-          // `chain_id` is the one field that reaches the record; `function` stays out.
+          // Chain metadata survives, but does not alter grouping or geometry.
           expect(result.records.every(record => record.chainId?.startsWith('24381_145018:chain:'))).toBe(true);
           expect(result.records.some(record => 'mbdFunction' in record)).toBe(false);
           expect(
-            result.records.map(({ chainId: _chainId, ...record }) => record),
+            result.records.map(({ chainId: _chainId, chainSeq: _chainSeq, ...record }) => record),
             `${base === tabled ? 'tabled' : 'live'} / ${annotationType}`,
           ).toStrictEqual(bare.records);
         }
@@ -1388,6 +1408,8 @@ describe('mbdV2ToExternalRecords', () => {
     if (source.kind !== 'linear_dim') throw new Error('linear_dim fixture missing');
     const result = mbdV2ToExternalRecords({
       ...parsed.data,
+      annotation_type: 'em4_pipe',
+      meta: { ...parsed.data.meta, cheight_mm: 27 },
       primitives: [
         { ...source, id: 'main-1', sub_kind: 'main' },
         { ...source, id: 'atta-1', sub_kind: 'atta' },
@@ -1400,6 +1422,24 @@ describe('mbdV2ToExternalRecords', () => {
     expect(explicitLayout(result, 'main-1').lod).toEqual({ tier: 'primary', hideShort: true });
     // ATTA sub-dimensions drop out on a plant-wide view.
     expect(explicitLayout(result, 'atta-1').lod).toEqual({ tier: 'secondary', hideShort: true });
+    expect(explicitLayout(result, 'atta-1').pipe3d).toBe('dimension');
+    expect(explicitLayout(result, 'atta-1').pipeAttaOnly).toBeUndefined();
+    const supports = mbdV2ToExternalRecords({
+      ...parsed.data,
+      annotation_type: 'em4_pipe',
+      meta: { ...parsed.data.meta, cheight_mm: 27 },
+      primitives: [
+        { ...source, id: 'support-1', sub_kind: 'atta' },
+        { ...source, id: 'support-2', sub_kind: 'atta' },
+        { kind: 'label', id: 'tag-1', text: 'PIPE', position: [0, 0, 0] },
+      ],
+    });
+    for (const id of ['support-1', 'support-2']) {
+      expect(explicitLayout(supports, id)).toMatchObject({
+        pipeAttaOnly: true, pipe3d: 'dimension', lod: { tier: 'secondary', hideShort: true },
+      });
+    }
+    expect(explicitLayout(supports, 'tag-1').pipeAttaOnly).toBeUndefined();
     // Small dims already carry their text outside the line: never hide them for length.
     expect(explicitLayout(result, 'small-1').lod).toEqual({ tier: 'primary', hideShort: false });
     // Non-dimension primitives carry no LOD hint (the kind filter handles them).
@@ -2122,5 +2162,72 @@ describe('mbdV2ToExternalRecords', () => {
       expect(record.layout).not.toHaveProperty('polar');
       expect(record.layout).not.toHaveProperty('polarObstacle');
     }
+  });
+});
+
+describe('pipe end references', () => {
+  function ends(tail: readonly [number, number, number] = [4, 6, 3]): MbdV2PipeData {
+    return {
+      ...fixtureData(), annotation_type: 'em4_pipe', issues: [],
+      meta: {
+        geometry_space: 'source_mm', notes: [],
+        source_to_design: [0.001, 0, 0, 0, 0, 0.001, 0, 0, 0, 0, 0.001, 0, 30, 80, 1, 1],
+      },
+      primitives: [
+        { kind: 'label', id: 'a:tag:connection:Head', text: 'Head', position: [50, 0, 0] },
+        { kind: 'leader_line', id: 'a:tag:connection:Head:leader', start: [50, 0, 0], end: [1, 2, 3] },
+        { kind: 'label', id: 'b:tag:connection:Tail', text: 'Tail', position: [80, 0, 0] },
+        { kind: 'leader_line', id: 'b:tag:connection:Tail:leader', start: [80, 0, 0], end: tail },
+      ],
+    };
+  }
+
+  it('uses the distance between source targets, independent of order, transform, and label locations', () => {
+    const data = ends();
+    const result = mbdV2ToExternalRecords({ ...data, primitives: [...data.primitives].reverse() });
+    expect(result.pipeReference).toEqual({ kind: 'chord', distanceMm: 5 });
+    const tail = explicitLayout(result, 'b:tag:connection:Tail');
+    expect(tail.formattedLabel).toBe('Tail');
+    expect(tail.tag!.lines).toEqual([{ text: 'Tail' }, { text: '端点直距 5.00 mm' }]);
+    expect(explicitLayout(result, 'a:tag:connection:Head').tag!.lines).toEqual([{ text: 'Head' }]);
+    expect(result.records).toHaveLength(2);
+  });
+
+  it('distinguishes coincident targets from an explicitly unset endpoint, preserving the source card', () => {
+    const data = ends([1, 2, 3]);
+    expect(mbdV2ToExternalRecords(data).pipeReference).toEqual({ kind: 'coincident' });
+    for (const input of [data, ends([0, 0, 0])]) {
+      const result = mbdV2ToExternalRecords({
+        ...input, issues: [
+          { id: 'missing', category: 'data', severity: 'warning', rule_id: 'tag.end_at_origin', message: 'unset' },
+        ],
+      });
+      expect(result.pipeReference).toEqual({ kind: 'unset' });
+      expect(explicitLayout(result, 'b:tag:connection:Tail').tag!.lines).toEqual([{ text: 'Tail' }]);
+    }
+  });
+
+  it('does not estimate a length for missing, duplicate or proximity-only leaders', () => {
+    const data = ends();
+    for (const primitives of [
+      data.primitives.slice(0, 3),
+      [...data.primitives, data.primitives[3]!],
+      [...data.primitives, { ...data.primitives[0]!, id: 'b:tag:connection:Head' }],
+      [...data.primitives.slice(0, 3), { ...data.primitives[3]!, id: 'loose' }],
+    ]) {
+      const result = mbdV2ToExternalRecords({ ...data, primitives });
+      expect(result.pipeReference).toEqual({ kind: 'ambiguous' });
+      expect(explicitLayout(result, 'b:tag:connection:Tail').tag!.lines).toHaveLength(1);
+    }
+  });
+
+  it('keeps empty packages, design-space inputs, non-pipes and real dimensions outside the fallback', () => {
+    const data = ends();
+    for (const input of [
+      { ...data, primitives: [] },
+      { ...data, meta: { geometry_space: 'design_m' as const, notes: [] } },
+      { ...data, annotation_type: 'em4_equi' as const },
+      { ...data, primitives: [...data.primitives, ...fixtureData().primitives] },
+    ]) expect(mbdV2ToExternalRecords(input).pipeReference).toBeUndefined();
   });
 });

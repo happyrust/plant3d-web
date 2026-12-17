@@ -5,6 +5,7 @@ import {
   MBD_OBJECT_ROUTE_FALLBACK_NOTE,
   MBD_RESPONSE_MAX_BYTES,
   fetchMbdV2ObjectData,
+  fetchMbdV2ObjectsData,
   fetchMbdV2PipeData,
 } from './mbdV2Api';
 
@@ -94,6 +95,25 @@ describe('fetchMbdV2ObjectData', () => {
       error: 'MBD V2 refno must not be empty',
     });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('仅在结构化 422 明确指出 PIPE 时记录容器，批量和单独查询一致', async () => {
+    const error = {
+      code: 'not_annotatable', message: '请选支管', detail: { noun: 'PIPE', refno: '1_2' },
+    };
+    const batch = [
+      { ...error, status: 422 },
+      { ...error, status: 400 },
+      { ...error, status: 422, code: 'other' },
+      { ...error, status: 422, detail: { noun: 'BRAN', refno: '1_2' } },
+    ];
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json(error, 422))
+      .mockResolvedValueOnce(json({ items: batch })));
+    const single = await fetchMbdV2ObjectData('1_2');
+    expect(single).toEqual({ ok: false, error: '请选支管', pipeContainerRefno: '1_2' });
+    const { results } = await fetchMbdV2ObjectsData(['1_2', '1_3', '1_4', '1_5']);
+    expect(results[0]).toEqual(single);
+    for (const result of results.slice(1)) expect(result).toEqual({ ok: false, error: '请选支管' });
   });
 
   it('422 not_annotatable: the envelope message reaches the panel and nothing falls back', async () => {

@@ -128,7 +128,7 @@ export type TreeSource = {
   invalidate?(): void;
   node(refno: string): Promise<NodeResponse>;
   /** 直接成员，按存储顺序；`limit` 由适配器自己截（gen-model 服务端不截断）。 */
-  children(refno: string, limit?: number): Promise<ChildrenResponse>;
+  children(refno: string, limit?: number, signal?: AbortSignal): Promise<ChildrenResponse>;
   /** 祖先链；现有定位算法已声明不依赖顺序，只要求 `a_b` 归一。 */
   ancestors(refno: string): Promise<AncestorsResponse>;
   search(req: SearchRequest): Promise<SearchResponse>;

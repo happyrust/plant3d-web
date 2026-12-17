@@ -30,6 +30,7 @@ const props = withDefaults(defineProps<{
   user: { id: string; role: string } | null;
   formatPolicy: DimensionFormatPolicy;
   hiddenExternalIds?: readonly string[];
+  hiddenByParentIds?: ReadonlySet<string>;
   /**
    * 父组件给某些行另起组名（MBD 按直段分组，W3-6）；返回 null 的行走默认的
    * 「用户尺寸 / 外部尺寸 / 外部标注图元」三分。列表顺序仍由父组件按组排好。
@@ -46,6 +47,7 @@ const props = withDefaults(defineProps<{
   onAction: (action: DimensionBoundAction, item: DimensionListItem) => void;
 }>(), {
   hiddenExternalIds: () => [],
+  hiddenByParentIds: () => new Set<string>(),
   // 函数型 prop 的默认值本身就是那个函数，不再套工厂：返回 null = 这一行没有自定义组名。
   groupLabel: () => null,
   groupVisibility: () => null,
@@ -224,8 +226,11 @@ function actionLabel(
       return '删除末点';
     case 'restore-auto-layout':
       return '恢复自动布局';
+    case 'view-mbd-chain':
+      return '查看尺寸链';
     case 'hide-external':
       if (isExternalDimensionRecord(item) && item.source === 'pipe-information') return '隐藏';
+      if (props.hiddenByParentIds.has(item.id)) return '随主尺寸隐藏';
       return hiddenExternal.value.has(item.id) ? '临时显示' : '临时隐藏';
   }
 }
@@ -251,6 +256,7 @@ function stepActive(direction: 1 | -1): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
+  if (event.target !== event.currentTarget) return;
   if (props.items.length === 0) return;
   if (event.key === 'ArrowDown') {
     event.preventDefault();
@@ -332,6 +338,7 @@ function onKeydown(event: KeyboardEvent): void {
             :key="action"
             type="button"
             :data-action="action"
+            :disabled="action === 'hide-external' && hiddenByParentIds.has(row.item.id)"
             @click.stop="invokeAction(action, row.item)">
             {{ actionLabel(action, row.item) }}
           </button>
@@ -406,6 +413,7 @@ function onKeydown(event: KeyboardEvent): void {
 
 .dimension-semantic-list__row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -429,16 +437,33 @@ function onKeydown(event: KeyboardEvent): void {
   gap: 6px;
 }
 
+.dimension-semantic-list__content {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dimension-semantic-list__actions {
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
 .dimension-semantic-list__status {
+  flex-shrink: 0;
   font-size: 0.75rem;
   font-weight: 700;
 }
 
 .dimension-semantic-list__actions button {
+  white-space: nowrap;
   border: 1px solid currentcolor;
   border-radius: 3px;
   padding: 2px 5px;
   font-size: 0.75rem;
+}
+
+.dimension-semantic-list__actions button:disabled {
+  opacity: 0.65;
+  cursor: default;
 }
 
 .dimension-semantic-list__empty {

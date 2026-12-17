@@ -765,63 +765,80 @@ if (archives.length > 0) {
 
 ## 接入只读外部尺寸
 
+### 自动标注管线和支管
+
+打开模型时默认跟随 `show_refno` 和模型树中已显示的管线（PIPE）、支管（BRAN）。整条管线只展开一级支管，按编号去重，自动分批取标注。撤下管线或停用跟随时会中止对应的支管列表读取。切换来源后，迟到的回复不会覆盖新标注。打开或关闭尺寸面板不改变标注来源。
+
+| 地址参数 | 标注范围 |
+| --- | --- |
+| `?show_refno=24381_145310` | 自动取该管线下的支管。已有其他可见管线和支管时一起标注。 |
+| `?mbd_refno=24381_145311,24381_145337` | 只按指定列表取标注，默认首批最多 32 个对象。该列表优先于自动跟随设置。 |
+| `?mbd_auto=0` 或 `?mbd_refno=` | 停用自动跟随。清空面板中的标注列表也会停用。 |
+| `?mbd_limit=16` 或 `?mbd_limit=all` | 显式限制输入数或加载全部。自动跟随默认处理全部支管。 |
+
+自动跟随时，单支或整批标注读取超过 15 秒，等待 1 秒后只重试该请求一次。切换来源会取消等待。某批读取失败时仍保留其他批的成功结果，逐支读取失败时只记录该支的错误。手动列表保留原有超时行为。
+
+从「视图」打开「尺寸标注」，点击「跟随模型自动标注」可恢复跟随，并清除手动列表和数量限制。展开「支管明细」可按编号、读数或标牌搜索。点击某行会定位到对应测点或目标，临时展开因视距或密度收纳的读数。手动隐藏的项目需要先恢复。多支管可点「只看这支」临时隔离标注，点「恢复全部」返回总览。隔离不会覆盖单项显隐设置。
+
+### 三维管道的视距和焦点
+
+- 远景保留已装载的标注包。管道标注在画面、点选索引和 SVG 中同步隐藏。视距按测点处每米占用的 CSS 像素计算，达到 90 px/m 进入近景，低于 70 px/m 退出。浏览器像素比不改变门槛。
+- 近景 B 模式自动聚焦一支。优先采用手动隔离、明确选中或定位的支管，再比较画面中心距离、可见跨度和遮挡。新候选保持优势 250 ms 后切换。主尺寸优先，默认最多六条，180 px/m 起允许次级尺寸。仅有支架定位尺寸的包也可以独立显示。
+- 单段 C 模式可通过点选尺寸、能可靠匹配的模型管段或明细定位进入。同一测点关联多段且无法区分时，只聚焦已确认的支管。再次点选、点击空白、按 Esc 或使用「返回支管」退出。手动隔离和隐藏状态保留。若局部放大后看不到支管主尺寸，返回时重新取景。
+- 明细保留因视距、聚焦和排版暂时收纳的条目。坐标牌、坡度、角度等按需定位。分级关闭（`mbd_lod=0`）恢复完整显示调试路径。平贴（`mbd_3d=0`）不应用三维聚焦规则。
+
+如果整包没有线性尺寸，只有来源为毫米、首尾连接标牌与命名引线能唯一配对、端点可信时才显示「端点直距」或「首尾重合」。直距取首尾两点的空间距离，不能当作沿管长度、下料长度或轴向尺寸。端点未设、配对有歧义或整包为空时，查看面板诊断，前端不推算尺寸。
+
+### 在尺寸面板查看 MBD 标注
+
+单击尺寸只选中这一段。带有 `chain_id` 的线性尺寸可点「查看尺寸链」，再点某段的「定位」调整相机。按 Esc 关闭并返回入口。面板按 `chain_seq` 升序排列，缺失或重复时注明原因并沿用来源顺序。各段保留来源读数，不推算总长。
+
+「临时隐藏整链」只影响同一归属对象、同一链的尺寸段。若部分段已隐藏，点击会隐藏剩余段，再点「临时显示整链」恢复全部段。三维模式下，方向文字和调整焊附加长度随主尺寸隐藏。恢复主尺寸时，单独隐藏过的小字仍保持隐藏。平贴模式（`mbd_3d=0`）保留各图元的独立显隐。
+
+多输入时，面板按标注包的 `subject.refno` 区分归属对象和直段。同一对象的诊断、缺失类别和跳过图元只计一次。点击「查看归并去向」可查各输入对应的归属对象，失败项保留自己的原因。旧包未声明归属对象时按输入区分。分批加载的进度按处理过的输入数计算。
+
+### 管道三维标注避让
+
+聚焦后的相邻同向直段优先共用基线。尺寸按视口两侧空白、模型包围盒、控件、当前文字和引线试排。短段可将数字放在端点外侧。很长的管段按可见跨度安排读数，保持原始测点和来源长度。空间不足时收纳低优先级项目，可在明细定位。普通管道读数采用深蓝色，选中时采用深青色。主附文字成组保留现有避让和显隐规则。
+
+聚焦着色只作用于可靠关联且已装载的管件，既有颜色覆盖、显隐和选择优先。方向投影完全重合时可旋转视角检查。完整显示调试路径仍保留原有密集标牌排版。
+
+坡度文字可以避开读数，箭头保留在管段上。角度值和方向字可一起移开，角弧与两条界线保持原位。若最小字高使组内文字相碰，优先保留角度值的位置，在原方向一侧拉开方向字间距。整组都能放下才调整。若安装角或方向字仍在屏外或被固定控件挡住，会在剩余空白处按角度和方向分行排布，用引线连回原角弧。
+
+位号确定位置后，斜管分量文字和整组角度文字会避开实际画出的引线。若仍有冲突，位号会在屏内重新选位，优先保留文字和箭头周围的空隙，并避开固定控件。两条引线交叉时，尝试调整标牌位置或成对换位，保留各自的真实目标。锚点在屏外且只有一个候选位置能容纳标签时，还会沿画布边缘寻找空位。
+
+两块标牌都无法换位时，交叉处优先在较长引线上留出小段空白，便于辨认引线各自的走向。共用端点或过于靠近两条线端时保留原线。
+
+若仍有线段穿过文字，内核只断开尺寸线、尺寸界线或引线的内部区间。斜视时，尺寸界线也会避开本段读数。位号引线端点若在字间空白处，按实际笔画计算缺口，两端都能留出可见线段时才断开。端点、箭头和不能安全断开的短线保留。避让不改求解器给出的测点、标值、链序或选择对象。相机运动期间，命中和 SVG 沿用画面已经绘出的线段，排版完成后再一起更新。
+
+可从 `viewport.getLayouts()` 的 `derived.pipeConflicts` 查看保留的冲突对象 ID。它按文字外框检测，结果可能包含实际笔画之间的空隙。验收时配合截图和 SVG 核对。运行 `e2e/mbd-label-overlap.spec.ts` 可按视距导出对应的 `pipeConflicts` 和画面标注层。
+
+当求解器报告 `linear.segment_spans_kink` 时，先检查断口两侧的端口和测点。若出现 `isodim.axis_span_collapsed`，先核对提示的实体管方向与直段轴。两种情况均保留有效尺寸，前端不使用空间直距补写轴向标值。
+
 ### 按来源替换
 
-推荐使用 `replaceExternalSource()`，它不会影响其他来源：
+应用内的 MBD 装载由 `createMbdExternalSync` 处理，负责逐包校验、归并、诊断和多来源 ID 限定。以下示例仅演示独立接入一个 V2 标注包。默认严格处理无效图元，出错时撤下本次来源并向调用方报告原因。
 
 ```typescript
-import { mbdToExternalDimensions } from '@/dimension';
+import { mbdV2ToExternalRecords, parseMbdV2PipeData, type DimensionSystem } from '@/dimension';
 
-const mapped = mbdToExternalDimensions(mbdDtos);
-dimensionSystem!.replaceExternalSource('mbd', mapped.records);
-
-if (mapped.skipped.length > 0) {
-  console.warn('跳过无效 MBD 尺寸', mapped.skipped);
+function replaceMbd(system: DimensionSystem, payload: unknown) {
+  const parsed = parseMbdV2PipeData(payload);
+  if (!parsed.ok) {
+    system.replaceExternalSource('mbd', []);
+    throw new Error(parsed.error);
+  }
+  const mapped = mbdV2ToExternalRecords(parsed.data);
+  if (mapped.skipped.length > 0) {
+    system.replaceExternalSource('mbd', []);
+    throw new Error(mapped.skipped.map(item => item.reason).join('、'));
+  }
+  system.replaceExternalSource('mbd', mapped.records);
+  return parsed.data.issues;
 }
 ```
 
-清空单一来源：
-
-```typescript
-dimensionSystem!.replaceExternalSource('mbd', []);
-```
-
-`setExternalDimensions(records)` 会先清空整个外部注册表，再按 `mbd` 和 `bran-clearance` 重新分组；只有确实要全量替换所有来源时才使用它。
-
-### MBD DTO
-
-`mbdToExternalDimensions()` 接受显式几何：
-
-```typescript
-import { Matrix4 } from 'three';
-
-const sourceMillimetresToDesignMetres = new Matrix4().makeScale(
-  0.001,
-  0.001,
-  0.001,
-);
-
-const mbdDimension = {
-  id: 'mbd:beam:42',
-  reference: false,
-  formattedLabel: '1250',
-  dimensionLine: {
-    from: [0, 0, 0] as const,
-    to: [1250, 0, 0] as const,
-  },
-  extensionLines: [
-    {
-      from: [0, 0, 0] as const,
-      to: [0, 150, 0] as const,
-    },
-  ],
-  arrowLines: [],
-  labelAnchor: [625, 150, 0] as const,
-  sourceToDesign: sourceMillimetresToDesignMetres.toArray(),
-};
-```
-
-`sourceToDesign` 必须是 16 个有限数字组成的可逆 `Matrix4`。适配器将尺寸线、界线、箭头线和文字锚点全部转换到设计空间。`reference: true` 只会切换为 `external-reference` 语义和虚线样式；显式 MBD 标签不会再经过通用格式器，因此需要 `REF` 时应由上游直接传入，例如 `formattedLabel: '1250 REF'`。
+`meta.geometry_space` 为 `design_m` 时直接使用设计坐标，为 `source_mm` 时按 `source_to_design` 转换。尺寸读数采用上游标签。清空 MBD 可调用 `system.replaceExternalSource('mbd', [])`，其他来源保持不变。
 
 ### BRAN 净距结果
 
@@ -853,9 +870,10 @@ const snapshot = registry.snapshot;
 console.log(snapshot.records);
 console.log(snapshot.visibleRecords);
 console.log(snapshot.hiddenIds);
+console.log(snapshot.hiddenByParentIds);
 ```
 
-隐藏状态只存在于当前注册表实例中，不写入用户尺寸文档。替换来源后，不再存在的 ID 会从隐藏集合中自动清理。所有来源的外部尺寸 ID 必须全局唯一，且记录的 `source` 必须与 `replaceExternalSource()` 参数一致，否则会抛错。
+隐藏状态只存在于当前注册表实例中，不写入用户尺寸文档。面板和视口共用该注册表。`hiddenIds` 包含随主尺寸隐藏的小字，`hiddenByParentIds` 仅列出随主尺寸隐藏的图元。替换来源后，已移除或归属已变的图元不再继承原隐藏选择。所有来源的外部尺寸 ID 必须全局唯一，且记录的 `source` 必须与 `replaceExternalSource()` 参数一致，否则会抛错。
 
 ## 刷新语义锚点
 
@@ -963,15 +981,15 @@ dimensionSystem!.viewport.setFormat({
 
 ### 修改主题
 
-高级主题类型和默认值目前从内核路径导入，尚未由 `@/dimension` 桶文件重导出：
+使用 `@/dimension` 导出的默认主题，按需覆盖颜色和线宽。
 
 ```typescript
-import { SOLVESPACE_DIMENSION_THEME } from '@/dimension/kernel/theme';
+import { SOLVESPACE_DIMENSION_THEME } from '@/dimension';
 
 dimensionSystem!.viewport.setTheme({
   ...SOLVESPACE_DIMENSION_THEME,
   textHeightPx: 13,
-  lineWidthPx: 1.5,
+  dimensionStrokeWidthPx: 1.5,
   colors: {
     ...SOLVESPACE_DIMENSION_THEME.colors,
     normal: '#00e5ff',
@@ -985,9 +1003,6 @@ dimensionSystem!.viewport.setTheme({
 ### 导出 SVG
 
 ```typescript
-dimensionSystem!.notifyViewerChanged();
-await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-
 const svg = dimensionSystem!.exportSvg();
 const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
 const url = URL.createObjectURL(blob);
@@ -999,9 +1014,9 @@ link.click();
 URL.revokeObjectURL(url);
 ```
 
-SVG 导出使用当前已经完成的视口布局。首次渲染前直接导出可能得到空内容，因此应先同步查看器并等待一个动画帧。文字会导出为 LFF 矢量路径，而不是 `<text>`，从而避免接收端字体不一致。
+拾取和 SVG 使用当前已发布的几何与相机投影。来源切换或分帧绘制时，导出仍对应上一次完整画面。第一次发布前导出为空图。需要等待新包时，在替换前用 `viewport.subscribeLayouts` 订阅，收到目标布局后取消订阅。单个动画帧不足以保证大批量绘制完成。文字采用 LFF 矢量路径，避免接收端字体差异。
 
-`exportSvg(exportedAt)` 可传固定时间戳，以生成可重复测试的元数据。
+检视模式会在 SVG 的每组尺寸上保留画面的不透明度，默认可见尺寸为 65%，被遮挡的尺寸为 35%。工程模式保持不透明。导出元数据记录已发布的显示模式、格式、视口尺寸和时间。`exportSvg(exportedAt)` 可传固定时间戳，以便复测。
 
 ### 合成 PNG 或截图
 
@@ -1084,7 +1099,7 @@ type CreateDimensionSystemResult =
 | `discardRecovery()` | 放弃日志命令并采用恢复基线 |
 | `persistDocument(options?)` | 使用仓库保存当前用户文档 |
 | `notifyViewerChanged()` | 同步相机、尺寸、DPR 和模型矩阵 |
-| `setExternalDimensions(records)` | 清空并全量设置所有外部来源 |
+| `focusExternalDimension(id)` | 请求查看器定位到未被临时隐藏的外部记录，无法定位时返回 `false` |
 | `replaceExternalSource(source, records)` | 替换单一外部来源 |
 | `exportSvg(exportedAt?)` | 导出当前布局的 SVG |
 | `refreshAnchors(now?)` | 批量重新解析语义锚点 |
@@ -1124,7 +1139,7 @@ type CreateDimensionSystemResult =
 | 方法 | 说明 |
 | --- | --- |
 | `setDocument(state)` | 替换用户尺寸输入；通常由 facade 自动调用 |
-| `setExternalDimensions(records)` | 替换视口外部输入；通常由注册表自动调用 |
+| `setExternalDimensions(records)` | 全量替换所有外部来源。单一来源用 `system.replaceExternalSource` |
 | `setProjector(projector)` | 更新投影器；通常通过 `notifyViewerChanged()` 调用 |
 | `setTheme(theme)` | 运行时更新主题 |
 | `setFormat(format)` | 运行时更新格式 |
@@ -1132,10 +1147,11 @@ type CreateDimensionSystemResult =
 | `subscribeSelection(listener)` | 监听选择变化 |
 | `setHover(id)` | 更新悬停；通常由指针控制器调用 |
 | `setPreview(input)` | 设置活动编辑预览 |
-| `setExternalHidden(id, hidden)` | 低层视口隐藏；facade 接入应优先使用外部注册表 |
-| `isExternalHidden(id)` | 查询低层视口隐藏状态 |
+| `setExternalHidden(id, hidden)` | 通过共享注册表临时隐藏或恢复指定记录 |
+| `isExternalHidden(id)` | 查询含主尺寸联动的临时隐藏状态 |
 | `hitTest(point, tolerancePx)` | 对当前布局执行屏幕命中 |
 | `getLayouts()` | 获取当前屏幕布局结果 |
+| `subscribeLayouts(listener)` | 完整布局发布后通知，返回取消订阅函数 |
 | `getCanvas()` | 获取尺寸覆盖 Canvas |
 | `placementAtScreen(record, screen)` | 把屏幕拖动位置转换为领域放置意图 |
 | `invalidate(reason)` | 请求按需重排/重绘 |
@@ -1191,7 +1207,9 @@ dimensionSystem!.pointer.setCommitResultHandler((outcome) => {
 | --- | --- |
 | `snapshot` | 当前 `records`、`visibleRecords` 和只读 `hiddenIds` 快照 |
 | `replaceSource(source, records)` | 原子替换一个来源并校验来源和 ID |
+| `visibleRecord(id)` | 查找当前已注册且未被临时隐藏的记录 |
 | `setHidden(id, hidden)` | 设置实例级临时隐藏 |
+| `setHiddenMany(ids, hidden)` | 批量修改显隐，一次发布整组变化 |
 | `isHidden(id)` | 查询临时隐藏状态 |
 | `subscribe(listener)` | 订阅快照；注册时会立即回调一次 |
 | `clear()` | 清空全部来源和隐藏状态 |

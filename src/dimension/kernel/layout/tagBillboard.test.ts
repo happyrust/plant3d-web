@@ -396,6 +396,31 @@ describe('layoutTagBillboard', () => {
     expect(layout.primitives).toEqual(layoutTagBillboard(input, spec, context()).primitives);
   });
 
+  it('reveals a pipe name when zooming to the pipe end of a long leader', () => {
+    const tag: ExplicitTagInput = { style: 'pill', lines: [{ text: 'LV' }], target: [0, 0, 0] };
+    const name: ExplicitLayoutInput = {
+      ...input, labelAnchor: [0, 7.2, 0], textHeightM: 0.008, tag, lod: { tier: 'detail' }, pipe3d: 'tag',
+    };
+    const far = context(100);
+    const close: LayoutContext = {
+      ...far,
+      projector: {
+        ...far.projector,
+        worldPerPixelAt(point: Vec3) {
+          return point[1] === 0 ? 0.0002 : 0.01;
+        },
+      },
+    };
+    expect(layoutTagBillboard(name, tag, far).derived.lodHidden).toBe('detail-far');
+    const visible = layoutTagBillboard(name, tag, close);
+    expect(glyphs(visible).map(run => run.text)).toEqual(['LV']);
+    expect(visible.scenePrimitives.find(p => p.kind === 'scene-line')).toMatchObject({
+      from: { anchor: tag.target }, to: { anchor: tag.target },
+    });
+    // Other annotation families keep their existing close-up gate.
+    expect(layoutTagBillboard({ ...name, pipe3d: undefined }, tag, close).derived.lodHidden).toBe('detail-far');
+  });
+
   it('#138 reveals sub-millimetre detail cards (0.59 mm text, including long-leader offsets) on close-up outside camera.near while keeping mid/far views hidden', () => {
     // Reproduces 24381_38695 member 24381_38940 (0.5928 mm detail cards) at near = 0.1 m (~10,000 px/m).
     const tinyCard: ExplicitLayoutInput = {

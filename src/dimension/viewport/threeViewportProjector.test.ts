@@ -20,6 +20,21 @@ function expectVecClose(
 }
 
 describe('ThreeViewportProjector', () => {
+  it('holds one camera projection even when the viewer mutates its camera in place', () => {
+    const camera = new PerspectiveCamera(50, 1, 0.1, 100);
+    camera.position.z = 2;
+    const projector = new ThreeViewportProjector({
+      camera, designToWorld: new Matrix4(), widthCssPx: 400, heightCssPx: 400, dpr: 1,
+    });
+    const before = projector.project([0, 0, 0]);
+    camera.position.x = 0.4;
+    camera.zoom = 1.25;
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld(true);
+    expect(projector.project([0, 0, 0])).toEqual(before);
+    expectVecClose(projector.unproject(before), [0, 0, 0]);
+  });
+
   it('projects design coordinates through designToWorld in CSS pixels', () => {
     const camera = new OrthographicCamera(-2, 2, 1, -1, 0.1, 100);
     camera.position.set(10, 20, 10);

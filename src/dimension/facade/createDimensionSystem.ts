@@ -1,4 +1,5 @@
 import { GridAnnotationSource } from '../adapters/gridAnnotations';
+import { externalDimensionBounds } from '../adapters/normalizeExternalDimensions';
 import { refreshDocumentAnchors } from '../domain/anchors';
 import { createEmptyDimensionDocument } from '../domain/document';
 import { layoutResultsToSvg } from '../export/svgOverlay';
@@ -6,7 +7,6 @@ import { DimensionPointerController } from '../interaction/pointerController';
 import { DEFAULT_DIMENSION_FORMAT } from '../kernel/format';
 import { SOLVESPACE_DIMENSION_THEME } from '../kernel/theme';
 import { DimensionDocumentSession } from '../services/dimensionDocumentSession';
-import { ExternalDimensionRegistry } from '../services/externalDimensionRegistry';
 import { replayPendingCommands } from '../services/replayPendingCommands';
 import { DimensionViewport } from '../viewport/dimensionViewport';
 import { loadDimensionFont } from '../viewport/loadDimensionFont';
@@ -34,7 +34,7 @@ import type {
 } from '../ports/repository';
 import type { DimensionSnapPort } from '../ports/snapPort';
 import type { DimensionCommandJournal } from '../services/commandJournal';
-import type { ExternalDimensionSource } from '../services/externalDimensionRegistry';
+import type { ExternalDimensionRegistry, ExternalDimensionSource } from '../services/externalDimensionRegistry';
 import type { ReplayPendingCommandsResult } from '../services/replayPendingCommands';
 import type { DimensionFrameBreakdown } from '../viewport/dimensionViewport';
 import type { Camera, Matrix4 } from 'three';
@@ -56,6 +56,9 @@ export type DimensionViewerAdapter = Readonly<{
     dpr: number;
   }>;
   requestRender(): void;
+  /** 用设计坐标包围盒定位，只改变查看器相机。 */
+  focusBounds?(bounds: DesignBox): void;
+  focusPipeBounds?(bounds: DesignBox): void;
   /**
    * Model component boxes (Design Space corners, any orientation) that
    * intersect `region`, for billboard tags to keep clear of. Optional: a host
@@ -119,6 +122,8 @@ export type DimensionSystem = Readonly<{
     records: readonly ExternalDimensionRecord[],
   ): void;
   exportSvg(exportedAt?: number): string;
+  focusExternalDimension(id: string): boolean;
+  focusVisiblePipes(): boolean;
   refreshAnchors(now?: number): Promise<DimensionAnchorRefreshReport>;
   dispose(): void;
 }>;
@@ -215,18 +220,21 @@ export async function createDimensionSystem(
     requestFrame: input.requestFrame,
     cancelFrame: input.cancelFrame,
     requestRender: () => input.viewer.requestRender(),
+    onReturnToPipe: subject => {
+      const group = externalRegistry.snapshot.visibleRecords.filter(record => record.source === 'mbd'
+        && record.mbdSubjectRefno === subject && 'lines' in record.layout
+        && (record.layout.dimension3d || record.layout.tag?.pipeReference));
+      if (group.length) focusRecords(group, 'measurement');
+    },
     ...(obstacles ? { obstacles } : {}),
     ...(occlusion ? { occlusion } : {}),
     ...(input.onFrame ? { onFrame: input.onFrame } : {}),
   });
   viewport.setDocument(session.state);
-  const externalRegistry = new ExternalDimensionRegistry();
+  const { externalRegistry } = viewport;
   const gridAnnotations = new GridAnnotationSource(records => {
     externalRegistry.replaceSource('grid', records);
   });
-  const unsubscribeExternalRegistry = externalRegistry.subscribe(
-    snapshot => viewport.setExternalDimensions(snapshot.visibleRecords),
-  );
   const unsubscribe = session.subscribe(state => viewport.setDocument(state));
 
   const pointer = new DimensionPointerController({
@@ -250,6 +258,19 @@ export async function createDimensionSystem(
   let recoveryBase = initialState;
   let recoveryCommands: readonly DimensionCommand[] | null =
     pendingRecoveryCommands.length > 0 ? pendingRecoveryCommands : null;
+
+  function focusRecords(records: readonly ExternalDimensionRecord[], mode: 'all' | 'measurement' = 'all'): boolean {
+    if (disposed || !input.viewer.focusBounds) return false;
+    const bounds = externalDimensionBounds(records, mode);
+    if (!bounds) return false;
+    if (mode === 'measurement' && input.viewer.focusPipeBounds
+      && records.some(r => r.source === 'mbd' && 'pipe3d' in r.layout && r.layout.pipe3d)) {
+      input.viewer.focusPipeBounds(bounds);
+    } else input.viewer.focusBounds(bounds);
+    bindings.syncProjector();
+    input.viewer.requestRender();
+    return true;
+  }
 
   const getRecoveryPreview = (): ReplayPendingCommandsResult | null => {
     if (!recoveryCommands || disposed) return null;
@@ -346,16 +367,34 @@ export async function createDimensionSystem(
         if (disposed) return;
         externalRegistry.replaceSource(source, records);
       },
+      focusExternalDimension(id): boolean {
+        const record = externalRegistry.visibleRecord(id);
+        return !!record && focusRecords([record], 'measurement');
+      },
+      focusVisiblePipes(): boolean {
+        const { visibleRecords, pipeSubjects, isolatedPipe } = externalRegistry.snapshot;
+        const pipes = visibleRecords.filter(record => record.source === 'mbd'
+          && record.mbdSubjectRefno && pipeSubjects.has(record.mbdSubjectRefno));
+        const measurements = pipes.filter(record => 'lines' in record.layout
+          && (record.layout.dimension3d || record.layout.tag?.pipeReference));
+        if (isolatedPipe && measurements.length) return focusRecords(measurements, 'measurement');
+        return focusRecords(pipes);
+      },
       exportSvg(exportedAt = Date.now()): string {
         if (disposed) throw new Error('Dimension system is disposed');
-        const size = input.viewer.getSize();
+        const frame = viewport.getDisplayFrame();
         return layoutResultsToSvg(
-          viewport.getLayouts(),
+          frame?.layouts ?? [],
           font,
-          theme,
+          frame?.theme ?? theme,
           {
-            formatPolicy: format,
-            viewport: size,
+            formatPolicy: frame?.format ?? format,
+            displayMode: frame?.displayMode ?? viewport.getDisplayMode(),
+            viewport: frame ? {
+              widthCssPx: frame.projector.widthCssPx,
+              heightCssPx: frame.projector.heightCssPx,
+              dpr: frame.projector.dpr,
+            } : input.viewer.getSize(),
             exportedAt,
           },
         );
@@ -367,7 +406,6 @@ export async function createDimensionSystem(
         gridAnnotations.clear();
         bindings.dispose();
         unsubscribe();
-        unsubscribeExternalRegistry();
         viewport.dispose();
       },
     },

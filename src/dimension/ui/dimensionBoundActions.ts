@@ -1,3 +1,4 @@
+import { externalDimensionCategory } from '../adapters/normalizeExternalDimensions';
 import { canEditUserDimension } from '../domain/permissions';
 import { dimensionAnchorSlots } from '../interaction/editSession';
 
@@ -16,6 +17,7 @@ export type DimensionBoundAction =
   | 'remove-last-chain-anchor'
   | 'restore-auto-layout'
   | 'hide-external'
+  | 'view-mbd-chain'
   | DimensionRebindAction;
 
 export function isDimensionRebindAction(
@@ -36,11 +38,17 @@ export function isExternalDimensionRecord(
   return 'sourceLabel' in item && 'layout' in item;
 }
 
+export function isMbdChainSegment(item: ExternalDimensionRecord): boolean {
+  if (item.source !== 'mbd' || !item.chainId || externalDimensionCategory(item) !== 'dimension') return false;
+  return 'lines' in item.layout ? !item.layout.arcs?.length : item.layout.kind === 'linear';
+}
+
 export function getDimensionBoundActions(
   item: UserDimensionRecord | ExternalDimensionRecord,
   user: { id: string; role: string } | null,
 ): readonly DimensionBoundAction[] {
   if (isExternalDimensionRecord(item)) {
+    if (isMbdChainSegment(item)) return ['select', 'view-mbd-chain', 'hide-external'];
     return ['select', 'hide-external'];
   }
   if (!canEditUserDimension(user, item)) return ['select'];

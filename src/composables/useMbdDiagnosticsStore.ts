@@ -1,18 +1,19 @@
 import { shallowRef } from 'vue';
 import type { ShallowRef } from 'vue';
 
-import type { MbdV2Isoline, MbdV2Issue, MbdV2SourceVersion } from '@/dimension';
+import type { MbdPipeReference, MbdV2Isoline, MbdV2Issue, MbdV2SourceVersion } from '@/dimension';
 
 export type MbdDiagnosticsChannel = 'api';
 
 /**
- * 一个 BRAN 包的逐源诊断视图（多 BRAN 同屏，2026-11-02）：`mbd_refno=A,B`
- * 时每个来源一包，字段与顶层聚合快照同名、但只覆盖本包。`refno` 是包级
- * 归因的锚点——`issues[].refno` 指向的是构件不是包，按包拆开展示只能靠它。
+ * 每个已处理输入保留一条诊断。多个子构件可指向同一个标注包，只有第一份计入聚合结果。
+ * `issues[].refno` 指向产生问题的构件，标注包归属由 `subject` 给出。
  */
 export type MbdDiagnosticsSourceSnapshot = Readonly<{
-  /** 该包的 BRAN refno（`mbd_refno` 列表里那一项，已归一化）。 */
+  /** 输入对象的 refno（`mbd_refno` 列表里那一项，已归一化）。 */
   refno: string;
+  /** 无线性尺寸管包的端点参考，独立于视口分级和图元筛选。 */
+  pipeReference?: MbdPipeReference;
   /** 该包后端排版 issues，对标 PML wronglines。 */
   issues: readonly MbdV2Issue[];
   /** 该包通道与映射层跳过的图元诊断。 */
@@ -68,9 +69,9 @@ export type MbdDiagnosticsSnapshot = Readonly<{
    * refno，与旧语义一致。无来源时为 null。
    */
   sourceId: string | null;
-  /** 聚合视图：各源 `issues` 按 `mbd_refno` 顺序拼接。 */
+  /** 聚合视图：各包的诊断按首次出现顺序拼接，已归并的输入不重复计数。 */
   issues: readonly MbdV2Issue[];
-  /** 聚合视图：各源 `skipped` 按 `mbd_refno` 顺序拼接。 */
+  /** 每个标注包的跳过明细只计一次。 */
   skipped: readonly Readonly<{ id: string; reason: string }>[];
   /** 聚合视图：第一个非空源的排版模式；全缺省时为 null。 */
   layoutMode: string | null;
@@ -88,7 +89,7 @@ export type MbdDiagnosticsSnapshot = Readonly<{
   isolines: readonly MbdV2Isoline[];
   /** 聚合视图：任一源失败时的汇总句（单源即原句）；全部成功时为 null。 */
   loadError: string | null;
-  /** 按包拆开的逐源视图（多 BRAN 同屏）；单源时一项，无来源或旧调用方未给时为空数组。 */
+  /** 按输入顺序保留归属、归并去向和失败原因，无来源或旧调用方未给时为空数组。 */
   sources: readonly MbdDiagnosticsSourceSnapshot[];
   /**
    * 超过单次装载对象上限（#136，缺省前 32 个对象）而暂未拉取的对象 refno 列表（保序）；

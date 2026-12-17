@@ -107,6 +107,8 @@ function createSystem() {
     acceptRecovery: vi.fn(),
     discardRecovery: vi.fn(),
     exportSvg: vi.fn(() => '<svg/>'),
+    focusVisiblePipes: vi.fn(() => true),
+    focusExternalDimension: vi.fn(() => true),
     setSelection,
   };
 }
@@ -131,6 +133,69 @@ function draftInput(host: HTMLElement): HTMLInputElement {
 }
 
 describe('DimensionPanelDock', () => {
+  it('finds a folded tag or a short reading, switches isolation and retains individual visibility', async () => {
+    const system = createSystem();
+    const record = (id: string, owner: string, text: string, tag = false): ExternalDimensionRecord => ({
+      id, source: 'mbd', sourceLabel: id, role: 'external', mbdSubjectRefno: owner,
+      category: tag ? 'annotation' : 'dimension',
+      layout: {
+        id, labelPinned: true, role: 'external', formattedLabel: text,
+        lines: [], labelAnchor: [0, 0, 0], arrowLines: [],
+        ...(tag ? { pipe3d: 'tag', tag: { style: 'card', lines: [{ text }] } } : { pipe3d: 'dimension' }),
+      },
+    });
+    const records = [
+      record('length', '1_1', '6.55'), record('card', '1_1', 'Tail', true), record('next', '1_2', '120'),
+    ];
+    system.externalRegistry.replaceSource('mbd', records);
+    mocks.dimensionSystem.value = system;
+    window.history.replaceState({}, '', '/?show_refno=1_1,1_2');
+    const host = mountPanel();
+    const click = async (selector: string) => {
+      host.querySelector<HTMLButtonElement>(selector)!.click();
+      await nextTick();
+    };
+    system.emitLayouts([
+      { dimensionId: 'length', derived: { lodHidden: 'short-line' } },
+      { dimensionId: 'card', derived: { lodHidden: 'dense-tag' } },
+    ]);
+    await click('[data-testid="mbd-pipes-toggle"]');
+    const search = async (value: string) => {
+      const input = host.querySelector<HTMLInputElement>('[data-testid="mbd-pipes"] input')!;
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+      await nextTick();
+    };
+    await search('1/1');
+    expect(host.querySelectorAll('[data-pipe]')).toHaveLength(1);
+    await click('[data-pipe="1_1"] .summary');
+    expect(host.querySelector('[data-pipe-item="card"]')?.textContent).toContain('已收纳');
+    await search('6.55');
+    expect(host.querySelectorAll('[data-pipe-item]')).toHaveLength(1);
+    await click('[data-pipe-item="length"]');
+    expect(system.focusExternalDimension).toHaveBeenCalledWith('length');
+    await search('tail');
+    await click('[data-pipe-item="card"]');
+    expect(system.setSelection).toHaveBeenLastCalledWith('card');
+    await click('[data-isolate="1_1"]');
+    expect(system.focusVisiblePipes).toHaveBeenCalledOnce();
+    expect(system.externalRegistry.snapshot.isolatedPipe).toBe('1_1');
+    system.externalRegistry.setHidden('length', true);
+    await search('1_2');
+    await click('[data-pipe="1_2"] .summary');
+    await click('[data-pipe-item="next"]');
+    expect(system.externalRegistry.snapshot.isolatedPipe).toBe('1_2');
+    await click('[data-testid="mbd-pipes-restore"]');
+    expect(system.externalRegistry.snapshot.isolatedPipe).toBeNull();
+    await search('');
+    await click('[data-pipe="1_1"] .summary');
+    expect(host.querySelector<HTMLButtonElement>('[data-pipe-item="length"]')!.disabled).toBe(true);
+    system.externalRegistry.replaceSource('mbd', [records[0]!]);
+    await nextTick();
+    expect(host.querySelector('[data-testid="mbd-pipes-toggle"]')).not.toBeNull();
+    expect(host.querySelector('[data-isolate]')).toBeNull();
+  });
+
   it('loads business pipe tags, preserves provenance and missing fields, and isolates persisted/late responses', async () => {
     const store = usePipeInformationStore();
     store.detachPersistence(); store.clear();
@@ -1027,6 +1092,76 @@ describe('DimensionPanelDock', () => {
     }
   });
 
+  it('keeps child inputs traceable without merging isolines or double counting diagnostics', async () => {
+    const system = createSystem();
+    mocks.dimensionSystem.value = system;
+    const diagnostics = useMbdDiagnosticsStore();
+    const sync = createMbdExternalSync({
+      diagnostics,
+      getSearch: () => '?mbd_refno=2_21,2_22,1_11,3_31,4_41&mbd_limit=4',
+      emitToast: vi.fn(),
+      fetchPipeData: async refno => {
+        const subject = refno.startsWith('2_') ? '2_20' : refno.startsWith('1_') ? '1_10' : '3_30';
+        return {
+          ok: true, diagnostics: [],
+          data: {
+            version: 'v2', input_refno: refno, branch_refno: subject,
+            annotation_type: 'em4_pipe', subject: { refno: subject.replace('_', '/'), noun: 'BRAN' },
+            meta: {
+              geometry_space: 'design_m', notes: [], coverage: ['linear_dim'],
+              isolines: subject === '3_30' ? [] : [{
+                index: 0, od_mm: subject === '2_20' ? 114.3 : 60.3, cheight_mm: 25, members: [subject],
+              }],
+            },
+            issues: subject === '2_20' ? [{ id: 'dropped', severity: 'warning', category: 'data',
+              rule_id: 'contract.invalid_primitive', message: '样本' }] : [],
+            primitives: [{ kind: 'linear_dim', id: 'dim', text: '250', isoline_idx: 0,
+              start: [0, 0, 0], end: [0.25, 0, 0], extension_lines: [], arrow_lines: [], label_anchor: [0.125, 0, 0] }],
+          },
+        };
+      },
+    });
+    await sync.sync({ replaceExternalSource: (source, records) => system.externalRegistry.replaceSource(source, records) });
+    const host = mountPanel();
+    await nextTick();
+    const headers = [...host.querySelectorAll('[data-group]')].map(el => el.getAttribute('data-group'));
+    expect(headers).toEqual(['用户尺寸', '2_20 直段 0 · 成员 1 · 字高 25 mm · OD 114.3 mm',
+      '1_10 直段 0 · 成员 1 · 字高 25 mm · OD 60.3 mm', '3_30 直段 0']);
+    expect(host.querySelectorAll('[data-incomplete-refno]')).toHaveLength(3);
+    expect(host.querySelector('[data-incomplete-refno="2_20"]')).not.toBeNull();
+    expect(host.querySelectorAll('[data-issue-id="dropped"]')).toHaveLength(1);
+    expect(host.querySelector('[data-testid="mbd-dropped-primitives-summary"]')?.textContent).toContain('拿掉了 1 处');
+    expect(host.querySelector('[data-testid="mbd-diagnostics-source"][data-refno="2_22"]')?.textContent)
+      .toContain('已归并至 2_20');
+    expect(host.querySelector('[data-testid="mbd-batch-limit-summary"]')?.textContent).toContain('4 / 5');
+    expect(host.querySelector('[data-testid="mbd-subject-summary"]')?.textContent).toContain('3 个归属对象');
+  });
+
+  it('shows each input’s owner even without warnings, including a single child input', async () => {
+    mocks.dimensionSystem.value = createSystem();
+    const diagnostics = useMbdDiagnosticsStore();
+    const source = (refno: string, subject: string) => ({
+      refno, subject: { refno: subject, noun: 'BRAN' }, issues: [], skipped: [],
+      loadError: null, sourceVersion: null, isolines: [], notes: [], layoutMode: null,
+    });
+    const first = source('2_21', '2/20');
+    diagnostics.set({ channel: 'api', sourceId: '2_21', sources: [first], issues: [], skipped: [] });
+    const host = mountPanel();
+    const summary = () => host.querySelector('[data-testid="mbd-subject-summary"]');
+    expect(summary()?.textContent).toContain('输入 2_21 → 归属对象 2_20');
+    diagnostics.set({
+      channel: 'api', sourceId: '2_21,3_31', sources: [first, source('3_31', '3_30')], issues: [], skipped: [],
+    });
+    await nextTick();
+    summary()?.querySelector('button')!.click();
+    await nextTick();
+    await nextTick();
+    expect(host.querySelector('[data-testid="mbd-diagnostics"]')?.hasAttribute('open')).toBe(true);
+    expect(document.activeElement?.textContent).toContain('2_21 → 2_20');
+    expect(host.querySelector('[data-testid="mbd-diagnostics-source"][data-refno="3_31"]')?.textContent)
+      .toContain('3_31 → 3_30');
+  });
+
   /** B3：部分显示开关只改 URL，并派发 popstate 让同步层重新拉取。 */
   it('writes ?mbd_partial=1 from the partial-display toggle', async () => {
     const system = createSystem();
@@ -1249,7 +1384,84 @@ describe('DimensionPanelDock', () => {
     }
   });
 
+  it('lists one end reference per accepted subject and clears the summary on a source change', async () => {
+    mocks.dimensionSystem.value = createSystem();
+    const diagnostics = useMbdDiagnosticsStore();
+    const source = {
+      issues: [], skipped: [], notes: [], layoutMode: null, sourceVersion: null, isolines: [], loadError: null,
+      subject: { refno: '24381/1', noun: 'BRAN' }, pipeReference: { kind: 'chord', distanceMm: 14.123 } as const,
+    };
+    diagnostics.set({
+      channel: 'api', sourceId: 'A,B,C,D', issues: [], skipped: [],
+      sources: [
+        { ...source, refno: 'A' },
+        { ...source, refno: 'B', deduplicatedInto: '24381_1' },
+        { ...source, refno: 'C', subject: null, pipeReference: { kind: 'unset' } },
+        { ...source, refno: 'D', loadError: 'error' },
+      ],
+    });
+    const host = mountPanel();
+    await nextTick();
+    const rows = [...host.querySelectorAll('[data-testid="mbd-pipe-reference"]')];
+    expect(rows.map(el => el.getAttribute('data-refno'))).toEqual(['24381_1', 'C']);
+    expect(rows[0]!.textContent).toContain('端点直距 14.12 mm');
+    expect(rows[1]!.textContent).toContain('端点未设置');
+    diagnostics.clear();
+    await nextTick();
+    expect(host.querySelector('[data-testid="mbd-pipe-references"]')).toBeNull();
+  });
+
   describe('show_refno geometry list', () => {
+    it('tracks additions, removal and history changes until pinned or explicitly disabled', async () => {
+      mocks.dimensionSystem.value = createSystem();
+      window.history.replaceState({}, '', '/?show_refno=A');
+      try {
+        const host = mountPanel();
+        await nextTick();
+        expect(chips(host)).toEqual(['A']);
+        const draft = host.querySelector<HTMLInputElement>('[data-testid="show-refno-draft"]')!;
+        draft.value = 'B';
+        draft.dispatchEvent(new Event('input'));
+        await nextTick();
+        host.querySelector<HTMLButtonElement>('[data-testid="show-refno-append"]')!.click();
+        await nextTick();
+        expect(chips(host)).toEqual(['A', 'B']);
+        host.querySelector<HTMLButtonElement>('[data-testid="show-refno-chip-remove"]')!.click();
+        await nextTick();
+        expect(chips(host)).toEqual(['B']);
+        for (const [params, expected] of [
+          ['?show_refno=A,B', ['A', 'B']],
+          ['?show_refno=B&mbd_refno=C', ['C']],
+          ['?show_refno=B&mbd_refno=', []],
+          ['?show_refno=A&mbd_auto=0', []],
+          ['?show_refno=B', ['B']],
+        ] as const) {
+          window.history.replaceState({}, '', '/' + params);
+          window.dispatchEvent(new Event('popstate'));
+          await nextTick();
+          expect(chips(host)).toEqual(expected);
+        }
+      } finally {
+        window.history.replaceState({}, '', '/');
+      }
+    });
+
+    it('can hide automatic measurements and resume following the model', async () => {
+      mocks.dimensionSystem.value = createSystem();
+      window.history.replaceState({}, '', '/?show_refno=24381_145018');
+      const host = mountPanel();
+      await nextTick();
+      const hide = host.querySelector<HTMLButtonElement>('[data-testid="mbd-refno-hide"]')!;
+      expect(hide.disabled).toBe(false);
+      hide.click();
+      await nextTick();
+      expect(hide.disabled).toBe(true);
+      host.querySelector<HTMLButtonElement>('[data-testid="mbd-follow-model"]')!.click();
+      await nextTick();
+      expect(hide.disabled).toBe(false);
+      expect(window.location.search).toBe('?show_refno=24381_145018');
+    });
+
     function showChips(host: HTMLElement): string[] {
       return [...host.querySelectorAll('[data-testid="show-refno-chip"]')]
         .map(node => node.getAttribute('data-refno') ?? '');

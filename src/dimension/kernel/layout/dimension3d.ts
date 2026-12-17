@@ -99,6 +99,7 @@ export function layoutDimension3d(
   input: ExplicitLayoutInput,
   spec: ExplicitDimension3dInput,
   context: LayoutContext,
+  recoverSecondary = false,
 ): LayoutResult {
   const { theme, projector, font } = context;
   const rules = theme.dimension3d;
@@ -128,7 +129,7 @@ export function layoutDimension3d(
   // than its own value text.
   // Only the secondary floor applies here (no detail tier for 3D running
   // dimensions); `metresPerPixel` is already finite and positive.
-  if (lodSecondaryFar(input.lod, lodProjectedPx, theme)) {
+  if (!recoverSecondary && lodSecondaryFar(input.lod, lodProjectedPx, theme)) {
     return hidden('secondary-far');
   }
 
@@ -204,8 +205,8 @@ export function layoutDimension3d(
   const foreshortened = baselinePx < rules.foreshortenRatio * idealHeightPx;
 
   const arrowLength = rules.arrowLengthH * h;
-  const arrowHalfWidth = arrowLength
-    * Math.tan((theme.arrowHalfAngleDeg * Math.PI) / 180);
+  const arrowCapPx = rules.arrowLengthH * theme.sourceTextHeightMaxPx;
+  const arrowSlope = Math.tan((theme.arrowHalfAngleDeg * Math.PI) / 180);
   const arrowLengthPx = arrowLength / metresPerPixel;
   const fits = lineLengthPx
     >= labelWidthPx + 2 * arrowLengthPx + rules.outsideClearancePx;
@@ -226,11 +227,17 @@ export function layoutDimension3d(
     alongOffsetM: number;
     extraTailM: number;
     extraLiftM: number;
+    extraGapM?: number;
   }>;
 
+  // The line, both extensions and both heads depend only on the lift and
+  // the direction of the heads. Reuse those projections across label positions
+  // in a dense search, scoped to this one pass and camera.
+  type RowProjection = { scene: ScenePrimitive[]; screen: ScreenLine[] };
   const buildCandidate = (
     cand: CandidateSpec,
     baseGlyphOrigin: Vec2 | null,
+    rows?: Map<number, RowProjection>,
   ): Readonly<{ layout: LayoutResult; glyphOrigin: Vec2; clipped: boolean }> => {
     const liftedStart = cand.extraLiftM > 0
       ? add3(lineStart, scale3(normal, cand.extraLiftM))
@@ -244,45 +251,75 @@ export function layoutDimension3d(
     const line = (from: Vec3, to: Vec3, part: ScreenLinePart): void => {
       primitives.push(makeSceneLine(sceneVertex(from), sceneVertex(to), part, styleRole));
     };
-    line(liftedStart, liftedEnd, 'dimension');
-    for (const [pipe, end] of [[spec.from, liftedStart], [spec.to, liftedEnd]] as const) {
-      line(
-        add3(pipe, scale3(normal, extensionStart)),
-        add3(end, scale3(normal, overshoot)),
-        'extension',
-      );
-    }
-    // Filled heads in the text plane; `outside` flips them to point inwards
-    // from beyond the extension lines and adds the tails they sit on.
     const inward = cand.outside ? -1 : 1;
-    const head = (tip: Vec3, towards: Vec3): SceneTriangle => {
-      const base = add3(tip, scale3(towards, arrowLength * inward));
-      return {
-        kind: 'scene-triangle',
-        points: [
-          sceneVertex(tip),
-          sceneVertex(add3(base, scale3(up, arrowHalfWidth))),
-          sceneVertex(add3(base, scale3(up, -arrowHalfWidth))),
-        ],
-        part: 'arrow',
-        styleRole,
+    let row = rows?.get(cand.extraLiftM);
+    if (row) {
+      primitives.push(...row.scene);
+    } else {
+      line(liftedStart, liftedEnd, 'dimension');
+      for (const [pipe, end] of [[spec.from, liftedStart], [spec.to, liftedEnd]] as const) {
+        line(
+          add3(pipe, scale3(normal, extensionStart)),
+          add3(end, scale3(normal, overshoot)),
+          'extension',
+        );
+      }
+      // Filled heads in the text plane; `outside` flips them to point inwards
+      // from beyond the extension lines and adds the tails they sit on.
+      const head = (tip: Vec3, towards: Vec3): SceneTriangle => {
+        // Perspective can put one end much closer to the eye than the
+        // midpoint used for text sizing. Keep the tip at the true end of the row.
+        const cap = input.pipe3d === 'dimension' ? arrowCapPx * projector.worldPerPixelAt(tip) : 0;
+        const length = cap > 0 ? Math.min(arrowLength, cap) : arrowLength;
+        const arrowHalfWidth = length * arrowSlope;
+        const base = add3(tip, scale3(towards, length * inward));
+        return {
+          kind: 'scene-triangle',
+          points: [
+            sceneVertex(tip),
+            sceneVertex(add3(base, scale3(up, arrowHalfWidth))),
+            sceneVertex(add3(base, scale3(up, -arrowHalfWidth))),
+          ],
+          part: 'arrow',
+          styleRole,
+        };
       };
-    };
-    primitives.push(head(liftedStart, along), head(liftedEnd, scale3(along, -1)));
+      primitives.push(head(liftedStart, along), head(liftedEnd, scale3(along, -1)));
+      if (rows) {
+        const screen = projectScenePrimitives(primitives, projector, font).filter(p => p.kind === 'line');
+        row = { scene: primitives.slice(), screen };
+        rows.set(cand.extraLiftM, row);
+      }
+    }
+
+    let foot = liftedMid;
+    let textCentre = liftedMid;
     if (cand.outside) {
       const startTail = cand.outside === 'start' ? tail + cand.extraTailM : tail;
       const endTail = cand.outside === 'end' ? tail + cand.extraTailM : tail;
-      line(liftedStart, add3(liftedStart, scale3(along, -startTail)), 'dimension');
-      line(liftedEnd, add3(liftedEnd, scale3(along, endTail)), 'dimension');
+      const start = add3(liftedStart, scale3(along, -startTail));
+      const end = add3(liftedEnd, scale3(along, endTail));
+      line(liftedStart, start, 'dimension');
+      line(liftedEnd, end, 'dimension');
+      foot = cand.outside === 'start' ? start : end;
+      const offset = tail + cand.extraTailM + textWidthM / 2;
+      textCentre = cand.outside === 'start'
+        ? add3(liftedStart, scale3(along, -offset))
+        : add3(liftedEnd, scale3(along, offset));
+    } else if (cand.alongOffsetM !== 0) {
+      textCentre = add3(liftedMid, scale3(along, cand.alongOffsetM));
+      foot = textCentre;
     }
 
-    const textCentre = cand.outside === 'start'
-      ? add3(liftedStart, scale3(along, -(tail + cand.extraTailM + textWidthM / 2)))
-      : cand.outside === 'end'
-        ? add3(liftedEnd, scale3(along, tail + cand.extraTailM + textWidthM / 2))
-        : cand.alongOffsetM !== 0
-          ? add3(liftedMid, scale3(along, cand.alongOffsetM))
-          : liftedMid;
+    // Keep a detached value connected to the same tail (or its foot on the
+    // dimension line). Build the leader in the text plane so it reprojects too.
+    if (cand.extraGapM) {
+      const rise = scale3(up, cand.extraGapM);
+      const elbow = add3(foot, rise);
+      line(foot, elbow, 'leader');
+      textCentre = add3(textCentre, rise);
+      if (cand.outside) line(elbow, textCentre, 'leader');
+    }
     const origin = add3(textCentre, scale3(up, rules.textGapH * h));
     let glyphScene: SceneGlyphRun;
     let textQuad: Quad | null = null;
@@ -312,13 +349,11 @@ export function layoutDimension3d(
     }
     primitives.push(glyphScene);
 
-    const projected = projectScenePrimitives(primitives, projector, font);
-    const lines = projected.filter(
-      (primitive): primitive is ScreenLine => primitive.kind === 'line',
-    );
-    const glyph = projected.find(
-      (primitive): primitive is ScreenGlyphRun => primitive.kind === 'glyph-run',
-    )!;
+    const projected = row
+      ? [...row.screen, ...projectScenePrimitives(primitives.slice(row.scene.length), projector, font)]
+      : projectScenePrimitives(primitives, projector, font);
+    const lines = projected.filter((p): p is ScreenLine => p.kind === 'line');
+    const glyph = projected.find((p): p is ScreenGlyphRun => p.kind === 'glyph-run')!;
     const hitRegions: HitRegion[] = [
       ...lines.map(item => makeLineHitRegion(item, theme.dimensionStrokeWidthPx)),
       makeGlyphHitRegion(glyph),
@@ -361,11 +396,37 @@ export function layoutDimension3d(
     return baseBuilt.layout;
   }
 
-  return registerDeclutterAlternates(baseBuilt.layout, () => {
-    const stepM = textWidthM + 1.2 * h;
+  const stepM = textWidthM + 1.2 * h;
+  const maxSlide = (segmentLengthM - 2 * arrowLength - textWidthM) / 2 - 0.15 * h;
+
+  // For a protected tip, try both ends before detaching the value. Prefer
+  // shorter leaders, then smaller lifts of the dimension line.
+  function* densePositions(inkOverlap: boolean): Iterable<CandidateSpec> {
+    const first = defaultOutside ?? 'end';
+    const sides = [first, first === 'start' ? 'end' : 'start'] as const;
+    const offsets = maxSlide > 0 ? [0, maxSlide, -maxSlide] : [0];
+    const rowM = rules.rowSpacingH * h;
+    // Extra whole rows are reserved for remaining text-on-text contacts.
+    const lifts = inkOverlap ? [0, 0.5, 1, 1.5, 2, 3, 4, 5] : [0, 0.5, 1, 1.5, 2];
+    for (const gap of [0, 0.5, 1, 1.5]) {
+      const extraGapM = gap * rowM;
+      for (const lift of lifts) {
+        const extraLiftM = lift * rowM;
+        if (!defaultOutside) {
+          for (const alongOffsetM of offsets) {
+            yield { outside: undefined, alongOffsetM, extraTailM: 0, extraLiftM, extraGapM };
+          }
+        }
+        for (const extraTailM of [0, rowM, stepM]) {
+          for (const outside of sides) yield { outside, alongOffsetM: 0, extraTailM, extraLiftM, extraGapM };
+        }
+      }
+    }
+  }
+
+  function positions(obstacle: 'label' | 'stroke'): CandidateSpec[] {
     const specs: CandidateSpec[] = [];
     if (defaultOutside === undefined) {
-      const maxSlide = (segmentLengthM - 2 * arrowLength - textWidthM) / 2 - 0.15 * h;
       if (maxSlide >= 0.35 * h) {
         specs.push(
           { outside: undefined, alongOffsetM: maxSlide, extraTailM: 0, extraLiftM: 0 },
@@ -378,36 +439,67 @@ export function layoutDimension3d(
           );
         }
       }
-      specs.push(
-        { outside: 'end', alongOffsetM: 0, extraTailM: 0, extraLiftM: 0 },
-        { outside: 'start', alongOffsetM: 0, extraTailM: 0, extraLiftM: 0 },
-        { outside: 'end', alongOffsetM: 0, extraTailM: stepM, extraLiftM: 0 },
-        { outside: 'start', alongOffsetM: 0, extraTailM: stepM, extraLiftM: 0 },
-        { outside: undefined, alongOffsetM: 0, extraTailM: 0, extraLiftM: 1.5 * h },
-        { outside: undefined, alongOffsetM: 0, extraTailM: 0, extraLiftM: 3.0 * h },
-      );
+      if (obstacle === 'stroke') {
+        // Keep an internal reading inside its endpoints. A parallel row can
+        // cover every position along the line, so try a centred lift first.
+        const slides = specs.slice();
+        for (const rows of [1, 2]) {
+          for (const slide of slides) specs.push({ ...slide, extraLiftM: rows * rules.rowSpacingH * h });
+        }
+        specs.unshift(
+          { outside: undefined, alongOffsetM: 0, extraTailM: 0, extraLiftM: rules.rowSpacingH * h },
+          { outside: undefined, alongOffsetM: 0, extraTailM: 0, extraLiftM: 2 * rules.rowSpacingH * h },
+        );
+      } else {
+        specs.push(
+          { outside: 'end', alongOffsetM: 0, extraTailM: 0, extraLiftM: 0 },
+          { outside: 'start', alongOffsetM: 0, extraTailM: 0, extraLiftM: 0 },
+          { outside: 'end', alongOffsetM: 0, extraTailM: stepM, extraLiftM: 0 },
+          { outside: 'start', alongOffsetM: 0, extraTailM: stepM, extraLiftM: 0 },
+          { outside: undefined, alongOffsetM: 0, extraTailM: 0, extraLiftM: 1.5 * h },
+          { outside: undefined, alongOffsetM: 0, extraTailM: 0, extraLiftM: 3.0 * h },
+        );
+      }
     } else {
       const primarySide: 'start' | 'end' = defaultOutside;
       const oppositeSide: 'start' | 'end' = defaultOutside === 'end' ? 'start' : 'end';
-      specs.push(
-        { outside: oppositeSide, alongOffsetM: 0, extraTailM: 0, extraLiftM: 0 },
-        { outside: primarySide, alongOffsetM: 0, extraTailM: stepM, extraLiftM: 0 },
-        { outside: oppositeSide, alongOffsetM: 0, extraTailM: stepM, extraLiftM: 0 },
-        { outside: primarySide, alongOffsetM: 0, extraTailM: 2 * stepM, extraLiftM: 0 },
-        { outside: oppositeSide, alongOffsetM: 0, extraTailM: 2 * stepM, extraLiftM: 0 },
-        { outside: primarySide, alongOffsetM: 0, extraTailM: 0, extraLiftM: 1.6 * h },
-        { outside: oppositeSide, alongOffsetM: 0, extraTailM: 0, extraLiftM: 1.6 * h },
-        { outside: primarySide, alongOffsetM: 0, extraTailM: stepM, extraLiftM: 1.6 * h },
-        { outside: oppositeSide, alongOffsetM: 0, extraTailM: stepM, extraLiftM: 1.6 * h },
-        { outside: primarySide, alongOffsetM: 0, extraTailM: 0, extraLiftM: 3.2 * h },
-        { outside: oppositeSide, alongOffsetM: 0, extraTailM: 0, extraLiftM: 3.2 * h },
-      );
+      if (obstacle === 'stroke') {
+        // A short dimension has its arrows outside already. Keep the value
+        // on the same end and leave the opposite end to the adjacent span.
+        specs.push(
+          { outside: primarySide, alongOffsetM: 0, extraTailM: 0, extraLiftM: rules.rowSpacingH * h },
+          { outside: primarySide, alongOffsetM: 0, extraTailM: stepM, extraLiftM: 0 },
+          { outside: primarySide, alongOffsetM: 0, extraTailM: 0, extraLiftM: 2 * rules.rowSpacingH * h },
+          { outside: primarySide, alongOffsetM: 0, extraTailM: stepM, extraLiftM: rules.rowSpacingH * h },
+          { outside: primarySide, alongOffsetM: 0, extraTailM: 2 * stepM, extraLiftM: 0 },
+        );
+      } else {
+        specs.push(
+          { outside: oppositeSide, alongOffsetM: 0, extraTailM: 0, extraLiftM: 0 },
+          { outside: primarySide, alongOffsetM: 0, extraTailM: stepM, extraLiftM: 0 },
+          { outside: oppositeSide, alongOffsetM: 0, extraTailM: stepM, extraLiftM: 0 },
+          { outside: primarySide, alongOffsetM: 0, extraTailM: 2 * stepM, extraLiftM: 0 },
+          { outside: oppositeSide, alongOffsetM: 0, extraTailM: 2 * stepM, extraLiftM: 0 },
+          { outside: primarySide, alongOffsetM: 0, extraTailM: 0, extraLiftM: 1.6 * h },
+          { outside: oppositeSide, alongOffsetM: 0, extraTailM: 0, extraLiftM: 1.6 * h },
+          { outside: primarySide, alongOffsetM: 0, extraTailM: stepM, extraLiftM: 1.6 * h },
+          { outside: oppositeSide, alongOffsetM: 0, extraTailM: stepM, extraLiftM: 1.6 * h },
+          { outside: primarySide, alongOffsetM: 0, extraTailM: 0, extraLiftM: 3.2 * h },
+          { outside: oppositeSide, alongOffsetM: 0, extraTailM: 0, extraLiftM: 3.2 * h },
+        );
+      }
     }
-    const out: LayoutResult[] = [];
-    for (const candidateSpec of specs) {
-      const built = buildCandidate(candidateSpec, baseBuilt.glyphOrigin);
-      if (!built.clipped) out.push(built.layout);
+    return specs;
+  }
+
+  return registerDeclutterAlternates(baseBuilt.layout, function* (obstacle) {
+    const dense = obstacle === 'dense' || obstacle === 'ink-overlap';
+    const specs = dense ? densePositions(obstacle === 'ink-overlap') : positions(obstacle);
+    const inside = dense ? new Map<number, RowProjection>() : undefined;
+    const outside = dense ? new Map<number, RowProjection>() : undefined;
+    for (const candidate of specs) {
+      const built = buildCandidate(candidate, baseBuilt.glyphOrigin, candidate.outside ? outside : inside);
+      if (!built.clipped) yield built.layout;
     }
-    return out;
   });
 }

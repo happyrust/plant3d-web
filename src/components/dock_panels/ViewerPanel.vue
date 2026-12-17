@@ -81,6 +81,7 @@ import MeasurementContextMenu from '@/components/tools/MeasurementContextMenu.vu
 import MeasurementOverlayBar from '@/components/tools/MeasurementOverlayBar.vue';
 import MeasurementWizard from '@/components/tools/MeasurementWizard.vue';
 import ObjectMeasureDrawer from '@/components/tools/ObjectMeasureDrawer.vue';
+import { modelMbdRefnos, useMbdModelTargets } from '@/composables/mbdModelTargets';
 import { modelLoadSessionView, requestStopModelLoad } from '@/composables/modelLoadSession';
 import { useAnnotationBindingResolve } from '@/composables/useAnnotationBindingResolve';
 import { reviewPersistenceScope } from '@/composables/useAnnotationDraftScopeSync';
@@ -110,7 +111,7 @@ import {
   startGenModelV1UpdateNotice,
 } from '@/composables/useGenModelV1UpdateNotice';
 import { useGetWorkMeasurementSync } from '@/composables/useGetWorkMeasurementSync';
-import { forgetLoadedNode, resetLoadedNodes } from '@/composables/useLoadedNodeStatus';
+import { forgetLoadedNode, resetLoadedNodes, useLoadedNodeStatus } from '@/composables/useLoadedNodeStatus';
 import { useMbdDiagnosticsStore } from '@/composables/useMbdDiagnosticsStore';
 import {
   createMbdExternalSync,
@@ -134,6 +135,7 @@ import {
   resetGetWorkRegistry,
 } from '@/composables/useModelGetWork';
 import { useModelLoadStatus } from '@/composables/useModelLoadStatus';
+import { getModelTreeInstance } from '@/composables/useModelTreeStore';
 import { usePipeDistanceStore } from '@/composables/usePipeDistanceStore';
 import { usePipeInformationStore } from '@/composables/usePipeInformationStore';
 import { collectPtsetEntries } from '@/composables/usePtsetVisualizationEntries';
@@ -164,6 +166,7 @@ import {
 import { createDimensionFrameRecorder } from '@/debug/dimensionFrameStats';
 import { pipeInformationToExternalDimensions } from '@/dimension';
 import {
+  PIPE_DISPLAY_POLICY,
   branClearanceTargetRefno,
   branClearanceToExternalDimensions,
   canEditUserDimension,
@@ -193,6 +196,7 @@ import { getOutputProjectFromUrl, onCurrentProjectPathChange } from '@/lib/curre
 import { getGenModelV1ModelSource, getModelSource } from '@/model-source';
 import { fetchModelLinesForRoots } from '@/model-source/genModelV1/modelLines';
 import { mapWithConcurrency } from '@/model-source/genModelV1/modelRecords';
+import { subscribeGenModelV1GenerationChange } from '@/model-source/genModelV1/serviceLifecycle';
 import { onCommand } from '@/ribbon/commandBus';
 import { emitToast } from '@/ribbon/toastBus';
 import {
@@ -1155,6 +1159,7 @@ const modelGenerationRef = shallowRef<ReturnType<
 let dimensionSystem: DimensionSystem | null = null;
 let offDimensionReviewBinding: (() => void) | null = null;
 let offDimensionSelectionBinding: (() => void) | null = null;
+let offPipeFocusBinding: (() => void) | null = null;
 let offDimensionHoverBinding: (() => void) | null = null;
 let offLocalDimensionAutosave: (() => void) | null = null;
 /**
@@ -1177,9 +1182,7 @@ function updateDimensionHoverTooltip(dimensionId: string | null): void {
     dimensionHoverTooltip.value = null;
     return;
   }
-  const external = dimensionSystem.externalRegistry.snapshot.visibleRecords.find(
-    record => record.id === dimensionId,
-  );
+  const external = dimensionSystem.externalRegistry.visibleRecord(dimensionId);
   const layout = dimensionSystem.viewport.getLayouts().find(
     item => item.dimensionId === dimensionId,
   );
@@ -1252,6 +1255,28 @@ let dimensionMountDisposed = false;
 let dimensionInitializationVersion = 0;
 const dimensionViewerAdapter = createDtxDimensionViewerAdapter({
   getCamera: () => dtxViewerRef.value?.camera,
+  focusPipeWorldBounds: (box, unitsPerMetre) => {
+    const viewer = dtxViewerRef.value;
+    if (!viewer) return;
+    supersedeCameraIntents();
+    const height = mainCanvas.value?.clientHeight ?? 0;
+    const focalLength = height / (2 * Math.tan(viewer.camera.getEffectiveFOV() * Math.PI / 360));
+    const maxDistance = focalLength * unitsPerMetre / (PIPE_DISPLAY_POLICY.enter * 1.12);
+    const distance = Math.min(maxDistance, Math.max(getBoxDiag(box) * 2.2, unitsPerMetre * 1.6));
+    if (!(distance > 0) || !Number.isFinite(distance)) return fitDimensionBox(viewer, box);
+    const center = box.getCenter(new Vector3());
+    const position = new Vector3(0.7, -1, 0.75).setLength(distance).add(center);
+    viewer.flyTo(position, center, { duration: 0 });
+    viewer.syncDynamicNearPlane(sceneBaseNearM);
+    viewer.camera.far = Math.max(viewer.camera.far, distance + getBoxDiag(box));
+    viewer.camera.updateProjectionMatrix();
+  },
+  focusWorldBounds: box => {
+    const viewer = dtxViewerRef.value;
+    if (!viewer) return;
+    supersedeCameraIntents();
+    fitDimensionBox(viewer, box);
+  },
   getMillimetresToScene: () => dtxLayerRef.value?.getGlobalModelMatrix(),
   getContainer: () => containerRef.value,
   // 描边羽化按画布的实际像素比算；画布像素比有上限（clampViewerPixelRatio），不能直接读 window.devicePixelRatio
@@ -1641,6 +1666,18 @@ function computeDtxFocusBox(dtxLayer: DTXLayer): DtxFocusBoxResult | null {
   };
 }
 
+/** 标注可能大于已加载的模型，毫米场景下全景观察距离甚至会超过原有远裁剪面。 */
+function fitDimensionBox(viewer: DtxViewer, box: Box3): void {
+  fitDtxViewerToBox(viewer, box, 0);
+  viewer.syncDynamicNearPlane(sceneBaseNearM);
+  const distance = viewer.camera.position.distanceTo(viewer.controls.target);
+  const far = distance + getBoxDiag(box);
+  if (Number.isFinite(far) && far > viewer.camera.far) {
+    viewer.camera.far = far;
+    viewer.camera.updateProjectionMatrix();
+  }
+}
+
 function fitDtxViewerToBox(dtxViewer: DtxViewer, box: Box3, duration = 0): void {
   if (!box || box.isEmpty()) return;
   const center = new Vector3();
@@ -1735,15 +1772,8 @@ function computeMbdWorldBoundsBox(system: DimensionSystem | null): Box3 | null {
   if (records.length === 0) return null;
   const bounds = externalDimensionBounds(records);
   if (!bounds) return null;
-  const designToWorld = dimensionViewerAdapter.getDesignToWorld();
-  const box = new Box3();
-  for (const x of [bounds.min[0], bounds.max[0]]) {
-    for (const y of [bounds.min[1], bounds.max[1]]) {
-      for (const z of [bounds.min[2], bounds.max[2]]) {
-        box.expandByPoint(new Vector3(x, y, z).applyMatrix4(designToWorld));
-      }
-    }
-  }
+  const box = new Box3(new Vector3(...bounds.min), new Vector3(...bounds.max))
+    .applyMatrix4(dimensionViewerAdapter.getDesignToWorld());
   return box.isEmpty() ? null : box;
 }
 
@@ -1772,7 +1802,10 @@ function applyDtxCameraClipByLayerBBox(dtxViewer: DtxViewer, dtxLayer: DTXLayer)
   dtxViewer.setBaseNearPlane(sceneBaseNearM);
   const cameraDistanceM = dtxViewer.camera.position.distanceTo(dtxViewer.controls.target);
   const nextNear = resolveDynamicCameraNear(sceneBaseNearM, cameraDistanceM);
-  const nextFar = basePlanes.far;
+  // 保持已经对准的外部标注在裁剪面内，包括仅切换显示选项时。
+  const nextFar = mbdBox
+    ? Math.max(basePlanes.far, dtxViewer.camera.position.distanceTo(mbdBox.getCenter(new Vector3())) + getBoxDiag(mbdBox))
+    : basePlanes.far;
   const changed = dtxViewer.camera.near !== nextNear || dtxViewer.camera.far !== nextFar;
   if (changed) {
     dtxViewer.camera.near = nextNear;
@@ -2757,6 +2790,9 @@ function attachPicking() {
 
     // Ctrl/Cmd/Shift+click toggles additive selection in mode === 'none'
     const additive = e.ctrlKey || e.metaKey || e.shiftKey;
+    const pipeViewport = !splitReady && !additive && !xeokitMeasurementToolsRef.value?.currentMeasurement.value
+      && !dimensionSystem?.pointer.hasActiveSession ? dimensionSystem?.viewport : undefined;
+    if (!hit) pipeViewport?.leavePipeSegment();
 
     // Demo：DTX 基本体（不走 refno 选中逻辑，直接按 objectId 选中）
     if (demoMode === 'primitives') {
@@ -2831,6 +2867,7 @@ function attachPicking() {
 
     const refno = resolvedObjectId ? parseRefnoFromObjectId(resolvedObjectId) : null;
     if (!refno) return;
+    if (pipeViewport && !pipeViewport.pickPipe(toRefnoKey(refno), [pos.x, pos.y])) pipeViewport.leavePipeSegment();
 
     if (additive) {
       // Ctrl+点击：切换选中状态
@@ -3088,7 +3125,27 @@ function bindLocalDimensionAutosave(system: DimensionSystem): void {
   offLocalDimensionAutosave = system.document.subscribe(() => schedule());
 }
 
+const modelTargets = useMbdModelTargets({
+  tree: getModelTreeInstance,
+  loaded: () => useLoadedNodeStatus().entries(),
+  async branches(pipe, signal) {
+    const result = await getModelSource().tree.children(pipe, undefined, signal);
+    if (!result.success) throw new Error(result.error_message || '无法读取管线的支管');
+    return result.children.filter(item => item.noun?.trim().toUpperCase() === 'BRAN').map(item => item.refno);
+  },
+  onError(pipe, error) {
+    if (!error) {
+      emitToast({ message: `管线 ${pipe} 下没有可标注的支管`, level: 'warning' });
+      return;
+    }
+    console.warn('[MBD] 无法读取管线的支管', pipe, error);
+    emitToast({ message: `管线 ${pipe} 的支管列表读取失败，无法自动标注`, level: 'warning' });
+  },
+}, window.location.search);
+
 const mbdExternalSync = createMbdExternalSync({
+  getModelRefnos: () => modelMbdRefnos(window.location.search),
+  discoverPipes: modelTargets.discoverPipes,
   fetchPipeData: fetchMbdV2ObjectData,
   fetchObjectsData: fetchMbdV2ObjectsData,
   diagnostics: mbdDiagnosticsStore,
@@ -3098,11 +3155,11 @@ const mbdExternalSync = createMbdExternalSync({
 
 function syncMbdExternalDimensions(
   system: DimensionSystem,
-  options?: Readonly<{ latestRefresh?: MbdLatestRefreshInput }>,
+  options?: Readonly<{ latestRefresh?: MbdLatestRefreshInput; modelVisibilityChanged?: boolean }>,
 ): Promise<void> {
   return mbdExternalSync.sync(system, {
     isCancelled: () => dimensionSystem !== system || dimensionMountDisposed,
-    ...(options?.latestRefresh !== undefined ? { latestRefresh: options.latestRefresh } : {}),
+    ...options,
   }).then(() => {
     if (dimensionSystem !== system || dimensionMountDisposed) return;
     const dtxViewer = dtxViewerRef.value;
@@ -3148,7 +3205,7 @@ function frameMbdAnnotationsWhenSceneEmpty(system: DimensionSystem): void {
   const box = computeMbdWorldBoundsBox(system);
   if (!box) return;
   framedMbdSourceKey = sourceKey;
-  fitDtxViewerToBox(dtxViewer, box, 0);
+  fitDimensionBox(dtxViewer, box);
   requestRender();
   system.notifyViewerChanged();
 }
@@ -3160,7 +3217,25 @@ function frameMbdAnnotationsWhenSceneEmpty(system: DimensionSystem): void {
 const showRefnoLocationHandler = shallowRef<null | (() => void)>(null);
 let showRefnoLoadVersion = 0;
 
+// A URL change also refreshes filters when the target ids stay the same.
+let lastMbdTargets = modelTargets.active.value;
+watch(modelTargets.active, ids => {
+  if (ids === lastMbdTargets || modelTargets.refreshing) return;
+  lastMbdTargets = ids;
+  if (dimensionSystem && !dimensionMountDisposed) {
+    void syncMbdExternalDimensions(dimensionSystem, { modelVisibilityChanged: true });
+  }
+});
+
+const stopMbdGenerationWatch = subscribeGenModelV1GenerationChange(() => {
+  modelTargets.reset();
+  lastMbdTargets = modelTargets.active.value;
+  if (dimensionSystem && !dimensionMountDisposed) void syncMbdExternalDimensions(dimensionSystem);
+});
+
 function handleMbdLocationChange(): void {
+  modelTargets.setLocation(window.location.search);
+  lastMbdTargets = modelTargets.active.value;
   // 几何先于标注：不受 dimensionSystem 是否就绪影响。
   showRefnoLocationHandler.value?.();
   if (!dimensionSystem) return;
@@ -3180,6 +3255,8 @@ async function initializeDimensionViewport(): Promise<void> {
   offDimensionReviewBinding = null;
   offDimensionSelectionBinding?.();
   offDimensionSelectionBinding = null;
+  offPipeFocusBinding?.();
+  offPipeFocusBinding = null;
   offDimensionHoverBinding?.();
   offDimensionHoverBinding = null;
   dimensionHoverTooltip.value = null;
@@ -3342,6 +3419,43 @@ async function initializeDimensionViewport(): Promise<void> {
     }
     xeokitMeasurementToolsRef.value?.handleDimensionSelectionChange(id);
   });
+  let tintedScene: DtxCompatViewer['scene'] | undefined;
+  let tintKey = '';
+  const stopFocus = result.system.viewport.subscribeLayouts(() => {
+    const scene = compatViewerRef.value?.scene;
+    const focus = result.system.viewport.getPipeFocus();
+    const subject = focus?.subject ?? null;
+    const selected = focus?.selected;
+    const registry = result.system.externalRegistry;
+    const nodes = selected ? registry.visibleRecord(selected)?.pipeNodes ?? [] : undefined;
+    const layer = dtxLayerRef.value;
+    const key = [subject, selected, layer?.objectCount, layer?.visibilityRevision, nodes?.join(',')].join('|');
+    if (scene === tintedScene && tintKey === key) return;
+    if (scene !== tintedScene) tintedScene?.setPipeFocus(null);
+    tintKey = key;
+    tintedScene = scene;
+    if (!scene || !subject) {
+      scene?.setPipeFocus(null);
+      return;
+    }
+    const snapshot = registry.snapshot;
+    const members = new Set<string>();
+    const other = new Set<string>(snapshot.pipeSubjects);
+    for (const record of snapshot.visibleRecords) {
+      if (record.source !== 'mbd' || !record.mbdSubjectRefno || !snapshot.pipeSubjects.has(record.mbdSubjectRefno)) continue;
+      for (const node of record.pipeNodes ?? []) {
+        if (record.mbdSubjectRefno === subject) members.add(node);
+        other.add(node);
+      }
+    }
+    scene.setPipeFocus(subject, [...other], nodes, [...members]);
+  });
+  const stopRegistry = result.system.externalRegistry.subscribe(() => { tintKey = ''; });
+  offPipeFocusBinding = () => {
+    stopFocus();
+    stopRegistry();
+    tintedScene?.setPipeFocus(null);
+  };
   offDimensionHoverBinding = result.system.viewport.subscribeHover((id) => {
     updateDimensionHoverTooltip(id);
   });
@@ -3981,6 +4095,8 @@ function registerSceneForGetWork(): void {
     // #142：取最新后按最新库水位增量重取受影响的 MBD 标注，撤下已删对象并核对模型会话号
     run: async () => {
       if (dimensionSystem) {
+        if (!await modelTargets.refresh() || !dimensionSystem || dimensionMountDisposed) return;
+        lastMbdTargets = modelTargets.active.value;
         await syncMbdExternalDimensions(dimensionSystem, {
           latestRefresh: readGetWorkMbdRefresh(),
         });
@@ -6087,6 +6203,7 @@ onUnmounted(() => {
   window.removeEventListener('popstate', handleMbdLocationChange);
   showRefnoLocationHandler.value = null;
   showRefnoLoadVersion += 1;
+  stopMbdGenerationWatch();
   mbdExternalSync.invalidate();
   dimensionInitializationVersion += 1;
   dimensionSystem?.dispose();
@@ -6097,6 +6214,8 @@ onUnmounted(() => {
   offDimensionReviewBinding = null;
   offDimensionSelectionBinding?.();
   offDimensionSelectionBinding = null;
+  offPipeFocusBinding?.();
+  offPipeFocusBinding = null;
   offDimensionHoverBinding?.();
   offDimensionHoverBinding = null;
   dimensionHoverTooltip.value = null;

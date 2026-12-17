@@ -1,9 +1,16 @@
 import { resolveLabelCollisions } from '../collision/resolveLabelCollisions';
 import { HIT_INDEX_CELL_PX, buildHitIndex, type HitIndex } from '../hit/hitIndex';
+import { clearPipeText } from '../layout/clearPipeText';
 import { declutterOverlaps } from '../layout/declutterPolicy';
+import { focusedPipeRows } from '../layout/focusedPipeRows';
 import { layoutDimension } from '../layout/layoutDimension';
 import { emptyLayout } from '../layout/linear';
 import { markOcclusion } from '../layout/occlusionPolicy';
+import { placePipeCaptions } from '../layout/pipeCaptions';
+import { avoidPipeStrokes } from '../layout/pipeClearance';
+import { arrangePipeDimensions } from '../layout/pipeDimensions';
+import { planPipeOverview } from '../layout/pipeOverview';
+import { projectLayoutSnapshot } from '../layout/shared/projectLayoutSnapshot';
 import {
   collectTagObstacles,
   isTagBillboardPlan,
@@ -29,6 +36,20 @@ export type ViewportLayoutBatch = Readonly<{
   hitIndex: HitIndex;
 }>;
 
+/** 相机运动期间 GPU 仍画已发布的三维图元。只更新二维快照，不重排标签、重算 LOD 或切换来源。 */
+export function reprojectLayouts(
+  layouts: readonly LayoutResult[],
+  { projector, font, theme }: Pick<LayoutContext, 'projector' | 'font' | 'theme'>,
+): ViewportLayoutBatch {
+  const projected = layouts.map(layout => projectLayoutSnapshot(layout, { projector, font, theme }));
+  return {
+    layouts: projected,
+    hitIndex: buildHitIndex(projected, HIT_INDEX_CELL_PX, {
+      x: 0, y: 0, width: projector.widthCssPx, height: projector.heightCssPx,
+    }),
+  };
+}
+
 export type ViewportLayoutOptions = Readonly<{
   /**
    * Model component boxes around the billboard tags; omitted = the tags only
@@ -42,6 +63,7 @@ export type ViewportLayoutOptions = Readonly<{
   occlusion?: OcclusionSource;
   /** Defaults to `engineering`: no occlusion probing at all. */
   displayMode?: DimensionDisplayMode;
+  pipePriority?: readonly string[];
 }>;
 
 export function layoutViewport(
@@ -54,9 +76,22 @@ export function layoutViewport(
     ...baseContext,
     interaction: 'normal',
   };
+  // A picked pipe detail is readable until deselection. Include the
+  // direction notes of its angle even if they precede the main arc.
+  const selected = interactionById.size
+    ? inputs.find(input => 'pipe3d' in input && input.pipe3d && interactionById.get(input.id) === 'selected')
+    : undefined;
+  const angle = selected && 'pipe3d' in selected && selected.pipe3d === 'angle'
+    ? selected.declutter?.group : undefined;
+  const priority = options.pipePriority?.filter(id => !inputs.some(i =>
+    'declutter' in i && i.declutter?.parentId === id)) ?? [];
   const raw = new Array<LayoutResult>(inputs.length);
-  const tags: PlannedTag[] = [];
+  const requests: PlannedTag[] = [];
   for (const [index, input] of inputs.entries()) {
+    if (priority.includes(input.id) && 'dimension3d' in input && input.dimension3d) {
+      raw[index] = emptyLayout(input.id, input.labelPinned, input.formattedLabel);
+      continue;
+    }
     const interaction = interactionById.get(input.id) ?? 'normal';
     const context = interaction === 'normal'
       ? normalContext
@@ -66,14 +101,16 @@ export function layoutViewport(
     if ('tag' in input && input.tag) {
       const planned = planTagBillboard(input, input.tag, context);
       if (isTagBillboardPlan(planned)) {
-        tags.push({ index, id: input.id, plan: planned });
+        requests.push({ index, id: input.id, plan: planned });
         raw[index] = emptyLayout(input.id, input.labelPinned, input.formattedLabel);
       } else {
         raw[index] = planned;
       }
       continue;
     }
-    raw[index] = layoutDimension(input, context);
+    const reveal = selected && 'lines' in input && input.lod && (input === selected
+      || (angle && input.declutter?.movable && input.declutter.group === angle));
+    raw[index] = layoutDimension(reveal ? { ...input, lod: undefined } : input, context);
   }
   // Solver-placed 3D dimension labels are elided pairwise before the moving
   // declutter runs, so a hidden label neither moves anyone nor claims space;
@@ -90,21 +127,47 @@ export function layoutViewport(
     width: baseContext.projector.widthCssPx,
     height: baseContext.projector.heightCssPx,
   };
-  const decluttered = declutterOverlaps(raw);
+  const hasPipes = inputs.some(input => 'pipe3d' in input && input.pipe3d
+    && !(input.dimension3d && priority.includes(input.id)));
+  const tags = hasPipes
+    ? planPipeOverview(inputs, requests, normalContext, interactionById)
+    : requests;
+  const visible = hasPipes
+    ? arrangePipeDimensions(inputs, raw, normalContext, interactionById, viewport, selected?.id)
+    : declutterOverlaps(raw);
+  const decluttered = hasPipes
+    ? avoidPipeStrokes(inputs, raw, visible, baseContext, viewport, tags.flatMap(({ plan, overview }) => {
+      if (!plan.pipeLeader || overview === 'optional') return [];
+      const { x, y } = baseContext.projector.project(plan.anchor);
+      return [[x, y] as const];
+    }))
+    : visible;
+  // Angle groups also need the fixed controls when no tags were requested.
+  const obstacles = !tags.length && hasPipes && options.obstacles?.overlays
+    ? { overlays: options.obstacles.overlays().filter(o => o.width > 0 && o.height > 0) }
+    : collectTagObstacles(decluttered, tags, baseContext.projector, options.obstacles);
   const placed = resolveLabelCollisions(
     placeTagBillboards(
       decluttered,
       tags,
-      collectTagObstacles(decluttered, tags, baseContext.projector, options.obstacles),
+      obstacles,
       baseContext.theme.tag,
+      baseContext.font,
     ),
     viewport,
     baseContext.theme.declutter,
   );
+  const refined = hasPipes
+    ? placePipeCaptions(inputs, placed, tags, baseContext, viewport, obstacles)
+    : placed;
+  const auto = priority.length
+    ? focusedPipeRows(inputs, priority, refined, baseContext, viewport, !!selected, options.obstacles)
+    : refined;
+  const cleared = hasPipes ? clearPipeText(inputs, auto, baseContext, viewport) : auto;
   // Inspection (S4): once every record has its final geometry, ask the host
   // which of them sit behind model geometry; the painter fades those.
   const layouts = options.displayMode === 'inspection' && options.occlusion
-    ? markOcclusion(placed, baseContext.projector, options.occlusion, baseContext.theme)
-    : placed;
+    ? markOcclusion(cleared, baseContext.projector, options.occlusion, baseContext.theme)
+    : cleared;
   return { layouts, hitIndex: buildHitIndex(layouts, HIT_INDEX_CELL_PX, viewport) };
 }

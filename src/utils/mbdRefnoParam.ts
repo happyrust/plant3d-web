@@ -5,6 +5,7 @@ import {
   normalizeRefnoList,
   parseRefnoList,
   removeRefno,
+  SHOW_REFNO_PARAM,
   type RefnoList,
 } from './refnoListParam';
 
@@ -23,6 +24,11 @@ import {
  * 兼容性：单值 `?mbd_refno=A` 解析成 `['A']`，与旧行为完全一致；空值解析成 `[]`。
  */
 
+export function followsMbdModel(search: string): boolean {
+  const params = new URLSearchParams(search);
+  return !params.has(MBD_REFNO_PARAM) && params.get('mbd_auto') !== '0';
+}
+
 /** 一个 BRAN 在 `mbd_refno` 里的写法，已归一化。 */
 export type MbdRefno = RefnoList;
 
@@ -32,10 +38,12 @@ export type MbdRefno = RefnoList;
  * - 逗号分隔（`A,B`），容忍逗号两侧空白；
  * - 空项丢弃（`A,,B` → `['A','B']`）；
  * - 保序去重；
- * - 没有该参数或全为空 → `[]`。
+ * - 没有该参数时跟随直装模型，mbd_auto=0 或显式空列表停用。
  */
-export function parseMbdRefnos(search: string): readonly MbdRefno[] {
-  return parseRefnoList(search, MBD_REFNO_PARAM);
+export function parseMbdRefnos(search: string, modelRefnos?: readonly string[]): readonly MbdRefno[] {
+  const params = new URLSearchParams(search);
+  if (params.has(MBD_REFNO_PARAM)) return parseRefnoList(search, MBD_REFNO_PARAM);
+  return params.get('mbd_auto') === '0' ? [] : modelRefnos ?? parseRefnoList(search, SHOW_REFNO_PARAM);
 }
 
 /**

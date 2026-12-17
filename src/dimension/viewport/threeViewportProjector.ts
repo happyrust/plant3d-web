@@ -21,7 +21,10 @@ export class ThreeViewportProjector implements ViewportProjector {
   readonly up: Vec3;
   readonly forward: Vec3;
 
-  private readonly camera: Camera;
+  private readonly view: Matrix4;
+  private readonly inverseView: Matrix4;
+  private readonly projection: Matrix4;
+  private readonly inverseProjection: Matrix4;
   private readonly designToWorld: Matrix4;
   private readonly worldToDesign: Matrix4;
 
@@ -36,8 +39,13 @@ export class ThreeViewportProjector implements ViewportProjector {
     assertPositiveFinite('heightCssPx', input.heightCssPx);
     assertPositiveFinite('dpr', input.dpr);
 
-    this.camera = input.camera;
-    this.camera.updateMatrixWorld(true);
+    const { camera } = input;
+    camera.updateMatrixWorld(true);
+    // 宿主原地修改相机，分帧绘制和当前画面需要各自稳定的投影。
+    this.view = camera.matrixWorldInverse.clone();
+    this.inverseView = camera.matrixWorld.clone();
+    this.projection = camera.projectionMatrix.clone();
+    this.inverseProjection = camera.projectionMatrixInverse.clone();
     this.designToWorld = input.designToWorld.clone();
     this.worldToDesign = input.designToWorld.clone().invert();
     this.widthCssPx = input.widthCssPx;
@@ -45,19 +53,20 @@ export class ThreeViewportProjector implements ViewportProjector {
     this.dpr = input.dpr;
 
     const worldToDesignDirection = new Matrix3().setFromMatrix4(this.worldToDesign);
-    const elements = this.camera.matrixWorld.elements;
+    const elements = this.inverseView.elements;
     const toDesignDirection = (vector: Vector3): Vec3 =>
       asTuple(vector.applyMatrix3(worldToDesignDirection).normalize());
 
     this.right = toDesignDirection(new Vector3(elements[0], elements[1], elements[2]));
     this.up = toDesignDirection(new Vector3(elements[4], elements[5], elements[6]));
-    this.forward = toDesignDirection(this.camera.getWorldDirection(new Vector3()));
+    this.forward = toDesignDirection(camera.getWorldDirection(new Vector3()));
   }
 
   project(point: Vec3): Readonly<{ x: number; y: number; depth: number }> {
     const projected = new Vector3(...point)
       .applyMatrix4(this.designToWorld)
-      .project(this.camera);
+      .applyMatrix4(this.view)
+      .applyMatrix4(this.projection);
     return {
       x: ((projected.x + 1) * this.widthCssPx) / 2,
       y: ((1 - projected.y) * this.heightCssPx) / 2,
@@ -71,7 +80,8 @@ export class ThreeViewportProjector implements ViewportProjector {
       1 - (point.y / this.heightCssPx) * 2,
       point.depth,
     )
-      .unproject(this.camera)
+      .applyMatrix4(this.inverseProjection)
+      .applyMatrix4(this.inverseView)
       .applyMatrix4(this.worldToDesign);
     return asTuple(design);
   }

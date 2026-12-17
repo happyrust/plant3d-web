@@ -11,6 +11,11 @@ function cross(o: Vec2, a: Vec2, b: Vec2): number {
   return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
 }
 
+// Proper interior crossings only. Leaders sharing a feature may touch there.
+export function segmentsCross({ from: a, to: b }: ScreenSegment, { from: c, to: d }: ScreenSegment): boolean {
+  return cross(a, b, c) * cross(a, b, d) < 0 && cross(c, d, a) * cross(c, d, b) < 0;
+}
+
 /**
  * Convex hull of a point set (Andrew's monotone chain), counter-clockwise in
  * screen coordinates (y down). Collinear boundary points are dropped. Fewer

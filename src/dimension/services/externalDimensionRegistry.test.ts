@@ -26,6 +26,74 @@ function external(
 }
 
 describe('ExternalDimensionRegistry', () => {
+  it('isolates all geometry of one pipe without changing hidden choices or other sources', () => {
+    const registry = new ExternalDimensionRegistry();
+    const pipe = (id: string, owner: string): ExternalDimensionRecord => ({
+      ...external(id, 'mbd'), mbdSubjectRefno: owner, layout: {
+        id, labelPinned: true, role: 'external', formattedLabel: '42', pipe3d: 'dimension',
+        lines: [], labelAnchor: [0, 0, 0], arrowLines: [],
+      },
+    });
+    const a = pipe('one', 'a');
+    const b = pipe('two', 'b');
+    const note = { ...external('note', 'mbd'), mbdSubjectRefno: 'b', category: 'annotation' as const };
+    const other = { ...external('equipment', 'mbd'), mbdSubjectRefno: 'c' };
+    const user = { ...external('distance', 'bran-clearance'), mbdSubjectRefno: 'b' };
+    const records = [a, b, note, other, user];
+    registry.replaceAll(records);
+    registry.setHidden('two', true);
+    const listener = vi.fn();
+    registry.subscribe(listener);
+    listener.mockClear();
+    registry.isolatePipe('c');
+    registry.isolatePipe('a');
+    registry.isolatePipe('a');
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(registry.snapshot.visibleRecords).toEqual([a, other, user]);
+    expect(registry.snapshot.pipeSubjects).toEqual(new Set(['a', 'b']));
+    expect(registry.visibleRecord('note')).toBeUndefined();
+    expect(registry.isHidden('note')).toBe(false);
+    registry.replaceAll(records);
+    expect(registry.snapshot.isolatedPipe).toBe('a');
+    registry.isolatePipe('b');
+    expect(registry.snapshot.visibleRecords).toEqual([note, other, user]);
+    registry.isolatePipe(null);
+    expect(registry.snapshot.visibleRecords).toEqual([a, note, other, user]);
+    registry.isolatePipe('a');
+    registry.replaceAll([b, note]);
+    expect(registry.snapshot.isolatedPipe).toBeNull();
+    registry.isolatePipe('b');
+    registry.replaceAll([{ ...external('two', 'mbd'), mbdSubjectRefno: 'b' }]);
+    expect(registry.snapshot.isolatedPipe).toBeNull();
+    expect(registry.isHidden('two')).toBe(true);
+  });
+
+  it('keeps replacement atomic and clears hidden choices when the owner changes or leaves', () => {
+    const registry = new ExternalDimensionRegistry();
+    const a = external('shared', 'mbd');
+    const b = external('shared', 'bran-clearance');
+    registry.replaceAll([a]);
+    registry.setHidden(a.id, true);
+    const listener = vi.fn();
+    registry.subscribe(listener);
+    listener.mockClear();
+    expect(() => registry.replaceAll([a, b])).toThrow('Duplicate');
+    expect(() => registry.replaceSource('bran-clearance', [b])).toThrow('Duplicate');
+    expect(registry.isHidden(a.id)).toBe(true);
+    expect(registry.snapshot.records).toEqual([a]);
+    registry.setHidden('missing', true);
+    registry.setHidden(a.id, true);
+    expect(listener).not.toHaveBeenCalled();
+    registry.replaceAll([b, external('missing', 'mbd')]);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(registry.visibleRecord(b.id)).toBe(b);
+    expect(registry.snapshot.hiddenIds.size).toBe(0);
+    registry.setHidden(b.id, true);
+    registry.replaceSource('bran-clearance', []);
+    registry.replaceSource('bran-clearance', [b]);
+    expect(registry.isHidden(b.id)).toBe(false);
+  });
+
   it('replaces one source without overwriting other external dimensions', () => {
     const registry = new ExternalDimensionRegistry();
     registry.replaceSource('bran-clearance', [external('bran-1', 'bran-clearance')]);

@@ -475,6 +475,8 @@ export type MbdV2ParseResult =
     issues?: readonly MbdV2Issue[];
     /** True when the server returned a 404 `not_found` envelope (#142). */
     notFound?: boolean;
+    /** 仅限服务端明确指认的 PIPE 容器，供跟随模型时解析下一级 BRAN。 */
+    pipeContainerRefno?: string;
   }>;
 
 const ISSUE_SEVERITIES: readonly MbdV2IssueSeverity[] = [

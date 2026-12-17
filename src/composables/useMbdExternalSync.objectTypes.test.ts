@@ -6,6 +6,8 @@ import { createMbdExternalSync } from './useMbdExternalSync';
 import type { MbdExternalSyncDeps } from './useMbdExternalSync';
 import type { ExternalDimensionRecord, MbdV2PipeData } from '@/dimension';
 
+import { ExternalDimensionRegistry } from '@/dimension';
+
 /**
  * #103 M7：`mbd_refno` 可以是任意可标注对象。同步层把包的标注类型 / 归属对象带进逐源诊断，
  * 多包同屏时尺寸链 `chainId` 与 id 一样补 `refno:` 前缀。
@@ -69,6 +71,67 @@ afterEach(() => {
 });
 
 describe('createMbdExternalSync with object packages', () => {
+  it('keeps single-package ids stable but never transfers hidden choices to another owner', async () => {
+    const registry = new ExternalDimensionRegistry();
+    const load = async (refno: string, subject: string | null) => {
+      const harness = createHarness(`?mbd_refno=${refno}`, async () => ({
+        ok: true,
+        diagnostics: [],
+        data: payload({
+          input_refno: refno,
+          ...(subject ? { subject: { refno: subject, noun: 'BRAN' } } : {}),
+        }),
+      }));
+      await harness.sync.sync(harness.target);
+      registry.replaceSource('mbd', harness.committed());
+    };
+    await load('2_11', '=2/10');
+    registry.setHidden('dim-1', true);
+    await load('2_12', '2_10');
+    expect(registry.isHidden('dim-1')).toBe(true);
+    await load('2_21', '2_20');
+    expect(registry.visibleRecord('dim-1')?.mbdSubjectRefno).toBe('2_20');
+    await load('A', null);
+    registry.setHidden('dim-1', true);
+    await load('B', null);
+    expect(registry.visibleRecord('dim-1')?.mbdSubjectRefno).toBe('B');
+  });
+
+  it('links direction notes to the correct package in 3D only, including kind filters', async () => {
+    const fetchPipeData: MbdExternalSyncDeps['fetchPipeData'] = async () => ({
+      ok: true, diagnostics: [],
+      data: payload({
+        primitives: [
+          linearDim('length'),
+          { kind: 'aid_text', id: 'length:dirtext', text: 'X', position: [1, 0, 0] },
+          { kind: 'angle_dim', id: 'angle', center: [0, 0, 0], x_axis: [1, 0, 0],
+            normal: [0, 0, 1], radius: 100, start_angle_deg: 0, sweep_angle_deg: 45,
+            leg_lines: [], text: '45°', label_anchor: [1, 1, 0] },
+          { kind: 'aid_text', id: 'angle:dirtext1', text: 'Y', position: [1, 1, 0] },
+          { kind: 'aid_text', id: 'loose', text: 'Z', position: [0, 1, 0] },
+        ],
+      }),
+    });
+    const registry = new ExternalDimensionRegistry();
+    const load = async (flags: string) => {
+      const harness = createHarness('?mbd_refno=A,B' + flags, fetchPipeData);
+      await harness.sync.sync(harness.target);
+      registry.replaceSource('mbd', harness.committed());
+    };
+    const visible = () => registry.snapshot.visibleRecords.map(record => record.id);
+    await load('');
+    registry.setHiddenMany(['A:length', 'B:angle'], true);
+    expect(visible()).toEqual(['A:angle', 'A:angle:dirtext1', 'A:loose', 'B:length', 'B:length:dirtext', 'B:loose']);
+    await load('&mbd_3d=0');
+    expect(visible()).toEqual(expect.arrayContaining(['A:length:dirtext', 'B:angle:dirtext1']));
+    await load('&mbd_kinds=aid_text');
+    expect(visible()).toEqual(['A:loose', 'B:loose']);
+    await load('&mbd_kinds=aid_text&mbd_3d=0');
+    expect(visible()).toHaveLength(6);
+    await load('');
+    expect(visible()).toHaveLength(10);
+  });
+
   it('carries annotation_type and subject onto the per-source diagnostics', async () => {
     const equi = '24381_200001';
     const harness = createHarness(`?mbd_refno=${equi}`, vi.fn(async () => ({

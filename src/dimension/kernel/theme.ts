@@ -1,12 +1,16 @@
 import type {
+  DimensionDisplayMode,
   DimensionLineStyle,
   DimensionSemanticRole,
   InteractionState,
+  LayoutResult,
   SceneTone,
 } from './types';
 
 export type DimensionStyleRole =
   | DimensionSemanticRole
+  | 'pipe'
+  | 'pipe-selected'
   | Exclude<InteractionState, 'normal'>;
 
 export type DimensionTheme = Readonly<{
@@ -376,6 +380,8 @@ export const SOLVESPACE_DIMENSION_THEME: DimensionTheme = {
   },
   colors: {
     normal: '#ff1aff',
+    pipe: '#125582',
+    'pipe-selected': '#075f69',
     hovered: '#ffff00',
     // Selected: green, the one hue still free once external dimensions turned
     // red — apart from red / magenta / yellow / amber / pink and the blue pipe.
@@ -397,6 +403,18 @@ export const SOLVESPACE_DIMENSION_THEME: DimensionTheme = {
     external: '#111827',
   },
 };
+
+/** 三维绘制和 SVG 按整条记录淡化，避免同一条标注内部交叠的笔画重复加深。 */
+export function layoutAlpha(
+  layout: LayoutResult,
+  theme: DimensionTheme,
+  displayMode: DimensionDisplayMode,
+): number {
+  if (displayMode !== 'inspection') return 1;
+  return layout.derived.occluded
+    ? theme.inspection.occludedAlpha
+    : theme.inspection.visibleAlpha;
+}
 
 export function resolveDimensionStyleRole(
   role: DimensionSemanticRole,

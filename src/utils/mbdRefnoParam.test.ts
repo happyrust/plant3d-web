@@ -8,6 +8,15 @@ import {
 } from './mbdRefnoParam';
 
 describe('parseMbdRefnos', () => {
+  it('follows direct geometry only when no explicit selection or opt-out is present', () => {
+    const direct = '?show_refno=24381/1,24381_1,B';
+    expect(parseMbdRefnos(direct)).toEqual(['24381_1', 'B']);
+    expect(parseMbdRefnos(direct + '&mbd_auto=0')).toEqual([]);
+    expect(parseMbdRefnos(direct + '&mbd_refno=')).toEqual([]);
+    expect(parseMbdRefnos(direct + '&mbd_auto=0&mbd_refno=C')).toEqual(['C']);
+    expect(parseMbdRefnos(direct + '&mbd_refno=,,')).toEqual([]);
+  });
+
   it('keeps the legacy single-value form working', () => {
     expect(parseMbdRefnos('?mbd_refno=24381_145018')).toEqual(['24381_145018']);
   });

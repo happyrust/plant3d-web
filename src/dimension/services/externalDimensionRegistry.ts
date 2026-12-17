@@ -1,4 +1,4 @@
-import { externalDimensionCategory } from '../adapters/normalizeExternalDimensions';
+import { externalDimensionCategory, mbdCompanionParentId } from '../adapters/normalizeExternalDimensions';
 
 import type {
   ExternalDimensionRecord,
@@ -11,6 +11,11 @@ export type ExternalDimensionRegistrySnapshot = Readonly<{
   records: readonly ExternalDimensionRecord[];
   visibleRecords: readonly ExternalDimensionRecord[];
   hiddenIds: ReadonlySet<string>;
+  /** 临时隔离只改变投影清单，保留每个图元的显隐选择。 */
+  isolatedPipe: string | null;
+  pipeSubjects: ReadonlySet<string>;
+  /** 仅在主尺寸隐藏期间生效，不修改小字自身的选择。 */
+  hiddenByParentIds: ReadonlySet<string>;
   /** 外部尺寸（ADR 0041 术语）。 */
   dimensionRecords: readonly ExternalDimensionRecord[];
   /** 外部标注图元（标签/引线/辅助几何/焊缝/坡度）。 */
@@ -22,23 +27,31 @@ export type ExternalDimensionRegistryListener = (
 ) => void;
 
 export class ExternalDimensionRegistry {
-  private readonly recordsBySource = new Map<
-    ExternalDimensionSource,
-    readonly ExternalDimensionRecord[]
-  >();
-  private readonly hiddenIds = new Set<string>();
+  private recordsBySource: ReadonlyMap<ExternalDimensionSource, readonly ExternalDimensionRecord[]> = new Map();
+  private readonly explicitlyHidden = new Set<string>();
+  private byId = new Map<string, ExternalDimensionRecord>();
+  private pipeSubjects = new Set<string>();
+  private isolatedPipe: string | null = null;
+  private parentIds = new Map<string, string>();
   private readonly listeners = new Set<ExternalDimensionRegistryListener>();
 
   get snapshot(): ExternalDimensionRegistrySnapshot {
-    const records = [...this.recordsBySource.values()].flat();
-    const activeIds = new Set(records.map(record => record.id));
-    [...this.hiddenIds].forEach((id) => {
-      if (!activeIds.has(id)) this.hiddenIds.delete(id);
-    });
+    const records = [...this.byId.values()];
+    const hiddenIds = new Set(this.explicitlyHidden);
+    const hiddenByParentIds = new Set<string>();
+    for (const [id, parentId] of this.parentIds) {
+      if (this.explicitlyHidden.has(parentId)) {
+        hiddenByParentIds.add(id);
+        hiddenIds.add(id);
+      }
+    }
     return {
       records,
-      visibleRecords: records.filter(record => !this.hiddenIds.has(record.id)),
-      hiddenIds: new Set(this.hiddenIds),
+      visibleRecords: records.filter(record => !hiddenIds.has(record.id) && !this.outsidePipe(record)),
+      isolatedPipe: this.isolatedPipe,
+      pipeSubjects: this.pipeSubjects,
+      hiddenIds,
+      hiddenByParentIds,
       dimensionRecords: records.filter(
         record => externalDimensionCategory(record) === 'dimension',
       ),
@@ -59,41 +72,95 @@ export class ExternalDimensionRegistry {
         + `not "${source}"`,
       );
     }
-    const otherIds = new Set(
-      [...this.recordsBySource.entries()]
-        .filter(([registeredSource]) => registeredSource !== source)
-        .flatMap(([, sourceRecords]) => sourceRecords.map(record => record.id)),
-    );
-    const ids = new Set<string>();
+    this.replace(new Map(this.recordsBySource).set(source, [...records]));
+  }
+
+  /** 视口直接替换全部来源时也使用同一套身份校验和显隐规则，只发布一次。 */
+  replaceAll(records: readonly ExternalDimensionRecord[]): void {
+    const groups = new Map<ExternalDimensionSource, ExternalDimensionRecord[]>();
     for (const record of records) {
-      if (ids.has(record.id) || otherIds.has(record.id)) {
-        throw new Error(
-          `Duplicate external dimension id "${record.id}"`,
-        );
-      }
-      ids.add(record.id);
+      const group = groups.get(record.source);
+      if (group) group.push(record);
+      else groups.set(record.source, [record]);
     }
-    this.recordsBySource.set(source, [...records]);
+    this.replace(groups);
+  }
+
+  private replace(groups: ReadonlyMap<ExternalDimensionSource, readonly ExternalDimensionRecord[]>): void {
+    const byId = new Map<string, ExternalDimensionRecord>();
+    for (const records of groups.values()) {
+      for (const record of records) {
+        if (byId.has(record.id)) throw new Error(`Duplicate external dimension id "${record.id}"`);
+        byId.set(record.id, record);
+      }
+    }
+    const parentIds = new Map<string, string>();
+    const subjects = new Set<string>();
+    for (const record of groups.get('mbd') ?? []) {
+      if (record.mbdSubjectRefno && (record.pipeAuxiliary || ('pipe3d' in record.layout && record.layout.pipe3d))) {
+        subjects.add(record.mbdSubjectRefno);
+      }
+      const parentId = mbdCompanionParentId(record);
+      if (!parentId) continue;
+      const parent = byId.get(parentId);
+      if (parent?.source === 'mbd' && externalDimensionCategory(parent) === 'dimension'
+        && parent.mbdSubjectRefno === record.mbdSubjectRefno) parentIds.set(record.id, parentId);
+    }
+    for (const id of this.explicitlyHidden) {
+      const next = byId.get(id);
+      const before = this.byId.get(id);
+      if (!next || before?.source !== next.source || before.mbdSubjectRefno !== next.mbdSubjectRefno) {
+        this.explicitlyHidden.delete(id);
+      }
+    }
+    this.pipeSubjects = subjects;
+    if (this.isolatedPipe && !subjects.has(this.isolatedPipe)) this.isolatedPipe = null;
+    this.byId = byId;
+    this.parentIds = parentIds;
+    this.recordsBySource = groups;
     this.publish();
+  }
+
+  /** 同一管包内无 pipe3d 标记的辅助几何也随支管隔离。 */
+  private outsidePipe(record: ExternalDimensionRecord): boolean {
+    return this.isolatedPipe !== null && record.source === 'mbd' && !!record.mbdSubjectRefno
+      && record.mbdSubjectRefno !== this.isolatedPipe && this.pipeSubjects.has(record.mbdSubjectRefno);
+  }
+
+  isolatePipe(refno: string | null): void {
+    if (refno === this.isolatedPipe || (refno !== null && !this.pipeSubjects.has(refno))) return;
+    this.isolatedPipe = refno;
+    this.publish();
+  }
+
+  visibleRecord(id: string): ExternalDimensionRecord | undefined {
+    const record = this.byId.get(id);
+    return record && !this.isHidden(id) && !this.outsidePipe(record) ? record : undefined;
   }
 
   setHidden(dimensionId: string, hidden: boolean): void {
-    if (hidden) this.hiddenIds.add(dimensionId);
-    else this.hiddenIds.delete(dimensionId);
-    this.publish();
+    this.setHiddenMany([dimensionId], hidden);
   }
 
-  /** 整组临时隐藏 / 显示（面板按 MBD 类别成组，#103 M1-3）：同一套 hiddenIds，改完只发布一次快照。 */
+  /** 主尺寸和小字一起操作时只改主尺寸，保留小字的独立选择。整组只发布一次快照。 */
   setHiddenMany(dimensionIds: readonly string[], hidden: boolean): void {
-    for (const dimensionId of dimensionIds) {
-      if (hidden) this.hiddenIds.add(dimensionId);
-      else this.hiddenIds.delete(dimensionId);
+    const targets = new Set(dimensionIds);
+    let changed = false;
+    for (const dimensionId of targets) {
+      if (!this.byId.has(dimensionId) || this.explicitlyHidden.has(dimensionId) === hidden) continue;
+      const parentId = this.parentIds.get(dimensionId);
+      if (parentId && targets.has(parentId)) continue;
+      if (hidden) this.explicitlyHidden.add(dimensionId);
+      else this.explicitlyHidden.delete(dimensionId);
+      changed = true;
     }
-    this.publish();
+    if (changed) this.publish();
   }
 
   isHidden(dimensionId: string): boolean {
-    return this.hiddenIds.has(dimensionId);
+    const parentId = this.parentIds.get(dimensionId);
+    return this.explicitlyHidden.has(dimensionId)
+      || (parentId !== undefined && this.explicitlyHidden.has(parentId));
   }
 
   subscribe(listener: ExternalDimensionRegistryListener): () => void {
@@ -103,9 +170,7 @@ export class ExternalDimensionRegistry {
   }
 
   clear(): void {
-    this.recordsBySource.clear();
-    this.hiddenIds.clear();
-    this.publish();
+    this.replaceAll([]);
   }
 
   private publish(): void {

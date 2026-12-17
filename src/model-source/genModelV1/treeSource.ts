@@ -346,11 +346,13 @@ export function createGenModelV1TreeSource(options: GenModelV1TreeSourceOptions 
     }
   }
 
-  async function children(refno: string, limit?: number): Promise<ChildrenResponse> {
+  async function children(refno: string, limit?: number, signal?: AbortSignal): Promise<ChildrenResponse> {
     let guard: GenModelV1GenerationGuard | null = null;
     try {
+      signal?.throwIfAborted();
       await ensureFreshness();
-      guard = createGenModelV1GenerationGuard();
+      signal?.throwIfAborted();
+      guard = createGenModelV1GenerationGuard(signal);
       let parentId: string;
       let nodes: EleTreeNodeDto[];
       let unresolved: UnresolvedGroupSlot[] = [];
@@ -384,7 +386,7 @@ export function createGenModelV1TreeSource(options: GenModelV1TreeSourceOptions 
       if (view) response.view = view;
       return response;
     } catch (error) {
-      noteRequestFailure(error);
+      if (!signal?.aborted) noteRequestFailure(error);
       return { success: false, parent_refno: fromV1Refno(refno), children: [], truncated: false, error_message: errorMessage(error) };
     } finally {
       guard?.dispose();

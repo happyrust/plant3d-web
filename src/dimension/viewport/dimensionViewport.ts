@@ -2,14 +2,16 @@ import { Scene } from 'three';
 
 import { normalizeExternalDimension } from '../adapters/normalizeExternalDimensions';
 import { normalizeUserDimension } from '../adapters/normalizeUserDimensions';
-import { buildHitIndex, type HitIndex, type HitTarget } from '../kernel/hit/hitIndex';
+import { emptyLayout } from '../kernel/layout/linear';
 import { resolveDimensionStyleRole } from '../kernel/theme';
-import { layoutViewport } from '../kernel/viewport/layoutViewport';
+import { layoutViewport, reprojectLayouts, type ViewportLayoutBatch } from '../kernel/viewport/layoutViewport';
+import { ExternalDimensionRegistry } from '../services/externalDimensionRegistry';
 
 import {
   DimensionViewportScheduler,
   type DimensionViewportDirtyReason,
 } from './invalidation';
+import { PIPE_DISPLAY_POLICY, PipeFocus, type PipeFocusState } from './pipeDisplayPolicy';
 import { ThreeSceneDimensionPainter } from './scenePainter';
 
 import type { SceneDimensionPaintJob } from './scenePainter';
@@ -18,6 +20,7 @@ import type { DimensionDocumentState } from '../domain/document';
 import type { UserDimensionRecord, Vec3 as DomainVec3 } from '../domain/types';
 import type { DimensionFormatPolicy } from '../kernel/format';
 import type { LffFont } from '../kernel/glyph/lffParser';
+import type { HitTarget } from '../kernel/hit/hitIndex';
 import type { ViewportProjector } from '../kernel/projector';
 import type { DimensionTheme } from '../kernel/theme';
 import type {
@@ -234,10 +237,19 @@ type DimensionViewportBaseInput = Readonly<{
    * 口子是给测试显式钉住节流契约，生产上不该改。
    */
   cameraMotionLayoutIntervalMs?: number;
+  onReturnToPipe?: (subject: string) => void;
 }>;
 
 export type DimensionViewportInput = DimensionViewportBaseInput & Readonly<{
   requestRender: () => void;
+}>;
+
+type DisplayFrame = ViewportLayoutBatch & Readonly<{
+  pipeFocus?: PipeFocusState;
+  projector: ViewportProjector;
+  theme: DimensionTheme;
+  format: DimensionFormatPolicy;
+  displayMode: DimensionDisplayMode;
 }>;
 
 export class DimensionViewport {
@@ -266,22 +278,18 @@ export class DimensionViewport {
   private readonly layoutListeners = new Set<
     (layouts: readonly LayoutResult[]) => void
   >();
-  private readonly externalHidden = new Set<string>();
-  private layouts: readonly LayoutResult[] = [];
-  /**
-   * 命中索引必须跟**已画出的那一帧**同步（W5-5）。分帧期间 `layouts` 已经是
-   * 新布局，像素却还是上一次的；此时按新索引回答命中，用户点到的是屏幕上
-   * 根本还没出现的图元。所以新索引先放 `pendingHitIndex`，等 `job.finish()`
-   * 发布几何时才提升为 `paintedHitIndex`。
-   */
-  private paintedHitIndex: HitIndex = buildHitIndex([]);
-  private pendingHitIndex: HitIndex = buildHitIndex([]);
+  readonly externalRegistry = new ExternalDimensionRegistry();
+  private readonly unsubscribeExternal: () => void;
+  /** 后台布局只由绘制作业持有。几何、投影、命中和导出设置在 finish 时一起发布。 */
+  private frame: DisplayFrame | null = null;
   // 上一次真正跑 layoutViewport 时使用的 projector；projector 在构造时
   // 快照了相机与 designToWorld，实例相同即投影未变，纯 camera 失效可复用布局。
   private lastLayoutProjector: ViewportProjector | null = null;
   private theme: DimensionTheme;
   private format: DimensionFormatPolicy;
   private displayMode: DimensionDisplayMode = 'engineering';
+  private readonly focus = new PipeFocus();
+  private switchTimer: ReturnType<typeof setTimeout> | null = null;
   private cameraSettleTimer: ReturnType<typeof setTimeout> | null = null;
   /**
    * 上一次全量布局的完成时刻与实测成本（W4-1）。`setProjector` 用它们决定
@@ -313,12 +321,7 @@ export class DimensionViewport {
     batchLayouts: number;
     finish: () => void;
   }> | null = null;
-  /**
-   * 分帧期间到达、但不值得打断这次分帧的失效原因：只有悬停 / 选中的样式
-   * 更新。样式增量改的是屏幕上那份顶点，而 `layouts` 已经是还没换上的新布局，
-   * 两边对不上，只能等收尾再放回。scheduler 已经把原因 `consume()` 掉了，
-   * 不收下就永久丢失。
-   */
+  /** 分帧期间暂存悬停和选中变化，等新几何发布后重放。 */
   private readonly deferredReasons = new Set<DimensionViewportDirtyReason>();
   private disposed = false;
 
@@ -331,6 +334,16 @@ export class DimensionViewport {
       requestFrame: input.requestFrame,
       cancelFrame: input.cancelFrame,
       onFrame: reasons => this.render(reasons),
+    });
+    this.unsubscribeExternal = this.externalRegistry.subscribe(snapshot => {
+      const { visibleRecords } = snapshot;
+      const previous = this.focus.subject(this.selectionId);
+      this.focus.update(snapshot);
+      if (previous && previous !== this.focus.subject(this.selectionId)) this.setSelection(null);
+      this.cancelSwitch();
+      if (!visibleRecords.length && !this.normalizedExternal.length) return;
+      this.normalizedExternal = visibleRecords.map(normalizeExternalDimension);
+      this.invalidate('external');
     });
   }
 
@@ -364,8 +377,7 @@ export class DimensionViewport {
   }
 
   setExternalDimensions(records: readonly ExternalDimensionRecord[]): void {
-    this.normalizedExternal = records.map(normalizeExternalDimension);
-    this.invalidate('external');
+    if (!this.disposed) this.externalRegistry.replaceAll(records);
   }
 
   setProjector(projector: ViewportProjector): void {
@@ -381,13 +393,21 @@ export class DimensionViewport {
       || previous.widthCssPx !== projector.widthCssPx
       || previous.heightCssPx !== projector.heightCssPx
     );
+    if (this.focus.exits(projector)) {
+      // Invalidate the pending near frame before its next paint slice.
+      this.pendingPaint?.job.cancel();
+      this.pendingPaint = null;
+      this.painting = false;
+      this.grantCameraLayout();
+      return;
+    }
     if (sizeChanged) this.invalidate('size');
     if (!previous || previous.dpr !== projector.dpr) this.invalidate('dpr');
 
     if (
       !previous
       || sizeChanged
-      || this.layouts.length === 0
+      || (!this.frame?.layouts.length && !this.painting)
     ) {
       this.grantCameraLayout();
       return;
@@ -415,7 +435,7 @@ export class DimensionViewport {
     this.cameraSettleTimer = setTimeout(() => {
       this.cameraSettleTimer = null;
       this.invalidate('camera');
-    }, 80);
+    }, this.focus.enabled ? PIPE_DISPLAY_POLICY.settleMs : 80);
   }
 
   /**
@@ -462,13 +482,60 @@ export class DimensionViewport {
     return this.displayMode;
   }
 
+  getPipeFocus(): PipeFocusState | null {
+    return this.frame?.pipeFocus ?? null;
+  }
+
+  private cancelSwitch(): void {
+    if (this.switchTimer !== null) clearTimeout(this.switchTimer);
+    this.switchTimer = null;
+  }
+
+  leavePipeSegment(): boolean {
+    const subject = this.focus.subject(this.selectionId);
+    if (!subject) return false;
+    this.setSelection(null);
+    if (this.projector && this.focus.needsFit(subject, this.projector)) this.input.onReturnToPipe?.(subject);
+    return true;
+  }
+
+  activateDimension(id: string): void {
+    if (!this.focus.has(id)) return this.setSelection(id);
+    const parent = this.focus.parent(id);
+    if (parent === this.selectionId) this.leavePipeSegment();
+    else this.setSelection(parent);
+  }
+
+  pickPipe(refno: string, point: Vec2): boolean {
+    const p = this.projector;
+    if (!p || this.getPipeFocus()?.mode === 'far' || !this.focus.enabled) return false;
+    const hit = this.focus.pick(refno, point, p);
+    if (!hit) return false;
+    if (hit.id) this.activateDimension(hit.id);
+    else {
+      this.leavePipeSegment();
+      this.focus.pin(hit.subject);
+      this.invalidate('external');
+    }
+    return true;
+  }
+
   setSelection(id: string | null): void {
     if (this.selectionId === id) return;
+    const subject = this.focus.subject(id);
+    if (subject) this.focus.pin(subject);
+    // Pipe selection can reveal a short reading, direction notes or a
+    // folded tag. Both transitions change geometry and the hit index.
+    const needsLayout = this.focus.has(id) || this.focus.has(this.selectionId) || [id, this.selectionId].some(key => {
+      const layout = key && this.externalRegistry.visibleRecord(key)?.layout;
+      return layout && 'pipe3d' in layout && (layout.pipe3d === 'dimension' || layout.pipe3d === 'angle'
+        || layout.pipe3d && (layout.canGroup || layout.lod));
+    });
     if (this.selectionId) this.pendingStyleIds.add(this.selectionId);
     if (id) this.pendingStyleIds.add(id);
     this.selectionId = id;
     this.selectionListeners.forEach(listener => listener(id));
-    this.invalidate('interaction');
+    this.invalidate(needsLayout ? 'external' : 'interaction');
   }
 
   getSelection(): string | null {
@@ -483,7 +550,7 @@ export class DimensionViewport {
   }
 
   /**
-   * Fires after every full re-layout (camera, document, external source,
+   * Fires when a full layout is published (camera, document, external source,
    * theme…) with the new `getLayouts()` batch — the seam UI uses to read
    * per-frame outcomes such as `derived.lodHidden`. Style-only restyles do
    * not fire; they never change what a layout contains.
@@ -521,17 +588,11 @@ export class DimensionViewport {
   }
 
   setExternalHidden(id: string, hidden: boolean): void {
-    const changed = hidden
-      ? !this.externalHidden.has(id)
-      : this.externalHidden.has(id);
-    if (!changed) return;
-    if (hidden) this.externalHidden.add(id);
-    else this.externalHidden.delete(id);
-    this.invalidate('external');
+    if (!this.disposed) this.externalRegistry.setHidden(id, hidden);
   }
 
   isExternalHidden(id: string): boolean {
-    return this.externalHidden.has(id);
+    return this.externalRegistry.isHidden(id);
   }
 
   invalidate(reason: DimensionViewportDirtyReason): void {
@@ -539,12 +600,24 @@ export class DimensionViewport {
     this.scheduler.invalidate(reason);
   }
 
+  /** 相机变化时只在首次读取时重投已发布几何，同一投影下的后续命中直接复用索引。 */
+  getDisplayFrame(): DisplayFrame | null {
+    const { frame, projector } = this;
+    if (!frame || !projector || frame.projector === projector) return frame;
+    this.frame = {
+      ...frame,
+      ...reprojectLayouts(frame.layouts, { projector, font: this.input.font, theme: frame.theme }),
+      projector,
+    };
+    return this.frame;
+  }
+
   hitTest(point: Vec2, tolerancePx: number): HitTarget | null {
-    return this.paintedHitIndex.hitTest(point, tolerancePx);
+    return this.getDisplayFrame()?.hitIndex.hitTest(point, tolerancePx) ?? null;
   }
 
   getLayouts(): readonly LayoutResult[] {
-    return this.layouts;
+    return this.getDisplayFrame()?.layouts ?? [];
   }
 
   getCanvas(): HTMLCanvasElement | null {
@@ -692,10 +765,9 @@ export class DimensionViewport {
       clearTimeout(this.cameraSettleTimer);
       this.cameraSettleTimer = null;
     }
+    this.cancelSwitch();
     this.scenePainter.dispose();
-    this.layouts = [];
-    this.paintedHitIndex = buildHitIndex([]);
-    this.pendingHitIndex = buildHitIndex([]);
+    this.frame = null;
     this.normalizedUsers = [];
     this.normalizedExternal = [];
     this.selectionListeners.clear();
@@ -707,7 +779,8 @@ export class DimensionViewport {
     this.lastFullLayoutCostMs = 0;
     this.lastCameraLayoutGrantedAtMs = 0;
     this.preview = null;
-    this.externalHidden.clear();
+    this.unsubscribeExternal();
+    this.externalRegistry.clear();
     this.pendingStyleIds.clear();
     this.disposed = true;
   }
@@ -723,11 +796,11 @@ export class DimensionViewport {
     }
     const startedAt = performance.now();
     if (
-      this.scenePainter
+      this.frame
       && reasons.size === 1
       && reasons.has('interaction')
       && this.pendingStyleIds.size > 0
-      && this.layouts.length > 0
+      && this.frame.layouts.length > 0
     ) {
       const inputById = new Map(
         [
@@ -736,7 +809,7 @@ export class DimensionViewport {
           ...(this.preview ? [this.preview] : []),
         ].map(input => [input.id, input] as const),
       );
-      this.layouts = this.layouts.map((layout) => {
+      const layouts = this.frame.layouts.map((layout) => {
         if (!this.pendingStyleIds.has(layout.dimensionId)) return layout;
         const source = inputById.get(layout.dimensionId);
         if (!source) return layout;
@@ -748,19 +821,18 @@ export class DimensionViewport {
               : 'normal';
         return restyleLayout(
           layout,
-          resolveDimensionStyleRole(source.role, interaction),
+          this.frame?.pipeFocus?.subject && this.focus.has(layout.dimensionId) && 'dimension3d' in source && source.dimension3d
+            ? interaction === 'hovered' ? 'hovered' : interaction === 'selected' ? 'pipe-selected' : 'pipe'
+            : resolveDimensionStyleRole(source.role, interaction),
         );
       });
       const styleIds = new Set(this.pendingStyleIds);
       this.pendingStyleIds.clear();
-      if (!this.scenePainter.updateStyles(
-        this.layouts,
-        this.theme,
-        styleIds,
-        this.displayMode,
-      )) {
-        this.scenePainter.paint(this.layouts, this.theme, this.displayMode);
+      const { theme, displayMode } = this.frame;
+      if (!this.scenePainter.updateStyles(layouts, theme, styleIds, displayMode)) {
+        this.scenePainter.paint(layouts, theme, displayMode);
       }
+      this.frame = { ...this.frame, layouts };
       this.input.requestRender?.();
       const completedAt = performance.now();
       this.input.onFrame?.(completedAt - startedAt, {
@@ -778,7 +850,7 @@ export class DimensionViewport {
       reasons.size === 1
       && reasons.has('camera')
       && this.lastLayoutProjector === this.projector
-      && this.layouts.length > 0
+      && (this.painting || this.frame?.layouts.length)
     ) {
       this.input.requestRender?.();
       const completedAt = performance.now();
@@ -791,32 +863,49 @@ export class DimensionViewport {
     }
     const inputs = [
       ...this.normalizedUsers,
-      ...this.normalizedExternal.filter(
-        record => !this.externalHidden.has(record.id),
-      ),
+      ...this.normalizedExternal,
       ...(this.preview ? [this.preview] : []),
     ];
     const interactions = new Map<string, InteractionState>();
     if (this.hoverId) interactions.set(this.hoverId, 'hovered');
     if (this.selectionId) interactions.set(this.selectionId, 'selected');
 
-    const batch = layoutViewport(inputs, {
+    this.cancelSwitch();
+    const decision = this.focus.enabled
+      ? this.focus.decide(this.projector, this.selectionId, startedAt, this.input.occlusion)
+      : undefined;
+    if (decision?.retryIn) {
+      this.switchTimer = setTimeout(() => {
+        this.switchTimer = null;
+        if (!this.disposed) this.invalidate('external');
+      }, Math.ceil(decision.retryIn));
+    }
+    if (decision && !decision.state.selected && this.focus.has(this.selectionId)) this.setSelection(null);
+    const visible = decision ? inputs.filter(item => !decision.hidden.has(item.id)) : inputs;
+    const batch = layoutViewport(visible, {
       projector: this.projector,
       font: this.input.font,
       theme: this.theme,
       format: this.format,
     }, interactions, {
+      pipePriority: decision?.priority,
       obstacles: this.input.obstacles,
       occlusion: this.input.occlusion,
       displayMode: this.displayMode,
     });
     const layoutCompletedAt = performance.now();
-    this.layouts = batch.layouts;
     this.lastLayoutProjector = this.projector;
-    this.pendingHitIndex = batch.hitIndex;
     this.pendingStyleIds.clear();
-    this.startBatchedPaint(startedAt, layoutCompletedAt);
-    this.layoutListeners.forEach(listener => listener(this.layouts));
+    let next = 0;
+    const layouts = decision ? inputs.map(item => {
+      const reason = decision.hidden.get(item.id);
+      return reason ? emptyLayout(item.id, item.labelPinned, 'formattedLabel' in item ? item.formattedLabel : '', reason)
+        : batch.layouts[next++]!;
+    }) : batch.layouts;
+    this.startBatchedPaint({
+      ...batch, layouts, pipeFocus: decision?.state,
+      projector: this.projector, theme: this.theme, format: this.format, displayMode: this.displayMode,
+    }, startedAt, layoutCompletedAt);
   }
 
   /**
@@ -841,7 +930,7 @@ export class DimensionViewport {
    * 总耗时——不是第一批的耗时。分帧把成本摊到多帧，但 W4-1 的 recorder 要的
    * 是「这次全量绘制总共花了多少」，报第一批会让基线低估数倍。
    */
-  private startBatchedPaint(frameStartedAt: number, layoutCompletedAt: number): void {
+  private startBatchedPaint(frame: DisplayFrame, frameStartedAt: number, layoutCompletedAt: number): void {
     // 上一次分帧还没写完就又来了新布局：旧作业必须作废，否则两批会交错
     // 写同一块缓冲，顶点顺序就乱了。取消不动已发布几何，所以安全。
     if (this.paintFrameId !== null) {
@@ -857,12 +946,8 @@ export class DimensionViewport {
     // 旧作业作废时它攒下的失效原因不必重放：本次调用本身就是一次新的全量
     // 布局，那些原因已被满足。
     this.deferredReasons.clear();
-    const layouts = this.layouts;
-    const job = this.scenePainter.paintAsync(
-      layouts,
-      this.theme,
-      this.displayMode,
-    );
+    const { layouts, theme, displayMode } = frame;
+    const job = this.scenePainter.paintAsync(layouts, theme, displayMode);
     const report = (): void => {
       const completedAt = performance.now();
       const layoutMs = layoutCompletedAt - frameStartedAt;
@@ -878,11 +963,21 @@ export class DimensionViewport {
         kind: 'layout',
       });
     };
-    if (job.remaining() === 0) {
+    const finish = (): void => {
       job.finish();
-      this.paintedHitIndex = this.pendingHitIndex;
+      this.painting = false;
+      this.pendingPaint = null;
+      this.frame = frame;
+      this.replayDeferredReasons();
       this.input.requestRender();
       report();
+      if (this.layoutListeners.size > 0) {
+        const published = this.getLayouts();
+        this.layoutListeners.forEach(listener => listener(published));
+      }
+    };
+    if (job.remaining() === 0) {
+      finish();
       return;
     }
     const batchLayouts = batchLayoutsFor(
@@ -891,17 +986,6 @@ export class DimensionViewport {
       this.input.segmentBudgetPerFrame ?? SEGMENT_BUDGET_PER_FRAME,
     );
     this.painting = true;
-    const finish = (): void => {
-      job.finish();
-      this.painting = false;
-      this.pendingPaint = null;
-      // 几何已经全部发布，命中索引此刻才跟上——分帧中途 hitTest 仍按旧索引
-      // 回答，和屏幕上的像素一致。
-      this.paintedHitIndex = this.pendingHitIndex;
-      this.replayDeferredReasons();
-      this.input.requestRender();
-      report();
-    };
     this.pendingPaint = { job, batchLayouts, finish };
     const step = (): void => {
       // 旧作业被顶替后，它已入队的回调仍可能跑到：那种回调不得把新作业
@@ -923,6 +1007,7 @@ export class DimensionViewport {
           error,
         );
         job.cancel();
+        this.lastLayoutProjector = null;
         this.painting = false;
         this.pendingPaint = null;
         this.replayDeferredReasons();

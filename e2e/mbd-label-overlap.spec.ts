@@ -238,6 +238,7 @@ async function collectTier(page: Page, scale: number | null, base: Camera | null
         h: r?.height ?? null,
         drawn: layout.primitives.length > 0,
         lodHidden: layout.derived?.lodHidden ?? null,
+        pipeConflicts: layout.derived?.pipeConflicts ?? [],
       };
     }
 
@@ -257,6 +258,9 @@ async function collectTier(page: Page, scale: number | null, base: Camera | null
       nonFiniteIds: [...nonFiniteIds],
       overlaps,
       overlapPairs,
+      // Compare against the strokes from this same published frame, before
+      // changing the camera or waiting for another browser paint.
+      svg: system.exportSvg(0),
       offscreen,
       labels,
     };
@@ -326,7 +330,8 @@ test.describe('mbd label overlap', () => {
         const tiers: Record<string, any> = {};
         let base: Camera | null = null;
         for (const tier of TIERS) {
-          const result = await collectTier(page, tier.scale, base);
+          const { svg, ...result } = await collectTier(page, tier.scale, base);
+          writeFileSync(resolve(outDir, `${tier.name}.svg`), svg, 'utf8');
           if (base === null) base = { position: result.camera.position, target: result.camera.target };
           tiers[tier.name] = result;
           writeFileSync(resolve(outDir, `${tier.name}.png`), await canvas.screenshot());

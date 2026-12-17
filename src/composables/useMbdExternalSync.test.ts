@@ -106,6 +106,56 @@ function createHarness(input: {
 }
 
 describe('createMbdExternalSync', () => {
+  it('releases temporary pipe isolation on source changes without a mounted panel', async () => {
+    const state = { search: '?mbd_refno=A,B' };
+    const harness = createHarness(state);
+    const isolatePipe = vi.fn();
+    const target = { ...harness.target, externalRegistry: { isolatePipe } };
+    await harness.sync.sync(target);
+    state.search += '&mbd_lod=0';
+    await harness.sync.sync(target);
+    expect(isolatePipe).not.toHaveBeenCalled();
+    state.search = '?mbd_refno=C,B';
+    await harness.sync.sync(target);
+    expect(isolatePipe).toHaveBeenCalledExactlyOnceWith(null);
+  });
+
+  it('keeps endpoint diagnostics when a kind filter excludes the coordinate cards', async () => {
+    const data = contractPayload({
+      primitives: [
+        { kind: 'label', id: 'p:tag:connection:Head', text: 'Head', position: [100, 0, 0] },
+        { kind: 'leader_line', id: 'p:tag:connection:Head:leader', start: [100, 0, 0], end: [1, 0, 0] },
+        { kind: 'label', id: 'p:tag:connection:Tail', text: 'Tail', position: [200, 0, 0] },
+        { kind: 'leader_line', id: 'p:tag:connection:Tail:leader', start: [200, 0, 0], end: [1, 0, 12] },
+      ],
+    });
+    const h = createHarness({
+      search: '?show_refno=A&mbd_kinds=linear_dim',
+      fetchPipeData: async () => ({ ok: true as const, data, diagnostics: [] }),
+    });
+    await h.sync.sync(h.target);
+    expect(h.target.replaceExternalSource).toHaveBeenCalledWith('mbd', []);
+    expect(h.diagnostics.set).toHaveBeenCalledWith(expect.objectContaining({
+      sources: [expect.objectContaining({ empty: false, pipeReference: { kind: 'chord', distanceMm: 12 } })],
+    }));
+  });
+
+  it('follows direct models until an explicit selection or hide, then resumes on reset', async () => {
+    const input = { search: '?show_refno=24381/1,24381_1' };
+    const h = createHarness(input);
+    await h.sync.sync(h.target);
+    expect(h.fetchPipeData).toHaveBeenCalledWith('24381_1', expect.anything());
+    input.search += '&mbd_auto=0';
+    await h.sync.sync(h.target);
+    expect(h.target.replaceExternalSource).toHaveBeenLastCalledWith('mbd', []);
+    input.search += '&mbd_refno=24381_2';
+    await h.sync.sync(h.target);
+    expect(h.fetchPipeData).toHaveBeenLastCalledWith('24381_2', expect.anything());
+    input.search = '?show_refno=24381_3';
+    await h.sync.sync(h.target);
+    expect(h.fetchPipeData).toHaveBeenLastCalledWith('24381_3', expect.anything());
+  });
+
   it('uses the API channel when mbd_refno is present', async () => {
     const harness = createHarness({ search: '?mbd_refno=24381_145712' });
 
@@ -358,6 +408,7 @@ describe('createMbdExternalSync', () => {
   it('mbd_3d=0 strips the 3D presentation and falls back to the solver geometry', async () => {
     // The mapper only presents in 3D when the group declares a cheight.
     const payload = contractPayload({
+      annotation_type: 'em4_pipe',
       meta: { geometry_space: 'source_mm', source_to_design: IDENTITY, notes: [], cheight_mm: 27 },
     });
     const fetchPipeData = vi.fn(async () => ({ ok: true as const, data: payload, diagnostics: [] }));
@@ -366,6 +417,7 @@ describe('createMbdExternalSync', () => {
     await enabled.sync.sync(enabled.target);
     const [, kept] = (enabled.target.replaceExternalSource as ReturnType<typeof vi.fn>)
       .mock.calls[0]!;
+    expect(kept[0].layout.pipe3d).toBe('dimension');
     expect(kept[0].layout.dimension3d).toMatchObject({ from: [0, 0, 0], to: [1, 0, 0], row: 0 });
 
     const disabled = createHarness({ search: '?mbd_refno=A&mbd_3d=0', fetchPipeData });
@@ -374,6 +426,7 @@ describe('createMbdExternalSync', () => {
       .mock.calls[0]!;
     expect(stripped.map((record: { id: string }) => record.id)).toEqual(['dim-1']);
     expect(stripped[0].layout.dimension3d).toBeUndefined();
+    expect(stripped[0].layout.pipe3d).toBeUndefined();
     // Everything else (solver lines, LOD hints, cheight) is untouched.
     expect(stripped[0].layout.lines).toEqual(kept[0].layout.lines);
     expect(stripped[0].layout.lod).toEqual(kept[0].layout.lod);
@@ -399,6 +452,8 @@ describe('createMbdExternalSync', () => {
         label_anchor: [0.7, 0.7, 0],
         text_dir: [1, 0, 0],
         text_up: [0, 1, 0],
+      }, {
+        kind: 'aid_text', id: 'pipe:isoline:0:skew:x-text', text: 'X:416', position: [0, 0, 0],
       }],
     });
     const fetchPipeData = vi.fn(async () => ({ ok: true as const, data: payload, diagnostics: [] }));
@@ -412,6 +467,8 @@ describe('createMbdExternalSync', () => {
 
     // Default: the 3D run along the arc rides along with the flat label.
     const kept = await committed('?mbd_refno=A');
+    expect(kept[0].layout.pipe3d).toBe('angle');
+    expect(kept[1].layout.pipe3d).toBe('skew');
     expect(kept[0].layout.label3d.text).toBe('30°');
     expect(kept[0].layout.label3d.along[0]).toBeCloseTo(-Math.SQRT1_2, 12);
     expect(kept[0].layout.label3d.along[1]).toBeCloseTo(Math.SQRT1_2, 12);
@@ -420,7 +477,14 @@ describe('createMbdExternalSync', () => {
     const flat = await committed('?mbd_refno=A&mbd_3d=0');
     expect(flat[0].layout).not.toHaveProperty('label3d');
     expect(flat[0].layout.declutter).toEqual({ rank: 500, group: 'angle-1' });
-    const { label3d: _label3d, declutter: _declutter, ...flatPart } = kept[0].layout;
+    expect(flat[0].layout).not.toHaveProperty('pipe3d');
+    expect(kept[0].layout.pipeSubject).toBe(payload.branch_refno);
+    expect(kept[1].layout.pipeSubject).toBe(payload.branch_refno);
+    expect(flat[0].layout).not.toHaveProperty('pipeSubject');
+    expect(flat[1].layout).not.toHaveProperty('pipeSubject');
+    const { pipe3d: _skew, pipeSubject: _skewSubject, ...flatSkew } = kept[1].layout;
+    expect(flat[1].layout).toEqual(flatSkew);
+    const { pipe3d: _pipe3d, pipeSubject: _angleSubject, label3d: _label3d, declutter: _declutter, ...flatPart } = kept[0].layout;
     expect(flat[0].layout).toEqual({
       ...flatPart,
       declutter: { rank: 500, group: 'angle-1' },
@@ -1469,6 +1533,49 @@ describe('createMbdExternalSync', () => {
     expect(harness.emitToast).not.toHaveBeenCalled();
   });
 
+  it('counts issues, dropped primitives and skips once per subject while retaining every input', async () => {
+    const harness = createHarness({
+      search: '?mbd_refno=3_11,3_12,3_21,3_31&mbd_limit=3&mbd_partial=1',
+      fetchPipeData: async refno => ({
+        ok: true, diagnostics: [{ id: 'other', reason: '未知图元' }],
+        data: contractPayload({
+          input_refno: refno,
+          subject: { refno: refno === '3_11' ? '=3/10' : refno === '3_12' ? '3_10' : '3_20', noun: 'BRAN' },
+          meta: { geometry_space: 'design_m', notes: ['note'],
+            isolines: [{ index: 0, members: [refno], od_mm: 60.3, cheight_mm: 10 }] },
+          issues: [{ id: 'issue', severity: 'error', category: 'data', message: '样本', rule_id: 'contract.invalid_primitive' }],
+        }),
+      }),
+    });
+    await harness.sync.sync(harness.target);
+    const snap = vi.mocked(harness.diagnostics.set).mock.calls[0]![0];
+    expect(snap.sources?.map(s => s.refno)).toEqual(['3_11', '3_12', '3_21']);
+    expect(snap.sources?.[1]?.deduplicatedInto).toBe('3_10');
+    expect(snap.deferredRefnos).toEqual(['3_31']);
+    expect(snap.issues).toHaveLength(2);
+    expect(snap.skipped).toHaveLength(2);
+    expect(snap.isolines).toHaveLength(2);
+    expect(snap.notes?.filter(note => note.endsWith('note'))).toHaveLength(2);
+    expect(harness.emitToast).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      message: expect.stringContaining('2 条 error'),
+    }));
+  });
+
+  it('reports an entirely skipped payload as degraded without telling the user it was empty', async () => {
+    const harness = createHarness({
+      search: '?mbd_refno=A&mbd_partial=1',
+      fetchPipeData: async () => ({
+        ok: true, diagnostics: [{ id: 'future', reason: '未知图元' }],
+        data: contractPayload({ primitives: [] }),
+      }),
+    });
+    await harness.sync.sync(harness.target);
+    const snap = vi.mocked(harness.diagnostics.set).mock.calls[0]![0];
+    expect(snap.sources?.[0]?.empty).toBe(false);
+    expect(snap.skipped).toHaveLength(1);
+    expect(harness.emitToast).not.toHaveBeenCalled();
+  });
+
   it('uses fetchObjectsData batch channel when provided for multi-refno sync', async () => {
     const fetchPipeData = vi.fn();
     const fetchObjectsData = vi.fn(async (refnos: readonly string[]) => ({
@@ -1505,5 +1612,101 @@ describe('createMbdExternalSync', () => {
       readonly { id: string }[],
     ];
     expect(records.map(r => r.id)).toEqual(['A:dim-1', 'B:dim-1']);
+  });
+});
+
+describe('自动识别管线', () => {
+  const pipe = { ok: false as const, error: '请选择支管', pipeContainerRefno: '2/2' };
+  const success = (refno: string) => ({
+    ok: true as const, diagnostics: [], data: contractPayload({ input_refno: refno, branch_refno: refno }),
+  });
+
+  it('整批识别后按新清单同步，不误报容器失败，不重复下载未变的同屏支管', async () => {
+    let ids = ['1_1', '2_2'];
+    const discoverPipes = vi.fn(() => { ids = ['1_1', '2_3', '2_4']; return true; });
+    const fetchObjectsData = vi.fn(async (keys: readonly string[]) => ({
+      results: keys.map(key => key === '2_2' ? pipe : success(key)),
+    }));
+    const diagnostics = createDiagnostics();
+    const emitToast = vi.fn();
+    const sync = createMbdExternalSync({
+      getModelRefnos: () => ids, discoverPipes, fetchObjectsData, fetchPipeData: vi.fn(),
+      diagnostics, emitToast, getSearch: () => '?show_refno=1_1,2_2',
+    });
+    const target = { replaceExternalSource: vi.fn() };
+    await sync.sync(target);
+    expect(discoverPipes).toHaveBeenCalledWith(['2_2']);
+    expect(emitToast).not.toHaveBeenCalled();
+    expect(target.replaceExternalSource).not.toHaveBeenCalled();
+    await sync.sync(target, { modelVisibilityChanged: true });
+    expect(fetchObjectsData.mock.calls[1]![0]).toEqual(['2_3', '2_4']);
+    expect(target.replaceExternalSource.mock.calls[0]![1].map((r: { id: string }) => r.id))
+      .toEqual(['1_1:dim-1', '2_3:dim-1', '2_4:dim-1']);
+    await sync.sync(target);
+    expect(fetchObjectsData.mock.calls[2]![0]).toEqual(ids);
+  });
+
+  it.each(['?mbd_refno=2/2', '?show_refno=2_1'])('保留手动或编号不符的真实失败 %s', async search => {
+    const discoverPipes = vi.fn(() => true);
+    const emitToast = vi.fn();
+    const sync = createMbdExternalSync({
+      discoverPipes, getSearch: () => search, diagnostics: createDiagnostics(),
+      fetchPipeData: async () => pipe, emitToast,
+    });
+    await sync.sync({ replaceExternalSource: vi.fn() });
+    expect(discoverPipes).not.toHaveBeenCalled();
+    expect(emitToast).toHaveBeenCalledWith(expect.objectContaining({ level: 'error' }));
+  });
+
+  it('取消后的 422 不启动支管查询', async () => {
+    const discoverPipes = vi.fn(() => true);
+    const emitToast = vi.fn();
+    const sync = createMbdExternalSync({
+      discoverPipes, getSearch: () => '?show_refno=2/2', diagnostics: createDiagnostics(),
+      fetchPipeData: async () => pipe, emitToast,
+    });
+    const loading = sync.sync({ replaceExternalSource: vi.fn() });
+    sync.invalidate();
+    await loading;
+    expect(discoverPipes).not.toHaveBeenCalled();
+    expect(emitToast).not.toHaveBeenCalled();
+  });
+
+  it('自动跟随的单支和整管线允许超时重试，手动列表仍按原时限读取', async () => {
+    let search = '?show_refno=1_1';
+    const fetchPipeData = vi.fn(async (key: string) => success(key));
+    const fetchObjectsData = vi.fn(async (keys: readonly string[]) => ({ results: keys.map(success) }));
+    const sync = createMbdExternalSync({
+      getSearch: () => search, fetchPipeData, fetchObjectsData, diagnostics: createDiagnostics(), emitToast: vi.fn(),
+    });
+    const target = { replaceExternalSource: vi.fn() };
+    await sync.sync(target);
+    expect(fetchPipeData).toHaveBeenCalledWith('1_1', expect.objectContaining({ retryOnTimeout: true }));
+    search = '?show_refno=1_1,1_2';
+    await sync.sync(target);
+    expect(fetchObjectsData).toHaveBeenCalledWith(['1_1', '1_2'], expect.objectContaining({ retryOnTimeout: true }));
+    search = '?mbd_refno=1_1,1_2';
+    await sync.sync(target);
+    expect(fetchObjectsData).toHaveBeenLastCalledWith(['1_1', '1_2'], expect.not.objectContaining({ retryOnTimeout: true }));
+  });
+
+  it('自动跟随整管线不截在第 32 条，手动上限仍然有效', async () => {
+    const ids = Array.from({ length: 103 }, (_, i) => '4_' + (i + 1));
+    let search = '?show_refno=4_0';
+    const fetchObjectsData = vi.fn(async (keys: readonly string[]) => ({ results: keys.map(success) }));
+    const diagnostics = createDiagnostics();
+    const sync = createMbdExternalSync({
+      getModelRefnos: () => ids, getSearch: () => search, fetchObjectsData,
+      fetchPipeData: vi.fn(), diagnostics, emitToast: vi.fn(),
+    });
+    const target = { replaceExternalSource: vi.fn() };
+    await sync.sync(target);
+    expect(fetchObjectsData.mock.calls[0]![0]).toEqual(ids);
+    expect(target.replaceExternalSource.mock.calls[0]![1]).toHaveLength(103);
+    expect(diagnostics.set).toHaveBeenLastCalledWith(expect.objectContaining({ deferredRefnos: [] }));
+    search += '&mbd_limit=9';
+    await sync.sync(target);
+    expect(fetchObjectsData.mock.calls[1]![0]).toEqual(ids.slice(0, 9));
+    expect(diagnostics.set).toHaveBeenLastCalledWith(expect.objectContaining({ deferredRefnos: ids.slice(9) }));
   });
 });

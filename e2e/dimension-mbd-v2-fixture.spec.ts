@@ -14,6 +14,11 @@ const FIXTURE_REFNO = 'linear-small-dimension';
 const INVALID_REFNO = 'invalid-angle-dim';
 const DIMENSION_ID = 'linear-small-dimension:isoline:0:member:T-SMALL';
 
+const envelope = JSON.parse(readFileSync(
+  fileURLToPath(new URL('../src/fixtures/mbd-v2/envelope-fields.json', import.meta.url)),
+  'utf8',
+)) as { primitives: Record<string, unknown>[]; meta: Record<string, unknown> };
+
 /**
  * 与模型数据源隔离的页面 URL。`dtx_demo=primitives` 让 ViewerPanel 跳过启动时的
  * db_meta_info 预拉：否则默认 `gen-model-v1`（2026-09-09 起）会先向 gen-model 要 dbnums，
@@ -81,6 +86,275 @@ async function mbdRecords(page: Page): Promise<readonly any[]> {
       .filter((record: any) => record.source === 'mbd')
   ));
 }
+
+test('MBD chains keep their source order, focus and visibility across the panel, viewport and SVG', async ({ page }, testInfo) => {
+  const [first, second] = envelope.primitives;
+  const id = '24383_91813:chain:0:seg:0';
+  const next = '24383_91813:chain:0:seg:1';
+  const note = `${id}:dirtext`;
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route(/\/api\/mbd\/v2\/object\//, route => route.fulfill({ json: {
+    ...envelope,
+    primitives: [second, first, { kind: 'aid_text', id: note, text: 'X', position: [10000, 5000, 2700] }],
+  } }));
+  await page.goto(FIXTURE_PAGE_URL.replace(FIXTURE_REFNO, '24383_91813'));
+  await waitForDimensionSystem(page);
+  await page.getByText('视图', { exact: true }).click();
+  await page.getByRole('button', { name: '尺寸标注' }).click();
+  const row = (key: string) => page.locator(`[data-dimension-id="${key}"]`);
+  const action = (key: string) => row(key).locator('[data-action="hide-external"]');
+  const chain = page.getByTestId('mbd-chain');
+  const expectToggleExposed = async () => {
+    await expect.poll(() => page.getByTestId('mbd-chain-toggle').evaluate(button => {
+      const toolbar = button.closest('[data-testid="dimension-panel-scroll"]')?.firstElementChild;
+      const box = button.getBoundingClientRect();
+      const center = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+      return toolbar && box.top >= toolbar.getBoundingClientRect().bottom && button.contains(center);
+    })).toBe(true);
+  };
+  const segment = (key: string) => chain.locator(`[data-chain-segment="${key}"]`);
+  const svgContains = (key: string) => page.evaluate(dimensionId =>
+    (window as any).__viewerContext.dimensionSystem.value.exportSvg().includes(`data-dimension-id="${dimensionId}"`),
+  key);
+  await row(id).getByText('只读').click();
+  await expect(chain).toHaveCount(0);
+  await row(id).getByRole('button', { name: '查看尺寸链' }).press('Enter');
+  await expect(chain).toBeVisible();
+  await expectToggleExposed();
+  await expect(chain.locator('[data-chain-segment]')).toHaveText([/第 1 段.*250/, /第 2 段.*350/]);
+  await segment(next).click();
+  await expect(segment(next)).toHaveAttribute('aria-current', 'true');
+  await expect(row(next)).toHaveAttribute('aria-selected', 'true');
+  await expect.poll(() => page.evaluate(key => {
+    const system = (window as any).__viewerContext.dimensionSystem.value;
+    const layout = system.viewport.getLayouts().find((entry: any) => entry.dimensionId === key);
+    const rect = layout?.labelBounds;
+    const canvas = document.querySelector<HTMLCanvasElement>('canvas.viewer');
+    if (!rect || !canvas || rect.width <= 0 || rect.height <= 0) return false;
+    const point = [rect.x + rect.width / 2, rect.y + rect.height / 2];
+    return point[0]! > 0 && point[1]! > 0 && point[0]! < canvas.clientWidth && point[1]! < canvas.clientHeight
+      && system.viewport.hitTest(point, 1)?.dimensionId === key;
+  }, next)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath('mbd-chain.png') });
+  await chain.getByRole('button', { name: '关闭尺寸链' }).click();
+  const point = await page.evaluate(key => {
+    const viewport = (window as any).__viewerContext.dimensionSystem.value.viewport;
+    const layout = viewport.getLayouts().find((entry: any) => entry.dimensionId === key);
+    const bounds = layout.labelBounds;
+    const canvas = document.querySelector<HTMLCanvasElement>('canvas.viewer')!.getBoundingClientRect();
+    return { x: canvas.left + bounds.x + bounds.width / 2, y: canvas.top + bounds.y + bounds.height / 2 };
+  }, id);
+  await page.mouse.click(point.x, point.y);
+  await expect(row(id)).toHaveAttribute('aria-selected', 'true');
+  await expect(row(next)).toHaveAttribute('aria-selected', 'false');
+  await expect(chain).toHaveCount(0);
+  // 已经查看该链时，再次点击同一入口也应滚回尺寸链。
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await row(id).getByRole('button', { name: '查看尺寸链' }).click();
+    await expect(chain).toBeFocused();
+    await expectToggleExposed();
+  }
+  await action(id).click();
+  await expect(action(note)).toBeDisabled();
+  await expect(action(note)).toHaveText('随主尺寸隐藏');
+  await expect.poll(() => svgContains(note)).toBe(false);
+  await expect(chain).toContainText('部分隐藏');
+  await chain.getByText('临时隐藏整链').click();
+  await expect(segment(next)).toBeDisabled();
+  await expect.poll(() => svgContains(next)).toBe(false);
+  await chain.getByText('临时显示整链').click();
+  await expect.poll(() => svgContains(note)).toBe(true);
+  await expect.poll(() => svgContains(next)).toBe(true);
+  await segment(id).press('Escape');
+  await expect(chain).toHaveCount(0);
+  await expect(row(id).getByRole('button', { name: '查看尺寸链' })).toBeFocused();
+  const appearance = () => page.evaluate(key => {
+    const system = (window as any).__viewerContext.dimensionSystem.value;
+    const svg = new DOMParser().parseFromString(system.exportSvg(), 'image/svg+xml');
+    const group = svg.querySelector(`[data-dimension-id="${key}"]`);
+    const lines = system.viewport.overlayScene.getObjectByName('dimension-scene-lines');
+    return { opacity: group?.getAttribute('opacity'), transparent: lines.material.transparent };
+  }, next);
+  await page.getByTestId('mbd-mode-inspection').check();
+  await expect.poll(appearance).toEqual({ opacity: '0.65', transparent: true });
+  await page.getByTestId('mbd-mode-engineering').check();
+  await expect.poll(appearance).toEqual({ opacity: null, transparent: false });
+  expect(errors).toEqual([]);
+});
+
+test('a long chain opens at its selected segment and can be switched without closing first', async ({ page }) => {
+  const primitives = Array.from({ length: 19 }, (_, index) => ({
+    kind: 'linear_dim', id: `line-${index}`, chain_id: index < 18 ? 'long' : 'short',
+    chain_seq: index < 18 ? index : 0, text: '250',
+    start: [index * 250, 0, 0], end: [(index + 1) * 250, 0, 0],
+    label_anchor: [index * 250 + 125, 0, 15], extension_lines: [], arrow_lines: [],
+  }));
+  await page.route(/\/api\/mbd\/v2\/object\//, route => route.fulfill({ json: { ...envelope, primitives } }));
+  await page.goto(FIXTURE_PAGE_URL.replace(FIXTURE_REFNO, '24383_91813'));
+  await waitForDimensionSystem(page);
+  await page.getByText('视图', { exact: true }).click();
+  await page.getByRole('button', { name: '尺寸标注' }).click();
+  const open = (index: number) =>
+    page.locator(`[data-dimension-id="line-${index}"] [data-action="view-mbd-chain"]`).click();
+  await open(17);
+  const chain = page.getByTestId('mbd-chain');
+  await expect(chain.locator('[data-chain-segment]')).toHaveCount(18);
+  await expect(chain.locator('[aria-current="true"]')).toBeInViewport({ ratio: 1 });
+  await expect(chain.locator('[aria-current="true"]')).toContainText('第 18 段');
+  await open(18);
+  await expect(chain.locator('[data-chain-segment]')).toHaveCount(1);
+  await expect(chain.locator('[aria-current="true"]')).toHaveAttribute('data-chain-segment', 'line-18');
+});
+
+test('multiple child inputs keep same-numbered BRAN isolines and diagnostics separate', async ({ page }) => {
+  await page.route(/\/api\/mbd\/v2\/objects$/, route => {
+    const items = ['3_11', '3_12', '3_21'].map((refno, index) => {
+      const owner = index < 2 ? '3_10' : '3_20';
+      return { refno, ok: true, data: {
+        ...envelope, annotation_type: 'em4_pipe', input_refno: refno, branch_refno: owner,
+        subject: { refno: owner, noun: 'BRAN' },
+        primitives: [{ ...envelope.primitives[0], id: 'seg', isoline_idx: 0, chain_id: 'chain:0' }],
+        meta: { ...envelope.meta, isolines: [{
+          index: 0, od_mm: index < 2 ? 114.3 : 60.3, cheight_mm: 25, members: [owner],
+        }] },
+        issues: index < 2 ? [{ id: 'missing', category: 'data', severity: 'warning',
+          message: '不可绘制', rule_id: 'contract.invalid_primitive' }] : [],
+      } };
+    });
+    return route.fulfill({ json: { items } });
+  });
+  await page.goto(FIXTURE_PAGE_URL.replace(FIXTURE_REFNO, '3_11,3_12,3_21'));
+  await waitForDimensionSystem(page);
+  await page.getByText('视图', { exact: true }).click();
+  await page.getByRole('button', { name: '尺寸标注' }).click();
+  await expect(page.getByTestId('mbd-subject-summary')).toContainText('2 个归属对象');
+  await expect(page.locator('[data-group^="3_10 直段 0"]')).toContainText('114.3 mm');
+  await expect(page.locator('[data-group^="3_20 直段 0"]')).toContainText('60.3 mm');
+  await expect(page.getByTestId('mbd-dropped-primitives-summary')).toContainText('拿掉了 1 处');
+  await page.getByText('查看归并去向').click();
+  await expect(page.locator('[data-testid="mbd-diagnostics-source"][data-refno="3_12"] > summary')).toBeFocused();
+  await expect(page.getByTestId('mbd-diagnostics-source').filter({ hasText: '3_12' })).toContainText('已归并至 3_10');
+  await page.locator('[data-dimension-id="3_10:seg"] [data-action="view-mbd-chain"]').click();
+  await expect(page.locator('[data-chain-segment]')).toHaveCount(1);
+  await page.getByTestId('mbd-chain-toggle').click();
+  await expect(page.locator('[data-dimension-id="3_20:seg"] [data-action="hide-external"]')).toHaveText('临时隐藏');
+});
+
+test('follows visible pipes, promotes hidden readings and folded labels, and restores the overview', async ({ page }, testInfo) => {
+  const refs = ['3_101', '3_102'];
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const calls: string[][] = [];
+  await page.route(/\/api\/mbd\/v2\/objects$/, async route => {
+    const { refnos } = route.request().postDataJSON() as { refnos: string[] };
+    calls.push(refnos);
+    const items = refnos.map((refno, index) => {
+      // A large span tests the far plane with the demo's millimetre scene.
+      const x = index * 36000;
+      const line = (id: string, len: number, y: number) => ({
+        id, kind: 'linear_dim', isoline_idx: 0, text: String(len), text_height_mm: 4,
+        start: [x, y, -40], end: [x + len, y, -40], label_anchor: [x + len / 2, y, -40],
+        extension_lines: [
+          { from: [x, y, 0], to: [x, y, -40] },
+          { from: [x + len, y, 0], to: [x + len, y, -40] },
+        ],
+        arrow_lines: [],
+      });
+      return { input_refno: refno, ok: true, data: {
+        ...envelope, annotation_type: 'em4_pipe', input_refno: refno, branch_refno: refno,
+        subject: { refno, noun: 'BRAN' }, issues: [],
+        meta: { ...envelope.meta, isolines: [{ index: 0, od_mm: 25, cheight_mm: 4, members: [refno] }] },
+        primitives: [line('long', 800, 0), line('short', 6.55, 400),
+          ...Array.from({ length: 24 }, (_, i) => ({
+            id: 'tag:name:' + i, kind: 'label', text: 'Valve-' + i, position: [x + i, 100, 0],
+          }))],
+      } };
+    });
+    await route.fulfill({ json: { items } });
+  });
+
+  await page.goto(FIXTURE_PAGE_URL.replace('mbd_refno=' + FIXTURE_REFNO, 'show_refno=' + refs.join(','))
+    + '&show_refno_select=0');
+  await waitForDimensionSystem(page);
+  const pipeCount = () => page.evaluate(() => (
+    (window as any).__viewerContext.dimensionSystem.value.externalRegistry.snapshot.pipeSubjects.size
+  ));
+  await expect.poll(pipeCount).toBe(2);
+  expect(calls[0]).toEqual(refs);
+  const toggle = page.getByTestId('mbd-pipes-toggle');
+  if (!await toggle.isVisible()) {
+    await page.getByText('视图', { exact: true }).click();
+    await page.getByRole('button', { name: '尺寸标注' }).click();
+  }
+  await page.getByTestId('mbd-refno-hide').click();
+  await expect.poll(pipeCount).toBe(0);
+  await page.getByTestId('mbd-follow-model').click();
+  await expect.poll(pipeCount).toBe(2);
+  await page.evaluate(() => (window as any).__viewerContext.dimensionSystem.value.focusVisiblePipes());
+  const readOverview = () => page.evaluate(() => {
+    const system = (window as any).__viewerContext.dimensionSystem.value;
+    const frame = system.viewport.getDisplayFrame();
+    if (!frame) return null;
+    const records = system.externalRegistry.snapshot.visibleRecords.filter((r: any) => r.source === 'mbd');
+    const layouts = frame.layouts.filter((l: any) => records.some((r: any) => r.id === l.dimensionId));
+    return {
+      mode: frame.pipeFocus?.mode,
+      hidden: layouts.filter((l: any) => l.derived.lodHidden === 'pipe-far').length,
+      total: records.length,
+      drawn: layouts.some((l: any) => l.primitives.length || l.scenePrimitives.length || l.hitRegions.length),
+      exported: records.some((r: any) => system.exportSvg().includes('data-dimension-id="' + r.id + '"')),
+    };
+  });
+  const far = { mode: 'far', hidden: 52, total: 52, drawn: false, exported: false };
+  await expect.poll(readOverview).toEqual(far);
+  await expect(page.getByTestId('mbd-pipe-focus')).toHaveAttribute('data-mode', 'far');
+  await toggle.click();
+  const search = page.getByRole('searchbox', { name: '搜索支管编号、读数或标牌' });
+  const locate = async (id: string, query: string) => {
+    await search.fill(query);
+    const branch = page.locator('[data-pipe="' + id.split(':')[0] + '"]');
+    const summary = branch.locator('button.summary');
+    if (await summary.getAttribute('aria-expanded') !== 'true') await summary.click();
+    await branch.locator('[data-pipe-item="' + id + '"]').click();
+    await expect.poll(() => page.evaluate(key => {
+      const system = (window as any).__viewerContext.dimensionSystem.value;
+      const frame = system.viewport.getDisplayFrame();
+      const row = frame?.layouts.find((l: any) => l.dimensionId === key);
+      if (!row?.primitives.length || system.viewport.getSelection() !== key) return false;
+      const b = row.labelBounds;
+      return b.x >= 0 && b.y >= 0 && b.x + b.width <= frame.projector.widthCssPx
+        && b.y + b.height <= frame.projector.heightCssPx
+        && system.viewport.hitTest([b.x + b.width / 2, b.y + b.height / 2], 1)?.dimensionId === key
+        && system.exportSvg().includes('data-dimension-id="' + key + '"');
+    }, id)).toBe(true);
+  };
+  await locate('3_101:tag:name:0', '3_101');
+  await expect(page.getByTestId('mbd-pipe-focus')).toHaveAttribute('data-mode', 'segment');
+  await page.getByTestId('mbd-return-branch').click();
+  await expect(page.getByTestId('mbd-pipe-focus')).toHaveAttribute('data-mode', 'branch');
+  await locate('3_101:short', '6.55');
+  const midpoint = await page.evaluate(() => (window as any).__dtxViewer.controls.target.toArray());
+  expect(midpoint[0]).toBeCloseTo(3.275);
+  expect(midpoint[1]).toBeCloseTo(400);
+  expect(midpoint[2]).toBeCloseTo(0);
+  await page.screenshot({ path: testInfo.outputPath('pipe-short-reading.png') });
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('mbd-pipe-focus')).toHaveAttribute('data-mode', 'branch');
+  await page.locator('[data-isolate="3_101"]').click();
+  const shownPipes = () => page.evaluate(() => {
+    const registry = (window as any).__viewerContext.dimensionSystem.value.externalRegistry;
+    return [...new Set(registry.snapshot.visibleRecords.filter((r: any) => r.source === 'mbd')
+      .map((r: any) => r.mbdSubjectRefno))];
+  });
+  await expect.poll(shownPipes).toEqual(['3_101']);
+  await locate('3_102:long', '3/102');
+  await expect.poll(shownPipes).toEqual(['3_102']);
+  await page.getByTestId('mbd-pipes-restore').click();
+  await expect.poll(shownPipes).toEqual(refs);
+  await expect.poll(readOverview).toEqual(far);
+  expect(errors).toEqual([]);
+});
 
 test('CLI linear fixture loads through contract, registry, scene painter, and SVG export', async ({ page }, testInfo) => {
   await routeMbdPipeApi(page);

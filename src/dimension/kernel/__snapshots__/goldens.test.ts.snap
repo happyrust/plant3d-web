@@ -1764,7 +1764,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
       "styleRole": "normal",
       "to": {
         "anchor": [
-          -0,
+          0,
           0.35,
           0,
         ],
@@ -1850,7 +1850,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
           0,
         ],
         "offsetPx": [
-          -0,
+          0,
           0,
         ],
       },
@@ -1863,7 +1863,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
           0,
         ],
         "offsetPx": [
-          -0,
+          0,
           0,
         ],
       },
@@ -1904,7 +1904,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
           0,
         ],
         "offsetPx": [
-          -0,
+          0,
           0,
         ],
       },
@@ -1917,7 +1917,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
           0,
         ],
         "offsetPx": [
-          -0,
+          0,
           0,
         ],
       },
@@ -1931,7 +1931,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
           0,
         ],
         "offsetPx": [
-          -0,
+          0,
           0,
         ],
       },
@@ -1944,8 +1944,8 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
           0,
         ],
         "offsetPx": [
-          -0,
-          -0,
+          0,
+          0,
         ],
       },
       "kind": "scene-line",
@@ -2012,8 +2012,8 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
           0,
         ],
         "offsetPx": [
-          -0,
-          -0,
+          0,
+          0,
         ],
       },
     },
@@ -2026,7 +2026,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
         ],
         "offsetPx": [
           0,
-          -0,
+          0,
         ],
       },
       "kind": "scene-line",
@@ -2040,7 +2040,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
         ],
         "offsetPx": [
           0,
-          -0,
+          0,
         ],
       },
     },
@@ -2053,7 +2053,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
         ],
         "offsetPx": [
           0,
-          -0,
+          0,
         ],
       },
       "kind": "scene-line",
@@ -2175,7 +2175,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
         ],
         "offsetPx": [
           0,
-          -0,
+          0,
         ],
       },
     },
@@ -2188,7 +2188,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
         ],
         "offsetPx": [
           0,
-          -0,
+          0,
         ],
       },
       "kind": "scene-line",
@@ -2229,7 +2229,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
         ],
         "offsetPx": [
           0,
-          -0,
+          0,
         ],
       },
     },
@@ -2242,7 +2242,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
         ],
         "offsetPx": [
           0,
-          -0,
+          0,
         ],
       },
       "kind": "scene-line",
@@ -2337,7 +2337,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
         ],
         "offsetPx": [
           0,
-          -0,
+          0,
         ],
       },
     },
@@ -2350,7 +2350,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
         ],
         "offsetPx": [
           0,
-          -0,
+          0,
         ],
       },
       "kind": "scene-line",
@@ -2430,7 +2430,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
           0,
         ],
         "offsetPx": [
-          -0,
+          0,
           0,
         ],
       },
@@ -2472,7 +2472,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
         ],
         "offsetPx": [
           0,
-          -0,
+          0,
         ],
       },
     },
@@ -2485,7 +2485,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
         ],
         "offsetPx": [
           0,
-          -0,
+          0,
         ],
       },
       "kind": "scene-line",
@@ -2538,7 +2538,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
           0,
         ],
         "offsetPx": [
-          -0,
+          0,
           0,
         ],
       },
@@ -2823,7 +2823,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
         ],
         "offsetPx": [
           0,
-          -0,
+          0,
         ],
       },
     },
@@ -2836,7 +2836,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
         ],
         "offsetPx": [
           0,
-          -0,
+          0,
         ],
       },
       "kind": "scene-line",
@@ -2903,8 +2903,8 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
           0,
         ],
         "offsetPx": [
-          -0,
-          -0,
+          0,
+          0,
         ],
       },
     },
@@ -2916,8 +2916,8 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
           0,
         ],
         "offsetPx": [
-          -0,
-          -0,
+          0,
+          0,
         ],
       },
       "kind": "scene-line",
@@ -3011,7 +3011,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
           0,
         ],
         "offsetPx": [
-          -0,
+          0,
           0,
         ],
       },
@@ -3024,7 +3024,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
           0,
         ],
         "offsetPx": [
-          -0,
+          0,
           0,
         ],
       },
@@ -3119,8 +3119,8 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
           0,
         ],
         "offsetPx": [
-          -0,
-          -0,
+          0,
+          0,
         ],
       },
     },
@@ -3132,8 +3132,8 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
           0,
         ],
         "offsetPx": [
-          -0,
-          -0,
+          0,
+          0,
         ],
       },
       "kind": "scene-line",
@@ -3276,7 +3276,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
       "styleRole": "normal",
       "to": {
         "anchor": [
-          -0,
+          0,
           0.3,
           0,
         ],
@@ -3332,7 +3332,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
       "points": [
         {
           "anchor": [
-            -0,
+            0,
             0.3,
             0,
           ],
@@ -3343,7 +3343,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
         },
         {
           "anchor": [
-            -0,
+            0,
             0.3,
             0,
           ],
@@ -3354,7 +3354,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-major' 1`
         },
         {
           "anchor": [
-            -0,
+            0,
             0.3,
             0,
           ],
@@ -4189,7 +4189,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-minor' 1`
         ],
         "offsetPx": [
           0,
-          -0,
+          0,
         ],
       },
       "kind": "scene-line",
@@ -4230,7 +4230,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-minor' 1`
         ],
         "offsetPx": [
           0,
-          -0,
+          0,
         ],
       },
     },
@@ -4243,7 +4243,7 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-minor' 1`
         ],
         "offsetPx": [
           0,
-          -0,
+          0,
         ],
       },
       "kind": "scene-line",
@@ -4332,13 +4332,13 @@ exports[`canonical dimension structural goldens > 'angular-right-angle-minor' 1`
       "styleRole": "normal",
       "to": {
         "anchor": [
-          -0,
+          0,
           0.3,
           0,
         ],
         "offsetPx": [
           0,
-          -0,
+          0,
         ],
       },
     },
@@ -7274,7 +7274,7 @@ exports[`explicit annotation structural goldens > explicit-annotation 1`] = `
         "last": {
           "anchor": [
             0.95,
-            -0,
+            0,
             0,
           ],
           "offsetPx": [
@@ -8603,7 +8603,7 @@ exports[`tag / dimension3d structural goldens > explicit-tag-billboard 1`] = `
             0.05,
           ],
           "offsetPx": [
-            -0,
+            0,
             -2.4,
           ],
         },

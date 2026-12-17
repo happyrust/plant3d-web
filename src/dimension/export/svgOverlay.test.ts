@@ -291,6 +291,18 @@ describe('layoutResultsToSvg', () => {
     expect(label![1]).toBe('M 98 100 L 105 90 M 105 90 L 102 100');
   });
 
+  it.each(['dense-tag', 'pipe-far', 'pipe-other', 'pipe-single', 'pipe-density', 'pipe-detail', 'short-line'] as const)(
+    'omits hidden pipe items from SVG (%s)', lodHidden => {
+      const folded: LayoutResult = {
+        dimensionId: 'folded-tag', scenePrimitives: [], primitives: [], hitRegions: [],
+        labelBounds: { x: 0, y: 0, width: 0, height: 0 }, labelPinned: true,
+        derived: { formattedLabel: 'A', lodHidden },
+      };
+      const svg = layoutResultsToSvg([folded], FONT, SOLVESPACE_DIMENSION_THEME, METADATA);
+      expect(svg).not.toContain('folded-tag');
+      expect(svg).toContain('<metadata>');
+    });
+
   it('skips the empty stand-ins of primitives the GPU clipped', () => {
     // A snapshot in step with its scene primitives (line, arrowhead, glyph
     // run) where every one of them was clipped: nothing is drawn, the group

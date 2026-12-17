@@ -55,7 +55,9 @@ export function createTestProjector(pixelsPerMetre = 100): ViewportProjector {
 export function roundNumbers<T>(value: T, digits = 6): T {
   if (typeof value === 'number') {
     const factor = 10 ** digits;
-    return (Math.round(value * factor) / factor) as T;
+    // 三角函数的末位误差可能把同一坐标舍入为 +0 或 -0，快照只比较舍入后的几何。
+    const rounded = Math.round(value * factor) / factor;
+    return (rounded === 0 ? 0 : rounded) as T;
   }
   if (Array.isArray(value)) {
     return value.map((entry) => roundNumbers(entry, digits)) as T;
