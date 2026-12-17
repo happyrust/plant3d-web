@@ -714,6 +714,7 @@ async function remeasureClearance(
   if (!updated) {
     return { ok: false, reason: clearanceStore.lastError.value || '重测失败' };
   }
+  usePipeDistanceStore().resolvePairFailure(updated);
   return { ok: true };
 }
 

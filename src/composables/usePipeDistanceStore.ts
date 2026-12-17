@@ -47,7 +47,7 @@ import { assertSurfacePair } from '@/clearance/services/clearanceContract';
 import { surfaceClearanceToRecord } from '@/clearance/services/clearanceService';
 import { cloneResultSnapshot } from '@/clearance/services/resultSnapshot';
 import { createScopedResultPersistence } from '@/clearance/services/scopedResultPersistence';
-import { checkPipeIntersection, createPipeBoundsReader, SurfaceWitnessError, type ModelBox } from '@/clearance/services/surfaceWitness';
+import { checkPipeCoverage, checkPipeIntersection, createPipeBoundsReader, implicitTubeCount, SurfaceWitnessError, type ModelBox } from '@/clearance/services/surfaceWitness';
 import { useClearanceStore } from '@/clearance/stores/useClearanceStore';
 import {
   PIPE_JOINT_TOLERANCE_MM, buildStraightRuns,
@@ -108,7 +108,21 @@ const selectedBranRefnos = ref<string[]>([]);
  */
 const selectedTubeKeys = ref<string[]>([]);
 const isDetecting = ref(false);
-const detectError = ref<string | null>(null);
+const detectionMessage = ref<string | null>(null);
+// 批次统计保留原始结论，面板提示只列尚未重测成功的管对。
+const pairFailures = ref(new Map<string, string>());
+const detectError = computed<string | null>({
+  get: () => {
+    const messages = [...pairFailures.value.values()];
+    if (!messages.length) return detectionMessage.value;
+    if (messages.length <= FAILURE_LINES_SHOWN) return messages.join('；');
+    return `${messages.length} 对计算失败：${messages.slice(0, FAILURE_LINES_SHOWN).join('；')}；其余见明细`;
+  },
+  set: message => {
+    detectionMessage.value = message;
+    pairFailures.value.clear();
+  },
+});
 
 const resultMinDistance = ref<number | null>(null);
 /** 最近一次检测实际落库的记录数（0 = 本轮一条没算出来）。 */
@@ -172,7 +186,11 @@ const detectNotice = computed<string | null>({
   get: () => detectReport.value.notice,
   set: notice => { detectReport.value = { notice, diagnostics: notice === null ? [] : detectReport.value.diagnostics }; },
 });
-const detectDiagnostics = computed(() => detectReport.value.diagnostics);
+const detectDiagnostics = computed(() => {
+  const diagnostics = detectReport.value.diagnostics;
+  if (pairFailures.value.size <= FAILURE_LINES_SHOWN) return diagnostics;
+  return [...diagnostics, ...Array.from(pairFailures.value.values(), line => `计算失败：${line}`)];
+});
 /** 预览里已人工确认的排键（只对 `lastRowDetection` 有意义）。 */
 const confirmedRowKeys = ref<ReadonlySet<string>>(new Set());
 /** 最近一次连排检测的提交上下文；`sequence` 与当前不符 = 之后有新检测 / 清空 / 换上下文，预览确认作废。 */
@@ -473,6 +491,12 @@ function pipePairKey(a: string, b: string): string {
 /** 有序管对：所有管对按 refno 定方向（小的作源），反序重选还是同一条记录；周边检测保持「选中的管 → 周边的管」。 */
 function orderedPair(first: string, second: string, canonical: boolean): [string, string] {
   return canonical && second < first ? [second, first] : [first, second];
+}
+
+function resolvePairFailure(record: ClearanceRecord) {
+  if (!isPipeClearanceRecord(record) || record.status !== 'current' || record.pipeRow
+    || record.provenance.method !== 'surface-to-surface') return;
+  pairFailures.value.delete(pipePairKey(record.inputs.sourceRefno, record.inputs.targetRefno));
 }
 
 /** 同一对 BRAN 两个方向各有一条记录（旧版反序重选留下的）：只留较新的一条，任一条隐藏过就继续隐藏。 */
@@ -794,7 +818,7 @@ export function usePipeDistanceStore() {
         else if (version && request.olderThanKnown(version)) older.add(index);
       }
       const valid = (index: number) => !discarded.has(index) && !older.has(index);
-      const failures = [...errors].filter(([index]) => valid(index)).map(([, message]) => message);
+      const failures = [...errors].filter(([index]) => valid(index));
       const beyond = [...outOfRange].filter(valid).length;
       const connected = [...connections].filter(([index]) => valid(index))
         .map(([index, kind]) => ({ pair: pairs[index]!, kind }));
@@ -847,21 +871,14 @@ export function usePipeDistanceStore() {
       if (beyond > 0) notes.push(`${beyond} 对超出${limitText}`);
       if (unlined.length) notes.push(`${unlined.length} 根管道未核实连接关系`);
       if (connected.length > 0) notes.push(`${connected.length} 对相连，不计净距`);
-      // 有几对没算出来就如实列出（两侧都写），别让「N 条结果」盖住缺的那几对；太多时红字只列前几条，全部进明细
-      const folded = failures.length > FAILURE_LINES_SHOWN;
+      pairFailures.value = new Map(failures.map(([index, message]) => [pipePairKey(...pairs[index]!), message]));
       detectReport.value = {
         notice: notes.length > 0 ? notes.join('；') : null,
         diagnostics: [
           ...connected.map(({ pair: [sourceRefno, targetRefno], kind }) => `相连：${sourceRefno} ↔ ${targetRefno}（${kind === 'ends' ? '首尾相接' : '支管相接'}）`),
           ...(unlined.length > 0 ? [`${unlined.length} 根管道缺少中心线，无法判断连接关系：${unlined.join('、')}`] : []),
-          ...(folded ? failures.map(line => `计算失败：${line}`) : []),
         ],
       };
-      if (failures.length > 0) {
-        detectError.value = folded
-          ? `${failures.length} 对计算失败：${failures.slice(0, FAILURE_LINES_SHOWN).join('；')}；其余见明细`
-          : failures.join('；');
-      }
       return true;
     };
     activeRun = { sequence, commit: () => commit(true), finish };
@@ -884,12 +901,18 @@ export function usePipeDistanceStore() {
         else unlined.push(refno);
       }
       const jobs: { index: number; suspected: boolean }[] = [];
+      const tubeCounts = new Map(branRefnos.map(refno => [refno, implicitTubeCount(centerlines.get(refno))]));
+      const usableBox = (refno: string) => {
+        const box = boxes.get(refno);
+        // 缺少直管的子树盒不能证明管对超出检测上限。
+        return box && (box.modelCount ?? 0) >= (tubeCounts.get(refno) ?? 0) ? box : null;
+      };
       for (const [index, [sourceRefno, targetRefno]] of pairs.entries()) {
         const sourceLine = lines.get(sourceRefno);
         const targetLine = lines.get(targetRefno);
         const connection = sourceLine && targetLine ? pipeConnection(sourceLine, targetLine) : null;
-        const sourceBox = boxes.get(sourceRefno);
-        const targetBox = boxes.get(targetRefno);
+        const sourceBox = usableBox(sourceRefno);
+        const targetBox = usableBox(targetRefno);
         if (connection === 'ends') {
           connections.set(index, 'ends');
           done += 1;
@@ -916,6 +939,7 @@ export function usePipeDistanceStore() {
               targetRefno,
               targetKind: 'any',
               perpendicular: false,
+              ...((tubeCounts.get(sourceRefno) || tubeCounts.get(targetRefno)) && { debug: true }),
               ...(limited ? { maxDistanceMm: distanceLimit } : {}),
             });
             if (sequence !== detectionSequence) return;
@@ -929,6 +953,8 @@ export function usePipeDistanceStore() {
               invalidated.set(index, 'stale');
               continue;
             }
+            checkPipeCoverage(resp, 'source', centerlines.get(sourceRefno));
+            checkPipeCoverage(resp, 'target', centerlines.get(targetRefno));
             if (!resp.result || (limited && resp.result.distance_mm > distanceLimit)) {
               outOfRange.add(index);
               // 重算说「没有靠近」：现存记录口径已不成立，标 stale 而不是装没看见。
@@ -1394,6 +1420,7 @@ export function usePipeDistanceStore() {
     nearbySupported,
     detectProgress,
     detectError,
+    resolvePairFailure,
     hiddenResultIds,
     resultMinDistance,
     visibleResults,

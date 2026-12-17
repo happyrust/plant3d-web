@@ -184,6 +184,106 @@ describe('usePipeDistanceStore · 净距检测', () => {
     store.pipeRowMaxAdjacentMm.value = 1000;
   });
 
+  it.each(['非零距离', '超出半径', '零距离', '只有管件'] as const)(
+    '整管精算缺少隐式直管时拒绝%s结论，保留原快照并禁止自动估算', async scenario => {
+      const store = usePipeDistanceStore();
+      const refnos = ['24381_146830', '24381_146810'];
+      const pipe = (refno: string) => {
+        const base = centerlineResponse(refno, refno === refnos[0] ? 0 : 200, 21.3);
+        const segments = Array.from({ length: 8 }, (_, order) => ({
+          ...base.segments[0]!, order, refno: `${refno}~24381_${order}`,
+        }));
+        return { ...base, segments, segment_count: segments.length };
+      };
+      v1ApiMocks.genModelV1SpatialCenterline.mockImplementation(async (id: string) => pipe(id));
+      const leaves = (count: number) => ({ noun: 'BRAN', leaf_count: count, triangle_count: 1884 });
+      const full = surfaceClearanceResponse({ source: leaves(15), target: leaves(15), model: { source_sesno: 7, target_sesno: 7 } });
+      v1ApiMocks.genModelV1SurfaceClearance.mockResolvedValueOnce(full);
+      await store.runDetection({ refnos });
+      expect(store.pipeResults.value).toHaveLength(1);
+      const n = scenario === '只有管件' ? 15 : 7;
+      const bad = {
+        ...full, target: leaves(n),
+        result: scenario === '超出半径' ? null : {
+          ...full.result, distance_mm: scenario === '零距离' ? 0 : 184.49684,
+        },
+        ...(scenario === '只有管件' && { debug: { target_leaves: Array.from({ length: n }, () => ({ noun: 'BEND' })) } }),
+      };
+      v1ApiMocks.genModelV1SurfaceClearance.mockResolvedValueOnce(bad);
+      await store.runDetection({ refnos });
+      expect(store.detectError.value).toContain('直管');
+      expect(store.lastRunOutcome.value).toMatchObject({ failed: 1, settled: 0, beyond: 0, connected: 0 });
+      expect(needsAxisEstimateFallback(store.lastRunOutcome.value)).toBe(false);
+      expect(store.pipeResults.value[0]).toMatchObject({ status: 'failed', snapshot: { distanceM: 0.32 } });
+      expect(v1ApiMocks.genModelV1SpatialCenterline).toHaveBeenCalledTimes(4);
+    },
+  );
+
+  it('周边候选缺少直管时不计入命中', async () => {
+    const store = usePipeDistanceStore();
+    const source = '24381_1001';
+    const target = '24381_1002';
+    store.maxDistance.value = 500;
+    store.setBranRefnos([source]);
+    v1ApiMocks.genModelV1SpatialNearbyBranches.mockResolvedValue({
+      results: [{ refno: target, noun: 'BRAN', distance: 10 }], total_count: 1, has_more: false,
+      truncated_candidates: false, radius: 500, center: { source: 'refno_aabb_center' }, warnings: [],
+    });
+    v1ApiMocks.genModelV1SurfaceClearance.mockResolvedValue(surfaceClearanceResponse({
+      model: { source_sesno: 7, target_sesno: 7 },
+      debug: { source_leaves: [{ noun: 'BEND' }, { noun: 'ELBO' }, { noun: 'BEND' }] },
+    }));
+    await store.detectNearbyBrans(source);
+    expect(store.nearbyGroup.value?.records).toHaveLength(0);
+    expect(store.detectError.value).toContain('直管');
+    expect(store.pipeResults.value).toHaveLength(0);
+  });
+
+  it.each(['旧服务', '含管身', '会话不同', '编号不同', '零长管段'] as const)(
+    '没有直接的缺段证据时保留读数（%s）', async scenario => {
+      const store = usePipeDistanceStore();
+      const refnos = ['24381_1001', '24381_1002'];
+      const tube = { noun: scenario === '含管身' ? 'TUBI' : 'BEND' };
+      v1ApiMocks.genModelV1SpatialCenterline.mockImplementation(async (id: string) => {
+        const line = centerlineResponse(id, id === refnos[0] ? 0 : 1000);
+        if (scenario === '编号不同') line.refno = '24381_2000';
+        if (scenario === '零长管段') line.segments[0]!.length_mm = 0;
+        return line;
+      });
+      v1ApiMocks.genModelV1SurfaceClearance.mockResolvedValue(surfaceClearanceResponse({
+        model: { source_sesno: scenario === '会话不同' ? 6 : 7, target_sesno: 7 },
+        ...(scenario !== '旧服务' && { debug: { source_leaves: [tube, { noun: 'ELBO' }, { noun: 'BEND' }] } }),
+      }));
+      await store.runDetection({ refnos });
+      expect(store.pipeResults.value[0]?.status).toBe('current');
+    },
+  );
+
+  it('单对重测只撤销该管对的失败提示，折叠明细与剩余错误同步', async () => {
+    const store = usePipeDistanceStore();
+    const refnos = ['24381_1001', '24381_1002', '24381_1003', '24381_1004'];
+    const batch = () => store.runDetection({ refnos, pairMode: 'all-pairs' });
+    v1ApiMocks.genModelV1SurfaceClearance.mockResolvedValue(surfaceClearanceResponse());
+    await batch();
+    expect(store.pipeResults.value).toHaveLength(6);
+    v1ApiMocks.genModelV1SurfaceClearance.mockRejectedValue(new Error('缺少管道模型'));
+    await batch();
+    expect(store.detectDiagnostics.value).toHaveLength(6);
+    const records = [...store.pipeResults.value];
+    const sync = useGetWorkMeasurementSync();
+    expect((await sync.remeasureClearance(records[0]!.id)).ok).toBe(false);
+    expect(store.detectDiagnostics.value).toHaveLength(6);
+    v1ApiMocks.genModelV1SurfaceClearance.mockResolvedValue(surfaceClearanceResponse());
+    for (const [index, record] of records.entries()) {
+      expect((await sync.remeasureClearance(record.id)).ok).toBe(true);
+      expect(store.detectError.value ?? '').not.toContain(`${record.inputs.sourceRefno} ↔ ${record.inputs.targetRefno}`);
+      expect(store.detectDiagnostics.value).toEqual([]);
+      if (index < records.length - 1) expect(store.detectError.value).toContain('缺少管道模型');
+    }
+    expect(store.detectError.value).toBeNull();
+    expect(store.lastRunOutcome.value?.failed).toBe(6);
+  });
+
   it('同会话出现模型外相交点时保留原值并阻断相连判定和自动估算', async () => {
     const store = usePipeDistanceStore();
     const refnos = ['24381_146830', '24381_146810'];
@@ -362,6 +462,7 @@ describe('usePipeDistanceStore · 净距检测', () => {
       targetRefno: '24381_1002',
       targetKind: 'any',
       perpendicular: false,
+      debug: true,
     });
     expect(store.detectError.value).toBeNull();
     expect(store.pipeResults.value).toHaveLength(1);
@@ -1377,6 +1478,33 @@ describe('usePipeDistanceStore · 净距检测', () => {
       '24381_1003',
       '24381_1002',
     ]);
+  });
+
+  it('缺直管的包围盒不能提前排除管对，完整的管对仍按盒距预筛', async () => {
+    const store = usePipeDistanceStore();
+    store.maxDistance.value = 500;
+    const ids = ['24381_1001', '24381_1002', '24381_1003', '24381_1004'];
+    v1ApiMocks.genModelV1SpatialCenterline.mockImplementation(async (refno: string) => {
+      const line = centerlineResponse(refno, ids.indexOf(refno) * 1000);
+      if (refno === ids[0]) {
+        line.segments.push({ ...line.segments[0]!, order: 1, refno: '24381_1100~24381_1101',
+          start: { x: 6000, y: 0, z: 0 }, end: { x: 11000, y: 0, z: 0 } });
+        line.segment_count = 2;
+      }
+      return line;
+    });
+    v1ApiMocks.genModelV1ModelBounds.mockImplementation(async (refno: string) => {
+      const x = ids.indexOf(refno) * 2000;
+      return { refno, scope: 'subtree', min_mm: [x, 0, 0], max_mm: [x + 100, 100, 100], model_count: 1, stale: false };
+    });
+    v1ApiMocks.genModelV1SurfaceClearance.mockResolvedValue(surfaceClearanceResponse({
+      model: { source_sesno: 7, target_sesno: 7 },
+    }));
+    await store.autoDetectBrans(ids, { pairMode: 'all-pairs' });
+    expect(v1ApiMocks.genModelV1SpatialCenterline).toHaveBeenCalledTimes(4);
+    expect(v1ApiMocks.genModelV1SurfaceClearance).toHaveBeenCalledTimes(3);
+    expect(store.lastRunOutcome.value).toMatchObject({ total: 6, settled: 3, beyond: 3, failed: 0 });
+    expect(store.pipeResults.value.every(record => record.inputs.sourceRefno === ids[0])).toBe(true);
   });
 
   it('管对比管道多时先按模型包围盒预筛，盒距超过上限的管对不发净距请求', async () => {
