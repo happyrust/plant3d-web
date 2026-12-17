@@ -184,6 +184,43 @@ describe('usePipeDistanceStore · 净距检测', () => {
     store.pipeRowMaxAdjacentMm.value = 1000;
   });
 
+  it('同会话出现模型外相交点时保留原值并阻断相连判定和自动估算', async () => {
+    const store = usePipeDistanceStore();
+    const refnos = ['24381_146830', '24381_146810'];
+    v1ApiMocks.genModelV1SurfaceClearance.mockResolvedValueOnce(surfaceClearanceResponse());
+    await store.runDetection({ refnos });
+    expect(v1ApiMocks.genModelV1ModelBounds).not.toHaveBeenCalled();
+    const point = { x: 0, y: 0, z: 0.5 };
+    v1ApiMocks.genModelV1SurfaceClearance.mockResolvedValue(surfaceClearanceResponse({
+      result: { ...surfaceClearanceResponse().result, distance_mm: 0, intersects: true, witness: 'aabb-overlap-center',
+        source_point: point, target_point: point },
+    }));
+    v1ApiMocks.genModelV1ModelBounds.mockImplementation(async (refno: string) => ({
+      refno, scope: 'subtree', min_mm: [5571, 9079, 23083], max_mm: [7853, 12958, 24266],
+    }));
+    await store.runDetection({ refnos });
+    expect(store.detectError.value).toContain('相交点超出模型边界');
+    expect(store.pipeResults.value).toHaveLength(1);
+    expect(store.pipeResults.value[0]).toMatchObject({ status: 'failed', snapshot: { distanceM: 0.32 } });
+    expect(needsAxisEstimateFallback(store.lastRunOutcome.value)).toBe(false);
+    expect(v1ApiMocks.genModelV1ModelBounds).toHaveBeenCalledTimes(2);
+    v1ApiMocks.genModelV1ModelBounds.mockImplementation(async (refno: string) => ({
+      refno, scope: 'subtree', min_mm: [0, 0, 1], max_mm: [1, 1, 2],
+    }));
+    await store.runDetection({ refnos });
+    expect(store.pipeResults.value[0]).toMatchObject({ status: 'current', snapshot: { distanceM: 0 } });
+    let resolve!: () => void;
+    v1ApiMocks.genModelV1ModelBounds.mockImplementationOnce(() => new Promise(done => {
+      resolve = () => done(undefined);
+    }));
+    const task = store.runDetection({ refnos });
+    await vi.waitFor(() => expect(resolve).toBeDefined());
+    store.clearResults();
+    resolve();
+    await task;
+    expect(store.pipeResults.value).toEqual([]);
+  });
+
   it('detects neighbours of the full finite branch with bounded exact queries and keeps drafts on query failure', async () => {
     const store = usePipeDistanceStore();
     store.maxDistance.value = 500;

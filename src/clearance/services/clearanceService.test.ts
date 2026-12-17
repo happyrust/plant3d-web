@@ -9,7 +9,7 @@ import {
   surfaceClearanceToRecord,
 } from './clearanceService';
 
-import type { PipeClearanceResponse, PointToSurfaceResponse } from '@/api/genModelV1Api';
+import type { ModelBoundsResponse, PipeClearanceResponse, PointToSurfaceResponse } from '@/api/genModelV1Api';
 
 import {
   beyondMaxDistanceResponse,
@@ -135,6 +135,32 @@ describe('surfaceClearanceToRecord', () => {
 });
 
 describe('createClearanceService', () => {
+  it('重测相交管对时核对两个子树边界，拒绝错配、失效和缺失的边界', async () => {
+    const hit = intersectingResponse();
+    const input = { sourceRefno: '24384_22582', targetRefno: '17496_105912', targetKind: 'any' } as const;
+    const fetchSurfaceClearance = vi.fn(async () => ({
+      ...hit, source: { ...hit.source, noun: 'BRAN' }, target: { ...hit.target, noun: 'BRAN' },
+    }));
+    const box = (refno: string): ModelBoundsResponse => ({
+      refno, scope: 'subtree', stale: false, min_mm: [100000, 40000, 2600], max_mm: [100100, 40200, 2800],
+      model_count: 15, source: 'test', publication_status: 'current',
+    });
+    const fetchModelBounds = vi.fn(async (refno: string) => box(refno));
+    const service = createClearanceService({ fetchSurfaceClearance, fetchModelBounds });
+    const signal = new AbortController().signal;
+    expect((await service.compute(input, { signal })).snapshot?.intersects).toBe(true);
+    expect(fetchModelBounds).toHaveBeenCalledWith(input.targetRefno, { signal });
+    fetchModelBounds.mockResolvedValueOnce(box(input.targetRefno));
+    await expect(service.compute(input)).rejects.toThrow('无法核实管道相交点');
+    fetchModelBounds.mockResolvedValueOnce({ ...box(input.sourceRefno), stale: true });
+    await expect(service.compute(input)).rejects.toThrow('无法核实管道相交点');
+    fetchModelBounds.mockRejectedValueOnce(new Error('offline'));
+    await expect(service.compute(input)).rejects.toThrow('无法核实管道相交点');
+    fetchModelBounds.mockResolvedValueOnce(box(input.sourceRefno))
+      .mockResolvedValueOnce({ ...box(input.targetRefno), max_mm: [100100, 40200, 2699] });
+    await expect(service.compute(input)).rejects.toThrow('超出模型边界');
+  });
+
   it('sends targetKind=wall for computeComponentToWall and passes request options through', async () => {
     const fetchSurfaceClearance = vi.fn(async () => elboToCurvedWallResponse());
     const service = createClearanceService({
