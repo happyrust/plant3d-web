@@ -98,6 +98,8 @@ export type SpatialQueryRequest = {
   mode: SpatialQueryMode;
   /** 有层级能力的源默认展示房间树。分页与分组排序只作用于列表。 */
   resultView?: SpatialResultView;
+  /** 房间层级可补充与查询范围相交、没有命中构件的房间。 */
+  includeIntersectingRooms?: boolean;
   centerSource: SpatialQueryCenterSource;
   center: SpatialQueryPoint;
   radius: number;
@@ -245,6 +247,8 @@ export type SpatialQueryDraft = {
   mode: SpatialQueryMode;
   /** 有层级能力的源默认展示房间树。分页与分组排序只作用于列表。 */
   resultView?: SpatialResultView;
+  /** 房间层级可补充与查询范围相交、没有命中构件的房间。 */
+  includeIntersectingRooms?: boolean;
   rangeCenterSource: Exclude<SpatialQueryCenterSource, 'refno' | 'bran_centerline'>;
   distanceCenterSource: Extract<SpatialQueryCenterSource, 'coordinates' | 'refno' | 'bran_centerline'>;
   refno: string;

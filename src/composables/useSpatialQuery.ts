@@ -187,6 +187,7 @@ function createDefaultDraft(): SpatialQueryDraft {
   return {
     mode: 'distance',
     resultView: 'tree',
+    includeIntersectingRooms: false,
     rangeCenterSource: 'selected',
     distanceCenterSource: 'refno',
     refno: '',
@@ -1449,6 +1450,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     return {
       mode: draft.mode,
       resultView: useTree.value ? 'tree' : 'list',
+      ...(draft.includeIntersectingRooms ? { includeIntersectingRooms: true } : {}),
       centerSource,
       center: { ...center },
       // 半径钳到服务端上限、每页数量补缺省：草稿可能来自 URL / 宿主脚本 / 被清空的输入框，请求不带坏值出门
@@ -2101,6 +2103,13 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     status.value = 'ready';
   }
 
+  function treeParams(request: SpatialQueryRequest): ApiSpatialNearbyParams {
+    return {
+      ...toNearbyParams(request),
+      ...(request.includeIntersectingRooms ? { include_intersecting_rooms: true } : {}),
+    };
+  }
+
   /** 场景状态只在查看器里可知。按完整单元分批补齐，旧版服务忽略 leaf_page 时才逐组取。 */
   async function completeSceneTree(initial: SpatialTreeResult, params: ApiSpatialNearbyParams, id: number) {
     const pending: SpatialTreeRead[] = [];
@@ -2153,7 +2162,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
    * `nearby/refnos`。树路由不成功（旧构建 404 / 服务端没这条）回 `false`，调用方退回平铺分组。
    */
   async function runTreeQuery(request: SpatialQueryRequest, options: RunQueryOptions, viewer: ViewerLike | null): Promise<boolean> {
-    const params = toNearbyParams(request);
+    const params = treeParams(request);
     const filterScene = request.filters.onlyLoaded || request.filters.onlyVisible;
     const loaded = filterScene ? new Set(viewer ? resolveLoadedRefnos(viewer) : []) : null;
     const [initialTree, facets] = await Promise.all([
@@ -2227,6 +2236,9 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     if (!treeResp.leaves_inline) {
       merged.warnings.push(`共 ${treeResp.leaf_count} 行明细（含直管，跨房分计），超过 ${treeResp.leaf_cap} 行。展开分组查看明细。`);
     }
+    if (request.includeIntersectingRooms && !initialTree.room_intersections) {
+      merged.warnings.push('服务端未返回相交房间，当前只显示命中构件所在的房间。请升级服务端后重试。');
+    }
     if (!initialTree.tree_revision && !initialTree.leaves_inline) {
       merged.warnings.push('服务端未提供模型版本。已核对房间结构和可用编号，模型更新后请重新查询。');
     }
@@ -2249,7 +2261,7 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
     pendingLeaves.set(key, current.request);
     treeLeafErrors.value.delete(key);
     try {
-      const partial = await fetchTree(toNearbyParams(current.request), only);
+      const partial = await fetchTree(treeParams(current.request), only);
       if (!partial.success) {
         throw new Error(partial.error || '无法读取该组构件');
       }

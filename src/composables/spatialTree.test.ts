@@ -91,6 +91,28 @@ describe('spatialTree（ADR 0068 纯函数）', () => {
     expect([0, 0.01, 1.2, 5, 210, 2310].map(formatTreeDistance)).toEqual(['0 m', '<0.1 mm', '1.2 mm', '5 mm', '0.21 m', '2.31 m']);
   });
 
+  it('相交房间可以没有构件，保留房间计数，不进入构件、专业、单元和直管集合', () => {
+    const t = tree({ room_intersections: 'complete' });
+    t.rooms[0]!.intersects_range = true;
+    t.rooms.push({ refno: 'r3', room_num: 'R3', name: null, count: 0, specs: [], intersects_range: true });
+    t.rooms.push({ refno: 'r4', room_num: 'R4', name: null, count: 0, specs: [] });
+    expect(summarizeSpatialTree(t)).toMatchObject({ roomCount: 3, intersectionOnlyCount: 1, specCount: 1, unitCount: 2 });
+    expect(fullMatchesFromTree(t)).toEqual(fullMatchesFromTree(tree()));
+    const filtered = filterTreeLeaves(t, () => false);
+    expect(filtered.rooms.map(r => r.refno)).toEqual(['r1', 'r3']);
+    expect(filtered).toMatchObject({ total_count: 0, leaf_count: 0, room_intersections: 'complete' });
+    expect(summarizeSpatialTree(filtered)).toMatchObject({ roomCount: 2, intersectionOnlyCount: 2, specCount: 0, unitCount: 0 });
+    expect(fullMatchesFromTree(filtered).refnos).toEqual([]);
+  });
+
+  it('补读不能在房间相交标记或覆盖状态变化后拼到原树', () => {
+    const t = tree({ room_intersections: 'complete' });
+    t.rooms[1]!.intersects_range = true;
+    const only = { leafPage: 1 };
+    expect(() => assertCompatibleTree(t, tree({ room_intersections: 'complete' }), only)).toThrow('模型已变化');
+    expect(() => assertCompatibleTree(t, { ...t, room_intersections: 'partial' }, only)).toThrow('模型已变化');
+  });
+
   it('摘要去重跨房间单元，分开标记无归属构件，剔除没命中的房间与未分类专业', () => {
     const t = tree();
     t.rooms.push({ refno: 'r3', name: null, room_num: 'R3', count: 0, specs: [] });

@@ -303,6 +303,7 @@ export function spatialTreeToLegacyResult(resp: SpatialTreeResponse): SpatialTre
     success: true,
     ...(resp.match_revision ? { match_revision: resp.match_revision } : {}),
     ...(resp.tree_revision ? { tree_revision: resp.tree_revision } : {}),
+    ...(resp.room_intersections ? { room_intersections: resp.room_intersections } : {}),
     total_count: resp.total_count,
     ...(typeof resp.total_tube_count === 'number' ? { total_tube_count: resp.total_tube_count } : {}),
     ...(typeof resp.tubes_truncated === 'boolean' ? { tubes_truncated: resp.tubes_truncated } : {}),
@@ -321,6 +322,7 @@ export function spatialTreeToLegacyResult(resp: SpatialTreeResponse): SpatialTre
       name: room.name ?? null,
       count: room.count,
       ...tubeCountOf(room),
+      ...(room.intersects_range === true ? { intersects_range: true } : {}),
       specs: (room.specs ?? []).map((spec) => ({
         spec_value: spec.spec_value,
         count: spec.count,
@@ -470,7 +472,10 @@ export function createGenModelV1SpatialSource(options: GenModelV1SpatialSourceOp
     },
     async tree(params, only?: SpatialTreeRead): Promise<SpatialTreeResult> {
       if (!api.nearbyTree) return emptyTreeFailure(SPATIAL_TREE_UNSUPPORTED_MESSAGE, true);
-      const request = toV1SpatialNearbyRequest(params);
+      const request = {
+        ...toV1SpatialNearbyRequest(params),
+        ...(params.include_intersecting_rooms ? { includeIntersectingRooms: true } : {}),
+      };
       try {
         const resp = await (params.signal ? api.nearbyTree(request, only, { signal: params.signal }) : api.nearbyTree(request, only));
         return spatialTreeToLegacyResult(resp);

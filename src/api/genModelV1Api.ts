@@ -3311,6 +3311,7 @@ export type SpatialTreeSpec = {
 };
 
 export type SpatialTreeRoom = {
+  intersects_range?: boolean;
   refno: string;
   room_num: string;
   name: string | null;
@@ -3323,6 +3324,7 @@ export type SpatialTreeRoom = {
 };
 
 export type SpatialTreeResponse = {
+  room_intersections?: 'complete' | 'partial' | 'unavailable';
   match_revision?: string;
   tree_revision?: string;
   center: SpatialCenter;
@@ -3376,14 +3378,17 @@ const SPATIAL_TREE_TUBES_QUERY: Record<string, QueryValue> = { tubes: 1 };
  * 房间 → 专业 → 最小交付单元类型 → 单元 → 构件 的层级树。`rooms` 仅在指定房间时发送；`sort / page / perPage` 不发。
  */
 export function genModelV1SpatialNearbyTree(
-  req: GenModelV1SpatialNearbyRequest,
+  req: GenModelV1SpatialNearbyRequest & { includeIntersectingRooms?: boolean },
   only?: SpatialTreeLeafSelector | { leafPage: number },
   options?: GenModelV1RequestOptions,
 ): Promise<SpatialTreeResponse> {
   const { page: _page, perPage: _perPage, sort: _sort, ...rest } = req;
   return genModelV1Fetch<SpatialTreeResponse>('/api/v1/spatial/nearby/tree', {
     ...options,
-    query: { ...spatialNearbyQuery(rest), ...SPATIAL_TREE_TUBES_QUERY, ...spatialTreeLeafQuery(only) },
+    query: {
+      ...spatialNearbyQuery(rest), ...SPATIAL_TREE_TUBES_QUERY, ...spatialTreeLeafQuery(only),
+      include_intersecting_rooms: req.includeIntersectingRooms ? 1 : undefined,
+    },
   });
 }
 

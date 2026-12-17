@@ -385,6 +385,18 @@ describe('spatial/*（spec §4.13：GET，参数进 query）', () => {
     expect(Object.fromEntries(parsed.searchParams)).toEqual({ x: '0', y: '-12.5', z: '3000', radius: '100', include_negative: 'true', dedup_refno: 'true' });
   });
 
+  it('相交房间仅随房间层级请求发送，翻页时保留', async () => {
+    const fetchImpl = fetchMockReturning(jsonResponse(200, { rooms: [], room_intersections: 'complete' }));
+    const req = { position: { x: 1, y: 2, z: 3 }, radius: 2500, includeIntersectingRooms: true };
+    await genModelV1SpatialNearbyTree(req, { leafPage: 2 }, { baseUrl: BASE, fetchImpl });
+    expect(Object.fromEntries(new URL(String(fetchImpl.mock.calls[0]![0])).searchParams)).toEqual({
+      x: '1', y: '2', z: '3', radius: '2500', tubes: '1', leaf_page: '2', include_intersecting_rooms: '1',
+    });
+    const list = fetchMockReturning(jsonResponse(200, {}));
+    await genModelV1SpatialNearby(req, { baseUrl: BASE, fetchImpl: list });
+    expect(new URL(String(list.mock.calls[0]![0])).searchParams.has('include_intersecting_rooms')).toBe(false);
+  });
+
   it('nearby/tree 分批读取与列表分页相互独立，未指定房间时不带 rooms', async () => {
     const fetchImpl = fetchMockReturning(jsonResponse(200, { leaf_pages: 3 }));
     const tree = await genModelV1SpatialNearbyTree(

@@ -197,6 +197,16 @@
               <ChevronDown class="h-3.5 w-3.5" :class="{ 'rotate-180': advancedFiltersExpanded }" />
             </button>
           </div>
+          <label v-if="treeMode && hasRoomDimension"
+            class="mt-1 flex min-h-8 cursor-pointer items-center gap-2 py-1 text-xs">
+            <input v-model="draft.includeIntersectingRooms" type="checkbox" class="h-4 w-4 shrink-0 accent-brand"
+              data-testid="spatial-include-intersecting-rooms" aria-label="包含相交房间" :aria-describedby="intersectionsHintId" />
+            <span class="shrink-0 font-medium">包含相交房间</span>
+            <span :id="intersectionsHintId" class="leading-4 text-muted-foreground">即使未命中构件也显示</span>
+          </label>
+          <p v-if="intersectionChangePending" role="status" class="query-hint" data-testid="spatial-intersections-pending">
+            选项已更改，重新查询后生效。
+          </p>
           <div v-if="advancedFiltersExpanded" class="mt-2 flex flex-col gap-2 border-t border-border pt-2">
             <section>
               <div class="text-xs font-semibold text-muted-foreground">查询形状</div>
@@ -331,7 +341,7 @@
                   </ul>
                 </div>
                 <p class="mt-1 text-[11px] text-muted-foreground">
-                  留空查全部，多选时匹配任一房间。
+                  留空查全部，多选时匹配任一房间。<span v-if="draft.rooms.length && treeMode && draft.includeIntersectingRooms">相交检测只查所选房间。</span>
                   <span v-if="roomsStatus.status === 'degraded'">{{ roomStatusMessage(roomsStatus.status, roomsStatus.reason) }}</span>
                 </p>
               </template>
@@ -437,31 +447,36 @@
 
             <!-- 结果动作：一排图标（PR-B2 剪辑）。加载未加载 · 全显 / 全隐 · 隔离 / 恢复 · 复制（二选）· 清空；每个带 title -->
             <div class="mt-2 flex items-center gap-0.5" data-testid="spatial-result-actions">
-              <button type="button"
-                class="rounded-sm p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
-                :disabled="resultActionsDisabled"
-                :title="loadUnloadedTitle"
-                :aria-label="loadUnloadedTitle"
-                data-testid="spatial-load-unloaded"
-                @click="loadUnloadedResults">
-                <Download class="h-4 w-4" />
-              </button>
-              <span class="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
-              <button type="button" class="rounded-sm p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground" :disabled="resultActionsDisabled" title="全部显示" aria-label="全部显示" @click="showAll">
-                <Eye class="h-4 w-4" />
-              </button>
-              <button type="button" class="rounded-sm p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground" :disabled="resultActionsDisabled" title="全部隐藏" aria-label="全部隐藏" @click="hideAll">
-                <EyeOff class="h-4 w-4" />
-              </button>
-              <span class="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
-              <button type="button" class="rounded-sm p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground" :disabled="resultActionsDisabled" title="隔离结果" aria-label="隔离结果" @click="isolateAll">
-                <Focus class="h-4 w-4" />
-              </button>
+              <span v-if="roomOnlyView" class="flex-1 text-xs text-muted-foreground" role="status">
+                {{ roomActionHint }}
+              </span>
+              <template v-else>
+                <button type="button"
+                  class="rounded-sm p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                  :disabled="resultActionsDisabled"
+                  :title="loadUnloadedTitle"
+                  :aria-label="loadUnloadedTitle"
+                  data-testid="spatial-load-unloaded"
+                  @click="loadUnloadedResults">
+                  <Download class="h-4 w-4" />
+                </button>
+                <span class="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
+                <button type="button" class="rounded-sm p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground" :disabled="resultActionsDisabled" title="全部显示" aria-label="全部显示" @click="showAll">
+                  <Eye class="h-4 w-4" />
+                </button>
+                <button type="button" class="rounded-sm p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground" :disabled="resultActionsDisabled" title="全部隐藏" aria-label="全部隐藏" @click="hideAll">
+                  <EyeOff class="h-4 w-4" />
+                </button>
+                <span class="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
+                <button type="button" class="rounded-sm p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground" :disabled="resultActionsDisabled" title="隔离结果" aria-label="隔离结果" @click="isolateAll">
+                  <Focus class="h-4 w-4" />
+                </button>
+              </template>
               <button type="button" class="rounded-sm p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground" title="恢复场景" aria-label="恢复场景" @click="restoreAll">
                 <RotateCcw class="h-4 w-4" />
               </button>
-              <span class="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
-              <div class="relative">
+              <span v-if="!roomOnlyView" class="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
+              <div v-if="!roomOnlyView" class="relative">
                 <button type="button"
                   class="rounded-sm p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
                   :class="copyMenuOpen ? 'bg-muted text-foreground' : ''"
@@ -493,7 +508,7 @@
                   </button>
                 </div>
               </div>
-              <div class="flex-1" />
+              <div v-if="!roomOnlyView" class="flex-1" />
               <button type="button" class="rounded-sm p-1.5 text-muted-foreground hover:bg-muted hover:text-danger" title="清空" aria-label="清空" @click="clearResults">
                 <Eraser class="h-4 w-4" />
               </button>
@@ -506,7 +521,7 @@
           <div v-if="resultsExpanded && resultSet?.warnings.length" class="space-y-1.5 border-b border-border px-3 py-2">
             <div v-for="warning in resultSet.warnings"
               :key="warning"
-              class="rounded-sm border border-warning/30 bg-warning-subtle px-2 py-1 text-xs text-warning">
+              class="rounded-sm border border-warning/30 bg-warning-subtle px-2 py-1 text-xs leading-5 text-foreground">
               {{ warning }}
             </div>
           </div>
@@ -579,21 +594,23 @@
           </div>
 
           <!-- 覆盖面：一句灰字，悬停看全文（PR-B2 剪辑；改前两行长句） -->
-          <div v-if="resultsExpanded && resultSet && resultSet.coverage === 'global-tree'"
+          <div v-if="resultsExpanded && resultSet.coverage === 'global-tree' && !roomOnlyView"
             class="flex items-center gap-1 px-3 py-1.5 text-xs text-muted-foreground"
             data-testid="spatial-coverage-hint"
             :title="coverageHint">
             <Info class="h-3 w-3 shrink-0" />
-            <span>仅含已生成模型的构件<span v-if="treeResult">，按所属房间分组</span></span>
+            <span v-if="hasRoomIntersections">包含构件所属房间和与范围相交的房间</span>
+            <span v-else>仅含已生成模型的构件<span v-if="treeResult">，按所属房间分组</span></span>
           </div>
 
           <!-- 树和列表各自有独立的计数与批量操作范围。 -->
           <div v-if="resultsExpanded && treeResult" class="px-2 pb-2" data-testid="spatial-tree-panel">
-            <SpatialResultTree :key="treeRevision" :tree="treeResult" :resume-expansion="resultSet.resumeExpansion"
+            <SpatialResultTree ref="resultTreePanel" :key="treeRevision" :tree="treeResult" :resume-expansion="resultSet.resumeExpansion"
               :leaf-errors="treeLeafErrors"
               :source-refno="resultSet.request.mode === 'distance' ? resultSet.request.refno : undefined"
               :items="resultSet?.items ?? []"
               :active-refno="activeResultRefno"
+              :selected-room-refno="getGlobalSelectedRefno()"
               :busy="isQueryBusy"
               @annotate="annotatePipeDistance"
               @focus="focusItem"
@@ -602,6 +619,7 @@
               @show-only="showOnlyRefnos"
               @isolate="isolateRefnos"
               @expand="expandTreeLeaves"
+              @select-room="setGlobalSelectedRefno"
               @focus-tube="focusTreeTube"
               @toggle-tube-visible="toggleTreeTubeVisibility" />
           </div>
@@ -747,9 +765,9 @@ import { formatClearanceToast } from '@/clearance/composables/useComponentToWall
 import { useClearanceStore } from '@/clearance/stores/useClearanceStore';
 import { computationMethodLabel } from '@/composables/measurementMethodLabel';
 import { confirmSpatialLoad } from '@/composables/spatialBatch';
-import { summarizeSpatialTree } from '@/composables/spatialTree';
+import { roomSearchMatches, summarizeSpatialTree } from '@/composables/spatialTree';
 import { findNounByRefnoAcrossAllDbnos } from '@/composables/useDbnoInstancesDtxLoader';
-import { setGlobalSelectedRefno } from '@/composables/useSelectionStore';
+import { getGlobalSelectedRefno, setGlobalSelectedRefno } from '@/composables/useSelectionStore';
 import { useSpatialQuery } from '@/composables/useSpatialQuery';
 import { showModelByRefnosWithAck } from '@/composables/useViewerContext';
 import { emitToast } from '@/ribbon/toastBus';
@@ -822,10 +840,12 @@ const axes = ['x', 'y', 'z'] as const;
 const coordinatesValid = computed(() => axes.every(axis => Number.isFinite(draft.center[axis])));
 const sourceId = useId();
 const radiusErrorId = useId();
+const intersectionsHintId = useId();
 const scrollEl = ref<HTMLElement | null>(null);
 const radiusSection = ref<HTMLElement | null>(null);
 const originCollapsed = ref(false);
 const treeRevision = ref(0);
+const resultTreePanel = ref<InstanceType<typeof SpatialResultTree> | null>(null);
 const treeMode = computed(() => spatialCapabilities.value.tree && draft.resultView !== 'list');
 const filterCount = computed(() => [
   draft.rooms.length, draft.specValues.length, draft.nounText.trim(), draft.keyword.trim(),
@@ -878,14 +898,11 @@ const ROOM_OPTION_LIMIT = 50;
 const selectedRoomRefnos = computed(() => new Set(draft.rooms.map((room) => room.refno)));
 /** 下拉候选：按房间号 / 名称 / refno 包含匹配（大小写不敏感），已选的不再列，最多 50 条。 */
 const filteredRoomOptions = computed<SpatialQueryRoomOption[]>(() => {
-  const needle = roomSearchText.value.trim().toLowerCase();
+  const needle = roomSearchText.value;
   const out: SpatialQueryRoomOption[] = [];
   for (const option of roomOptions.value) {
     if (selectedRoomRefnos.value.has(option.refno)) continue;
-    if (needle) {
-      const haystack = `${option.roomNum} ${option.name ?? ''} ${option.refno}`.toLowerCase();
-      if (!haystack.includes(needle)) continue;
-    }
+    if (!roomSearchMatches(needle, option.roomNum, option.name, option.refno)) continue;
     out.push(option);
     if (out.length >= ROOM_OPTION_LIMIT) break;
   }
@@ -1090,10 +1107,22 @@ const resultBreakdownParts = computed<string>(() => {
 /** 摘要第二行全文（title 用）：小计 + 查询中心 */
 const resultDetailLine = computed<string>(() => [resultBreakdownParts.value, resultCenterText.value].filter(Boolean).join(' · '));
 
-/** 覆盖面提示全文（行上只放一句，悬停看这段） */
-const coverageHint = computed(() => treeResult.value
-  ? '跨房构件在各房间分别显示，总数只计一次。'
-  : '若缺少构件，请先显示该构件再查询。');
+const intersectionChangePending = computed(() => treeMode.value && !!treeResult.value && !isSearching.value
+  && !!resultSet.value?.request.includeIntersectingRooms !== !!draft.includeIntersectingRooms);
+const roomOnlyResult = computed(() => !!treeResult.value && !!resultSet.value?.request.includeIntersectingRooms
+  && !treeResult.value.total_count && !treeResult.value.total_tube_count);
+const roomOnlyView = computed(() => roomOnlyResult.value || resultTreePanel.value?.visibleIntersectionCount != null);
+const roomActionHint = computed(() => {
+  const count = resultTreePanel.value?.visibleIntersectionCount;
+  if (count === 0) return '当前筛选没有匹配的房间';
+  if (count && !roomOnlyResult.value) return `当前显示 ${count} 间，点击房间可查看属性`;
+  return treeStats.value?.roomCount ? '点击房间可查看属性' : '';
+});
+const hasRoomIntersections = computed(() => ['complete', 'partial'].includes(treeResult.value?.room_intersections ?? ''));
+const coverageHint = computed(() => {
+  if (hasRoomIntersections.value) return '「仅范围相交」表示本次结果中该房间没有构件或直管。跨房构件在总计中只算一次。';
+  return treeResult.value ? '跨房构件在各房间分别显示，总数只计一次。' : '若缺少构件，请先显示该构件再查询。';
+});
 
 /** 结果动作里的「复制」是一个按钮点开二选（本页 / 全部），这是它的开合；结果集一换就收起 */
 const copyMenuOpen = ref(false);
@@ -1215,8 +1244,9 @@ const summaryText = computed(() => {
   // 直段（方案 B）另说一句「M 段直管」——不是构件、不进「共 N 项」，服务端没给（老构建）就不说。
   if (resultSet.value.tree) {
     const { total, loadedCount, tree } = resultSet.value;
-    const parts = [!total && tree.total_tube_count ? '0 个构件' : `共 ${total} 项（去重）`];
+    const parts = [!total && (tree.total_tube_count || roomOnlyResult.value) ? '0 个构件' : `共 ${total} 项（去重）`];
     if (tree.total_tube_count) parts.push(`${tree.total_tube_count} 段直管`);
+    if (!roomOnlyResult.value && treeStats.value?.intersectionOnlyCount) parts.push(`${treeStats.value.intersectionOnlyCount} 间仅范围相交`);
     if (treeStats.value?.unassignedCount) parts.push(`${treeStats.value.unassignedCount} 项未归属`);
     if (tree.leaves_inline && loadedCount) parts.push(`已加载 ${loadedCount} 项`);
     return parts.join(' · ');
@@ -1247,7 +1277,7 @@ const allMatchedRefnos = computed(() => {
   return full ?? allReturnedRefnos.value;
 });
 
-const resultActionsDisabled = computed(() => isQueryBusy.value || !allMatchedRefnos.value.length);
+const resultActionsDisabled = computed(() => isQueryBusy.value || roomOnlyView.value || !allMatchedRefnos.value.length);
 watch(resultActionsDisabled, disabled => {
   if (disabled) copyMenuOpen.value = false;
 });

@@ -94,6 +94,7 @@ function item(refno: string, overrides: Partial<SpatialQueryResultItem> = {}): S
 }
 
 type Emitted = {
+  selectRoom: string[];
   focus: SpatialQueryResultItem[][];
   toggleVisible: SpatialQueryResultItem[][];
   load: [string[], string][];
@@ -117,7 +118,7 @@ function mountTree(options: {
   tubeSegmentHidden?: (key: string) => boolean;
   tubeSegmentLoaded?: (key: string) => boolean;
 } = {}) {
-  const emitted: Emitted = { focus: [], toggleVisible: [], load: [], showOnly: [], isolate: [], expand: [], focusTube: [], toggleTubeVisible: [] };
+  const emitted: Emitted = { selectRoom: [], focus: [], toggleVisible: [], load: [], showOnly: [], isolate: [], expand: [], focusTube: [], toggleTubeVisible: [] };
   const host = document.createElement('div');
   document.body.appendChild(host);
   const app = createApp({
@@ -130,6 +131,7 @@ function mountTree(options: {
       leafErrors: options.leafErrors,
       ...(options.tubeSegmentHidden ? { tubeSegmentHidden: options.tubeSegmentHidden } : {}),
       ...(options.tubeSegmentLoaded ? { tubeSegmentLoaded: options.tubeSegmentLoaded } : {}),
+      onSelectRoom: (id: string) => emitted.selectRoom.push(id),
       onFocus: (value: SpatialQueryResultItem) => emitted.focus.push([value]),
       onToggleVisible: (value: SpatialQueryResultItem) => emitted.toggleVisible.push([value]),
       onLoad: (refnos: string[], label: string) => emitted.load.push([refnos, label]),
@@ -241,6 +243,47 @@ describe('SpatialResultTree（ADR 0068 房间层级树）', () => {
     expect(q(host, 'spatial-tree-node-actions')).toHaveLength(0);
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     expect(q(host, 'spatial-tree-toggle')[0]?.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('仅范围相交的房间支持搜索与查看房间属性，没有空展开或构件操作', async () => {
+    const t = tree({ room_intersections: 'complete' });
+    t.rooms.push({ refno: '123_19', room_num: 'R19', name: '泵间', intersects_range: true, count: 0, specs: [] });
+    const { host, emitted } = mountTree({ tree: t });
+    expect(q(host, 'spatial-tree-room')).toHaveLength(3);
+    const only = q(host, 'spatial-tree-intersection-filter')[0] as HTMLInputElement;
+    expect(only.checked).toBe(false);
+    only.click();
+    await nextTick();
+    expect(q(host, 'spatial-tree-room').map(r => r.dataset.roomRefno)).toEqual(['123_19']);
+    expect(q(host, 'spatial-tree-fold')).toHaveLength(0);
+    only.click();
+    await nextTick();
+    expect(q(host, 'spatial-tree-room')).toHaveLength(3);
+    const search = q(host, 'spatial-tree-search')[0] as HTMLInputElement;
+    for (const value of ['R19', '泵间', '123_19', '123/19', '=123/19']) {
+      search.value = value;
+      search.dispatchEvent(new Event('input'));
+      await nextTick();
+      expect(q(host, 'spatial-tree-room')).toHaveLength(1);
+      expect(q(host, 'spatial-tree-intersection')[0]?.textContent).toContain('仅范围相交');
+      expect(q(host, 'spatial-tree-more')).toHaveLength(0);
+      expect(q(host, 'spatial-tree-toggle')).toHaveLength(0);
+      expect(q(host, 'spatial-tree-fold')).toHaveLength(0);
+      expect(q(host, 'spatial-tree-spec')).toHaveLength(0);
+    }
+    q(host, 'spatial-tree-intersection')[0]!.click();
+    expect(emitted.selectRoom).toEqual(['123_19']);
+  });
+
+  it('只有相交房间时不显示无构件空态，不凭空添加层级', () => {
+    const t = tree({ room_intersections: 'complete', total_count: 0, leaf_count: 0,
+      rooms: [{ refno: 'r3', room_num: 'R3', name: null, count: 0, specs: [], intersects_range: true }] });
+    const { host } = mountTree({ tree: t });
+    expect(host.textContent).toContain('R3');
+    expect(host.textContent).not.toContain('未找到构件');
+    expect(q(host, 'spatial-tree-intersection-filter')).toHaveLength(0);
+    expect(q(host, 'spatial-tree-more')).toHaveLength(0);
+    expect(q(host, 'spatial-tree-unit')).toHaveLength(0);
   });
 
   it('按命中数排列真实房间，未归属置后，大结果先展开一间，搜索和收起只改变显示', async () => {
