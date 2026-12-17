@@ -27,6 +27,7 @@ import {
   assertPipeClearanceResponse,
   assertPointToSurfaceResponse,
   assertSurfaceClearanceResponse,
+  assertSurfacePair,
   enforceClearanceContract,
   mmToM,
   parseServerWarning,
@@ -193,6 +194,7 @@ export function surfaceClearanceToRecord(
       `surface-clearance 响应的 method / accuracy_class 不是预期口径: ${String(response.method)} / ${String(response.accuracy_class)}`,
     );
   }
+  assertSurfacePair(response, input);
   const contractWarnings = enforceClearanceContract(() =>
     assertSurfaceClearanceResponse(response, { vertical: response.result?.vertical === true }));
   const sourceRefno = normalizeClearanceRefno(input.sourceRefno);

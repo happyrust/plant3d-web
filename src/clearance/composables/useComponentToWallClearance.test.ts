@@ -115,7 +115,9 @@ describe('useComponentToWallClearance', () => {
   });
 
   it('ignores the source itself among picked refnos, warns when several walls were picked and uses the first other one', async () => {
-    const { flow, tool, toasts, clearanceStore } = setup([boxToStraightWallResponse()]);
+    const { flow, tool, toasts, clearanceStore } = setup([{
+      ...boxToStraightWallResponse(), source: { ...boxToStraightWallResponse().source, refno: '24384/22582' },
+    }]);
     flow.start();
     tool.confirm(['24384_22582', '17496_105812', '17496_105912']);
     await flush();
@@ -206,7 +208,7 @@ describe('useComponentToWallClearance', () => {
         ...tubePastPaneCornerResponse(),
         target: { ...tubePastPaneCornerResponse().target, noun: 'SCTN' },
       },
-      { sourceRefno: '24384_22726', targetRefno: '24381_2306', targetKind: 'any' },
+      { sourceRefno: '24384_24671', targetRefno: '17496_135244', targetKind: 'any' },
       AT,
     );
     expect(column.targetNoun).toBe('SCTN');

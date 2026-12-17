@@ -22,7 +22,15 @@ vi.mock('@/api/genModelV1Api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/genModelV1Api')>();
   return {
     ...actual,
-    genModelV1SurfaceClearance: v1ApiMocks.genModelV1SurfaceClearance,
+    genModelV1SurfaceClearance: async (input: Parameters<typeof actual.genModelV1SurfaceClearance>[0]) => {
+      const response = await v1ApiMocks.genModelV1SurfaceClearance(input);
+      // 多管对共用几何夹具，只有未指定主体的端点才随请求生成。
+      return {
+        ...response,
+        source: { ...response.source, refno: response.source?.refno ?? input.sourceRefno },
+        target: { ...response.target, refno: response.target?.refno ?? input.targetRefno },
+      };
+    },
     genModelV1SpatialNearbyBranches: v1ApiMocks.genModelV1SpatialNearbyBranches,
     genModelV1SpatialCenterline: v1ApiMocks.genModelV1SpatialCenterline,
     genModelV1ModelBounds: v1ApiMocks.genModelV1ModelBounds,
@@ -38,8 +46,8 @@ function surfaceClearanceResponse(overrides: Record<string, unknown> = {}) {
     accuracy_class: 'exact-surface',
     error_bound_mm: 0.5,
     target_kind: 'any',
-    source: { refno: '24381/1001', noun: 'BRAN', leaf_count: 3, triangle_count: 300 },
-    target: { refno: '24381/1002', noun: 'BRAN', leaf_count: 2, triangle_count: 200 },
+    source: { noun: 'BRAN', leaf_count: 3, triangle_count: 300 },
+    target: { noun: 'BRAN', leaf_count: 2, triangle_count: 200 },
     result: {
       distance_mm: 320,
       intersects: false,
@@ -806,6 +814,48 @@ describe('usePipeDistanceStore · 净距检测', () => {
     sync.resetForTests();
   });
 
+  it('拒绝把其他管对的精算响应写回本次记录', async () => {
+    const store = usePipeDistanceStore();
+    v1ApiMocks.genModelV1SurfaceClearance.mockResolvedValue(surfaceClearanceResponse({
+      target: { refno: '24381/9999', noun: 'BRAN' },
+    }));
+    await store.autoDetectBrans(['24381_1001', '24381_1002']);
+    expect(store.pipeResults.value).toHaveLength(0);
+    expect(store.detectError.value).toBeTruthy();
+  });
+
+  it.each([9, 11])('重测连排时比较两侧中心线版本（10 → %i）', async version => {
+    const store = usePipeDistanceStore();
+    const ids = ['24381_1001', '24381_1002'];
+    store.setBranRefnos(ids);
+    let sesno = 10;
+    v1ApiMocks.genModelV1SpatialCenterline.mockImplementation(async (refno: string) => {
+      const line = centerlineResponse(refno, refno === ids[0] ? 0 : sesno === 10 ? 320 : 290, 100);
+      if (refno === ids[1]) line.source_version.sesno = sesno;
+      return line;
+    });
+    const run = () => store.runPipeRowDetection({ alignMode: 'center' });
+    expect(await run()).toBe(true);
+    sesno = version;
+    expect(await run()).toBe(version > 10);
+    const center = store.pipeResults.value.find(r => r.pipeRow?.metric === 'center-distance');
+    expect(center?.snapshot?.distanceM).toBeCloseTo(version === 9 ? 0.32 : 0.29);
+  });
+
+  it('重新检测失败保留恢复后的默认隐藏', async () => {
+    const store = usePipeDistanceStore();
+    const clearance = useClearanceStore();
+    const run = () => store.autoDetectBrans(['24381_1001', '24381_1002']);
+    v1ApiMocks.genModelV1SurfaceClearance.mockResolvedValueOnce(surfaceClearanceResponse())
+      .mockRejectedValueOnce(new Error('离线'));
+    await run();
+    clearance.markRestoredHidden();
+    await run();
+    expect(store.pipeResults.value[0]?.status).toBe('failed');
+    expect(clearance.showAnnotations.value).toBe(false);
+    clearance.showAnnotations.value = true;
+  });
+
   it('反向重测按构件比较版本，旧版超限和旧版成功均不得替换已有管对', async () => {
     const store = usePipeDistanceStore();
     const a = '24381_1001', b = '24381_1002';
@@ -984,9 +1034,11 @@ describe('usePipeDistanceStore · 净距检测', () => {
     const store = usePipeDistanceStore();
     clearance.bindPersistence('legacy', local);
     store.bindPersistence('legacy', local);
-    const response = surfaceClearanceResponse() as unknown as SurfaceClearanceResponse;
+    const response = surfaceClearanceResponse({
+      source: { refno: '24381/1001', noun: 'BRAN' }, target: { refno: '24381/1002', noun: 'BRAN' },
+    }) as unknown as SurfaceClearanceResponse;
     const older = clearance.upsertRecord(surfaceClearanceToRecord(response, pipeDistanceInputs('24381_1001', '24381_1002'), new Date('2026-10-01T00:00:00Z')));
-    const newer = clearance.upsertRecord(surfaceClearanceToRecord(response, pipeDistanceInputs('24381_1002', '24381_1001'), new Date('2026-10-02T00:00:00Z')));
+    const newer = clearance.upsertRecord(surfaceClearanceToRecord({ ...response, source: response.target, target: response.source }, pipeDistanceInputs('24381_1002', '24381_1001'), new Date('2026-10-02T00:00:00Z')));
     clearance.setHidden(older.id, true);
     clearance.bindPersistence('other', local);
     store.bindPersistence('other', local);

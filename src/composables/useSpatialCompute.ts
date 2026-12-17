@@ -21,6 +21,7 @@ import { clearanceVersionRegressed, type ClearanceModelVersion } from '@/clearan
 import {
   assertNearestClearanceResponse,
   assertSurfaceClearanceResponse,
+  assertSurfacePair,
   ClearanceContractError,
   enforceClearanceContract,
   summarizeClearanceWarnings,
@@ -616,6 +617,11 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
           || surfaceMethod(item.witness) !== item.method
           || (item.witness === 'aabb-overlap-center' && (!candidate?.intersects || candidate.distance_mm !== 0))))
         || (item.method.startsWith('vertical-') && item.witness !== item.method)) throw new Error('管道净距见证或告警无效');
+      if ((item.method === 'surface-to-surface' && candidate.intersects && candidate.distance_mm !== 0)
+        || (item.errorBoundM !== undefined && (!Number.isFinite(item.errorBoundM) || item.errorBoundM < 0 || item.errorBoundM > 0.01))
+        || [item.sourceLeafRefno, item.targetLeafRefno].some(id => id !== undefined && (typeof id !== 'string' || !id.trim()))) {
+        throw new Error('管道净距精算证据无效');
+      }
       if (item.modelVersion) {
         // 校审服务会省略 null 字段，未知版本按单侧恢复。
         const { sourceSesno = null, targetSesno = null } = item.modelVersion;
@@ -867,6 +873,7 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
       const response = outcome.value;
       // 先校验接口口径，再按见证类型区分射线命中和回退。
       try {
+        assertSurfacePair(response, { sourceRefno, targetRefno: candidate.refno });
         assertSurfaceClearanceResponse(response, { vertical: candidate.vertical === true, requireResult: true });
       } catch (error) {
         if (!(error instanceof ClearanceContractError)) throw error;
@@ -878,19 +885,23 @@ export function createSpatialComputeStore(options: SpatialComputeStoreOptions = 
         targetSesno: response.model?.target_sesno ?? null,
       };
       const previous = state.candidateProvenance[candidateKey]?.modelVersion;
-      const known = pairVersions.get(pairKey);
+      const versionKey = [sourceRefno, candidate.refno, candidate.vertical === true].join(':');
+      const known = pairVersions.get(versionKey);
       // 粗查的数据库会话号与精算的两侧几何版本口径不同，只与同一对的精算历史比较。
       if (clearanceVersionRegressed(modelVersion, previous) || clearanceVersionRegressed(modelVersion, known)) {
         state.error = `${candidate.refno} 精算版本过旧，已保留原结果，请重测。`;
         return;
       }
-      pairVersions.set(pairKey, {
+      pairVersions.set(versionKey, {
         sourceSesno: modelVersion.sourceSesno ?? known?.sourceSesno ?? previous?.sourceSesno ?? null,
         targetSesno: modelVersion.targetSesno ?? known?.targetSesno ?? previous?.targetSesno ?? null,
       });
       const method = surfaceMethod(result.witness);
       const provenance: BranClearanceProvenance = {
         method, accuracyClass: BRAN_ACCURACY[method], witness: result.witness, status: 'current', modelVersion,
+        ...(result.source_leaf_refno && { sourceLeafRefno: normalizeBranComputeRefno(result.source_leaf_refno) }),
+        ...(result.target_leaf_refno && { targetLeafRefno: normalizeBranComputeRefno(result.target_leaf_refno) }),
+        errorBoundM: response.error_bound_mm / 1000,
       };
       const fallback = verticalFallbackLabel(candidate, provenance);
       const warnings = [...new Set([...(response.warnings ?? []), ...(fallback ? [fallback] : [])])];

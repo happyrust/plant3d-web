@@ -10,6 +10,8 @@ import type {
 import type { ComputationWarning } from '@/measurement/domain/computationProvenance';
 import type { ComputationPoint } from '@/measurement/domain/measurementResult';
 
+import { normalizeClearanceRefno } from '@/clearance/domain/clearanceRecord';
+
 /**
  * gen-model 净距接口的运行时契约（#65）：四个端点（`nearest-clearance` / `surface-clearance` /
  * `point-to-surface` / `pipe-clearance`）的响应在这里统一过一遍——单位、方法、精度口径、坐标有限性。
@@ -200,6 +202,21 @@ export function assertNearestClearanceResponse(response: unknown): asserts respo
   });
 }
 
+// 主体错配或相交距离矛盾时，宽松模式也不能写入、移除或判定相连。
+export function assertSurfacePair(
+  response: SurfaceClearanceResponse,
+  expected: { sourceRefno: string; targetRefno: string },
+) {
+  const check = checker('surface-clearance');
+  for (const side of ['source', 'target'] as const) {
+    const actual = response[side]?.refno;
+    if (typeof actual !== 'string' || normalizeClearanceRefno(actual) !== normalizeClearanceRefno(expected[`${side}Refno`])) {
+      check.fail(side, '响应构件与请求不符');
+    }
+  }
+  if (response.result?.intersects && response.result.distance_mm !== 0) check.fail('result.distance_mm', '相交距离必须为零');
+}
+
 export type SurfaceClearanceExpectation = Readonly<{
   /** 垂直距口径（楼板类）：见证点只认 `vertical-*` 一族 */
   vertical?: boolean;
@@ -227,6 +244,7 @@ export function assertSurfaceClearanceResponse(
   if (!isRecord(result)) check.fail('result', '必须是对象或 null');
   check.distance('result.distance_mm', result.distance_mm);
   if (typeof result.intersects !== 'boolean') check.fail('result.intersects', '必须是布尔');
+  if (result.intersects && result.distance_mm !== 0) check.fail('result.distance_mm', '相交距离必须为零');
   check.point('result.source_point', result.source_point);
   check.point('result.target_point', result.target_point);
   if (expectation.vertical) {

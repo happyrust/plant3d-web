@@ -83,6 +83,37 @@ let calculationsAllowed = true;
 type PendingPair = { sourceRefno: string; targetRefno: string };
 const pairRequests = new Map<string, PendingPair>();
 const knownSessions = new Map<string, number>();
+const centerlineSessions = new Map<string, number>();
+let interactionEpoch = 0;
+
+function rememberSession(map: Map<string, number>, refno: string, value: number | null) {
+  if (value !== null && Number.isSafeInteger(value) && value > (map.get(refno) ?? -1)) map.set(refno, value);
+}
+
+function rememberRecord(record: ClearanceRecord) {
+  const line = record.pipeRow || record.provenance.method === 'parallel-centerline';
+  if (!line && record.provenance.method !== 'surface-to-surface') return;
+  for (const side of ['source', 'target'] as const) {
+    const id = line ? record.provenance[side].refno : record.inputs[`${side}Refno`];
+    if (id) rememberSession(line ? centerlineSessions : knownSessions, id, record.modelVersion[`${side}Sesno`]);
+  }
+}
+
+function acceptCenterlines(versions: Readonly<Record<string, number | null>>) {
+  const entries = Object.entries(versions);
+  if (!calculationsAllowed || entries.some(([id, value]) => value !== null
+    && (!Number.isSafeInteger(value) || value < (centerlineSessions.get(id) ?? 0)))) return false;
+  for (const [id, value] of entries) rememberSession(centerlineSessions, id, value);
+  return true;
+}
+
+// 交互式点测在加载前不一定知道最终目标。取最新、删记录及切换上下文均令旧操作失效。
+function measurementGuard() {
+  const epoch = recordEpoch;
+  const interaction = interactionEpoch;
+  return () => calculationsAllowed && epoch === recordEpoch && interaction === interactionEpoch;
+}
+
 const computeOptionsById = new Map<string, Pick<ComputeClearanceInput, 'perpendicular' | 'maxDistanceMm'>>();
 const unsavedScopes = new Map<string, { raw: string; blocked: boolean }>();
 
@@ -123,6 +154,7 @@ function resetRecordContext() {
   pairRequests.clear();
   computeOptionsById.clear();
   knownSessions.clear();
+  centerlineSessions.clear();
   isComputing.value = false;
   missingReasonById.value = new Map();
   resetMeasurementScene();
@@ -225,6 +257,7 @@ export function useClearanceStore() {
       resetRecordContext();
       try {
         records.value = stale;
+        stale.forEach(rememberRecord);
         hiddenIds.value = hidden;
         activeId.value = selected;
         restoredHidden.value = false;
@@ -275,6 +308,7 @@ export function useClearanceStore() {
         || loaded.some((record: ClearanceRecord) => !isValidClearanceRecordId(record))) throw new Error('净距记录标识重复或不匹配');
       // 同一上下文重开也不能证明服务器模型未变；快照保留，显式标记待重算。
       records.value = loaded.map((record: ClearanceRecord) => withClearanceStatus(record, 'stale'));
+      records.value.forEach(rememberRecord);
       const ids = new Set(records.value.map(record => record.id));
       hiddenIds.value = new Set(data.hiddenIds.filter((id: string) => ids.has(id)));
       activeId.value = ids.has(data.activeId) ? data.activeId : null;
@@ -306,6 +340,7 @@ export function useClearanceStore() {
 
   /** 同 id 覆盖（保留原 `createdAt`），否则追加。 */
   function upsertRecord(record: ClearanceRecord, options?: { keepRestoredHidden?: boolean }): ClearanceRecord {
+    if (record.status === 'current') rememberRecord(record);
     pairRequests.delete(record.id);
     // 新算出的结果是用户主动操作，解除「恢复后默认隐藏」；重算失败标 failed 时不误解除。
     if (!options?.keepRestoredHidden) {
@@ -327,6 +362,7 @@ export function useClearanceStore() {
   }
 
   function removeRecord(id: string) {
+    interactionEpoch += 1;
     pairRequests.delete(id);
     records.value = records.value.filter(record => record.id !== id);
     computeOptionsById.delete(id);
@@ -349,6 +385,7 @@ export function useClearanceStore() {
     pairRequests.clear();
     computeOptionsById.clear();
     knownSessions.clear();
+    centerlineSessions.clear();
     isComputing.value = false;
     records.value = [];
     activeId.value = null;
@@ -442,6 +479,7 @@ export function useClearanceStore() {
    * 连排记录的 inputs 是直段锚点（`a_b~c_d`），实体级 refno 只在 provenance 里。
    */
   function markStaleByModelSesno(sesnoByRefno: Readonly<Record<string, number | null>>): string[] {
+    for (const id of centerlineSessions.keys()) rememberSession(centerlineSessions, id, sesnoByRefno[id] ?? null);
     const watching = new Set<string>();
     for (const { sourceRefno, targetRefno } of pairRequests.values()) {
       watching.add(sourceRefno);
@@ -599,6 +637,10 @@ export function useClearanceStore() {
     clearMissingInScene,
     getMissingReason,
     beginPairRequest,
+    acceptCenterlines,
+    measurementGuard,
+    canMeasure: () => calculationsAllowed,
+    invalidateInteractions: () => { interactionEpoch += 1; },
     pendingPairs: () => [...pairRequests.entries()].filter(([id, pair]) => id === clearanceRecordId(pair)),
     markStaleByModelSesno,
     setDerivedDimensionId,

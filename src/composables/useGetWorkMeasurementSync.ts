@@ -202,6 +202,7 @@ function defaultGetMatrix(refno: string): number[] | null {
 }
 
 function captureBeforeGetWork(probe: GetWorkMeasurementProbe = {}): void {
+  useClearanceStore().invalidateInteractions();
   reconciliationId += 1;
   const isLoaded = probe.isLoaded ?? defaultIsLoaded;
   const getSignature = probe.getSignature ?? defaultGetSignature;

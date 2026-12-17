@@ -150,6 +150,9 @@ describe('createClearanceService', () => {
       { baseUrl: 'http://gm.test:8022' },
     );
 
+    fetchSurfaceClearance.mockResolvedValueOnce(elboToCurvedWallResponse({
+      target: { ...elboToCurvedWallResponse().target, refno: '24384/22678' },
+    }));
     await service.compute({ sourceRefno: '24384_22582', targetRefno: '24384_22678', targetKind: 'any', perpendicular: false });
     expect(fetchSurfaceClearance).toHaveBeenLastCalledWith(
       expect.objectContaining({ targetKind: 'any', perpendicular: false }),

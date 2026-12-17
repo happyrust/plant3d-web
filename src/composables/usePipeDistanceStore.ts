@@ -44,6 +44,7 @@ import {
   type PipeRowRunInput,
 } from '@/clearance/domain/pipeRowGeometry';
 import { PIPE_ROW_ALIGN_MODES, type PipeRowAlignMode } from '@/clearance/domain/pipeRowTypes';
+import { assertSurfacePair } from '@/clearance/services/clearanceContract';
 import { surfaceClearanceToRecord } from '@/clearance/services/clearanceService';
 import { cloneResultSnapshot } from '@/clearance/services/resultSnapshot';
 import { createScopedResultPersistence } from '@/clearance/services/scopedResultPersistence';
@@ -793,7 +794,7 @@ export function usePipeDistanceStore() {
         const [sourceRefno, targetRefno] = pairs[index]!;
         for (const record of pairRecords(sourceRefno, targetRefno)) {
           if (status === 'failed' ? record.status !== 'failed' : record.status === 'current') {
-            clearanceStore.upsertRecord(withClearanceStatus(record, status));
+            clearanceStore.upsertRecord(withClearanceStatus(record, status), { keepRestoredHidden: true });
           }
         }
       }
@@ -908,6 +909,7 @@ export function usePipeDistanceStore() {
               ...(limited ? { maxDistanceMm: distanceLimit } : {}),
             });
             if (sequence !== detectionSequence) return;
+            assertSurfacePair(resp, inputs);
             versions.set(index, {
               sourceSesno: resp.model?.source_sesno ?? null, targetSesno: resp.model?.target_sesno ?? null,
             });
@@ -1006,6 +1008,7 @@ export function usePipeDistanceStore() {
       detectError.value = '连排相邻检测请至少选择 2 根管道';
       return false;
     }
+    const current = clearanceStore.measurementGuard();
     const selection = rowSelection();
     pendingGeometry = { sequence, refnos: [...branRefnos, ...[...tubeSegments.values()].flatMap(set => [...set])] };
     isDetecting.value = true;
@@ -1026,7 +1029,7 @@ export function usePipeDistanceStore() {
         }
       }
       if (sequence !== detectionSequence) return false;
-      if (selection !== rowSelection()) {
+      if (!current() || selection !== rowSelection()) {
         detectError.value = '所选管道或直段已变化，请重新检测。';
         lastRowDetection.value = null;
         lastRunSettledCount.value = 0;
@@ -1100,6 +1103,13 @@ export function usePipeDistanceStore() {
         return false;
       }
 
+      if (!clearanceStore.acceptCenterlines(sesnoByBran)) {
+        detectError.value = '中心线版本过旧，已保留原结果，请重新检测。';
+        lastRowDetection.value = null;
+        lastRunSettledCount.value = 0;
+        return false;
+      }
+
       const fetched = new Set(lines.keys());
       // 摘除范围：本次 BRAN 的新直段锚点 ∪ 旧记录两侧都属本次 BRAN 的锚点——
       // 重算后锚点 refno 漂移（管身段重排）的旧记录也进范围，不会留下孤儿。
@@ -1169,7 +1179,8 @@ export function usePipeDistanceStore() {
     }
     const detection = lastRowDetection.value;
     const context = lastRowContext;
-    if (!detection || !context || context.sequence !== detectionSequence || context.selection !== rowSelection()) {
+    if (!detection || !context || context.sequence !== detectionSequence || context.selection !== rowSelection()
+      || !clearanceStore.acceptCenterlines(context.sesnoByBran)) {
       detectError.value = '识别预览已过期（之后有新的检测、清空或上下文切换），请重新检测后再确认';
       return 0;
     }
