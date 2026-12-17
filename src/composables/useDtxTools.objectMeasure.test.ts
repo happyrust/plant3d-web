@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextTick, ref, shallowRef } from 'vue';
 
-import { BoxGeometry, BufferGeometry, CylinderGeometry, Matrix4, Vector3 } from 'three';
+import { TorusGeometry, BoxGeometry, BufferGeometry, CylinderGeometry, Matrix4, Vector3 } from 'three';
 
 const selectedRefno = ref<string | null>(null);
 const selectedRefnos = ref<string[]>([]);
@@ -60,6 +60,11 @@ const objectIdsByRefno = new Map<string, string[]>();
 const resolveDtxObjectIdsByRefnoSpy = vi.fn((_dbnum: number, refno: string) => objectIdsByRefno.get(refno) ?? []);
 /** refno → 16 位变换矩阵（`getDtxRefnoTransform` 桩；不给回 null）。 */
 const refnoTransformByRefno = new Map<string, number[] | null>();
+vi.mock('@/composables/useDbMetaInfo', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/composables/useDbMetaInfo')>()),
+  tryGetDbnumByRefno: (refno: string) => refno.startsWith('24381_') ? 7997 : null,
+}));
+
 vi.mock('@/composables/useDbnoInstancesDtxLoader', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/composables/useDbnoInstancesDtxLoader')>()),
   findOwnerBranRefnoAcrossAllDbnos: (refno: string) => ownerBranByRefno.get(refno) ?? null,
@@ -403,6 +408,18 @@ describe('useDtxTools object measure tree flow', () => {
     ]);
   }
 
+  it('点测断开的共线直段与空档内的另一根管，不生成虚假中心距', async () => {
+    const tools = pickParallelPipes();
+    centerlineByRefno.set('24381_1000', {
+      refno: '24381_1000', dbnum: 7997, outside_diameter_mm: 114.3, warnings: [],
+      segments: [centerlineSegment('Head~24381_1001', 0, [0, 0, 0], [400, 0, 0]),
+        centerlineSegment('24381_1004~Tail', 2, [2600, 0, 0], [3000, 0, 0])],
+    });
+    await nextTick();
+    await clickTwoPipes(tools);
+    expect(useClearanceStore().records.value).toHaveLength(0);
+  });
+
   it('历史对比时不请求中心线', async () => {
     const clearance = useClearanceStore();
     clearance.bindPersistence('compare', null, false);
@@ -583,7 +600,7 @@ describe('useDtxTools object measure tree flow', () => {
       return layer;
     }
 
-    function installPipeToStructure(candidates = [
+    function installPipeToStructure(candidates: { refno: string; noun: string; distance_mm: number; dbnum?: number }[] = [
       { refno: WALL_REFNO, noun: 'WALL', distance_mm: 2000 },
     ]): void {
       objectIdsByRefno.clear();
@@ -632,6 +649,22 @@ describe('useDtxTools object measure tree flow', () => {
       expect(tools.statusText.value).not.toContain('画出尺寸');
     });
 
+    it('目标由项目元数据路由，环管中心到柱的距离不参与净距比较', async () => {
+      installPipeToStructure([{ refno: WALL_REFNO, noun: 'COLU', distance_mm: 0 }]);
+      const layer = new DTXLayer({ maxVertices: 8192, maxIndices: 65536, maxObjects: 16 });
+      layer.addGeometry('ring', new TorusGeometry(0.45, 0.05, 20, 96));
+      layer.addGeometry('post', new CylinderGeometry(0.05, 0.05, 2, 96).rotateX(Math.PI / 2));
+      layer.addObject(`o:${PIPE_REFNO}:0`, 'ring', new Matrix4());
+      layer.addObject(`o:${WALL_REFNO}:0`, 'post', new Matrix4());
+      const tools = createPipeMeasureTools('measure_pipe_to_structure', [
+        { objectId: `o:${PIPE_REFNO}:0`, point: new Vector3(0.5, 0, 0) },
+      ], layer);
+      await nextTick();
+      await clickOnce(tools);
+      expect(resolveDtxObjectIdsByRefnoSpy).toHaveBeenCalledWith(7997, WALL_REFNO);
+      expect(useClearanceStore().records.value[0]?.snapshot?.distanceM).toBeCloseTo(0.35, 2);
+    });
+
     it('候选为空 / 目标未加载 / 最近点失败：不落记录', async () => {
       installPipeToStructure([]);
       const tools = createPipeMeasureTools('measure_pipe_to_structure', [
@@ -664,14 +697,14 @@ describe('useDtxTools object measure tree flow', () => {
       expect(useClearanceStore().records.value).toHaveLength(0);
     });
 
-    it('支持跨库目标（按目标 refno 解析目标 dbnum）并接受 COLU / SCTN / PANE 候选', async () => {
+    it('支持跨库目标（优先使用响应中的 dbnum）并接受 COLU / SCTN / PANE 候选', async () => {
       const CROSS_DB_COLU = '17496_8800';
       const layer = createLayerWithWall();
       layer.addGeometry('colu-geo', new BoxGeometry(0.4, 0.4, 4));
       layer.addObject(`o:${CROSS_DB_COLU}:0`, 'colu-geo', new Matrix4().makeTranslation(3.5, 0, 0));
 
       resolveDtxObjectIdsByRefnoSpy.mockClear();
-      installPipeToStructure([{ refno: CROSS_DB_COLU, noun: 'COLU', distance_mm: 1500 }]);
+      installPipeToStructure([{ refno: CROSS_DB_COLU, dbnum: 8301, noun: 'COLU', distance_mm: 1500 }]);
       objectIdsByRefno.set(CROSS_DB_COLU, [`o:${CROSS_DB_COLU}:0`]);
 
       const tools = createPipeMeasureTools('measure_pipe_to_structure', [
@@ -680,7 +713,7 @@ describe('useDtxTools object measure tree flow', () => {
       await nextTick();
 
       await clickOnce(tools);
-      expect(resolveDtxObjectIdsByRefnoSpy).toHaveBeenCalledWith(17496, CROSS_DB_COLU);
+      expect(resolveDtxObjectIdsByRefnoSpy).toHaveBeenCalledWith(8301, CROSS_DB_COLU);
       const records = useClearanceStore().records.value;
       expect(records).toHaveLength(1);
       expect(records[0]?.inputs.targetRefno).toBe(CROSS_DB_COLU);

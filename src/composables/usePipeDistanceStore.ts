@@ -50,7 +50,7 @@ import { cloneResultSnapshot } from '@/clearance/services/resultSnapshot';
 import { createScopedResultPersistence } from '@/clearance/services/scopedResultPersistence';
 import { useClearanceStore } from '@/clearance/stores/useClearanceStore';
 import {
-  buildStraightRuns,
+  PIPE_JOINT_TOLERANCE_MM, buildStraightRuns,
   centerlineTubeSegmentRefno,
   splitRunBySegments,
   type Vec3Mm,
@@ -1038,6 +1038,7 @@ export function usePipeDistanceStore() {
 
       const inputs: PipeRowRunInput[] = [];
       const sesnoByBran: Record<string, number | null> = {};
+      const partial = new Set<string>();
       const legacyOdBrans: string[] = [];
       const diagnostics: string[] = [];
       /** 按直段量的 BRAN 上这次重量的整条直段的全部段：之前锚在这些段上的结果（整段量的或别的直段选择）由这次替换。 */
@@ -1050,7 +1051,7 @@ export function usePipeDistanceStore() {
         // 缺口不许跨接（§5.6）：中心线断档两侧的段哪怕共线也分成两条直段，缺口如实上报。
         // 旧服务端不给逐段外径来源：按服务端同一规则取成员外径、记估算档（推导间隔带 ≈，管底归排待确认）。
         const fullRuns = buildStraightRuns(line, {
-          maxJointGapMm: 1,
+          maxJointGapMm: PIPE_JOINT_TOLERANCE_MM,
           inferLegacyMemberOd: true,
           onDiagnostic: (diagnostic) => {
             if (diagnostic.kind === 'chain-break' && diagnostic.reason === 'joint-gap') {
@@ -1067,7 +1068,10 @@ export function usePipeDistanceStore() {
           }
           const placed = new Set(runs.flatMap(run => run.segments.map(segment => segment.refno)));
           const missing = [...keep].filter(segmentRefno => !placed.has(segmentRefno)).length;
-          if (missing > 0) warnings.push(`${refno}：${missing} 个直段缺少中心线或过短，已跳过`);
+          if (missing > 0) {
+            partial.add(refno);
+            warnings.push(`${refno}：${missing} 个直段缺少中心线或过短，已跳过。无法核实邻接的排仅供预览`);
+          }
         }
         if (runs.length === 0) {
           failed.set(refno, keep ? '所选直段全部失效，请重新选择直段' : '没有可用于归排的直段');
@@ -1125,7 +1129,7 @@ export function usePipeDistanceStore() {
       }
 
       const fallbackNormal = pipeRowFallbackNormal.value;
-      const detection = detectPipeRows(inputs, {
+      const detected = detectPipeRows(inputs, {
         alignMode,
         supportNormal: options.supportNormal,
         fallbackSupportNormal: fallbackNormal === 'none' ? undefined : PIPE_ROW_FALLBACK_NORMALS[fallbackNormal],
@@ -1133,6 +1137,17 @@ export function usePipeDistanceStore() {
         // 选了直段就不限最短共同区段：用户亲手选的直段哪怕只并排一小截也要量
         minCommonLengthMm: tubeSegments.size > 0 ? undefined : pipeRowMinCommonMm.value,
       });
+      // 缺段位置未知时，不能以另一截的同管成员证明本区段邻接完整。
+      const detection = partial.size === 0 ? detected : {
+        ...detected,
+        groups: detected.groups.map(group => {
+          const absent = [...partial].filter(id => !group.members.some(member =>
+            member.branRefno === id && group.pairs.every(pair => pair.source.branRefno === id || pair.target.branRefno === id)));
+          if (!absent.length) return group;
+          const message = `所选直段不完整（${absent.join('、')}），请重新选择后再检测`;
+          return { ...group, incomplete: true, diagnostics: [...group.diagnostics, message] };
+        }),
+      };
       lastRowDetection.value = detection;
       if (legacyOdBrans.length > 0) {
         warnings.push(`${legacyOdBrans.length} 根管道缺少逐段外径，按成员外径估算（≈）。管底对齐时需确认后生成`);

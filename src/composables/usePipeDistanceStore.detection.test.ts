@@ -604,6 +604,31 @@ describe('usePipeDistanceStore · 净距检测', () => {
     expect(store.pipeResults.value).toEqual([]);
   });
 
+  it.each([true, false])('中管两条选段仅远段有效时，不能跨过缺失段归排，改号=%s', async renamed => {
+    const store = usePipeDistanceStore();
+    const brans = ['24381_1001', '24381_1002', '24381_1003'];
+    v1ApiMocks.genModelV1SpatialCenterline.mockImplementation(async (refno: string) => {
+      const line = centerlineResponse(refno, brans.indexOf(refno) * 200, 100);
+      const head = line.segments[0]!;
+      head.refno = 'Head~' + refno + '0';
+      if (refno === brans[1]) {
+        if (renamed) head.refno = 'Head~24381_99';
+        line.segments.push({ ...head, refno: '24381_99~24381_100', order: 1,
+          start: { x: 5000, y: 200, z: 0 }, end: { x: 9000, y: 200, z: 0 }, length_mm: 4000 });
+        line.segment_count = 2;
+      }
+      return line;
+    });
+    store.setTubeKeys([...brans.map(id => `${id}#${id}-${id}0#0`), '24381_1002#24381_99-24381_100#0']);
+    await store.runPipeRowDetection({ alignMode: 'center' });
+    expect(store.pipeResults.value).toHaveLength(renamed ? 0 : 4);
+    if (renamed) {
+      const groups = store.lastRowDetection.value!.groups;
+      expect(groups[0]?.incomplete).toBe(true);
+      expect(store.confirmPipeRowGroups(groups.map(group => group.key))).toBe(0);
+    }
+  });
+
   it('管底定位缺外径的排只可预览，不能通过确认写入，中心模式仍可量中心距', async () => {
     const store = usePipeDistanceStore();
     const brans = ['24381_1001', '24381_1002', '24381_1003'];

@@ -6,21 +6,21 @@
  */
 import { computed, ref } from 'vue';
 
-import { BufferAttribute, Vector3 } from 'three';
+import { Vector3 } from 'three';
 
 import { nowId, parseRefnoFromDtxObjectId, vec3ToTuple } from '../geometry';
 import { isTubePickFilter } from '../pickCandidates';
-import { type ObjectMeasureCandidate, PIPE_STRUCTURE_BACKEND_MAX_CANDIDATES, PIPE_STRUCTURE_DEFAULT_NOUNS, PIPE_STRUCTURE_FRONTEND_TOP_CANDIDATES, PIPE_STRUCTURE_SOURCE_SAMPLE_LIMIT, PIPE_STRUCTURE_TARGET_GROUPS, type PipeMeasureResult, type PipeMeasureSeed, type PipeToPipeBranCandidate, type PipeWallDistanceCandidate, buildObjectMeasurePairKey, choosePipeMeasureBetterSeed, collectOrderedPipeReferencePointSeeds, computeApproxNearestBetweenObjects, fromSeed, normalizeRefnoKey, parseDbnumFromRefno, resolveLoadedVisibleObjectCandidateByRefno, vec3ByMatrix } from '../pipeMeasureMath';
+import { type ObjectMeasureCandidate, PIPE_STRUCTURE_BACKEND_MAX_CANDIDATES, PIPE_STRUCTURE_DEFAULT_NOUNS, PIPE_STRUCTURE_FRONTEND_TOP_CANDIDATES, PIPE_STRUCTURE_TARGET_GROUPS, type PipeMeasureResult, type PipeToPipeBranCandidate, type PipeWallDistanceCandidate, buildObjectMeasurePairKey, computeApproxNearestBetweenObjects, fromSeed, normalizeRefnoKey, parseDbnumFromRefno, resolveLoadedVisibleObjectCandidateByRefno } from '../pipeMeasureMath';
 
 import type { DtxToolsContext } from '../context';
-import type { MeasurementPoint, Vec3 } from '@/composables/useToolStore';
+import type { MeasurementPoint } from '@/composables/useToolStore';
 import type { DTXLayer } from '@/utils/three/dtx';
 
 import { genModelV1SpatialCenterline, genModelV1SpatialNearestClearance } from '@/api/genModelV1Api';
 import { commitBranParallelSpacing } from '@/clearance/adapters/branSpacingRecords';
 import { parseServerWarning } from '@/clearance/services/clearanceService';
-import { DEFAULT_PARALLEL_ANGLE_TOLERANCE_DEG, buildStraightRuns, findParallelRunPairs } from '@/composables/branParallelSpacing';
-import { findOwnerBranRefnoAcrossAllDbnos, getDtxRefnoTransform, resolveDtxObjectIdsByRefno } from '@/composables/useDbnoInstancesDtxLoader';
+import { DEFAULT_PARALLEL_ANGLE_TOLERANCE_DEG, PIPE_JOINT_TOLERANCE_MM, buildStraightRuns, findParallelRunPairs } from '@/composables/branParallelSpacing';
+import { findOwnerBranRefnoAcrossAllDbnos, resolveDtxObjectIdsByRefno } from '@/composables/useDbnoInstancesDtxLoader';
 import { commitDtxObjectToObjectClearance, commitDtxPointToObjectMeasurement } from '@/measurement/adapters/dtxDistanceRecords';
 import { modelOperationError } from '@/utils/modelOperationError';
 import { formatLengthMeters } from '@/utils/unitFormat';
@@ -237,164 +237,24 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
     return { branRefno: normalizeRefnoKey(branRefno), pickedRefno, objectId: hit.objectId };
   }
 
-  function collectPipeReferencePointsWorld(params: {
-    sourceRefno: string
-    sourceObjectId: string
-    dbnum: number
-    layer: DTXLayer
-    globalMatrix: any
-  }): Vector3[] {
-    const { sourceRefno, sourceObjectId, dbnum, layer, globalMatrix } = params;
-    const refnoTransform = getDtxRefnoTransform(dbnum, sourceRefno);
-    let refnoPosition: Vec3 | null = null;
-    if (Array.isArray(refnoTransform) && refnoTransform.length === 16) {
-      const tx = refnoTransform[12];
-      const ty = refnoTransform[13];
-      const tz = refnoTransform[14];
-      // noUncheckedIndexedAccess：下标访问带 undefined；长度已判 16，缺值只可能是稀疏数组，
-      // 原实现会把 undefined 传进 vec3ByMatrix 算出 NaN，这里同样按「不算出坐标」处理。
-      if (tx !== undefined && ty !== undefined && tz !== undefined
-        && Number.isFinite(tx) && Number.isFinite(ty) && Number.isFinite(tz)) {
-        refnoPosition = vec3ByMatrix([tx, ty, tz], globalMatrix);
-      }
-    }
-
-    let aabbCenter: Vec3 | null = null;
-    const sourceAabb = layer.getObjectBoundingBox(sourceObjectId);
-    if (sourceAabb) {
-      const center = sourceAabb.getCenter(new Vector3());
-      aabbCenter = [center.x, center.y, center.z];
-    }
-
-    const seeds = collectOrderedPipeReferencePointSeeds({
-      sourceRefno,
-      segments: [],
-      refnoPosition,
-      aabbCenter,
-    });
-    return seeds.map((seed) => new Vector3(seed[0], seed[1], seed[2]));
-  }
-
-  function collectSourceSamplePointsWorld(
-    layer: DTXLayer,
-    sourceObjectId: string,
-    limit: number,
-  ): Vector3[] {
-    const data = layer.getObjectGeometryData(sourceObjectId);
-    if (!data) return [];
-    const geometry = data.geometry;
-    const matrix = data.matrix;
-    const posAttr = geometry.getAttribute('position') as BufferAttribute | undefined;
-    const indexAttr = geometry.getIndex() as BufferAttribute | null;
-    if (!posAttr || posAttr.count <= 0) return [];
-
-    const out: Vector3[] = [];
-    const maxCount = Math.max(1, Math.floor(limit));
-
-    const pushPoint = (point: Vector3) => {
-      if (out.length >= maxCount) return;
-      out.push(point.clone());
-    };
-
-    const vertexBudget = Math.max(1, Math.floor(maxCount * 0.7));
-    const vertexStep = Math.max(1, Math.floor(posAttr.count / vertexBudget));
-    const tempVertex = new Vector3();
-    for (let i = 0; i < posAttr.count && out.length < vertexBudget; i += vertexStep) {
-      tempVertex.fromBufferAttribute(posAttr, i).applyMatrix4(matrix);
-      pushPoint(tempVertex);
-    }
-
-    const remaining = maxCount - out.length;
-    if (remaining <= 0) return out;
-
-    const tempA = new Vector3();
-    const tempB = new Vector3();
-    const tempC = new Vector3();
-    const triCount = indexAttr
-      ? Math.floor(indexAttr.count / 3)
-      : Math.floor(posAttr.count / 3);
-    if (triCount <= 0) return out;
-    const triStep = Math.max(1, Math.floor(triCount / Math.max(1, remaining)));
-
-    for (let triIndex = 0; triIndex < triCount && out.length < maxCount; triIndex += triStep) {
-      const base = triIndex * 3;
-      const ia = indexAttr ? indexAttr.getX(base) : base;
-      const ib = indexAttr ? indexAttr.getX(base + 1) : base + 1;
-      const ic = indexAttr ? indexAttr.getX(base + 2) : base + 2;
-      if (ia >= posAttr.count || ib >= posAttr.count || ic >= posAttr.count) continue;
-
-      tempA.fromBufferAttribute(posAttr, ia).applyMatrix4(matrix);
-      tempB.fromBufferAttribute(posAttr, ib).applyMatrix4(matrix);
-      tempC.fromBufferAttribute(posAttr, ic).applyMatrix4(matrix);
-
-      const midAB = tempA.clone().add(tempB).multiplyScalar(0.5);
-      const midBC = tempB.clone().add(tempC).multiplyScalar(0.5);
-      const midCA = tempC.clone().add(tempA).multiplyScalar(0.5);
-      pushPoint(midAB);
-      if (out.length >= maxCount) break;
-      pushPoint(midBC);
-      if (out.length >= maxCount) break;
-      pushPoint(midCA);
-    }
-
-    return out;
-  }
-
-  function resolveTargetObjectPairs(
-    fallbackDbnum: number,
-    candidates: PipeWallDistanceCandidate[],
-  ): { targetRefno: string; targetObjectId: string }[] {
-    const out: { targetRefno: string; targetObjectId: string }[] = [];
+  function resolveTargetObjectPairs(layer: DTXLayer, candidates: PipeWallDistanceCandidate[]) {
+    const pairs: { targetRefno: string; targetObjectId: string }[] = [];
     const seen = new Set<string>();
     for (const candidate of candidates) {
       const targetRefno = normalizeRefnoKey(candidate.refno);
-      const targetDbnum = parseDbnumFromRefno(targetRefno) ?? fallbackDbnum;
-      const objectIds = resolveDtxObjectIdsByRefno(targetDbnum, targetRefno);
-      for (const objectId of objectIds) {
-        if (!objectId || seen.has(objectId)) continue;
-        seen.add(objectId);
-        out.push({ targetRefno, targetObjectId: objectId });
+      const dbnum = candidate.dbnum ?? parseDbnumFromRefno(targetRefno);
+      // 老响应没有库号且元数据未就绪时，只识别本图层中明确带有该编号的对象。
+      const ids = dbnum ? resolveDtxObjectIdsByRefno(dbnum, targetRefno)
+        : layer.getAllObjectIds().filter(id => id === targetRefno || id.startsWith(`o:${targetRefno}:`));
+      for (const id of ids) {
+        if (!layer.hasObject(id) || seen.has(id)) continue;
+        seen.add(id);
+        pairs.push({ targetRefno, targetObjectId: id });
       }
     }
-    return out;
+    return pairs;
   }
 
-  function findBestPipeMeasureResult(
-    layer: DTXLayer,
-    sourcePoints: Vector3[],
-    targetPairs: { targetRefno: string; targetObjectId: string }[],
-    initialMaxDistance?: number,
-  ): PipeMeasureResult | null {
-    let best: { seed: PipeMeasureSeed; targetRefno: string; targetObjectId: string } | null = null;
-    let bestDistance = initialMaxDistance;
-
-    for (const sourcePoint of sourcePoints) {
-      const sourceTuple = vec3ToTuple(sourcePoint);
-      for (const targetPair of targetPairs) {
-        const closest = layer.closestPointToObject(targetPair.targetObjectId, sourcePoint, bestDistance);
-        if (!closest) continue;
-        const nextSeed: PipeMeasureSeed = {
-          distance: closest.distance,
-          sourcePoint: sourceTuple,
-          targetPoint: vec3ToTuple(closest.point),
-        };
-        const winnerSeed = choosePipeMeasureBetterSeed(best?.seed || null, nextSeed);
-        if (winnerSeed === nextSeed) {
-          best = {
-            seed: nextSeed,
-            targetObjectId: targetPair.targetObjectId,
-            targetRefno: targetPair.targetRefno,
-          };
-          bestDistance = nextSeed.distance;
-        }
-      }
-    }
-
-    if (!best) return null;
-    return fromSeed(best.seed, best.targetObjectId, best.targetRefno);
-  }
-
-  /** 中心距在状态栏里的写法：中心线给的是 mm，`formatLengthMeters` 吃米。 */
   function formatMillimetres(mm: number): string {
     return formatLengthMeters(mm / 1000, ctx.unitSettings.displayUnit.value, ctx.unitSettings.precision.value);
   }
@@ -430,8 +290,8 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
       setPipeMeasureStatus('中心线版本过旧，请重新测量');
       return false;
     }
-    const sourceRuns = buildStraightRuns(sourceLine);
-    const targetRuns = buildStraightRuns(targetLine);
+    const sourceRuns = buildStraightRuns(sourceLine, { maxJointGapMm: PIPE_JOINT_TOLERANCE_MM });
+    const targetRuns = buildStraightRuns(targetLine, { maxJointGapMm: PIPE_JOINT_TOLERANCE_MM });
     const pairs = findParallelRunPairs(sourceRuns, targetRuns);
     clearPipeToPipeCandidate();
 
@@ -587,14 +447,7 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
     }
 
     const sourceRefno = normalizeRefnoKey(hit.entityId);
-    const dbnum = parseDbnumFromRefno(sourceRefno);
-    if (!dbnum) {
-      setPipeMeasureStatus(`无法识别管道编号：${sourceRefno}`);
-      return;
-    }
-
-    const loadedSourceObjectIds = resolveDtxObjectIdsByRefno(dbnum, sourceRefno);
-    const sourceObjectId = hit.objectId || loadedSourceObjectIds[0];
+    const sourceObjectId = hit.objectId;
     if (!sourceObjectId) {
       setPipeMeasureStatus(`管道模型未加载：${sourceRefno}`);
       return;
@@ -627,53 +480,28 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
         .filter((candidate) => PIPE_STRUCTURE_DEFAULT_NOUNS.includes(String(candidate.noun || '').toUpperCase()))
         .sort((a, b) => a.distance_mm - b.distance_mm)
         .slice(0, PIPE_STRUCTURE_FRONTEND_TOP_CANDIDATES)
-        .map((candidate) => ({ refno: candidate.refno, noun: candidate.noun, distance_mm: candidate.distance_mm }));
+        .map((candidate) => ({ refno: candidate.refno, dbnum: candidate.dbnum, noun: candidate.noun, distance_mm: candidate.distance_mm }));
       if (candidates.length === 0) {
         setPipeMeasureStatus('未找到可用墙/柱候选');
         return;
       }
 
-      const targetPairs = resolveTargetObjectPairs(dbnum, candidates);
+      const targetPairs = resolveTargetObjectPairs(layer, candidates);
       if (targetPairs.length === 0) {
         setPipeMeasureStatus('候选对象未加载到当前场景');
         return;
       }
 
-      setPipeMeasureStatus('正在收集参考点…');
-      const globalMatrix = layer.getGlobalModelMatrix();
-      const referencePoints = collectPipeReferencePointsWorld({
-        sourceRefno,
-        sourceObjectId,
-        dbnum,
-        layer,
-        globalMatrix,
-      });
-      if (referencePoints.length === 0) {
-        setPipeMeasureStatus('参考点收集失败');
-        return;
-      }
-
-      setPipeMeasureStatus('正在计算参考点距离…');
-      let best = findBestPipeMeasureResult(layer, referencePoints, targetPairs);
-
-      const samplePoints = collectSourceSamplePointsWorld(
-        layer,
-        sourceObjectId,
-        PIPE_STRUCTURE_SOURCE_SAMPLE_LIMIT,
-      );
-      if (samplePoints.length > 0) {
-        setPipeMeasureStatus('正在细化采样…');
-        const refined = findBestPipeMeasureResult(
-          layer,
-          samplePoints,
-          targetPairs,
-          best?.distance,
-        );
-        if (refined && (!best || refined.distance < best.distance)) {
-          best = refined;
+      setPipeMeasureStatus('正在核对网格表面…');
+      let best: PipeMeasureResult | null = null;
+      for (const { targetObjectId, targetRefno } of targetPairs) {
+        const sample = computeApproxNearestBetweenObjects(layer, {
+          sourceObjectId, targetObjectId, sourceHitPoint: vec3ToTuple(hit.worldPos),
+        });
+        if (sample && Number.isFinite(sample.distance) && (!best || sample.distance < best.distance)) {
+          best = fromSeed(sample, targetObjectId, targetRefno);
         }
       }
-
       if (!best) {
         setPipeMeasureStatus('最近点计算失败');
         return;
