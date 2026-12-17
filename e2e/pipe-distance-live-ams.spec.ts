@@ -173,7 +173,8 @@ function straightSegments(page: Page) {
 }
 
 async function clickSegments(page: Page, unit?: '根' | '段') {
-  let previous = await straightSegments(page);
+  // poll 首次立即执行。让两次投影至少跨过一个轮询间隔，避免在相机飞行的同一帧误判稳定。
+  let previous: Awaited<ReturnType<typeof straightSegments>> = [];
   await expect.poll(async () => {
     const current = await straightSegments(page);
     const stable = JSON.stringify(current) === JSON.stringify(previous);
