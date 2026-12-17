@@ -131,11 +131,11 @@ onBeforeUnmount(() => {
     :data-violation-key="violation.key"
     :data-active="active ? 'true' : undefined"
     class="scroll-mt-28 cursor-pointer border-b border-border/60 transition-colors"
-    :class="active ? 'bg-primary/5 ring-1 ring-inset ring-primary/30' : 'hover:bg-muted/40'"
+    :class="active ? 'bg-brand-subtle' : 'hover:bg-muted'"
     :aria-expanded="expanded"
     @click="emit('select', violation)">
     <div class="space-y-1 py-2 pr-3" :class="showRule ? 'pl-3' : 'pl-6'">
-      <div class="flex min-w-0 items-center gap-1.5">
+      <div class="flex min-w-0 flex-wrap items-center gap-1.5">
         <span class="h-2 w-2 shrink-0 rounded-full" :class="severity.dot" aria-hidden="true" />
         <span v-if="!showSeverityBadge" class="sr-only">{{ severity.label }}</span>
         <template v-if="showRule">
@@ -153,7 +153,7 @@ onBeforeUnmount(() => {
           :title="accuracyBadge.title">{{ accuracyBadge.label }}</span>
         <span v-if="violation.copyNamed"
           data-testid="rule-check-copy-badge"
-          class="shrink-0 rounded border border-border bg-muted px-1.5 text-[11px] text-foreground/70"
+          class="shrink-0 border-l border-border px-1.5 text-[11px] text-muted-foreground"
           :title="COPY_BADGE_TITLE">Copy-of 副本</span>
         <span v-if="violation.hasColumn" class="shrink-0 rounded bg-amber-50 px-1 text-[11px] text-amber-800">有柱</span>
         <button type="button"
@@ -175,28 +175,30 @@ onBeforeUnmount(() => {
       </div>
       <div v-else class="pl-3.5 text-[12px] leading-snug text-foreground">{{ violation.detail }}</div>
 
-      <div v-if="violation.roomNum || violation.branchRefno" class="flex flex-wrap gap-x-2 pl-3.5 font-mono text-[11px] text-foreground/70">
+      <div v-if="violation.roomNum || violation.branchRefno" class="flex flex-wrap gap-x-2 pl-3.5 font-mono text-[11px] text-muted-foreground">
         <span v-if="violation.roomNum">房 {{ violation.roomNum }}</span>
         <span v-if="violation.branchRefno">BRAN {{ violation.branchRefno }}</span>
       </div>
 
       <div v-if="showMetrics && violation.measuredMm !== undefined" class="flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-3.5 font-mono text-[11px] tabular-nums">
         <span class="whitespace-nowrap" :class="gap ? 'font-semibold text-red-700' : 'text-foreground'">实测 {{ withUnit(violation.measuredMm) }}</span>
-        <span v-if="violation.thresholdMm !== undefined" class="whitespace-nowrap text-foreground/70">/ 阈值 {{ withUnit(violation.thresholdMm) }}</span>
-        <span v-if="gauge !== null"
-          class="flex h-1.5 w-12 shrink-0 overflow-hidden rounded-full bg-muted"
-          :title="`实测只有阈值的 ${Math.round(gauge * 100)}%`"
-          aria-hidden="true">
-          <span class="h-full bg-foreground/30" :style="{ width: `${gauge * 100}%` }" />
-          <span class="h-full flex-1 bg-red-500" />
+        <span v-if="violation.thresholdMm !== undefined" class="whitespace-nowrap text-muted-foreground">/ 阈值 {{ withUnit(violation.thresholdMm) }}</span>
+        <span v-if="gap" class="inline-flex items-center gap-2 whitespace-nowrap text-[12px] font-semibold text-red-700">
+          <span v-if="gauge !== null"
+            class="flex h-1 w-12 shrink-0 overflow-hidden bg-muted"
+            :title="`实测只有阈值的 ${Math.round(gauge * 100)}%`"
+            aria-hidden="true">
+            <span class="h-full bg-foreground/30" :style="{ width: `${gauge * 100}%` }" />
+            <span class="h-full flex-1 bg-red-500" />
+          </span>
+          {{ gap }}
         </span>
-        <span v-if="gap" class="ml-auto shrink-0 whitespace-nowrap text-[12px] font-semibold text-red-700">{{ gap }}</span>
       </div>
-      <div v-if="exactSurfaceNote" class="pl-3.5 font-mono text-[11px] tabular-nums text-foreground/70">{{ exactSurfaceNote }}</div>
+      <div v-if="exactSurfaceNote" class="pl-3.5 font-mono text-[11px] tabular-nums text-muted-foreground">{{ exactSurfaceNote }}</div>
 
       <div v-if="expanded"
         data-testid="rule-check-violation-details"
-        class="ml-3.5 mt-1.5 space-y-1 border-t border-primary/20 pt-2 text-[12px]"
+        class="ml-3.5 mt-1.5 cursor-default space-y-1 border-t border-primary/20 pt-2 text-[12px]"
         @click.stop>
         <div class="flex gap-2">
           <span class="w-14 shrink-0 text-[11px] text-muted-foreground">规范要求</span>
@@ -212,7 +214,7 @@ onBeforeUnmount(() => {
             class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-primary"
             title="复制源构件"
             aria-label="复制源构件"
-            @click="copyText('source', violation.sourceLabel)">
+            @click.stop="copyText('source', violation.sourceLabel)">
             <component :is="copiedField === 'source' ? Check : Copy" class="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
@@ -223,7 +225,7 @@ onBeforeUnmount(() => {
             class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-primary"
             title="复制目标构件"
             aria-label="复制目标构件"
-            @click="copyText('target', violation.targetLabel)">
+            @click.stop="copyText('target', violation.targetLabel)">
             <component :is="copiedField === 'target' ? Check : Copy" class="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
@@ -240,38 +242,38 @@ onBeforeUnmount(() => {
           <span class="min-w-0 leading-snug text-foreground">{{ violation.detail }}</span>
         </div>
         <div v-if="violation.highlightRefnos.length > 0" class="flex items-center gap-2">
-          <span class="w-14 shrink-0 text-[11px] text-muted-foreground">refno</span>
-          <span class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground/70">{{ violation.highlightRefnos.join(', ') }}</span>
+          <span class="w-14 shrink-0 text-[11px] text-muted-foreground">参考号</span>
+          <span class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">{{ violation.highlightRefnos.join(', ') }}</span>
           <button type="button"
             class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-primary"
             title="复制全部 refno"
             aria-label="复制全部 refno"
-            @click="copyText('refnos', violation.highlightRefnos.join(','))">
+            @click.stop="copyText('refnos', violation.highlightRefnos.join(','))">
             <component :is="copiedField === 'refnos' ? Check : Copy" class="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
-        <div class="flex flex-wrap gap-1.5 pt-1">
+        <div class="flex flex-wrap gap-1 pt-1">
           <button type="button"
             data-testid="rule-check-detail-focus"
-            class="inline-flex h-7 items-center gap-1 rounded bg-primary px-2.5 text-[12px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+            class="inline-flex h-7 items-center gap-1 rounded bg-primary px-1.5 text-[12px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
             :disabled="violation.highlightRefnos.length === 0"
-            @click="emit('focus', violation)">
+            @click.stop="emit('focus', violation)">
             <Crosshair class="h-3.5 w-3.5" aria-hidden="true" />
             定位
           </button>
           <button type="button"
             data-testid="rule-check-detail-isolate"
-            class="inline-flex h-7 items-center gap-1 rounded border border-border bg-background px-2.5 text-[12px] hover:bg-muted disabled:opacity-50"
+            class="inline-flex h-7 items-center gap-1 rounded border border-border bg-background px-1.5 text-[12px] hover:bg-muted disabled:opacity-50"
             title="只给这条违规的构件着色，其余透视"
             :disabled="violation.highlightRefnos.length === 0 || overlayApplying"
-            @click="emit('isolate', violation)">
+            @click.stop="emit('isolate', violation)">
             <ScanEye class="h-3.5 w-3.5" aria-hidden="true" />
             隔离显示
           </button>
           <button type="button"
             data-testid="rule-check-detail-only-rule"
-            class="inline-flex h-7 items-center gap-1 rounded border border-border bg-background px-2.5 text-[12px] hover:bg-muted"
-            @click="emit('onlyRule', violation)">
+            class="inline-flex h-7 items-center gap-1 rounded border border-border bg-background px-1.5 text-[12px] hover:bg-muted"
+            @click.stop="emit('onlyRule', violation)">
             <Funnel class="h-3.5 w-3.5" aria-hidden="true" />
             只看本规则
           </button>

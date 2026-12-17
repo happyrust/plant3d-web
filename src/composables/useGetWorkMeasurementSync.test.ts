@@ -320,5 +320,49 @@ describe('useGetWorkMeasurementSync（#159 取最新后测量与净距核对与�
     await sync.reconcileAfterGetWork(probe);
     expect(sync.isSpatialComputeRefnoMissing('17496_105999')).toBe(true);
     expect(sync.isSpatialComputeRefnoMissing('17496_105912')).toBe(false);
+
+    useClearanceStore().bindPersistence('new-project', null);
+    expect(sync.isSpatialComputeRefnoMissing('17496_105999')).toBe(false);
+    expect(sync.nearbyGroupStale.value).toBeNull();
+  });
+
+  it('首次粗查等待回包时取最新发现源管移动，不能恢复旧候选', async () => {
+    const store = useSpatialCompute({ selection: { selectedRefno: ref<string | null>(null) } });
+    const state = store.currentScenarioState.value;
+    state.suppoRefno = '24381_145018';
+    let finish!: (response: Response) => void;
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(done => { finish = done; })));
+    try {
+      const pending = store.submitScenario();
+      const probe = { isLoaded: () => true, getSignature: () => 'before', getMatrix: () => null };
+      sync.captureBeforeGetWork(probe);
+      state.suppoRefno = '24381_145019';
+      await sync.reconcileAfterGetWork({ ...probe, getSignature: key => key === '24381_145018' ? 'after' : 'before' });
+      finish(Response.json({ success: true, nearest_by_group: [] }));
+      await pending;
+      expect(state.loading).toBe(false);
+      expect(state.queriedSourceRefno).toBe('');
+      expect(state.error).toContain('源管道发生变化');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('切换作用域后拒收旧场景的异步缺失核对', async () => {
+    const store = useClearanceStore();
+    const input = { sourceRefno: '24384_24830', targetRefno: '17496_105812' };
+    const service = createClearanceService({ fetchSurfaceClearance: async () => boxToStraightWallResponse() });
+    const { id } = (await store.compute(input, { service }))!;
+    let finish!: (value: boolean) => void;
+    const pending = new Promise<boolean>(resolve => { finish = resolve; });
+    const probe = { isLoaded: () => false, getSignature: () => null, probeNodeGone: () => pending };
+    sync.captureBeforeGetWork(probe);
+    const reconciliation = sync.reconcileAfterGetWork(probe);
+    store.bindPersistence('next', null);
+    await store.compute(input, { service });
+    finish(true);
+    expect((await reconciliation).missingClearanceIds).toEqual([]);
+    expect(store.getMissingReason(id)).toBeNull();
+    expect(store.findRecord(id)?.status).toBe('current');
   });
 });

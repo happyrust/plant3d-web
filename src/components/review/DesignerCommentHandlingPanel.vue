@@ -7,7 +7,6 @@ import {
   RefreshCw,
   Save,
   Send,
-  XCircle,
 } from 'lucide-vue-next';
 
 import {
@@ -30,9 +29,7 @@ import { createReviewClearanceConflictActions } from './reviewClearanceConflictA
 import ReviewClearanceConflictNotice from './ReviewClearanceConflictNotice.vue';
 import ReviewModelVersionSelector from './ReviewModelVersionSelector.vue';
 import {
-  confirmCurrentDataSafely,
   getReviewConfirmRestoreBlockReason,
-  resolveReviewEvidenceSaveErrorMessage,
 } from './reviewPanelActions';
 import {
   getCanonicalReturnedMetadata,
@@ -87,9 +84,6 @@ const selectedAnnotationType = ref<AnnotationType | null>(null);
 const savingSeverityKeys = ref<string[]>([]);
 const savingTitleKeys = ref<string[]>([]);
 const detailTask = ref<ReviewTask | null>(null);
-const confirmNote = ref('');
-const confirmSaving = ref(false);
-const confirmError = ref<string | null>(null);
 const refreshingTask = ref(false);
 const resubmitting = ref(false);
 const embeddedLandingFormId = ref(readEmbeddedLandingFormId());
@@ -172,7 +166,7 @@ const currentTaskMetaText = computed(() => {
     const { timestamp, approximate } = getResubmissionReturnTimeInfo(task);
     if (timestamp) parts.push(`${approximate ? '约 ' : ''}${formatDateTime(timestamp)}`);
   }
-  parts.push(`构件 ${task.components.length} 个`);
+  parts.push(`${task.components.length} 构件`);
   return parts.join(' · ');
 });
 
@@ -313,7 +307,10 @@ const {
   hasUnsavedChanges,
   hasPendingConfirmation,
   hasDraftEvidence,
-  buildConfirmRecord,
+  panelNote,
+  confirmSaving,
+  confirmError,
+  saveEvidence,
 } = useReviewConfirmSession({
   confirmedRecords: () => currentTaskConfirmedRecords.value,
 });
@@ -571,28 +568,15 @@ function handleQueueCompleted() {
 async function confirmCurrentData() {
   if (confirmSaving.value || !canConfirmCurrentData.value) return;
 
-  confirmSaving.value = true;
-  confirmError.value = null;
-  try {
-    const saved = await confirmCurrentDataSafely({
-      hasPendingData: canConfirmCurrentData.value,
-      payload: buildConfirmRecord(confirmNote.value),
-      addConfirmedRecord: reviewStore.addConfirmedRecord,
-      clearDraftData: () => {},
-      resetNote: () => {
-        confirmNote.value = '';
-      },
-    });
-    if (saved) {
+  await saveEvidence({
+    hasPendingData: canConfirmCurrentData.value,
+    failureMessage: '确认当前数据失败',
+    onSaved: async () => {
       emitToast({ message: '确认数据已保存，可回外部平台继续流转', level: 'success' });
       await nextTick();
       await confirmedRecordsRestorer.restoreConfirmedRecordsIntoScene(true);
-    }
-  } catch (error) {
-    confirmError.value = resolveReviewEvidenceSaveErrorMessage(error, '确认当前数据失败');
-  } finally {
-    confirmSaving.value = false;
-  }
+    },
+  });
 }
 
 async function resubmitToProofreader() {
@@ -774,10 +758,10 @@ onMounted(() => {
 
 <template>
   <div ref="panelRootEl"
-    class="flex h-full min-h-0 flex-col overflow-hidden bg-[#F8FAFC]"
+    class="inspection-pane flex h-full min-h-0 flex-col overflow-y-auto"
     data-panel="designer-comment-handling"
     :data-layout-mode="panelLayoutMode">
-    <header class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-slate-200 bg-white px-4 py-2.5"
+    <header class="inspection-head"
       data-testid="designer-task-bar">
       <DesignerTaskSwitcher :tasks="returnedTasks"
         :current-task="currentTask"
@@ -787,29 +771,29 @@ onMounted(() => {
         @retry="loadTasks" />
       <template v-if="currentTask">
         <span v-if="currentTaskIsReturned"
-          class="whitespace-nowrap rounded-full bg-danger-subtle px-2.5 py-0.5 text-xs font-semibold text-danger">
+          class="whitespace-nowrap text-xs font-semibold text-danger">
           已退回
         </span>
         <span v-else-if="currentTaskStatus"
-          class="whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold"
+          class="whitespace-nowrap px-1 text-xs font-medium"
           :class="currentTaskStatus.color">
           {{ currentTaskStatus.label }}
         </span>
         <span v-if="currentTaskPriority"
-          class="whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold"
+          class="whitespace-nowrap px-1 text-xs font-medium"
           :class="currentTaskPriority.color">
           优先级 {{ currentTaskPriority.label }}
         </span>
         <span class="min-w-0 text-xs text-slate-500"
-          :class="isPanelWide ? 'truncate' : 'order-last basis-full'"
+          :class="isPanelWide ? 'truncate' : 'order-last basis-full text-pretty'"
           data-testid="designer-task-meta"
           :title="currentTaskMetaText">
           {{ currentTaskMetaText }}
         </span>
       </template>
-      <div v-if="currentTask" class="ml-auto flex shrink-0 items-center gap-2">
+      <div v-if="currentTask" class="ml-auto flex shrink-0 items-center gap-1">
         <button type="button"
-          class="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-solid border-slate-200 bg-white py-1.5 text-sm font-medium text-slate-600 hover:bg-slate-50"
+          class="inspection-action"
           :class="isPanelWide ? 'px-3' : 'px-2'"
           :disabled="refreshingTask"
           :title="isPanelWide ? undefined : '刷新任务'"
@@ -819,7 +803,7 @@ onMounted(() => {
           <span v-if="isPanelWide">刷新任务</span>
         </button>
         <button type="button"
-          class="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-solid border-slate-200 bg-white py-1.5 text-sm font-medium text-slate-600 hover:bg-slate-50"
+          class="inspection-action"
           :class="isPanelWide ? 'px-3' : 'px-2'"
           :title="isPanelWide ? undefined : '流转历史'"
           aria-label="流转历史"
@@ -831,7 +815,7 @@ onMounted(() => {
     </header>
 
     <div v-if="currentTask && currentTaskIsReturned"
-      class="flex shrink-0 items-start gap-2 border-b border-danger/20 bg-danger-subtle px-4 py-2 text-sm text-danger"
+      class="flex shrink-0 items-start gap-1.5 border-b bg-orange-50 px-2.5 py-1.5 text-xs text-orange-900"
       data-testid="designer-return-opinion">
       <AlertCircle class="mt-0.5 h-4 w-4 shrink-0" />
       <span class="shrink-0 font-semibold">退回意见</span>
@@ -844,16 +828,17 @@ onMounted(() => {
       <button v-if="returnOpinionExpanded || returnOpinionOverflows"
         type="button"
         class="shrink-0 whitespace-nowrap border-0 bg-transparent p-0 text-xs font-medium text-danger underline"
+        :aria-expanded="returnOpinionExpanded"
         data-testid="designer-return-opinion-toggle"
         @click="returnOpinionExpanded = !returnOpinionExpanded">
         {{ returnOpinionExpanded ? '收起' : '展开全文' }}
       </button>
     </div>
 
-    <div class="min-h-0 flex-1 overflow-y-auto bg-[#FCFDFE]" data-testid="designer-comment-scroll">
-      <div class="box-border flex min-h-full flex-col gap-3 p-4">
+    <div class="min-h-80 flex-1 overflow-y-auto" data-testid="designer-comment-scroll">
+      <div class="box-border flex min-h-full flex-col">
         <template v-if="canShowAnnotationSheet">
-          <AssociatedFilesList v-if="currentTask"
+          <AssociatedFilesList v-if="currentTask?.attachments?.length"
             :attachments="currentTask.attachments ?? []"
             title="附件"
             description=""
@@ -863,9 +848,9 @@ onMounted(() => {
             @preview="previewTaskAttachment" />
 
           <div v-if="!currentTask"
-            class="rounded-2xl border border-brand/30 bg-brand-subtle p-5"
+            class="border-b px-2.5 py-2"
             data-testid="designer-state-1">
-            <h2 class="text-xl font-semibold text-slate-950">外部批注单</h2>
+            <h2 class="text-sm font-semibold">外部批注单</h2>
             <p class="mt-2 text-sm text-slate-600">
               当前按正式单据 {{ activeReviewFormId || '—' }} 展示批注；未匹配内部任务前只能查看和讨论。
             </p>
@@ -873,29 +858,29 @@ onMounted(() => {
 
           <div v-if="hasUnmatchedExternalEntry"
             data-testid="external-entry-unmatched-task"
-            class="rounded-xl border border-warning bg-warning-subtle px-4 py-3 text-sm text-warning">
+            class="border-b bg-warning-subtle px-2.5 py-2 text-xs text-warning">
             当前批注未匹配到内部任务，处理动作与任务级确认暂不可用。
           </div>
 
-          <div class="flex flex-wrap items-center gap-x-4 gap-y-2" data-testid="designer-annotation-progress">
-            <div class="w-44 shrink-0">
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-1 border-b px-2.5 pt-2" data-testid="designer-annotation-progress">
+            <div class="min-w-0 flex-auto basis-40">
               <div class="flex items-center justify-between text-xs">
                 <span class="text-slate-500">处理进度</span>
                 <span class="font-semibold text-slate-900" data-testid="designer-progress-count">
                   {{ processedAnnotationCount }} / {{ statusTabCounts.all }}
                 </span>
               </div>
-              <div class="mt-1.5 h-1.5 overflow-hidden rounded-full bg-slate-200">
-                <div class="h-full rounded-full bg-success transition-[width]" :style="{ width: `${progressPercent}%` }" />
+              <div class="mt-1 h-0.5 overflow-hidden bg-slate-200">
+                <div class="h-full bg-brand" :style="{ width: `${progressPercent}%` }" />
               </div>
             </div>
-            <div class="flex items-center gap-0.5 rounded-lg bg-slate-200/70 p-0.5" role="tablist" aria-label="批注处理状态">
+            <div class="flex flex-auto flex-wrap items-center justify-between gap-x-1" role="tablist" aria-label="批注处理状态">
               <button v-for="tab in statusTabs"
                 :key="tab.id"
                 type="button"
                 role="tab"
-                class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border-0 px-2.5 py-1 text-xs"
-                :class="activeStatusTab === tab.id ? 'bg-white font-semibold text-slate-950 shadow-sm' : 'bg-transparent font-medium text-slate-600 hover:text-slate-900'"
+                class="inline-flex grow items-center justify-center gap-1 whitespace-nowrap border-b-2 py-1.5 text-xs"
+                :class="activeStatusTab === tab.id ? 'border-brand font-semibold text-brand' : 'border-transparent text-slate-600 hover:bg-muted'"
                 :aria-selected="activeStatusTab === tab.id"
                 :data-testid="`designer-status-tab-${tab.id}`"
                 @click="setStatusTab(tab.id)">
@@ -919,7 +904,7 @@ onMounted(() => {
               @resolve="clearanceConflictActions.resolve" @undo="clearanceConflictActions.undo" @recompare="clearanceConflictActions.recompare" />
           </div>
 
-          <div class="flex flex-col"
+          <div class="flex min-h-[320px] flex-1 flex-col"
             data-testid="designer-comment-annotation-list">
             <UnattributedDraftNotice />
             <AnnotationSheetWorkspace class="min-h-0 flex-1"
@@ -960,9 +945,8 @@ onMounted(() => {
 
         <div v-else
           data-testid="designer-comment-task-entry"
-          class="flex flex-1 items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white">
-          <div class="text-center text-sm text-slate-500">
-            <XCircle class="mx-auto mb-3 block h-9 w-9 text-slate-300" />
+          class="inspection-empty">
+          <div class="text-center">
             {{ emptyEntryText }}
             <p v-if="tasksError && !tasksLoading"
               class="mb-0 mt-1 text-xs text-slate-400"
@@ -981,13 +965,12 @@ onMounted(() => {
     </div>
 
     <footer v-if="currentTask && canShowAnnotationSheet"
-      class="shrink-0 border-t border-slate-200 bg-white px-4 py-3 shadow-[0_-4px_12px_rgba(15,23,42,0.06)]"
+      class="shrink-0 border-t bg-white px-2.5 py-2"
       data-testid="designer-task-confirmation">
-      <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <div class="shrink-0">
-          <div class="text-sm font-semibold text-slate-950">确认当前数据</div>
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <div class="min-w-0">
           <div class="mt-0.5 text-xs"
-            :class="unsavedAnnotationCount + unsavedMeasurementCount > 0 ? 'text-warning' : 'text-slate-500'"
+            :class="unsavedAnnotationCount + unsavedMeasurementCount > 0 ? 'text-amber-800' : 'text-slate-500'"
             data-testid="designer-unconfirmed-summary">
             未确认 {{ unsavedAnnotationCount }} 条批注 / {{ unsavedMeasurementCount }} 条测量
             <span v-if="statusTabCounts.pending > 0" class="text-slate-500" data-testid="designer-pending-hint">
@@ -995,16 +978,16 @@ onMounted(() => {
             </span>
           </div>
         </div>
-        <input v-model="confirmNote"
+        <input v-model="panelNote" :disabled="confirmSaving"
           type="text"
-          class="min-w-[160px] flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand"
+          class="h-8 min-w-0 flex-auto basis-44 border border-input px-2 text-sm"
           placeholder="本轮处理说明（可选）"
           aria-label="本轮处理说明" />
-        <div class="ml-auto flex shrink-0 items-start gap-2">
-          <div class="flex flex-col items-end gap-1">
+        <div class="ml-auto grid w-full max-w-sm grid-cols-[repeat(auto-fit,minmax(105px,1fr))] items-start gap-2">
+          <div class="flex min-w-0 flex-col gap-1">
             <button ref="confirmButtonEl"
               type="button"
-              class="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-solid border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              class="inline-flex h-8 items-center justify-center gap-1 whitespace-nowrap border border-input bg-white px-1 text-xs hover:bg-muted disabled:opacity-50"
               :disabled="!canConfirmCurrentData || confirmSaving"
               data-testid="designer-confirm-button"
               @click="confirmCurrentData">
@@ -1017,10 +1000,10 @@ onMounted(() => {
               {{ confirmDisabledReason }}
             </span>
           </div>
-          <div class="flex flex-col items-end gap-1">
+          <div class="flex min-w-0 flex-col gap-1">
             <button ref="resubmitButtonEl"
               type="button"
-              class="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border-0 bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand/90 disabled:cursor-not-allowed disabled:bg-slate-300"
+              class="inline-flex h-8 items-center justify-center gap-1 whitespace-nowrap bg-brand px-1 text-xs text-white hover:bg-brand/90 disabled:bg-slate-400"
               :disabled="!canResubmitTask || resubmitting"
               data-testid="designer-resubmit-button"
               @click="resubmitToProofreader">

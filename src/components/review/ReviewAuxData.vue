@@ -227,24 +227,19 @@ watch(currentTask, () => {
 </script>
 
 <template>
-  <div class="rounded-md border border-border bg-background p-3">
+  <div class="min-w-0">
     <div class="text-sm font-semibold">辅助校审数据</div>
     <div class="mt-2 space-y-3">
       <!-- 碰撞数据查询 -->
-      <div class="rounded-md bg-muted/30 p-2">
+      <div class="min-w-0">
         <div class="text-xs font-medium">碰撞数据查询</div>
-        <div class="mt-2 rounded-md border px-2 py-1.5 text-[11px]"
-          :class="canQueryCollision ? 'border-success bg-success-subtle text-success' : 'border-warning bg-warning-subtle text-warning'">
-          <span v-if="canQueryCollision">
-            将优先使用当前任务构件 RefNo 进行碰撞查询；如需缩小范围，可手动输入单个 RefNo。
-          </span>
-          <span v-else>
-            当前任务缺少可用的 RefNo，碰撞查询已降级并阻止请求。
-          </span>
-        </div>
+        <p class="mt-1 text-xs" :class="canQueryCollision ? 'text-muted-foreground' : 'text-amber-800'">
+          {{ canQueryCollision ? '默认查询任务全部构件，可输入单个 RefNo。' : '任务缺少可用的 RefNo，无法查询碰撞。' }}
+        </p>
         <div class="mt-2 flex gap-2">
           <input v-model="collisionRefno"
             type="text"
+            aria-label="碰撞查询构件参考号"
             placeholder="RefNo（可选）"
             class="h-8 flex-1 rounded-md border px-2 text-xs" />
           <button type="button"
@@ -268,25 +263,22 @@ watch(currentTask, () => {
       </div>
 
       <!-- 外部辅助数据 -->
-      <div class="rounded-md bg-muted/30 p-2">
-        <div class="text-xs font-medium">外部辅助数据（aux-data）</div>
-        <div class="mt-2 rounded-md border px-2 py-1.5 text-[11px]"
-          :class="auxContextSummary.status === 'ready' ? 'border-success bg-success-subtle text-success' : auxContextSummary.status === 'degraded' ? 'border-warning bg-warning-subtle text-warning' : 'border-danger bg-danger-subtle text-danger'">
-          <span v-if="auxContextSummary.status === 'ready'">
-            当前任务上下文完整，将使用激活任务的 `formId`、当前会话 `project_id`、用户身份和构件 RefNo 发起查询。
-          </span>
-          <span v-else>
-            缺少关键上下文：{{ auxContextSummary.missingFields.join(' / ') }}。M4 工作台不会再默认回落为 task.id、default 或 guest。
-          </span>
-        </div>
-        <div class="mt-2 grid grid-cols-2 gap-2">
-          <input v-model="auxProjectId" type="text" placeholder="project_id（会话缺失时可补充）" class="h-8 rounded-md border px-2 text-xs" />
-          <input :value="auxContextSummary.formId || '未绑定 formId'" type="text" readonly class="h-8 rounded-md border bg-muted/40 px-2 text-xs text-muted-foreground" />
-          <input v-model="auxMajor" type="text" placeholder="major（默认 general）" class="h-8 rounded-md border px-2 text-xs" />
-          <div class="flex gap-2">
-            <input v-model="auxUCode" type="text" placeholder="UCode" class="h-8 flex-1 rounded-md border px-2 text-xs" />
-            <input v-model="auxUKey" type="text" placeholder="UKey" class="h-8 flex-1 rounded-md border px-2 text-xs" />
-          </div>
+      <div class="min-w-0">
+        <div class="text-xs font-medium">外部辅助数据</div>
+        <p v-if="auxContextSummary.status === 'ready'" class="mt-1 text-xs text-muted-foreground">
+          当前任务上下文完整，共 {{ auxContextSummary.refnos.length }} 个构件。
+        </p>
+        <p v-else class="mt-1 text-xs" :class="auxContextSummary.status === 'degraded' ? 'text-amber-800' : 'text-danger'">
+          缺少关键上下文：{{ auxContextSummary.missingFields.join(' / ') }}。
+        </p>
+        <div class="mt-2 grid grid-cols-2 gap-1.5">
+          <input v-model="auxProjectId" type="text" aria-label="项目 ID" :placeholder="auxContextSummary.projectId || '项目 ID'" class="col-span-2 h-8 border px-2 text-xs" />
+          <output class="col-span-2 flex min-h-8 items-center border bg-muted/40 px-2 text-xs text-muted-foreground" aria-label="单据 ID">
+            {{ auxContextSummary.formId ? `formId=${auxContextSummary.formId}` : '未绑定单据' }}
+          </output>
+          <input v-model="auxMajor" type="text" aria-label="专业" placeholder="专业（默认 general）" class="col-span-2 h-8 border px-2 text-xs" />
+          <input v-model="auxUCode" type="text" aria-label="UCode" placeholder="UCode" class="h-8 border px-2 text-xs" />
+          <input v-model="auxUKey" type="password" autocomplete="off" aria-label="UKey" placeholder="UKey" class="h-8 border px-2 text-xs" />
         </div>
         <div class="mt-2 flex gap-2">
           <button type="button"
@@ -296,13 +288,10 @@ watch(currentTask, () => {
             获取当前任务辅助数据
           </button>
         </div>
-        <div class="mt-2 text-[11px] text-muted-foreground">
-          当前上下文：project_id={{ auxContextSummary.projectId || '未绑定' }}，formId={{ auxContextSummary.formId || '未绑定' }}，refNo={{ auxContextSummary.refnos.length }} 个。
-        </div>
         <div v-if="auxLoading" class="mt-2 text-xs text-muted-foreground">请求中...</div>
         <div v-else-if="auxError" class="mt-2 text-xs text-danger">{{ auxError }}</div>
         <template v-else-if="auxData">
-          <div class="mt-2 flex gap-1">
+          <div class="mt-2 flex flex-wrap gap-1">
             <button v-for="tab in (['collision', 'quality', 'otverification', 'rules'] as const)" :key="tab"
               type="button"
               class="rounded-md px-2 py-1 text-[11px] transition-colors"
@@ -313,7 +302,7 @@ watch(currentTask, () => {
             </button>
           </div>
           <div class="mt-2 max-h-64 overflow-auto rounded-md border text-[11px]">
-            <table v-if="activeAuxTab === 'collision' && auxData!.data.collision.length > 0" class="w-full">
+            <table v-if="activeAuxTab === 'collision' && auxData!.data.collision.length > 0" class="w-full min-w-[420px]">
               <thead class="sticky top-0 bg-muted">
                 <tr>
                   <th class="px-2 py-1 text-left font-medium">物项1(所属)</th>
@@ -333,7 +322,7 @@ watch(currentTask, () => {
                 </tr>
               </tbody>
             </table>
-            <table v-else-if="activeAuxTab === 'quality' && auxData!.data.quality.length > 0" class="w-full">
+            <table v-else-if="activeAuxTab === 'quality' && auxData!.data.quality.length > 0" class="w-full min-w-[420px]">
               <thead class="sticky top-0 bg-muted">
                 <tr>
                   <th class="px-2 py-1 text-left font-medium">分支</th>
@@ -355,7 +344,7 @@ watch(currentTask, () => {
                 </tr>
               </tbody>
             </table>
-            <table v-else-if="activeAuxTab === 'otverification' && auxData!.data.otverification.length > 0" class="w-full">
+            <table v-else-if="activeAuxTab === 'otverification' && auxData!.data.otverification.length > 0" class="w-full min-w-[420px]">
               <thead class="sticky top-0 bg-muted">
                 <tr>
                   <th class="px-2 py-1 text-left font-medium">分支</th>
@@ -379,7 +368,7 @@ watch(currentTask, () => {
                 </tr>
               </tbody>
             </table>
-            <table v-else-if="activeAuxTab === 'rules' && auxData!.data.rules.length > 0" class="w-full">
+            <table v-else-if="activeAuxTab === 'rules' && auxData!.data.rules.length > 0" class="w-full min-w-[420px]">
               <thead class="sticky top-0 bg-muted">
                 <tr>
                   <th class="px-2 py-1 text-left font-medium">所属</th>

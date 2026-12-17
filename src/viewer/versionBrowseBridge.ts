@@ -87,9 +87,9 @@ export function createLazyBrowseApi(resolve: () => VersionBrowseApi | null): Ver
     browsePending: (sesno) => { resolve()?.browsePending(sesno); },
     browseMissing: (sesno, reason) => { resolve()?.browseMissing(sesno, reason); },
     browseBadge: (text) => { resolve()?.browseBadge(text); },
-    replaceSide: async (side, detailSide) => { await resolve()?.replaceSide(side, detailSide); },
+    replaceSide: async (...args) => { await resolve()?.replaceSide(...args); },
     browseExit: () => { resolve()?.browseExit(); },
-    open: async (detail, options) => { await resolve()?.open(detail, options); },
+    open: (detail, options) => resolve()?.open(detail, options) ?? Promise.resolve(false),
   };
 }
 

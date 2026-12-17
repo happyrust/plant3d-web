@@ -80,8 +80,9 @@ export type ModelUnitCompareLoadInstances = (
     expectedRootRefno?: string;
     instanceEntriesByRefno?: ModelUnitVersionSide['entries'];
     objectIdPrefix?: string;
+    signal?: AbortSignal;
   },
-) => Promise<{ loadedObjects: number }>;
+) => Promise<{ loadedObjects: number; missingRefnos?: string[]; cancelled?: boolean }>;
 
 /** 控制器要视口给的那些东西：都是 `ViewerPanel` 里现成的 ref / 函数 / store，按名字接上即可 */
 export type ModelUnitCompareHost = {
@@ -176,7 +177,7 @@ export type ModelUnitCompareBrowseApi = {
   /** 直接改角标文本（子树确认 / 已取消 / 最新版本无差异这些面板侧状态） */
   browseBadge(text: string): void;
   /** 对比模式里拖钉只换一侧，另一侧不重建（5.8） */
-  replaceSide(side: ModelUnitCompareSide, detailSide: ModelUnitVersionSide): Promise<void>;
+  replaceSide(side: ModelUnitCompareSide, detailSide: ModelUnitVersionSide, nextDetail?: ModelUnitVersionCompareOpenDetail, shouldApply?: () => boolean): Promise<void>;
   /** 退出浏览：卸图层、恢复环境、清角标（3.14） */
   browseExit(): void;
   /**
@@ -196,7 +197,8 @@ export type ModelUnitCompareController = ModelUnitCompareBrowseApi & {
   statusCounts: ComputedRef<Record<ModelUnitGeometryStatus, number> | null>;
   /** 每次 open / clear 递增；校审恢复拿它判「期间有没有别的对比插进来」 */
   readonly runId: number;
-  open(detail: ModelUnitVersionCompareOpenDetail, options?: ModelUnitCompareOpenOptions): Promise<void>;
+  /** 只有该轮两侧已就绪才返回 true，取消或加载失败不得发布差异树。 */
+  open(detail: ModelUnitVersionCompareOpenDetail, options?: ModelUnitCompareOpenOptions): Promise<boolean>;
   clear(restoreCamera?: boolean): void;
   focus(refno: string): void;
   setSide(side: ModelUnitCompareSide): void;
@@ -227,7 +229,9 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
   let layers: DTXLayer[] = [];
   /** 两侧隔离图层里 `unchanged` 的对象 id，「三维只看差异」时藏它们；随对比打开时算一次、关闭清空 */
   let hiddenObjectIds: ModelUnitCompareHiddenObjectIds | null = null;
-  let originalVisibility = new Map<string, boolean>();
+  const originalVisibility = new Map<string, boolean>();
+  const originalObjectVisibility = new Map<string, boolean>();
+  let replacement: AbortController | null = null;
   let targetRefnos: string[] = [];
   /** 本次对比装的单元根（多单元一次装载时一串）：环境里按整单元藏的按它 */
   let targetUnitRefnos: string[] = [];
@@ -257,14 +261,13 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
   let browseCameraState: CameraState | null = null;
   let browseFitted = false;
   /** 浏览藏掉的环境对象（退出时按进入前的显隐还回去） */
-  let browseHiddenObjectIds: string[] = [];
-  let browseOriginalVisibility = new Map<string, boolean>();
+  const browseOriginalVisibility = new Map<string, boolean>();
+  const browseColors = new Map<string, Color>();
+  let browseLoad: AbortController | null = null;
   let browseDbnum = 0;
   let browseFocusRefno: string | null = null;
   /** 每次 browseShow 递增：装到一半被新的一帧顶掉就丢掉这一帧的结果 */
   let browseRun = 0;
-  /** 单钉着色：当前帧的四态行 */
-  let browseDiffRows: ModelUnitGeometryDiff[] | null = null;
 
   function browsePublish(patch: Partial<ModelUnitCompareBrowseState>): void {
     browse.value = { ...browse.value, ...patch };
@@ -290,7 +293,22 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     }
   }
 
+  function syncBrowseEnvironment(primary: DTXLayer, units: string[]): void {
+    const hidden = new Set(units.flatMap((refno) => host.resolve.objectIdsByUnitRefno(browseDbnum, refno)));
+    for (const [id, visible] of browseOriginalVisibility) {
+      if (hidden.has(id)) continue;
+      primary.setObjectVisible(id, visible);
+      browseOriginalVisibility.delete(id);
+    }
+    for (const id of hidden) {
+      if (!browseOriginalVisibility.has(id)) browseOriginalVisibility.set(id, primary.isObjectVisible(id));
+      primary.setObjectVisible(id, false);
+    }
+  }
+
   function browseEnter(ctx: { dbnum: number; unitRefnos: string[]; focusRefno?: string | null }): void {
+    if (state.value) clear();
+    if (browse.value.active && ctx.dbnum !== browseDbnum) browseExit();
     // 已经在一轮浏览里：只换焦点，不重藏环境、不动相机
     if (browse.value.active) {
       browseFocusRefno = ctx.focusRefno ?? null;
@@ -304,7 +322,6 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     browseDbnum = ctx.dbnum;
     browseFocusRefno = ctx.focusRefno ?? null;
     browseFitted = false;
-    browseDiffRows = null;
     browseRun += 1;
     browseInstalled = new Map();
     browseCameraState = {
@@ -315,17 +332,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     };
     const unitRefnos = ctx.unitRefnos.map(host.normalizeRefno).filter(Boolean);
     // 只藏环境里这些单元（Requirement 3.1）：按整单元藏，构件级的 refno 这一层还列不出来
-    const targetObjectIds = collectModelUnitTargetObjectIds(
-      unitRefnos,
-      [],
-      (refno) => host.resolve.objectIdsByRefno(browseDbnum, refno),
-      (refno) => host.resolve.objectIdsByUnitRefno(browseDbnum, refno),
-    );
-    browseOriginalVisibility = new Map(
-      targetObjectIds.map((objectId) => [objectId, primaryLayer.isObjectVisible(objectId)] as const),
-    );
-    browseHiddenObjectIds = targetObjectIds;
-    primaryLayer.setObjectsVisible(targetObjectIds, false);
+    syncBrowseEnvironment(primaryLayer, unitRefnos);
 
     const layer = host.createLayer(viewer, primaryLayer);
     host.attachLayer(layer, viewer);
@@ -351,51 +358,69 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
   async function browseShow(frame: BrowseFrameDetail, opts: { diffRows?: ModelUnitGeometryDiff[] } = {}): Promise<void> {
     const layer = browseLayer;
     const viewer = host.viewer();
-    if (!browse.value.active || !layer || !viewer) return;
+    const primary = host.primaryLayer();
+    if (!browse.value.active || !layer || !viewer || !primary || frame.dbnum !== browseDbnum) return;
     const run = ++browseRun;
-    browseDiffRows = opts.diffRows ?? null;
-
-    const changed: BrowseFrameDetail['units'] = [];
+    browseLoad?.abort();
+    const controller = new AbortController();
+    browseLoad = controller;
+    const next = new Map<string, string | null>();
     for (const unit of frame.units) {
-      const unitRefno = host.normalizeRefno(unit.unitRefno);
-      if (!unitRefno) continue;
-      const previous = browseInstalled.get(unitRefno);
-      // 键相同 = 几何逐条相同：这一单元一个对象都不重装
-      if (previous !== undefined && previous !== null && unit.geometryKey !== null && previous === unit.geometryKey) continue;
-      changed.push({ ...unit, unitRefno });
-    }
-
-    for (const unit of changed) {
-      if (run !== browseRun) return;
+      const root = host.normalizeRefno(unit.unitRefno);
+      if (!root) continue;
+      const previous = browseInstalled.get(root);
+      next.set(root, unit.geometryKey);
+      if (previous != null && previous === unit.geometryKey) continue;
       const refnos = [...unit.entries.keys()];
-      if (refnos.length === 0) {
-        browseInstalled.set(unit.unitRefno, unit.geometryKey);
+      if (!refnos.length) continue;
+      try {
+        const result = await host.loadInstances(layer, frame.dbnum, refnos, {
+          includeOwnedTubings: false,
+          isolated: true,
+          expectedRootRefno: root,
+          instanceEntriesByRefno: unit.entries,
+          replaceExistingObjects: true,
+          objectIdPrefix: `unit-browse:${root}`,
+          signal: controller.signal,
+        });
+        if (run !== browseRun || result.cancelled) return;
+        checkMissing(result, `浏览 ${root}（sesno ${frame.sesno}）`);
+      } catch (error) {
+        if (run !== browseRun) return;
+        host.toast(error instanceof Error ? error.message : String(error));
+        next.delete(root);
         continue;
       }
-      await host.loadInstances(layer, frame.dbnum, refnos, {
-        includeOwnedTubings: false,
-        isolated: true,
-        expectedRootRefno: unit.unitRefno,
-        instanceEntriesByRefno: unit.entries,
-        replaceExistingObjects: true,
-        objectIdPrefix: `unit-browse:${unit.unitRefno}`,
-      });
-      if (run !== browseRun) return;
-      browseInstalled.set(unit.unitRefno, unit.geometryKey);
+      browseInstalled.set(root, unit.geometryKey);
     }
 
-    // 四态着色（单钉对照）：没给 diffRows 就把整层还原成不透明底色
-    const statusColors = Object.fromEntries(
-      Object.entries(MODEL_UNIT_GEOMETRY_STATUS_COLORS).map(([status, hex]) => [status, new Color(hex)]),
-    ) as Record<ModelUnitGeometryStatus, Color>;
-    if (browseDiffRows) {
-      for (const { objectId, status } of planModelUnitCompareObjectStyles(layer.getAllObjectIds(), browseDiffRows)) {
-        layer.setObjectMaterial(objectId, { color: statusColors[status] });
+    const units = [...next.keys()];
+    syncBrowseEnvironment(primary, units);
+    // 一个单元为空或未参与本帧时，不能让上次加载的对象继续出现在画面中。
+    const empty = new Set(frame.units.filter((unit) => !unit.entries.size).map((unit) => host.normalizeRefno(unit.unitRefno)));
+    const stale = layer.getAllObjectIds().filter((id) => {
+      const root = id.split(':')[1]!;
+      return !next.has(root) || empty.has(root);
+    });
+    if (stale.length && layer.removeObjects(stale)) layer.recompile();
+    browseInstalled = next;
+
+    const ids = layer.getAllObjectIds();
+    if (browseColors.size) {
+      for (const [id, color] of browseColors) layer.setObjectMaterial(id, { color });
+      browseColors.clear();
+    }
+    if (opts.diffRows) {
+      for (const { objectId, status } of planModelUnitCompareObjectStyles(ids, opts.diffRows)) {
+        const color = layer.getObjectColor(objectId);
+        if (color) browseColors.set(objectId, color);
+        layer.setObjectMaterial(objectId, { color: new Color(MODEL_UNIT_GEOMETRY_STATUS_COLORS[status]) });
       }
     }
+    host.attachLayer(layer, viewer);
 
     // 相机：进入后第一帧对一次框，之后不动（Requirement 3.9）
-    if (!browseFitted) {
+    if (ids.length && !browseFitted) {
       const box = layer.getBoundingBox();
       if (box && !box.isEmpty()) {
         host.fitToBox(viewer, box);
@@ -418,6 +443,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     browsePublish({
       sesno: frame.sesno,
       sessionTime: frame.sessionTime,
+      unitRefnos: units,
       installed: [...browseInstalled].map(([unitRefno, geometryKey]) => ({ unitRefno, geometryKey })),
       missingReason: null,
     });
@@ -443,6 +469,8 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
 
   function browsePending(sesno: number): void {
     if (!browse.value.active) return;
+    browseLoad?.abort();
+    browseRun += 1;
     // 图层不动：上一次装好的几何留在视口里，只有角标说「正在加载」
     browsePublish({ sesno });
   }
@@ -451,6 +479,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     const layer = browseLayer;
     if (!browse.value.active || !layer) return;
     browseRun += 1;
+    browseLoad?.abort();
     for (const objectId of layer.getAllObjectIds()) layer.setObjectVisible(objectId, false);
     browseInstalled = new Map();
     // 环境里那些单元保持隐藏：这一版它们不存在，露出环境里的「当前」几何会骗人
@@ -463,59 +492,117 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     browsePublish({ badge: text });
   }
 
-  /**
-   * 对比模式里拖钉只换一侧（Requirement 5.8）：卸掉该侧图层、只重装那一侧，另一侧不动。
-   * 复用 `open` 的两层结构——这里只做「该侧对象全撤再装」的最小动作。
-   */
-  async function replaceSide(side: ModelUnitCompareSide, detailSide: ModelUnitVersionSide): Promise<void> {
-    const current = state.value;
-    if (!current || current.status !== 'ready') return;
-    const layer = side === 'before' ? layers[0] : layers[1];
-    if (!layer) return;
-    const refnos = detailSide.refnos;
-    if (refnos.length === 0) {
-      for (const objectId of layer.getAllObjectIds()) layer.setObjectVisible(objectId, false);
-      host.requestRender();
-      return;
+  function checkMissing(result: Awaited<ReturnType<ModelUnitCompareLoadInstances>>, label: string): void {
+    const missing = result.missingRefnos;
+    if (missing?.length) {
+      throw new Error(`${label} 缺少 ${missing.length} 个构件的几何（${missing.slice(0, 10).join('、')}${missing.length > 10 ? '…' : ''}）`);
     }
-    await host.loadInstances(layer, current.detail.dbnum, refnos, {
-      includeOwnedTubings: false,
-      isolated: true,
-      expectedRootRefno: current.detail.unitRefno,
-      instanceEntriesByRefno: detailSide.entries,
-      replaceExistingObjects: true,
-      objectIdPrefix: side === 'before' ? 'unit-compare:a' : 'unit-compare:b',
-    });
-    // 换的是「哪一版」，两侧的四态行由面板重算后随 `set-diff-only` 之类进来；这里只保证几何与着色对得上
-    const statusColors = Object.fromEntries(
+  }
+
+  function checkSide(
+    side: ModelUnitCompareSide,
+    version: ModelUnitVersionSide,
+    result: Awaited<ReturnType<ModelUnitCompareLoadInstances>> | null,
+  ): number {
+    if (version.version.impactKind === 'tombstone') return 0;
+    const label = `版本 ${side === 'before' ? 'A' : 'B'}（sesno ${version.sesno}）`;
+    if (result) checkMissing(result, label);
+    if (!result?.loadedObjects) throw new Error(`${label}没有可显示的几何对象`);
+    return result.loadedObjects;
+  }
+
+  /** 定版后两侧按同一组差异行重新着色，包括没重装的那一层。 */
+  function paintLayers(before: DTXLayer, after: DTXLayer, rows: ModelUnitGeometryDiff[]): ModelUnitCompareHiddenObjectIds {
+    const colors = Object.fromEntries(
       Object.entries(MODEL_UNIT_GEOMETRY_STATUS_COLORS).map(([status, hex]) => [status, new Color(hex)]),
     ) as Record<ModelUnitGeometryStatus, Color>;
-    for (const { objectId, status } of planModelUnitCompareObjectStyles(layer.getAllObjectIds(), current.detail.rows)) {
-      layer.setObjectMaterial(objectId, { color: statusColors[status] });
+    const paint = (layer: DTXLayer) => {
+      const hidden: string[] = [];
+      for (const { objectId, status } of planModelUnitCompareObjectStyles(layer.getAllObjectIds(), rows)) {
+        layer.setObjectMaterial(objectId, { color: colors[status] });
+        if (status === 'unchanged') hidden.push(objectId);
+      }
+      return hidden;
+    };
+    return { before: paint(before), after: paint(after) };
+  }
+
+  /** 新侧准备好才替换，失败或已换钉时保留原来就绪的两侧。 */
+  async function replaceSide(
+    side: ModelUnitCompareSide,
+    detailSide: ModelUnitVersionSide,
+    nextDetail?: ModelUnitVersionCompareOpenDetail,
+    shouldApply: () => boolean = () => true,
+  ): Promise<void> {
+    const current = state.value;
+    const viewer = host.viewer();
+    const primary = host.primaryLayer();
+    if (!current || current.status !== 'ready' || !viewer || !primary) return;
+    const index = side === 'before' ? 0 : 1;
+    const oldLayer = layers[index];
+    if (!oldLayer) return;
+    replacement?.abort();
+    const controller = new AbortController();
+    replacement = controller;
+    const detail = nextDetail ?? { ...current.detail, [side]: detailSide };
+    const layer = host.createLayer(viewer, primary);
+    let adopted = false;
+    try {
+      const result = detailSide.version.impactKind === 'tombstone' ? null : await host.loadInstances(
+        layer, detail.dbnum, detailSide.refnos, {
+          includeOwnedTubings: false,
+          isolated: true,
+          expectedRootRefno: detail.unitRefno,
+          instanceEntriesByRefno: detailSide.entries,
+          objectIdPrefix: side === 'before' ? 'unit-compare:a' : 'unit-compare:b',
+          signal: controller.signal,
+        });
+      if (controller.signal.aborted || current !== state.value || result?.cancelled || !shouldApply()) return;
+      const count = checkSide(side, detailSide, result);
+      const before = side === 'before' ? layer : layers[0]!;
+      const after = side === 'after' ? layer : layers[1]!;
+      const hidden = paintLayers(before, after, detail.rows);
+      applyModelUnitVersionSide(before, after, current.activeSide, current.diffOnly ? hidden : null);
+      host.attachLayer(layer, viewer);
+      restoreTarget(primary, current.detail.dbnum);
+      setTargets(detail, primary);
+      layers[index] = layer;
+      adopted = true;
+      disposeLayer(oldLayer);
+      hiddenObjectIds = hidden;
+      current.detail = detail;
+      if (host.selection.hasVersionPin()) host.selection.clearSelection();
+      const hook = devHook();
+      if (hook) Object.assign(hook, {
+        beforeSesno: detail.before.sesno, afterSesno: detail.after.sesno,
+        [side + 'Objects']: count, statusCounts: countModelUnitGeometryStatuses(detail.rows),
+        hiddenWhenDiffOnly: { before: hidden.before.length, after: hidden.after.length },
+      });
+      host.requestRender();
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+    } finally {
+      if (!adopted) disposeLayer(layer);
+      if (replacement === controller) replacement = null;
     }
-    host.requestRender();
   }
 
   /** 退出浏览：卸图层、恢复环境显隐、相机回原位、清角标（Requirement 3.14） */
   function browseExit(): void {
     if (!browse.value.active) return;
     browseRun += 1;
+    browseLoad?.abort();
+    browseLoad = null;
     if (browseLayer) {
       disposeLayer(browseLayer);
       browseLayer = null;
     }
     layers = [];
     const primaryLayer = host.primaryLayer();
-    if (primaryLayer) {
-      for (const objectId of browseHiddenObjectIds) {
-        const visible = browseOriginalVisibility.get(objectId);
-        if (visible !== undefined) primaryLayer.setObjectVisible(objectId, visible);
-      }
-    }
-    browseHiddenObjectIds = [];
-    browseOriginalVisibility = new Map();
+    if (primaryLayer) syncBrowseEnvironment(primaryLayer, []);
+    browseOriginalVisibility.clear();
     browseInstalled = new Map();
-    browseDiffRows = null;
+    browseColors.clear();
     browseFocusRefno = null;
     const viewer = host.viewer();
     if (viewer && browseCameraState) {
@@ -622,14 +709,42 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     return { loadedRefnos: loadedRefnos.length, refreshing: false };
   }
 
+  function restoreTarget(primary: DTXLayer, dbnum: number): void {
+    for (const [refno, visible] of originalVisibility) {
+      for (const id of host.resolve.objectIdsByRefno(dbnum, refno)) {
+        primary.setObjectVisible(id, originalObjectVisibility.get(id) ?? visible);
+      }
+    }
+    originalVisibility.clear();
+    originalObjectVisibility.clear();
+  }
+
   function hideTarget(primaryLayer: DTXLayer, dbnum: number): void {
-    const unitRefnos = targetUnitRefnos.length ? targetUnitRefnos : [targetRefnos[0] || ''];
-    primaryLayer.setObjectsVisible(collectModelUnitTargetObjectIds(
-      unitRefnos,
+    const ids = collectModelUnitTargetObjectIds(
+      targetUnitRefnos,
       targetRefnos,
       (refno) => host.resolve.objectIdsByRefno(dbnum, refno),
       (refno) => host.resolve.objectIdsByUnitRefno(dbnum, refno),
-    ), false);
+    );
+    // 整单元含 B 之后新增的对象；按真实隐藏集保留显隐。环境刷新换了 id 时按 refno 回退。
+    const added = new Map<string, boolean>();
+    for (const id of ids) {
+      const refno = host.resolve.refnoByObjectId(dbnum, id);
+      if (!refno || originalVisibility.has(refno)) continue;
+      const visible = primaryLayer.isObjectVisible(id);
+      originalObjectVisibility.set(id, visible);
+      added.set(refno, visible || !!added.get(refno));
+    }
+    for (const [refno, visible] of added) originalVisibility.set(refno, visible);
+    primaryLayer.setObjectsVisible(ids, false);
+  }
+
+  function setTargets(detail: ModelUnitVersionCompareOpenDetail, primary: DTXLayer): void {
+    targetUnitRefnos = modelUnitCompareUnitRefnos(detail).map(host.normalizeRefno).filter(Boolean);
+    targetRefnos = [...new Set([
+      detail.unitRefno, ...targetUnitRefnos, ...detail.before.refnos, ...detail.after.refnos,
+    ].map(host.normalizeRefno).filter(Boolean))];
+    hideTarget(primary, detail.dbnum);
   }
 
   function hiddenForState(): ModelUnitCompareHiddenObjectIds | null {
@@ -785,14 +900,13 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     hiddenObjectIds = null;
     const primaryLayer = host.primaryLayer();
     const detail = state.value?.detail;
-    if (primaryLayer && detail) {
-      applyModelUnitRefnoVisibility(
-        primaryLayer,
-        originalVisibility,
-        (refno) => host.resolve.objectIdsByRefno(detail.dbnum, refno),
-      );
+    replacement?.abort();
+    replacement = null;
+    if (primaryLayer && detail) restoreTarget(primaryLayer, detail.dbnum);
+    else {
+      originalVisibility.clear();
+      originalObjectVisibility.clear();
     }
-    originalVisibility = new Map();
     targetRefnos = [];
     targetUnitRefnos = [];
     const viewer = host.viewer();
@@ -931,9 +1045,9 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     host.requestRender();
   }
 
-  async function open(detail: ModelUnitVersionCompareOpenDetail, options: ModelUnitCompareOpenOptions = {}): Promise<void> {
+  async function open(detail: ModelUnitVersionCompareOpenDetail, options: ModelUnitCompareOpenOptions = {}): Promise<boolean> {
     const shouldApply = options.shouldApply ?? (() => true);
-    if (!shouldApply()) return;
+    if (!shouldApply()) return false;
     clear();
     const viewer = host.viewer();
     const primaryLayer = host.primaryLayer();
@@ -945,7 +1059,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
         viewMode: DEFAULT_MODEL_UNIT_COMPARE_VIEW_MODE,
         error: '三维查看器尚未就绪',
       };
-      return;
+      return false;
     }
 
     const run = ++runId;
@@ -972,28 +1086,15 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
           environment: undefined,
           error: error instanceof Error ? error.message : String(error),
         }));
-      if (run !== runId) return;
-      if (!shouldApply()) { clear(false); return; }
+      if (run !== runId) return false;
+      if (!shouldApply()) { clear(false); return false; }
       const environment: ModelUnitVersionCompareEnvironment = environmentResult.environment ?? {
         loadedRefnos: collectLoadedRefnoVisibility(primaryLayer, detail.dbnum).size,
         refreshing: false as const,
         error: environmentResult.error,
       };
       // 多单元一次装载（detail.units）：每个单元根都算目标，环境里整单元藏掉；unitRefno 那时是容器、没几何，列进来无害
-      targetUnitRefnos = modelUnitCompareUnitRefnos(detail).map(host.normalizeRefno).filter(Boolean);
-      targetRefnos = Array.from(new Set([
-        detail.unitRefno,
-        ...targetUnitRefnos,
-        ...detail.before.refnos.map(host.normalizeRefno).filter(Boolean),
-        ...detail.after.refnos.map(host.normalizeRefno).filter(Boolean),
-      ]));
-      const currentVisibility = collectLoadedRefnoVisibility(primaryLayer, detail.dbnum);
-      originalVisibility = new Map(
-        targetRefnos
-          .map((refno) => [refno, currentVisibility.get(refno)] as const)
-          .filter((entry): entry is readonly [string, boolean] => typeof entry[1] === 'boolean'),
-      );
-      hideTarget(primaryLayer, detail.dbnum);
+      setTargets(detail, primaryLayer);
 
       const beforeLayer = host.createLayer(viewer, primaryLayer);
       const afterLayer = host.createLayer(viewer, primaryLayer);
@@ -1021,33 +1122,12 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
       ]);
       if (run !== runId) {
         disposeRunLayers(runLayers);
-        return;
+        return false;
       }
-      if (!shouldApply()) { clear(false); return; }
-      const beforeObjects = beforeResult?.loadedObjects ?? 0;
-      const afterObjects = afterResult?.loadedObjects ?? 0;
-      if (sideHasGeometry(detail.before) && beforeObjects === 0) {
-        throw new Error(`版本 A（sesno ${detail.before.sesno}）没有可显示的几何对象`);
-      }
-      if (sideHasGeometry(detail.after) && afterObjects === 0) {
-        throw new Error(`版本 B（sesno ${detail.after.sesno}）没有可显示的几何对象`);
-      }
-      // 三维里按「模型几何差异」着色（ADR 0066「三维联动」的落地）：每侧内部按 `rows` 的四态上色——修改琥珀 / 新增翠绿（只在 B）/
-      // 删除玫红（只在 A）/ 未变石板灰，与面板徽章、模型树差异模式同一套色；版本身份（A / B）由视口角标说明，不再整侧一色。
-      // 比较层使用基础材质调色板着色；DTX 的颜色覆盖通道主要服务于选择态，
-      // 在多 DTXLayer 并存时可能被共享的 shader program 复用为前一层纹理。
-      const statusColors = Object.fromEntries(
-        Object.entries(MODEL_UNIT_GEOMETRY_STATUS_COLORS).map(([status, hex]) => [status, new Color(hex)]),
-      ) as Record<ModelUnitGeometryStatus, Color>;
-      const hidden: ModelUnitCompareHiddenObjectIds = { before: [], after: [] };
-      const paintCompareLayer = (layer: DTXLayer, hiddenBucket: string[]): void => {
-        for (const { objectId, status } of planModelUnitCompareObjectStyles(layer.getAllObjectIds(), detail.rows)) {
-          layer.setObjectMaterial(objectId, { color: statusColors[status] });
-          if (status === 'unchanged') hiddenBucket.push(objectId);
-        }
-      };
-      paintCompareLayer(beforeLayer, hidden.before);
-      paintCompareLayer(afterLayer, hidden.after);
+      if (!shouldApply()) { clear(false); return false; }
+      const beforeObjects = checkSide('before', detail.before, beforeResult);
+      const afterObjects = checkSide('after', detail.after, afterResult);
+      const hidden = paintLayers(beforeLayer, afterLayer, detail.rows);
       hiddenObjectIds = hidden;
 
       host.attachLayer(beforeLayer, viewer);
@@ -1086,12 +1166,13 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
       // 面板换单元 / 换版本重开时带来的上一轮视图模式（容器逐组看不用每组再点分屏）：走同一条切换路，测量工具等照样收
       if (detail.viewMode && detail.viewMode !== DEFAULT_MODEL_UNIT_COMPARE_VIEW_MODE) setViewMode(detail.viewMode);
       host.requestRender();
+      return true;
     } catch (error) {
       if (run !== runId) {
         disposeRunLayers(runLayers);
-        return;
+        return false;
       }
-      if (!shouldApply()) { clear(false); return; }
+      if (!shouldApply()) { clear(false); return false; }
       const message = error instanceof Error ? error.message : String(error);
       clear();
       state.value = {
@@ -1102,6 +1183,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
         error: message,
       };
       host.toast(`最小交付单元版本加载失败：${message}`);
+      return false;
     }
   }
 

@@ -1359,7 +1359,7 @@ describe('ModelUnitVersionComparePanel', () => {
     expect(detail.after.refnos).toEqual(['24381_145018', '24381_145018_m1', '24381_300', '24381_300_m1']);
     expect(detail.units[1]!.after.version.impactKind).toBe('tombstone');
     expect(detail.units[2]!.before.version.impactKind).toBe('tombstone');
-    // 每单元各比一份：B1 改 1 未变 1、B2 删 2、B3 增 2 → 拼起来
+    // 没有跨单元改挂时保留分组顺序。
     expect(detail.rows.map((row) => `${row.refno}:${row.status}`)).toEqual([
       '24381_145018_m1:modified', '24381_145018:unchanged',
       '24381_200:deleted', '24381_200_m1:deleted',
@@ -1519,7 +1519,7 @@ describe('ModelUnitVersionComparePanel', () => {
       browseBadge: () => { calls.push('badge'); },
       browseExit: () => { calls.push('exit'); layerBuilt = false; },
       replaceSide: async () => { calls.push('replace'); },
-      open: async () => { calls.push('open'); },
+      open: async () => { calls.push('open'); return true; },
     };
     const listener = (event: Event) => {
       const detail = (event as CustomEvent).detail as { action?: string; respond?: (value: unknown) => void };
@@ -1699,9 +1699,9 @@ describe('ModelUnitVersionComparePanel', () => {
     stub.detach();
   });
 
-  describe('浏览图层迟迟建不起来', () => {
+  describe('版本选择与浏览会话', () => {
     /** 查 24381_145018 并切到「仅自身」：缺省的「所有子节点」走差异摘要那条路 */
-    async function mountOnUnit(): Promise<{ host: HTMLElement; app: ReturnType<typeof createApp> }> {
+    async function mountOnUnit(self = true): Promise<{ host: HTMLElement; app: ReturnType<typeof createApp> }> {
       const host = document.createElement('div');
       document.body.appendChild(host);
       const app = createApp(ModelUnitVersionComparePanel);
@@ -1711,7 +1711,7 @@ describe('ModelUnitVersionComparePanel', () => {
       input.dispatchEvent(new Event('input'));
       (host.querySelector('[data-testid="model-unit-compare-load"]') as HTMLButtonElement).click();
       await flushUi();
-      (host.querySelector('[data-testid="model-unit-compare-scope-self"]') as HTMLButtonElement).click();
+      if (self) (host.querySelector('[data-testid="model-unit-compare-scope-self"]') as HTMLButtonElement).click();
       await flushUi();
       return { host, app };
     }
@@ -1853,6 +1853,128 @@ describe('ModelUnitVersionComparePanel', () => {
       window.addEventListener('plant3d:model-unit-version-compare', listener);
       return { opens, stop: () => window.removeEventListener('plant3d:model-unit-version-compare', listener) };
     }
+
+    function threeVersions(): void {
+      versionSourceMocks.listVersions.mockResolvedValue([version(700, '2026-07-21T00:00:00Z'), ...versions]);
+      versionSourceMocks.listElementVersions.mockResolvedValue({
+        ...unitTimeline,
+        versions: [700, 791, 897].map((sesno) => ({ sesno, sessionTime: null, elementImpact: 'mesh', unitImpact: 'mesh' })),
+      });
+    }
+
+    async function click(host: HTMLElement, id: string): Promise<void> {
+      host.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click();
+      await flushUi();
+    }
+
+    it('改选 A 后丢弃仍在装载的旧请求，并清空上一轮统计', async () => {
+      threeVersions();
+      const loads = holdCompareLoads();
+      const { opens, stop } = listenOpens();
+      const { host, app } = await mountOnUnit();
+      try {
+        await click(host, 'model-unit-compare-tab-model');
+        await click(host, 'model-unit-compare-run');
+        expect(loads.pending).toHaveLength(2);
+        await click(host, 'model-unit-compare-pick-a-700');
+        await loads.releaseAll();
+        expect(opens).toHaveLength(0);
+        for (const item of loads.handedOut) expect(item.release).toHaveBeenCalledTimes(1);
+        await click(host, 'model-unit-compare-pick-a-791');
+        await click(host, 'model-unit-compare-run');
+        await loads.releaseAll();
+        expect(opens).toHaveLength(1);
+        expect(host.querySelector('[data-testid="model-unit-compare-summary"]')).not.toBeNull();
+        await click(host, 'model-unit-compare-pick-a-700');
+        expect(host.querySelector('[data-testid="model-unit-compare-summary"]')).toBeNull();
+      } finally {
+        stop();
+        app.unmount();
+      }
+    });
+
+    it('子树构件旧版本的请求晚到时，不覆盖新 A/B 的属性', async () => {
+      threeVersions();
+      const diff = vi.fn();
+      const source = versionSourceMocks as typeof versionSourceMocks & { attributeDiff?: typeof diff };
+      source.attributeDiff = diff;
+      const result = (a: number) => ({
+        refno: '1_2', a, b: 897, kind: 'modified', changes: [{ name: 'NAME', before: 'A' + a, after: 'B897' }],
+        members: null, owner: null, warnings: [],
+      });
+      let finish!: () => void;
+      diff.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve(result(791)); }))
+        .mockResolvedValue(result(700));
+      const group = { unitRefno: unitTimeline.refno, unitNoun: 'BRAN', counts: { modified: 1 }, geometryChanged: true,
+        rows: [{ refno: '1_2', noun: 'VALV', status: 'modified', impact: 'mesh' }] };
+      versionSourceMocks.diffSummary.mockResolvedValue({ groups: [group] });
+      const { host, app } = await mountOnUnit(false);
+      try {
+        await click(host, 'model-unit-compare-element-1_2');
+        await click(host, 'model-unit-compare-pick-a-700');
+        await click(host, 'model-unit-compare-element-1_2');
+        finish();
+        await settle();
+        expect(diff.mock.calls.map((call) => call[2])).toEqual([791, 700]);
+        expect(host.querySelector('[data-testid="model-unit-compare-element-diff-1_2"]')?.textContent).toContain('A700');
+      } finally {
+        delete source.attributeDiff;
+        versionSourceMocks.diffSummary.mockReset();
+        app.unmount();
+      }
+    });
+
+    it.each([false, true])('两钉已选时快速对比同步树和列表，进入浏览=%s', async (browse) => {
+      versionSourceMocks.queryHistoryGeometry.mockImplementation(async ({ sesno }) => ({
+        kind: 'ok', sesno, sessionTime: null, geometryKey: 'g' + sesno, geometry: geometryBySesno[sesno]!(),
+      }));
+      const stub = attachBrowseStub();
+      const tree = vi.fn();
+      window.addEventListener('plant3d:model-version-tree-diff', tree);
+      const { host, app } = await mountOnUnit();
+      try {
+        if (browse) await click(host, 'version-timeline-scrubber-browse');
+        await click(host, 'version-timeline-scrubber-compare');
+        await flushUntil(() => stub.calls.includes('open'));
+        await settle();
+        expect(host.querySelector('[data-testid="model-unit-compare-summary"]')?.textContent).toContain('新增 1');
+        expect(tree.mock.calls.at(-1)?.[0].detail).toMatchObject({ fromSesno: 791, toSesno: 897 });
+        await click(host, 'version-timeline-scrubber-clear-pins');
+        await settle();
+        expect(host.querySelector('[data-testid="model-unit-compare-summary"]')).toBeNull();
+        expect(tree.mock.calls.at(-1)?.[0].detail.models).toEqual([]);
+        expect(host.querySelector('[data-testid="version-timeline-scrubber-exit-browse"]')).not.toBeNull();
+      } finally {
+        window.removeEventListener('plant3d:model-version-tree-diff', tree);
+        app.unmount();
+        stub.detach();
+      }
+    });
+
+    it('浏览时重新查询节点，立即卸下旧单元并重置游标', async () => {
+      versionSourceMocks.queryHistoryGeometry.mockImplementation(async ({ sesno }) => ({
+        kind: 'ok', sesno, sessionTime: null, geometryKey: 'g' + sesno, geometry: geometryBySesno[sesno]!(),
+      }));
+      const stub = attachBrowseStub();
+      const { host, app } = await mountOnUnit();
+      try {
+        await click(host, 'version-timeline-scrubber-browse');
+        await flushUntil(() => stub.calls.includes('show:897'));
+        versionSourceMocks.listElementVersions.mockResolvedValue({ ...unitTimeline, refno: '1_9', unitRefno: '1_9',
+          versions: [{ sesno: 1000, sessionTime: null, elementImpact: 'mesh', unitImpact: 'mesh' }] });
+        const input = host.querySelector<HTMLInputElement>('[data-testid="model-unit-compare-refno"]')!;
+        input.value = '1_9';
+        input.dispatchEvent(new Event('input'));
+        await click(host, 'model-unit-compare-load');
+        await settle();
+        expect(stub.calls).toContain('exit');
+        expect(host.querySelector('[data-testid="version-timeline-scrubber-cursor-label"]')?.textContent).toContain('1000');
+        expect(host.querySelector('[data-testid="version-timeline-scrubber-browse"]')).not.toBeNull();
+      } finally {
+        app.unmount();
+        stub.detach();
+      }
+    });
 
     it('对比还在装载时点「浏览」：装完不再派 open，几何还回去，也不报「已取消」', async () => {
       versionSourceMocks.queryHistoryGeometry = vi.fn(async (req: { sesno?: number }) => ({

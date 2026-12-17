@@ -27,6 +27,7 @@ import {
 } from '@/utils/versionScrub/frameCache';
 import { normalizePins, type Pins } from '@/utils/versionScrub/pins';
 import { planPrefetch, reassignOnCursorMove, PREFETCH_MAX_CONCURRENT, type InFlight } from '@/utils/versionScrub/prefetchPlan';
+import { browseBadgeText } from '@/utils/versionScrub/scrubFormat';
 import { planSubtreeFrames, runBounded, type SubtreePlan, type SubtreeUnitChange } from '@/utils/versionScrub/subtreeFramePlan';
 
 /**
@@ -42,6 +43,10 @@ export type BrowseContext = {
   dbnum: number;
   /** 要浏览的单元根（容器逐组看时是它下面那几个单元） */
   unitRefnos: string[];
+  /** 查询节点和实际装载单元分开，子树摘要始终从查询节点计算。 */
+  rootRefno?: string;
+  isContainer?: boolean;
+  pins?: Pins;
   /** 起始游标 */
   cursor: number;
   /** 可导航 sesno，升序（预取与邻接都按它） */
@@ -57,6 +62,8 @@ export type VersionFramesDeps = {
   source: ModelVersionSource;
   /** 三维接口：浏览那半边 + 对比模式要用的 `open` */
   controller: ModelUnitCompareBrowseApi & Pick<ModelUnitCompareController, 'open'>;
+  onCompare?: (view: ReturnType<typeof buildModelUnitCompareView>) => void;
+  closeCompare?: () => void;
   /** 停留门的计时器；缺省 setTimeout */
   schedule?: DwellSchedule;
   /** 缺省 `abortableSleep` */
@@ -155,9 +162,15 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
   /** 已知的「某版本需装几个单元」（来自差异摘要；只对算过的版本有值） */
   const subtreeUnitCounts = new Map<number, number>();
   /** `UNIT_NOT_PRESENT` 的原因：`not-yet`（早于首次出现）/ `deleted`（晚于删除）（3.11） */
-  const missingReasons = new Map<number, 'not-yet' | 'deleted'>();
-  /** 视口里当前装着的帧键（`If-None-Match` 与缓存保护都看它） */
+  const missingReasons = new Map<FrameKey, 'not-yet' | 'deleted'>();
+  /** 一版的单元清单来自该版与最新版的摘要，和上次 A/B 选了哪些组无关。 */
+  const subtreeUnits = new Map<number, string[]>();
+  let compareRun = 0;
+  let displayedPair: { a: number; b: number; units: string[] } | null = null;
+  let confirmedCompare: ((units: string[]) => void) | null = null;
+  /** 浏览时首个键用于 If-None-Match，所有显示中的键均受保护。 */
   let installedKey: FrameKey | null = null;
+  let installedKeys: FrameKey[] = [];
   let ctx: BrowseContext | null = null;
   let concurrencyLimit = DEFAULT_CONCURRENCY_LIMIT;
   let limitLoaded = false;
@@ -185,14 +198,17 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
   }
 
   function protect(): ProtectSet {
-    const keys = new Set<FrameKey>();
-    if (installedKey) keys.add(installedKey);
-    // 钉所在帧不被淘汰（4.2）
+    const keys = new Set(installedKeys);
+    // 子树中一个游标可对应超过 12 个键，装载完成前也要保护当前帧和钉。
+    for (const frame of cache.frames.values()) {
+      if (frame.sesno === lastPins.a || frame.sesno === lastPins.b || frame.sesno === ctx?.cursor) keys.add(frame.key);
+    }
     if (ctx) {
-      for (const sesno of [lastPins.a, lastPins.b]) {
-        if (sesno === null) continue;
-        for (const unitRefno of ctx.unitRefnos) keys.add(keyOf(unitRefno, sesno));
+      // putFrame 会在写入后立刻裁剪，尚未写入的键也要纳入保护。
+      for (const unit of ctx.unitRefnos) {
+        for (const pin of [lastPins.a, lastPins.b]) if (pin !== null) keys.add(keyOf(unit, pin));
       }
+      for (const unit of subtreeUnits.get(ctx.cursor) ?? []) keys.add(keyOf(unit, ctx.cursor));
     }
     return { keys, cursorSesno: ctx?.cursor ?? null };
   }
@@ -205,7 +221,10 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
   function commit(result: { state: FrameCacheState<ModelVersionGeometry>; effects: FrameCacheEffect<ModelVersionGeometry>[] }): void {
     cache = result.state;
     for (const effect of result.effects) {
-      if (effect.kind === 'evicted') void releaseFrameGeometry(effect.frame);
+      if (effect.kind === 'evicted') {
+        missingReasons.delete(effect.frame.key);
+        void releaseFrameGeometry(effect.frame);
+      }
     }
     publishDebug();
   }
@@ -213,12 +232,15 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
   /** 还一份降级路径创建的几何；实时路由的 `release` 是空操作 */
   async function releaseFrameGeometry(frame: CachedFrame<ModelVersionGeometry>): Promise<void> {
     if (!frame.legacySnapshotKey) return;
-    const timeout = new Promise<'timeout'>((resolve) => { setTimeout(() => resolve('timeout'), 10_000); });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<'timeout'>((resolve) => { timer = setTimeout(() => resolve('timeout'), 10_000); });
     try {
       const outcome = await Promise.race([frame.geometry.release(), timeout]);
       if (outcome === 'timeout') console.warn(`[version-scrub] 释放历史快照超时（${frame.legacySnapshotKey}）`);
     } catch (error) {
       console.warn(`[version-scrub] 释放历史快照失败（${frame.legacySnapshotKey}）：${messageOf(error)}`);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -244,6 +266,7 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
     const context = ctx;
     if (!context) return Promise.resolve();
     const key = keyOf(unitRefno, sesno);
+    if (getFrame(cache, key)) return Promise.resolve();
     const existing = inFlight.get(key);
     if (existing) {
       if (role === 'cursor') existing.role = 'cursor';
@@ -259,7 +282,7 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
         if (legacyFallback.value) await fetchLegacyFrame(unitRefno, sesno, controller.signal);
         else await fetchRealtimeFrame(unitRefno, sesno, controller.signal, role, shared);
       } catch (error) {
-        if (isAbortError(error)) return;
+        if (isAbortError(error) || controller.signal.aborted || ctx !== context) return;
         if (error instanceof ModelVersionRouteUnavailableError && role === 'cursor' && !legacyFallback.value) {
           // 旧服务端：本面板会话改用 `loadVersion`，这一版重发一次（10.1）
           legacyFallback.value = true;
@@ -270,9 +293,11 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
         }
         handleFailure(unitRefno, sesno, request.role, error);
       } finally {
-        if (inFlight.get(key) === request) inFlight.delete(key);
-        publishDebug();
-        afterRequestSettled(sesno);
+        if (inFlight.get(key) === request) {
+          inFlight.delete(key);
+          publishDebug();
+          if (ctx === context && !controller.signal.aborted) afterRequestSettled(sesno);
+        }
       }
     })();
     return request.settled;
@@ -312,11 +337,12 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
       })
       : await attempt();
 
+    if (signal.aborted || ctx !== context) return;
     if (result.kind === 'not-modified') {
-      const sharedFrom = shared?.key ?? installedKey;
-      if (!sharedFrom) {
-        // 已装入的那一帧被淘汰了：这一版没拿到几何，退回无条件请求
-        throw new HistoryQueryError('RETRY_WITHOUT_IF_NONE_MATCH', { status: 304 });
+      if (!shared) throw new HistoryQueryError('INVALID_RESPONSE', { status: 304 });
+      const sharedFrom = shared.key;
+      if (!getFrame(cache, sharedFrom)) {
+        return fetchRealtimeFrame(unitRefno, sesno, signal, role, null);
       }
       commit(putSharedFrame(cache, {
         key, dbnum: context.dbnum, unitRefno, sesno: result.sesno,
@@ -344,6 +370,10 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
       impactKind: 'mesh',
     };
     const geometry = await deps.source.loadVersion(version, { signal });
+    if (signal.aborted || ctx !== context) {
+      await geometry.release();
+      return;
+    }
     const snapshotKey = typeof geometry.handle === 'string' ? geometry.handle : null;
     commit(putFrame(cache, {
       key: keyOf(unitRefno, sesno),
@@ -358,7 +388,21 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
     setTick(sesno, null);
   }
 
+  function cacheMissing(unitRefno: string, sesno: number, error: unknown): boolean {
+    if (!ctx || !(error instanceof HistoryQueryError) || error.code !== 'UNIT_NOT_PRESENT') return false;
+    const key = keyOf(unitRefno, sesno);
+    missingReasons.set(key, error.reason ?? 'not-yet');
+    commit(putFrame(cache, {
+      key, dbnum: ctx.dbnum, unitRefno, sesno, sessionTime: null, geometryKey: null, geometry: emptyGeometry(),
+    }, protect()));
+    return true;
+  }
+
   function handleFailure(unitRefno: string, sesno: number, role: 'cursor' | 'prefetch', error: unknown): void {
+    if (cacheMissing(unitRefno, sesno, error)) {
+      setTick(sesno, null);
+      return;
+    }
     // 预取遇忙不算失败：下次 300 ms 停留再算（4.11）
     if (role === 'prefetch') {
       // 转成预取的游标请求也要把「正在加载」摘掉
@@ -370,108 +414,91 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
       setTick(sesno, 'failed');
       return;
     }
-    // `UNIT_NOT_PRESENT` 不是失败，是一种帧：缓存空帧，装入时 `browseMissing`（3.11）
-    if (error instanceof HistoryQueryError && error.code === 'UNIT_NOT_PRESENT') {
-      const context = ctx;
-      if (context) {
-        missingReasons.set(sesno, error.reason ?? 'not-yet');
-        commit(putFrame(cache, {
-          key: keyOf(unitRefno, sesno),
-          dbnum: context.dbnum,
-          unitRefno,
-          sesno,
-          sessionTime: null,
-          geometryKey: null,
-          geometry: emptyGeometry(),
-        }, protect()));
-      }
-      setTick(sesno, null);
-      return;
-    }
-    if (error instanceof HistoryQueryError && error.code === 'RETRY_WITHOUT_IF_NONE_MATCH') {
-      void requestUnit(unitRefno, sesno, role);
-      return;
-    }
     setTick(sesno, 'failed');
     addError({ sesno, unitRefno, code: codeOf(error), message: messageOf(error) });
   }
 
   /** 一个请求结束：游标那一版装一次，然后重跑预取计划（4.4） */
   function afterRequestSettled(sesno: number): void {
-    if (!ctx) return;
-    const { a, b } = lastPins;
-    if (mode.value === 'compare' && a !== null && b !== null
-      && unitsOfFrame(a).length > 0 && unitsOfFrame(b).length > 0) {
-      setTick(a, null);
-      setTick(b, null);
-      void openCompareView(ctx, a, b);
-      return;
-    }
-    if (mode.value !== 'browse') return;
-    if (ctx.cursor === sesno && unitsOfFrame(sesno).length > 0) void showCursorFrame();
+    if (!ctx || mode.value !== 'browse') return;
+    const pin = singlePin();
+    if ((ctx.cursor === sesno || pin === sesno) && frameReady(ctx.cursor)) void showCursorFrame();
     schedulePrefetch();
   }
 
   // ---------------------------------------------------------------- 显示
 
-  function unitsOfFrame(sesno: number): BrowseFrameDetail['units'] {
-    const context = ctx;
-    if (!context) return [];
-    const units: BrowseFrameDetail['units'] = [];
-    for (const unitRefno of context.unitRefnos) {
-      const frame = getFrame(cache, keyOf(unitRefno, sesno));
-      if (!frame) return [];
-      units.push({ unitRefno, geometryKey: frame.geometryKey, entries: frame.geometry.entries });
-    }
-    return units;
+  function unitsFor(sesno: number): string[] | undefined {
+    if (!ctx) return undefined;
+    if (ctx.scope !== 'subtree' || ctx.latest == null) return ctx.unitRefnos;
+    return subtreeUnits.get(sesno);
   }
 
-  /** 单钉着色：只有一个钉时算四态行交给 `browseShow`（5.4） */
-  function diffRowsFor(sesno: number, pins: Pins): ModelUnitGeometryDiff[] | undefined {
-    const context = ctx;
-    const pinSesno = pins.a ?? pins.b;
-    if (!context || pinSesno === null) return undefined;
+  function frameReady(sesno: number): boolean {
+    const units = unitsFor(sesno);
+    return !!units && units.every((unit) => getFrame(cache, keyOf(unit, sesno)));
+  }
+
+  function singlePin(): number | null {
+    return lastPins.a !== null && lastPins.b !== null ? null : lastPins.a ?? lastPins.b;
+  }
+
+  /** 单钉着色只比较当前帧实际装入的单元，不把查询失败的单元误报为删除。 */
+  function diffRowsFor(units: BrowseFrameDetail['units']): ModelUnitGeometryDiff[] | undefined {
+    const pin = singlePin();
+    if (pin === null) return undefined;
     const before: ReturnType<typeof geometrySnapshotsFromInstanceEntries> = [];
     const after: ReturnType<typeof geometrySnapshotsFromInstanceEntries> = [];
-    for (const unitRefno of context.unitRefnos) {
-      const cursorFrame = getFrame(cache, keyOf(unitRefno, sesno));
-      if (!cursorFrame) return undefined;
-      after.push(...geometrySnapshotsFromInstanceEntries(cursorFrame.geometry.entries));
-      if (pinSesno === sesno) {
-        before.push(...geometrySnapshotsFromInstanceEntries(cursorFrame.geometry.entries));
-        continue;
-      }
-      const pinFrame = getFrame(cache, keyOf(unitRefno, pinSesno));
-      if (!pinFrame) return undefined;
-      before.push(...geometrySnapshotsFromInstanceEntries(pinFrame.geometry.entries));
+    for (const unit of units) {
+      const pinned = getFrame(cache, keyOf(unit.unitRefno, pin));
+      if (!pinned) return undefined;
+      before.push(...geometrySnapshotsFromInstanceEntries(pinned.geometry.entries));
+      after.push(...geometrySnapshotsFromInstanceEntries(unit.entries));
     }
     return compareModelUnitGeometry(before, after);
   }
 
-  async function showCursorFrame(): Promise<void> {
+  async function showCursorFrame(unitRefnos?: string[]): Promise<void> {
     const context = ctx;
-    if (!context) return;
+    if (!context || mode.value !== 'browse') return;
     const sesno = context.cursor;
-    const units = unitsOfFrame(sesno);
-    if (units.length === 0) return;
-
-    // 任一单元是空帧（该版没有这个单元）→ 整个视口按「这一版没有」处理（3.11）
-    for (const unitRefno of context.unitRefnos) {
-      const frame = getFrame(cache, keyOf(unitRefno, sesno));
-      if (frame && frame.geometryKey === null && frame.geometry.refnos.length === 0) {
-        deps.controller.browseMissing(sesno, missingReasons.get(sesno) ?? 'not-yet');
+    const targets = unitRefnos ?? unitsFor(sesno);
+    if (!targets) return;
+    const frames: CachedFrame<ModelVersionGeometry>[] = [];
+    for (const refno of targets) {
+      const frame = getFrame(cache, keyOf(refno, sesno));
+      if (!frame) return;
+      frames.push(frame);
+    }
+    const first = frames[0];
+    const reason = first && missingReasons.get(first.key);
+    const units = frames.map(({ unitRefno, geometryKey, geometry }) => ({ unitRefno, geometryKey, entries: geometry.entries }));
+    const current = () => ctx === context && context.cursor === sesno && mode.value === 'browse';
+    if (reason && frames.length === 1 && context.scope === 'self') {
+      deps.controller.browseMissing(sesno, reason);
+    } else {
+      const diffRows = diffRowsFor(units);
+      try {
+        await deps.controller.browseShow(
+          { dbnum: context.dbnum, sesno, sessionTime: first?.sessionTime ?? null, units },
+          diffRows ? { diffRows } : {},
+        );
+      } catch (error) {
+        if (!current() || isAbortError(error)) return;
+        setTick(sesno, 'failed');
+        addError({ sesno, code: codeOf(error), message: messageOf(error) });
         return;
       }
     }
-
-    const diffRows = diffRowsFor(sesno, lastPins);
-    const first = getFrame(cache, keyOf(context.unitRefnos[0]!, sesno));
-    await deps.controller.browseShow(
-      { dbnum: context.dbnum, sesno, sessionTime: first?.sessionTime ?? null, units },
-      diffRows ? { diffRows } : {},
-    );
-    installedKey = keyOf(context.unitRefnos[0]!, sesno);
-    cache = touchFrame(cache, installedKey);
+    if (!current()) return;
+    const pin = singlePin();
+    deps.controller.browseBadge(browseBadgeText(reason && frames.length === 1 && context.scope === 'self'
+      ? { kind: 'missing', sesno, reason }
+      : { kind: 'shown', sesno, sessionTime: first?.sessionTime ?? null,
+        pin: pin === null ? null : { side: lastPins.a === null ? 'b' : 'a', sesno: pin } }));
+    installedKeys = frames.map((frame) => frame.key);
+    installedKey = first?.key ?? null;
+    for (const key of installedKeys) cache = touchFrame(cache, key);
     commit(trimFrames(cache, protect()));
   }
 
@@ -487,7 +514,7 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
     return out;
   }
 
-  const prefetchGate = createDwellGate({
+  const createPrefetchGate = () => createDwellGate({
     delayMs: PREFETCH_DWELL_MS,
     schedule,
     fire: (sesno) => {
@@ -518,12 +545,12 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
           const count = subtreeUnitCounts.get(target);
           if (count === undefined || count > SUBTREE_PREFETCH_UNIT_LIMIT) continue;
         }
-        for (const unitRefno of context.unitRefnos) requestUnit(unitRefno, target, 'prefetch');
+        for (const unitRefno of unitsFor(target) ?? []) void requestUnit(unitRefno, target, 'prefetch');
       }
     },
   });
 
-  const cursorGate = createDwellGate({
+  const createCursorGate = () => createDwellGate({
     delayMs: CURSOR_DWELL_MS,
     schedule,
     fire: (sesno) => {
@@ -533,6 +560,9 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
     },
   });
 
+  let cursorGate = createCursorGate();
+  let prefetchGate = createPrefetchGate();
+
   function schedulePrefetch(): void {
     if (ctx) prefetchGate.onSnap(ctx.cursor);
   }
@@ -541,6 +571,11 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
   async function requestCursorFrame(sesno: number): Promise<void> {
     const context = ctx;
     if (!context) return;
+    if (frameReady(sesno) && context.scope === 'self') {
+      setTick(sesno, null);
+      await showCursorFrame();
+      return;
+    }
     if (context.scope === 'subtree') {
       await requestSubtreeFrame(context, sesno);
       return;
@@ -553,7 +588,10 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
   async function requestSubtreeFrame(context: BrowseContext, sesno: number): Promise<void> {
     const latest = context.latest ?? null;
     if (latest !== null && sesno === latest) {
-      // 游标就是最新版：不装任何帧（9.2）
+      // 空单元表让视口撤下上一版，恢复当前环境（9.2）。
+      subtreeUnits.set(sesno, []);
+      await showCursorFrame([]);
+      if (mode.value !== 'browse' || ctx !== context || context.cursor !== sesno || tickStatus.value.get(sesno) === 'failed') return;
       setTick(sesno, null);
       deps.controller.browseBadge(`浏览 · sesno ${sesno} · 最新版本，无历史差异`);
       return;
@@ -567,7 +605,7 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
     // 摘要要等一阵，回来先比会话：期间退出、重进或转去对比，结果就不归当前会话，什么都不动（同 `loadUnits`）
     let summary;
     try {
-      summary = await deps.source.diffSummary(context.dbnum, context.unitRefnos[0]!, sesno, latest, 'subtree');
+      summary = await deps.source.diffSummary(context.dbnum, context.rootRefno ?? context.unitRefnos[0]!, sesno, latest, 'subtree');
     } catch (error) {
       if (mode.value !== 'browse' || ctx !== context) return;
       // 差异摘要失败：不发任何几何请求，视口不动（9.7）
@@ -618,6 +656,7 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
    * 取数与结算都按 `sesno`（发起时那一版）：`context.cursor` 随游标就地改写，排队任务开跑、整批结算时可能早已不是它。
    */
   async function loadUnits(context: BrowseContext, sesno: number, unitRefnos: string[]): Promise<void> {
+    subtreeUnits.set(sesno, unitRefnos);
     const pending = unitRefnos.filter((unitRefno) => !getFrame(cache, keyOf(unitRefno, sesno)));
     // 整批共用一个 controller，开跑前就记进 `subtreeControllers`，`exitBrowse` 一并 abort。
     // 不能每个任务开跑时才建：超过并发上限的任务还在 `runBounded` 里排队，中止时不在集合里，
@@ -631,15 +670,13 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
     ));
     const results = await runBounded(tasks, concurrencyLimit);
     subtreeControllers.delete(controller);
-    // 只在发起这批请求的那个浏览会话里结算。`mode` 挡住对比模式与退出途中（`exitBrowse` 逐帧
-    // `await` 时 `ctx` 还没清）；`ctx !== context` 挡住退出后立即重进——那时 `mode` 已回到 `browse`，
-    // 旧会话的结算会改写新会话的刻度、错误与角标。`context` 是调用方当时取的 `ctx`，同一会话内恒等。
+    // 同一会话的旧游标可以填缓存，但不覆盖新游标的角标或图层。
     if (mode.value !== 'browse' || ctx !== context) return;
     let failed = 0;
     results.forEach((result, index) => {
       if (result.status === 'fulfilled') return;
       // 退出导致的中止不是失败
-      if (isAbortError(result.reason)) return;
+      if (isAbortError(result.reason) || cacheMissing(pending[index]!, sesno, result.reason)) return;
       failed += 1;
       addError({
         sesno,
@@ -651,8 +688,10 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
     setTick(sesno, failed > 0 ? 'failed' : null);
     // 游标已经移走：角标与视口归游标所在那一版，这里只结自己这一格的刻度与错误
     if (context.cursor !== sesno) return;
+    const available = unitRefnos.filter((unit) => getFrame(cache, keyOf(unit, sesno)));
+    await showCursorFrame(available);
+    if (ctx !== context || mode.value !== 'browse' || context.cursor !== sesno) return;
     if (failed > 0) deps.controller.browseBadge(`浏览 · sesno ${sesno} · ${failed} 个单元加载失败`);
-    await showCursorFrame();
   }
 
   async function fetchUnitAt(unitRefno: string, sesno: number, signal: AbortSignal): Promise<void> {
@@ -688,30 +727,37 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
   // ---------------------------------------------------------------- 对外
 
   async function enterBrowse(context: BrowseContext): Promise<void> {
+    if (ctx) void exitBrowse();
     mode.value = 'browse';
-    errors.value = [];
-    tickStatus.value = new Map();
-    failedPrefetch.clear();
-    excludedPrefetch.clear();
-    pendingConfirm.value = null;
-    ctx = { ...context };
-    lastPins = { a: null, b: null };
-    installedKey = null;
+    const session = { ...context };
+    ctx = session;
+    lastPins = normalizePins(context.pins ?? { a: null, b: null });
     if (!limitLoaded) {
       limitLoaded = true;
       const limit = await (deps.source.readRealtimeLimit?.() ?? Promise.resolve(null)).catch(() => null);
       concurrencyLimit = limit && limit >= 1 ? limit : DEFAULT_CONCURRENCY_LIMIT;
     }
-    deps.controller.browseEnter({
-      dbnum: context.dbnum,
-      unitRefnos: context.unitRefnos,
-      ...(context.focusRefno ? { focusRefno: context.focusRefno } : {}),
-    });
+    if (ctx !== session || mode.value !== 'browse') return;
+    mountBrowse(session);
     // `browseEnter` 在视口未就绪时静默返回、不建图层；把读数立刻刷一次，
     // 超时诊断才能区分「图层没建」与「几何没装上」
     publishDebug();
     // 进入就取游标那一版：用户已经点进来了，不用等停留门
     await requestCursorFrame(context.cursor);
+    if (ctx === session && mode.value === 'browse' && session.cursor === context.cursor) {
+      const pin = singlePin();
+      if (pin !== null) {
+        for (const unit of unitsFor(session.cursor) ?? []) void requestUnit(unit, pin, 'prefetch');
+      }
+    }
+  }
+
+  function mountBrowse(context: BrowseContext): void {
+    deps.controller.browseEnter({
+      dbnum: context.dbnum,
+      unitRefnos: context.scope === 'subtree' && context.latest != null ? [] : context.unitRefnos,
+      ...(context.focusRefno ? { focusRefno: context.focusRefno } : {}),
+    });
   }
 
   function cursorChanged(sesno: number, trigger: CursorTrigger): void {
@@ -745,7 +791,7 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
     queuedPrefetch = queuedPrefetch.filter((item) => !reassign.dequeue.includes(item));
 
     // 2. 缓存里已有这一版：直接装，不发请求（3.5）
-    if (unitsOfFrame(sesno).length > 0) {
+    if (frameReady(sesno) && (context.scope !== 'subtree' || sesno !== context.latest)) {
       setTick(sesno, null);
       void showCursorFrame();
       schedulePrefetch();
@@ -759,17 +805,32 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
   }
 
   function pinsChanged(pins: Pins): void {
+    const previous = lastPins;
     lastPins = normalizePins(pins);
-    if (mode.value !== 'browse' || !ctx) return;
-    const pinSesno = lastPins.a ?? lastPins.b;
-    if (pinSesno === null) {
-      void showCursorFrame();
-      return;
+    if (!ctx || (previous.a === lastPins.a && previous.b === lastPins.b)) return;
+    if (mode.value === 'compare') {
+      if (lastPins.a !== null && lastPins.b !== null) {
+        void enterCompare();
+        return;
+      }
+      // 清钉后退回原游标。对比 open 会卸载浏览层，需要重新建立。
+      compareRun++;
+      displayedPair = null;
+      confirmedCompare = null;
+      pendingConfirm.value = null;
+      mode.value = 'browse';
+      deps.closeCompare?.();
+      mountBrowse(ctx);
+      publishDebug();
+      if (!frameReady(ctx.cursor) || (ctx.scope === 'subtree' && ctx.cursor === ctx.latest)) {
+        void requestCursorFrame(ctx.cursor);
+        return;
+      }
     }
-    // 钉所在帧缺失：按游标规则请求（5.4 的另一半）
-    if (unitsOfFrame(pinSesno).length === 0) {
-      for (const unitRefno of ctx.unitRefnos) requestUnit(unitRefno, pinSesno, 'prefetch');
-      return;
+    if (mode.value !== 'browse') return;
+    const pin = singlePin();
+    if (pin !== null) {
+      for (const unit of unitsFor(ctx.cursor) ?? []) void requestUnit(unit, pin, 'prefetch');
     }
     void showCursorFrame();
   }
@@ -777,22 +838,69 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
   async function enterCompare(): Promise<void> {
     const context = ctx;
     const { a, b } = lastPins;
-    if (!context || a === null || b === null) return;
+    if (!context || a === null || b === null || a >= b) return;
+    const run = ++compareRun;
+    const current = () => ctx === context && mode.value === 'compare' && run === compareRun;
     mode.value = 'compare';
-    // 缺哪侧请求哪侧，已有的直接装载不重查（5.6）
-    const missing: number[] = [];
-    if (unitsOfFrame(a).length === 0) missing.push(a);
-    if (unitsOfFrame(b).length === 0) missing.push(b);
-    for (const sesno of missing) {
-      setTick(sesno, 'loading');
-      for (const unitRefno of context.unitRefnos) requestUnit(unitRefno, sesno, 'cursor');
+    pendingConfirm.value = null;
+    confirmedCompare = null;
+    // 只有容器没有所属单元，比较两钉时按这对版本重新确定单元范围。
+    if (context.isContainer && context.rootRefno) {
+      try {
+        const summary = await deps.source.diffSummary(context.dbnum, context.rootRefno, a, b, 'subtree');
+        if (!current()) return;
+        const groups = summary.groups.flatMap((group) => group.geometryChanged && group.unitRefno
+          ? [{ unitRefno: group.unitRefno, changedElements: group.counts.added + group.counts.deleted + group.counts.modified }]
+          : []);
+        if (groups.length === 0) {
+          addError({ sesno: b, code: 'NO_GEOMETRY_CHANGE', message: '所选版本没有需要对比的几何变化' });
+          return;
+        }
+        const cachedUnits = new Set(groups.filter(({ unitRefno }) =>
+          getFrame(cache, keyOf(unitRefno, a)) && getFrame(cache, keyOf(unitRefno, b))).map((group) => group.unitRefno));
+        const plan = planSubtreeFrames({ cursor: a, latest: b, groups, cachedUnits,
+          costThreshold: summary.needsConfirm ? summary.confirmThresholdUnits : null });
+        if (plan.kind === 'confirm') {
+          pendingConfirm.value = plan;
+          confirmedCompare = (units) => { void compareUnits(context, units, a, b, current); };
+          return;
+        }
+        await compareUnits(context, groups.map((group) => group.unitRefno), a, b, current);
+      } catch (error) {
+        if (current()) addError({ sesno: b, code: codeOf(error), message: messageOf(error) });
+      }
+      return;
     }
-    if (missing.length > 0) return;
-    await openCompareView(context, a, b);
+    await compareUnits(context, context.unitRefnos, a, b, current);
   }
 
-  /** 两侧帧齐了：拼 `buildModelUnitCompareView` 的 detail 交给 `controller.open`（5.6） */
-  async function openCompareView(context: BrowseContext, a: number, b: number): Promise<void> {
+  async function compareUnits(context: BrowseContext, units: string[], a: number, b: number, current: () => boolean): Promise<void> {
+    if (!current() || !units.length) return;
+    context.unitRefnos = units;
+    const tasks = [a, b].flatMap((sesno) => units.filter((unit) => !getFrame(cache, keyOf(unit, sesno))).map((unit) => {
+      setTick(sesno, 'loading');
+      return () => current() ? requestUnit(unit, sesno, 'cursor') : Promise.resolve();
+    }));
+    if (tasks.length) await runBounded(tasks, concurrencyLimit);
+    if (!current()) return;
+    const missing = [a, b].filter((sesno) => units.some((unit) => !getFrame(cache, keyOf(unit, sesno))));
+    if (missing.length) {
+      for (const sesno of missing) setTick(sesno, 'failed');
+      return;
+    }
+    setTick(a, null);
+    setTick(b, null);
+    try {
+      await openCompareView(context, a, b, current);
+    } catch (error) {
+      if (current() && !isAbortError(error)) {
+        addError({ sesno: displayedPair?.b === b ? a : b, code: codeOf(error), message: messageOf(error) });
+      }
+    }
+  }
+
+  /** 只等当前这对版本的装载，不让后来结束的独立预取再打开一次旧对比。 */
+  async function openCompareView(context: BrowseContext, a: number, b: number, current: () => boolean): Promise<void> {
     const loaded: LoadedModelUnitComparePair[] = [];
     for (const unitRefno of context.unitRefnos) {
       const beforeFrame = getFrame(cache, keyOf(unitRefno, a));
@@ -802,8 +910,8 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
         pair: {
           unitRefno,
           unitNoun: '',
-          before: versionOf(context, unitRefno, a, beforeFrame.sessionTime),
-          after: versionOf(context, unitRefno, b, afterFrame.sessionTime),
+          before: versionOf(beforeFrame),
+          after: versionOf(afterFrame),
         },
         geometries: { before: beforeFrame.geometry, after: afterFrame.geometry },
       });
@@ -811,24 +919,41 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
     if (loaded.length === 0) return;
     const view = buildModelUnitCompareView(loaded, {
       dbnum: context.dbnum,
-      container: { unitRefno: context.unitRefnos[0]!, unitNoun: '' },
+      container: { unitRefno: context.rootRefno ?? context.unitRefnos[0]!, unitNoun: '' },
       // 对比模式下点构件按 side 取那一侧的几何；快照句柄原样交回 `attributesAt`
-      attributesAt: async (side, refno) => {
+      attributesAt: async (side, refno, signal) => {
         const sesno = side === 'before' ? a : b;
         if (deps.source.attributesAtSesno) {
-          return deps.source.attributesAtSesno({ dbnum: context.dbnum, refno, sesno });
+          return deps.source.attributesAtSesno({ dbnum: context.dbnum, refno, sesno }, { signal });
         }
         const frame = loaded.find((item) => item.geometries[side].refnos.includes(refno))?.geometries[side];
         if (!frame) throw new Error(`对比几何里没有 ${refno}`);
-        return deps.source.attributesAt(frame, refno);
+        return deps.source.attributesAt(frame, refno, { signal });
       },
       asUnits: context.unitRefnos.length > 1,
     });
-    await deps.controller.open(view.detail);
+    const previous = displayedPair;
+    const sameUnits = previous !== null && context.unitRefnos.length === previous.units.length
+      && context.unitRefnos.every((unit, i) => previous.units[i] === unit);
+    const side = sameUnits && previous.b === b && previous.a !== a ? 'before'
+      : sameUnits && previous.a === a && previous.b !== b ? 'after' : null;
+    if (side) {
+      await deps.controller.replaceSide(side, view.detail[side], view.detail, current);
+    } else {
+      displayedPair = null;
+      if (await deps.controller.open(view.detail, { shouldApply: current }) === false) return;
+    }
+    if (!current()) return;
+    displayedPair = { a, b, units: context.unitRefnos };
+    installedKeys = context.unitRefnos.flatMap((unit) => [keyOf(unit, a), keyOf(unit, b)]);
+    installedKey = null;
+    commit(trimFrames(cache, protect()));
+    deps.onCompare?.(view);
   }
 
-  function versionOf(context: BrowseContext, unitRefno: string, sesno: number, sessionTime: string | null): ModelVersion {
-    return { dbnum: context.dbnum, unitRefno, unitNoun: '', sesno, sessionTime, impactKind: 'mesh' };
+  function versionOf(frame: CachedFrame<ModelVersionGeometry>): ModelVersion {
+    const { dbnum, unitRefno, sesno, sessionTime } = frame;
+    return { dbnum, unitRefno, unitNoun: '', sesno, sessionTime, impactKind: missingReasons.has(frame.key) ? 'tombstone' : 'mesh' };
   }
 
   function retry(sesno: number): void {
@@ -837,6 +962,7 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
     errors.value = errors.value.filter((entry) => entry.sesno !== sesno);
     failedPrefetch.delete(sesno);
     excludedPrefetch.delete(sesno);
+    if (mode.value === 'compare') { void enterCompare(); return; }
     setTick(sesno, 'loading');
     void requestCursorFrame(sesno);
   }
@@ -846,6 +972,13 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
     const context = ctx;
     if (!plan || !context) return;
     pendingConfirm.value = null;
+    if (confirmedCompare) {
+      const confirm = confirmedCompare;
+      confirmedCompare = null;
+      if (choice !== 'cancel') confirm((choice === 'top' ? plan.top : plan.units).map((unit) => unit.unitRefno));
+      else if (!displayedPair) mode.value = 'browse';
+      return;
+    }
     if (choice === 'cancel') {
       setTick(context.cursor, null);
       // 取消：不发任何请求，视口保持上一次装入的帧（9.6）
@@ -858,9 +991,17 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
   }
 
   async function exitBrowse(): Promise<void> {
+    const comparing = mode.value === 'compare';
     mode.value = 'idle';
+    ctx = null;
+    compareRun++;
+    displayedPair = null;
+    confirmedCompare = null;
+    if (comparing) deps.closeCompare?.();
     cursorGate.dispose();
     prefetchGate.dispose();
+    cursorGate = createCursorGate();
+    prefetchGate = createPrefetchGate();
     for (const request of inFlight.values()) request.controller.abort();
     inFlight.clear();
     for (const controller of subtreeControllers) controller.abort();
@@ -869,11 +1010,11 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
     // 清空缓存并把降级路径的快照逐个还回去（4.6、10.5）
     const cleared = clearFrames(cache);
     cache = cleared.state;
-    for (const effect of cleared.effects) {
-      if (effect.kind === 'evicted') await releaseFrameGeometry(effect.frame);
-    }
     deps.controller.browseExit();
-    ctx = null;
+    subtreeUnits.clear();
+    subtreeUnitCounts.clear();
+    missingReasons.clear();
+    installedKeys = [];
     installedKey = null;
     lastPins = { a: null, b: null };
     tickStatus.value = new Map();
@@ -882,6 +1023,8 @@ export function useVersionFrames(deps: VersionFramesDeps): VersionFramesState {
     failedPrefetch.clear();
     excludedPrefetch.clear();
     publishDebug();
+    // 旧快照释放可能耗时，所有共享状态在等待之前同步清空，避免拆掉新一轮浏览层。
+    await Promise.all(cleared.effects.map((effect) => effect.kind === 'evicted' ? releaseFrameGeometry(effect.frame) : undefined));
     // `legacyFallback` 不复位：它是「服务端版本」的判断，同一面板会话再进来还是旧服务端
   }
 

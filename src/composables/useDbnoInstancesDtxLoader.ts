@@ -1938,9 +1938,9 @@ export async function loadDbnoInstancesForVisibleRefnosDtx(
   }
   const missingGeoHashes = await ensureGeometriesForGeoHashes(dtxLayer, dbno, Array.from(neededGeoHashes), lodAssetKey, debug, {
     concurrency: 8,
-    forceRetryNotFound: normalizedForceReload !== null,
+    forceRetryNotFound: normalizedForceReload !== null || options.isolated === true,
     forceRefresh: forceRefreshGeometries,
-    collectAllFailures: replaceExistingObjects,
+    collectAllFailures: replaceExistingObjects || options.isolated === true,
     signal,
     onProgress: options.onMeshProgress,
   });
@@ -2013,6 +2013,17 @@ export async function loadDbnoInstancesForVisibleRefnosDtx(
   /** 本次重载已写入最新变换的键（跨属主映射如 TUBI → BRAN 时也刷新旧变换，但不被同批后续实例覆盖首条） */
   const refreshedTransformKeys = new Set<string>();
   if (replaceExistingObjects) {
+    // 隔离层每次新建索引，不能从这份空索引找旧对象。前缀标识整个单元或版本侧，
+    // 还要撤掉新版本已不存在的构件。追加期间 ID 必须与旧对象互异，否则回滚也找不回旧槽。
+    if (options.isolated && options.objectIdPrefix) {
+      for (const objectId of dtxLayer.getAllObjectIds()) {
+        if (!objectId.startsWith(`${objectIdPrefix}:`)) continue;
+        replacedObjectIds.push(objectId);
+        const suffix = Number(objectId.slice(objectId.lastIndexOf(':') + 1));
+        if (Number.isSafeInteger(suffix)) cache.objectCounter = Math.max(cache.objectCounter, suffix + 1);
+      }
+      dtxLayer.setObjectsVisible(replacedObjectIds, false);
+    }
     for (const refno of toLoad) {
       const previousObjectIds = cache.refnoToObjectIds.get(refno) ?? [];
       if (previousObjectIds.length > 0) {

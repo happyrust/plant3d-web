@@ -6,8 +6,6 @@ import {
   CheckCircle,
   Clock,
   Eye,
-  FileText,
-  Funnel,
   Package,
   RefreshCw,
   User,
@@ -42,52 +40,36 @@ type DesignerTaskStatusFilter = 'all' | 'draft' | 'submitted' | 'in_review' | 'a
 type StatusFilterOption = {
   value: DesignerTaskStatusFilter;
   label: string;
-  badgeClass: string;
-  activeClass: string;
 };
 
 const statusFilterOptions: StatusFilterOption[] = [
   {
     value: 'all',
     label: '全部',
-    badgeClass: 'bg-slate-100 text-slate-700',
-    activeClass: 'border-slate-300 bg-slate-900 text-white',
   },
   {
     value: 'draft',
     label: '草稿',
-    badgeClass: 'bg-slate-100 text-slate-600',
-    activeClass: 'border-slate-400 bg-slate-700 text-white',
   },
   {
     value: 'submitted',
     label: '待审核',
-    badgeClass: 'bg-warning-subtle text-warning',
-    activeClass: 'border-warning bg-warning text-warning-foreground',
   },
   {
     value: 'in_review',
     label: '审核中',
-    badgeClass: 'bg-brand-subtle text-brand',
-    activeClass: 'border-brand bg-brand text-brand-foreground',
   },
   {
     value: 'approved',
     label: '已通过',
-    badgeClass: 'bg-success-subtle text-success',
-    activeClass: 'border-success bg-success text-success-foreground',
   },
   {
     value: 'rejected',
     label: '已驳回',
-    badgeClass: 'bg-danger-subtle text-danger',
-    activeClass: 'border-danger bg-danger text-danger-foreground',
   },
   {
     value: 'cancelled',
     label: '已取消',
-    badgeClass: 'bg-slate-200 text-slate-600',
-    activeClass: 'border-slate-300 bg-slate-500 text-white',
   },
 ];
 
@@ -119,10 +101,6 @@ const taskCountByStatus = computed<Record<DesignerTaskStatusFilter, number>>(() 
 const currentUser = computed(() => userStore.currentUser.value);
 
 navigationState.bindRef('statusFilter', statusFilter, 'all');
-
-const activeFilterLabel = computed(
-  () => statusFilterOptions.find((option) => option.value === statusFilter.value)?.label ?? '全部'
-);
 
 function refreshTasks() {
   if (isPassiveWorkflowMode.value) {
@@ -156,10 +134,6 @@ function formatDate(timestamp: number): string {
 
 function handleViewTask(task: ReviewTask) {
   selectedTask.value = task;
-}
-
-async function handleSubmitToNext(task: ReviewTask) {
-  void task;
 }
 
 function closeTaskDetail() {
@@ -204,16 +178,6 @@ function getCurrentNodeLabel(node?: ReviewTask['currentNode']): string {
   return '-';
 }
 
-function getTaskCardClass(task: ReviewTask): string {
-  if (task.status === 'approved') return 'border-success bg-success-subtle/40';
-  if (isDesignerResubmissionTask(task)) return 'border-danger bg-danger-subtle/60';
-  if (task.status === 'rejected') return 'border-danger bg-danger-subtle/60';
-  if (task.status === 'cancelled') return 'border-slate-300 bg-slate-100/80';
-  if (task.status === 'in_review') return 'border-brand bg-brand-subtle/40';
-  if (task.status === 'submitted') return 'border-warning bg-warning-subtle/50';
-  return 'border-slate-200 bg-white';
-}
-
 onMounted(() => {
   if (!isPassiveWorkflowMode.value) {
     refreshTasks();
@@ -223,166 +187,96 @@ onMounted(() => {
 </script>
 
 <template>
-  <div v-if="isPassiveWorkflowMode"
-    class="flex h-full items-center justify-center bg-[#F6F7FB] p-4 text-slate-900">
-    <div class="w-full max-w-xl rounded-[24px] border border-brand/30 bg-white p-6 text-center shadow-[0_18px_40px_rgba(15,23,42,0.08)]">
-      <FileText class="mx-auto mb-4 h-12 w-12 text-brand/40" />
-      <h3 class="text-xl font-semibold text-slate-900">外部流程模式</h3>
-      <p class="mt-2 text-sm text-slate-500">
-        当前流程由外部平台驱动，不提供内部“我的编校审单”列表界面。
-      </p>
-      <p class="mt-2 text-xs text-slate-400">
-        如需查看流程进度，请回到外部流程平台或使用当前单据的只读状态面板。
-      </p>
-    </div>
+  <div v-if="isPassiveWorkflowMode" class="inspection-pane h-full overflow-auto">
+    <p class="inspection-empty">当前流程由外部平台驱动。请在外部流程平台或当前单据的只读状态面板查看进度。</p>
   </div>
-  <div v-else
-    ref="scrollContainer"
-    class="flex h-full flex-col overflow-auto bg-[#F6F7FB] p-4 text-slate-900"
+  <div v-else ref="scrollContainer"
+    class="inspection-pane h-full overflow-auto"
+    data-panel="myTasks"
     @scroll="persistScrollPosition">
-    <div class="rounded-[24px] border border-slate-200 bg-white/90 p-5 shadow-[0_18px_40px_rgba(15,23,42,0.08)] backdrop-blur">
-      <div class="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
-        <div>
-          <h3 class="text-xl font-semibold text-slate-900">我的编校审单</h3>
-          <p class="mt-1 text-sm text-slate-500">
-            设计人员：{{ currentUser?.name || '未登录' }} | 共 {{ tasks.length }} 个任务
-          </p>
-        </div>
-        <button class="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-600 transition hover:bg-slate-50"
-          :disabled="isLoading"
-          @click="refreshTasks">
-          <RefreshCw :class="['h-4 w-4', isLoading && 'animate-spin']" />
-          刷新
-        </button>
+    <header class="inspection-head">
+      <h3>我的编校审单</h3>
+      <span class="mr-auto text-xs text-muted-foreground">{{ currentUser?.name || '未登录' }}</span>
+      <button type="button" class="inspection-action" :disabled="isLoading" @click="refreshTasks">
+        <RefreshCw :class="['h-3.5 w-3.5', isLoading && 'animate-spin']" />
+        刷新
+      </button>
+    </header>
+    <div class="task-filters" role="group" aria-label="状态筛选">
+      <button v-for="option in statusFilterOptions"
+        :key="option.value" type="button"
+        :aria-pressed="statusFilter === option.value"
+        @click="statusFilter = option.value">
+        {{ option.label }} <span>{{ taskCountByStatus[option.value] }}</span>
+      </button>
+    </div>
+    <div>
+      <div v-if="isLoading" class="text-center py-8">
+        <RefreshCw class="h-8 w-8 animate-spin mx-auto mb-2 text-gray-400" />
+        <p class="text-sm text-gray-500">正在加载任务...</p>
       </div>
 
-      <!-- 统计卡片行 -->
-      <div class="mt-4 grid grid-cols-4 gap-3">
-        <div class="rounded-xl border border-success bg-success-subtle p-3 text-center cursor-pointer transition hover:shadow-sm"
-          @click="statusFilter = 'all'">
-          <div class="text-2xl font-bold text-success">{{ taskCountByStatus.all }}</div>
-          <div class="mt-0.5 text-xs text-success">全部</div>
-        </div>
-        <div class="rounded-xl border border-warning bg-warning-subtle p-3 text-center cursor-pointer transition hover:shadow-sm"
-          @click="statusFilter = 'submitted'">
-          <div class="text-2xl font-bold text-warning">{{ taskCountByStatus.submitted }}</div>
-          <div class="mt-0.5 text-xs text-warning">待审核</div>
-        </div>
-        <div class="rounded-xl border border-brand bg-brand-subtle p-3 text-center cursor-pointer transition hover:shadow-sm"
-          @click="statusFilter = 'approved'">
-          <div class="text-2xl font-bold text-brand">{{ taskCountByStatus.approved }}</div>
-          <div class="mt-0.5 text-xs text-brand">已通过</div>
-        </div>
-        <div class="rounded-xl border border-danger bg-danger-subtle p-3 text-center cursor-pointer transition hover:shadow-sm"
-          @click="statusFilter = 'rejected'">
-          <div class="text-2xl font-bold text-danger">{{ taskCountByStatus.rejected }}</div>
-          <div class="mt-0.5 text-xs text-danger">退回待修改</div>
-        </div>
-      </div>
-
-      <div class="mt-5 rounded-2xl border border-slate-100 bg-slate-50 p-4">
-        <div class="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.2em] text-slate-400">
-          <Funnel class="h-4 w-4" />
-          状态筛选
-        </div>
-        <div class="mt-4 flex flex-wrap gap-2">
-          <button v-for="option in statusFilterOptions"
-            :key="option.value"
-            type="button"
-            class="inline-flex items-center gap-2 rounded-full border px-3 py-2 text-sm font-medium transition"
-            :class="statusFilter === option.value
-              ? option.activeClass
-              : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50'"
-            @click="statusFilter = option.value">
-            <span>{{ option.label }}</span>
-            <span class="rounded-full px-2 py-0.5 text-xs" :class="statusFilter === option.value ? 'bg-white/20 text-current' : option.badgeClass">
-              {{ taskCountByStatus[option.value] }}
-            </span>
-          </button>
-          <button v-if="statusFilter !== 'all'"
-            type="button"
-            class="inline-flex items-center gap-2 rounded-full border border-transparent px-3 py-2 text-sm text-slate-500 transition hover:border-slate-200 hover:bg-white hover:text-slate-700"
-            @click="clearFilters">
-            清除筛选
-          </button>
-        </div>
-      </div>
-
-      <div class="mt-5 space-y-3">
-        <div v-if="isLoading" class="text-center py-8">
-          <RefreshCw class="h-8 w-8 animate-spin mx-auto mb-2 text-gray-400" />
-          <p class="text-sm text-gray-500">正在加载任务...</p>
-        </div>
-
-        <template v-else-if="filteredTasks.length > 0">
-          <div v-for="task in filteredTasks"
-            :key="task.id"
-            class="cursor-pointer rounded-2xl border p-4 transition-all hover:-translate-y-0.5 hover:shadow-lg"
-            :class="getTaskCardClass(task)"
-            @click="handleViewTask(task)">
-            <div class="flex items-start justify-between gap-4">
-              <div class="flex-1">
-                <div class="flex items-center gap-2 mb-2">
-                  <component :is="getStatusIcon(task.status)" 
-                    :class="['h-5 w-5', getStatusIconClass(task.status)]" />
-                  <h4 class="text-base font-semibold text-slate-900">{{ task.title }}</h4>
-                  <span :class="['inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium', getTaskStatusDisplayName(task.status).color]">
-                    {{ getTaskStatusDisplayName(task.status).label }}
-                  </span>
-                  <span :class="['inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium', getPriorityDisplayName(task.priority).color]">
-                    {{ getPriorityDisplayName(task.priority).label }}
-                  </span>
-                  <span v-if="isDesignerResubmissionTask(task)" class="inline-flex items-center rounded-full bg-danger-subtle px-2.5 py-1 text-xs font-medium text-danger">
-                    已退回
-                  </span>
+      <template v-else-if="filteredTasks.length > 0">
+        <div v-for="task in filteredTasks"
+          :key="task.id"
+          class="inspection-row"
+          @click="handleViewTask(task)">
+          <div class="flex flex-col gap-1">
+            <div class="min-w-0">
+              <h4 class="mb-1 text-sm font-semibold text-slate-900">{{ task.title }}</h4>
+              <div class="mb-1.5 flex flex-wrap items-center gap-1.5">
+                <component :is="getStatusIcon(task.status)"
+                  :class="['h-3.5 w-3.5', getStatusIconClass(task.status)]" />
+                <span :class="['inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-medium', getTaskStatusDisplayName(task.status).color]">
+                  {{ getTaskStatusDisplayName(task.status).label }}
+                </span>
+                <span :class="['inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-medium', getPriorityDisplayName(task.priority).color]">
+                  {{ getPriorityDisplayName(task.priority).label }}
+                </span>
+                <span v-if="isDesignerResubmissionTask(task)" class="inline-flex items-center rounded-sm bg-danger-subtle px-1.5 py-0.5 text-xs font-medium text-danger">
+                  已退回
+                </span>
+              </div>
+              <p class="mb-1.5 text-sm text-slate-600 line-clamp-2">{{ task.description || '暂无描述' }}</p>
+              <div class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,145px),1fr))] gap-1 text-xs text-slate-500">
+                <div class="flex items-center gap-1">
+                  <Package class="h-3 w-3" />
+                  <span>{{ task.modelName }}</span>
                 </div>
-                <p class="mb-3 text-sm text-slate-600 line-clamp-2">{{ task.description || '暂无描述' }}</p>
-                <div class="grid gap-2 text-xs text-slate-500 sm:grid-cols-2 xl:grid-cols-4">
-                  <div class="flex items-center gap-1">
-                    <Package class="h-3 w-3" />
-                    <span>{{ task.modelName }}</span>
-                  </div>
-                  <div class="flex items-center gap-1">
-                    <User class="h-3 w-3" />
-                    <span>审核人 {{ task.checkerName || task.reviewerName || task.approverName || '-' }}</span>
-                  </div>
-                  <div class="flex items-center gap-1">
-                    <Clock class="h-3 w-3" />
-                    <span>当前节点 {{ getCurrentNodeLabel(task.currentNode) }}</span>
-                  </div>
-                  <div class="flex items-center gap-1">
-                    <Calendar class="h-3 w-3" />
-                    <span>创建: {{ formatDate(task.createdAt) }}</span>
-                  </div>
+                <div class="flex items-center gap-1">
+                  <User class="h-3 w-3" />
+                  <span>审核人 {{ task.checkerName || task.reviewerName || task.approverName || '-' }}</span>
                 </div>
-                <div v-if="task.returnReason || task.reviewComment" class="mt-3 rounded-xl bg-white/80 p-3 text-sm shadow-sm ring-1 ring-slate-100">
-                  <span class="text-slate-400">{{ isCanonicalReturnedTask(task) ? '退回原因' : '审核意见' }}：</span>
-                  <span class="text-slate-700">{{ task.returnReason || task.reviewComment }}</span>
+                <div class="flex items-center gap-1">
+                  <Clock class="h-3 w-3" />
+                  <span>当前节点 {{ getCurrentNodeLabel(task.currentNode) }}</span>
+                </div>
+                <div class="flex items-center gap-1">
+                  <Calendar class="h-3 w-3" />
+                  <span>创建: {{ formatDate(task.createdAt) }}</span>
                 </div>
               </div>
-              <div class="flex flex-col gap-2">
-                <button class="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-600 transition hover:bg-slate-50" 
-                  @click.stop="handleViewTask(task)">
-                  <Eye class="h-4 w-4" />
-                  查看详情
-                </button>
+              <div v-if="task.returnReason || task.reviewComment" class="mt-2 border-t border-slate-200 pt-1.5 text-xs">
+                <span class="text-slate-400">{{ isCanonicalReturnedTask(task) ? '退回原因' : '审核意见' }}：</span>
+                <span class="text-slate-700">{{ task.returnReason || task.reviewComment }}</span>
               </div>
             </div>
+            <div class="flex flex-col gap-2">
+              <button type="button" class="inspection-action self-end" :aria-label="`查看详情 ${task.title}`"
+                @click.stop="handleViewTask(task)">
+                <Eye class="h-4 w-4" />
+                查看详情
+              </button>
+            </div>
           </div>
-        </template>
-
-        <div v-else class="rounded-2xl border border-dashed border-slate-200 bg-slate-50/80 p-8 text-center">
-          <FileText class="mx-auto mb-4 h-12 w-12 text-slate-300" />
-          <h4 class="mb-2 font-medium text-slate-900">暂无编校审任务</h4>
-          <p class="mb-4 text-sm text-slate-500">
-            {{ statusFilter !== 'all' ? '当前筛选条件下没有任务' : '您还没有发起过编校审单' }}
-          </p>
-          <button v-if="statusFilter !== 'all'"
-            class="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-600 transition hover:bg-slate-50"
-            @click="clearFilters">
-            清除筛选条件
-          </button>
         </div>
+      </template>
+
+      <div v-else class="inspection-empty">
+        <p>{{ statusFilter !== 'all' ? '当前筛选条件下没有任务' : '暂无编校审任务' }}</p>
+        <button v-if="statusFilter !== 'all'" type="button" class="inspection-action" @click="clearFilters">
+          清除筛选条件
+        </button>
       </div>
     </div>
 
@@ -394,3 +288,24 @@ onMounted(() => {
     </Teleport>
   </div>
 </template>
+
+<style scoped>
+.task-filters {
+  display: flex;
+  flex-wrap: wrap;
+  padding: 5px 6px;
+  border-bottom: 1px solid var(--workbench-line);
+  gap: 2px;
+}
+.task-filters button {
+  padding: 5px 7px;
+  font-size: 12px;
+  color: var(--workbench-muted);
+}
+.task-filters button:hover { background: var(--workbench-hover); }
+.task-filters button[aria-pressed='true'] {
+  background: var(--workbench-selected);
+  color: var(--workbench-blue);
+  font-weight: 600;
+}
+</style>

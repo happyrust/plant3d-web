@@ -5,6 +5,13 @@ import type {
 import type { Vec3 } from '../domain/types';
 import type { BranNearestClearanceAnnotationCandidate } from '@/composables/useSpatialCompute';
 
+import {
+  branAnnotationPointsMm,
+  isConfirmedIntersection,
+  validBranPoint,
+  verticalFallbackLabel,
+} from '@/clearance/adapters/branClearanceEvidence';
+
 function idPart(value: unknown): string {
   return String(value ?? '')
     .trim()
@@ -52,17 +59,18 @@ const STAGGERED_PLACEMENTS: readonly Readonly<{ offsetM: number; labelT: number;
 ];
 
 function point(value: unknown): Vec3 | null {
-  const candidate = value as { x?: unknown; y?: unknown; z?: unknown } | null;
-  const values = [
-    Number(candidate?.x),
-    Number(candidate?.y),
-    Number(candidate?.z),
-  ];
-  return values.every(Number.isFinite) ? values as unknown as Vec3 : null;
+  return validBranPoint(value) ? [value.x, value.y, value.z] : null;
+}
+
+/** BRAN v1 快照与接口均为 E3D 世界毫米，设计空间同原点，无场景重定位平移。 */
+function branPointToDesignMetres([x, y, z]: Vec3): Vec3 {
+  return [x / 1000, y / 1000, z / 1000];
 }
 
 /** 来源标签的后缀：估算候选标「估算」，两条 BRAN 平行直段的中心距标明它量的是轴线间距、不是到包围盒的净距。 */
 function sourceLabelSuffix(item: BranNearestClearanceAnnotationCandidate): string {
+  const fallback = verticalFallbackLabel(item.candidate, item.provenance);
+  if (fallback) return `（${fallback}）`;
   switch (item.provenance?.method) {
     case 'sampled-object':
       return '（估算）';
@@ -93,7 +101,7 @@ export type BranExternalDimensionOptions = Readonly<{
 /**
  * BRAN 净距候选 → 只读 external 线性尺寸（与「测量」工具同一形态：a→b 尺寸线 + 线上值字）。
  * `annotation` 两端点是 **E3D 世界 mm**（两个后端、三维点选写进来的估算候选都是），
- * 调用方给 mm → Design Space 米的换算。尺寸文字带目标 noun（「WALL ≈465mm」）——
+ * 在此统一换算为设计空间米。尺寸文字带目标 noun（「WALL ≈465mm」）——
  * 自动标注的意义就是「距离哪些类型最近」，类型必须在线上直接可读。
  * 网格采样估算的候选（`provenance.accuracyClass = approximate-sampled`）值前带「≈」，
  * 来源标签带「估算」——近似值不得以精确净距的样子呈现（2026-09-11 收敛计划 D2）；
@@ -101,28 +109,30 @@ export type BranExternalDimensionOptions = Readonly<{
  */
 export function branClearanceToExternalDimensions(
   candidates: readonly BranNearestClearanceAnnotationCandidate[],
-  millimetresToDesignMetres: (point: Vec3) => Vec3,
+  millimetresToDesignMetres: (point: Vec3) => Vec3 = branPointToDesignMetres,
   options: BranExternalDimensionOptions = {},
 ): ExternalDimensionMappingResult {
   const records: ExternalDimensionRecord[] = [];
   const skipped: { id: string; reason: string }[] = [];
   for (const item of candidates) {
     const id = branClearanceDimensionId(item.targetGroup, item.candidate.refno, item.candidate.variant);
-    const start = point(item.candidate.annotation?.start_point);
-    const end = point(item.candidate.annotation?.end_point);
+    const points = branAnnotationPointsMm(item.candidate, item.provenance);
+    const start = point(points.start);
+    const end = point(points.end);
     if (!start || !end) {
       skipped.push({ id, reason: 'Missing finite annotation start/end point' });
       continue;
     }
-    const approximate = !item.provenance || item.provenance.accuracyClass.startsWith('approximate-');
+    const fallback = verticalFallbackLabel(item.candidate, item.provenance);
+    const approximate = !!fallback || !item.provenance || item.provenance.accuracyClass.startsWith('approximate-');
     const role = resolveBranCandidateRole(item, approximate);
     const labelMm = Number(item.candidate.annotation?.label_mm);
     // 垂直距口径（楼板类）：线上标「垂直」与三维最近距区分开。
-    const verticalMark = item.candidate.vertical === true ? '垂直' : '';
+    const verticalMark = fallback ? `垂直（${fallback}）` : item.candidate.vertical === true ? '垂直' : '';
     const staleMark = item.provenance?.status === 'stale' ? '（过期）' : '';
     // 精算确认的真相交（surface-to-surface + intersects）：不画 0mm 尺寸线；
     // 开启 showConfirmedIntersectionMarkers 时输出显式碰撞靶心标记 ⊗ + 抬升的「相交」标签，默认进 skipped。
-    if (item.candidate.intersects === true && item.provenance?.method === 'surface-to-surface') {
+    if (isConfirmedIntersection(item.candidate, item.provenance)) {
       if (options.showConfirmedIntersectionMarkers) {
         const at = millimetresToDesignMetres(start);
         records.push({
@@ -153,7 +163,7 @@ export function branClearanceToExternalDimensions(
       continue;
     }
     const spanMm = Math.hypot(end[0] - start[0], end[1] - start[1], end[2] - start[2]);
-    if (item.candidate.intersects === true && spanMm <= 1e-3) {
+    if (item.candidate.intersects === true && (spanMm <= 1e-3 || fallback)) {
       const at = millimetresToDesignMetres(start);
       records.push({
         id,

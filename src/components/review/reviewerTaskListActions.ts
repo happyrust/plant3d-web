@@ -6,6 +6,7 @@ type RefreshReviewerTasksOptions = {
 import type { ReviewTask } from '@/types/auth';
 
 import { reviewTaskStartReview } from '@/api/reviewApi';
+import { dockActivatePanelIfExists } from '@/composables/useDockApi';
 
 export type StartReviewerTaskOptions = {
   task: ReviewTask;
@@ -69,6 +70,7 @@ export async function startReviewerTask(options: StartReviewerTaskOptions): Prom
   });
 
   scheduleOpenReviewPanel(() => {
-    options.emitCommand('panel.review');
+    // panel.review 是开关命令，已有校审页时直接切换，避免再次打开反而关闭。
+    if (!dockActivatePanelIfExists('review')) options.emitCommand('panel.review');
   });
 }

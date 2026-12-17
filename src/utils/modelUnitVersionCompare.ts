@@ -83,13 +83,16 @@ export function buildModelUnitVersionCompareUrl(
   url.searchParams.set('compare_a', String(Math.min(compareA, compareB)));
   url.searchParams.set('compare_b', String(Math.max(compareA, compareB)));
   url.searchParams.set('compare_autorun', '1');
+  // 浏览链接带的游标会让面板优先恢复浏览，覆盖本次 A/B 直达请求。
+  url.searchParams.delete('cursor');
+  url.searchParams.delete('scope');
   return url.toString();
 }
 
 /** `DockLayout` 用：URL 要求自动跑版本对比时先把面板打开。 */
 export function shouldOpenModelUnitVersionCompareFromUrl(search: string): boolean {
   const config = readModelUnitVersionCompareUrl(search);
-  return config.autorun && config.unitRefno.length > 0;
+  return config.unitRefno.length > 0 && (config.autorun || new URLSearchParams(search).has('cursor'));
 }
 export type ModelUnitCompareSide = 'before' | 'after'
 export const DEFAULT_MODEL_UNIT_COMPARE_SIDE: ModelUnitCompareSide = 'after';
@@ -501,6 +504,8 @@ export type TreeDiffDispatchInput = {
   dbnum: number
   before: ModelVersion
   after: ModelVersion
+  /** 多单元合并时 after 借用容器身份，删除根只认实际单元。 */
+  afterUnits?: readonly ModelVersion[]
   rows: ModelUnitGeometryDiff[]
   /** A 侧几何带的直接属主表（被删节点的原父只有 A 侧知道） */
   beforeOwners?: ReadonlyMap<string, string>
@@ -529,13 +534,15 @@ export function buildTreeDiffModels(input: TreeDiffDispatchInput): TreeDiffModel
       sourceNouns: row.noun,
       ownerRefno: ownerOf(row.refno, row.status),
     }));
-  const unitRefno = input.after.unitRefno;
-  if (input.after.impactKind === 'tombstone' && !models.some((model) => model.refno === unitRefno)) {
+  const listed = new Set(models.map(model => model.refno));
+  for (const { unitRefno, unitNoun, impactKind } of input.afterUnits ?? [input.after]) {
+    if (impactKind !== 'tombstone' || listed.has(unitRefno)) continue;
+    listed.add(unitRefno);
     models.push({
       refno: unitRefno,
-      category: input.after.unitNoun,
+      category: unitNoun,
       status: 'deleted',
-      sourceNouns: input.after.unitNoun,
+      sourceNouns: unitNoun,
       ownerRefno: input.beforeOwners?.get(unitRefno),
     });
   }

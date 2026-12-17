@@ -36,11 +36,9 @@ const nodeLabel = computed(() => props.task.currentNode || '-');
 .non-returned-guidance-card {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 20px;
-  border-radius: 8px;
-  background: rgb(248 250 252 / 0.7);
-  border: 1px solid rgb(226 232 240);
+  gap: 10px;
+  padding: 12px 10px;
+  border-bottom: 1px solid var(--workbench-line);
 }
 
 .info-block {
@@ -50,23 +48,23 @@ const nodeLabel = computed(() => props.task.currentNode || '-');
 }
 
 .title {
-  font-size: 16px;
+  font-size: 13px;
   font-weight: 600;
-  margin: 0 0 8px;
+  margin: 0;
   color: rgb(15 23 42);
 }
 
 .description {
   font-size: 13px;
-  margin: 4px 0;
+  margin: 0;
   color: rgb(71 85 105);
 }
 
 .action-button {
   align-self: flex-start;
-  padding: 6px 14px;
-  border-radius: 6px;
-  background: rgb(59 130 246);
+  padding: 5px 10px;
+  border-radius: 2px;
+  background: var(--workbench-blue);
   color: white;
   font-size: 13px;
   border: none;
@@ -75,6 +73,6 @@ const nodeLabel = computed(() => props.task.currentNode || '-');
 }
 
 .action-button:hover {
-  background: rgb(37 99 235);
+  background: #075a99;
 }
 </style>

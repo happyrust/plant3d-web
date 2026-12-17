@@ -226,9 +226,7 @@ export function useNodeVersionTimeline(options: UseNodeVersionTimelineOptions = 
     if (!Number.isFinite(a) || !Number.isFinite(b) || a <= 0 || b <= 0 || a === b) {
       return '手填的 A / B 要是两个不同的会话号';
     }
-    // 手填只出现在容器撞上旧服务端时（容器没有自己的几何可跑），与抽出前一样直接落两端、不走 beforePairChange
-    beforeSesno.value = Math.min(a, b);
-    afterSesno.value = Math.max(a, b);
+    applyPair({ a: Math.min(a, b), b: Math.max(a, b) });
     return null;
   }
 

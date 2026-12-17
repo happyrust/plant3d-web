@@ -591,7 +591,7 @@ defineExpose({
   <div class="file-upload-section" v-bind="rootAttrs">
     <!-- 拖拽上传区域 -->
     <div :class="[
-           'rounded-lg border-2 border-dashed p-6 text-center transition-colors cursor-pointer',
+           'flex flex-wrap items-center gap-x-2 gap-y-1 rounded-sm border border-dashed px-2 py-2 transition-colors cursor-pointer',
            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40',
            isDragging
              ? 'border-brand bg-brand-subtle'
@@ -610,13 +610,13 @@ defineExpose({
       @drop="handleDrop"
       @keydown="handleDropzoneKeydown"
       @click="triggerFileInput">
-      <Upload class="mx-auto mb-2 h-8 w-8 text-muted-foreground" aria-hidden="true" />
+      <Upload class="h-4 w-4 text-muted-foreground" aria-hidden="true" />
       <p class="text-sm text-foreground">
-        <span v-if="canAddMore">拖拽文件到此处，或 <span class="font-medium text-brand">点击上传</span></span>
+        <span v-if="canAddMore"><span class="font-medium text-brand">选择文件</span> 或拖放到此处</span>
         <span v-else class="text-warning">已达到最大文件数量（{{ maxFiles }} 个）</span>
       </p>
-      <p class="mt-1 font-mono text-xs tabular-nums text-muted-foreground">
-        单文件最大 {{ maxSize }}MB · 最多 {{ maxFiles }} 个
+      <p class="text-xs tabular-nums text-muted-foreground">
+        最多 {{ maxFiles }} 个文件，每个不超过 {{ maxSize }} MB
       </p>
     </div>
 
@@ -643,8 +643,8 @@ defineExpose({
     </div>
 
     <!-- 文件列表 -->
-    <div v-if="modelValue.length > 0" class="mt-4 space-y-2">
-      <div class="mb-2 flex items-center justify-between gap-3">
+    <div v-if="modelValue.length > 0" class="mt-2 divide-y">
+      <div class="flex flex-wrap items-center justify-between gap-1">
         <span class="text-sm text-muted-foreground">
           已添加 <span class="font-mono tabular-nums text-foreground">{{ modelValue.length }}</span> 个文件
           <span class="font-mono tabular-nums">({{ formatAttachmentSize(totalSize) }})</span>
@@ -673,7 +673,7 @@ defineExpose({
       <div v-for="file in modelValue"
         :key="file.id"
         :class="[
-          'flex items-center gap-3 rounded-lg border p-3 transition-colors',
+          'flex items-center gap-1 border-l-2 py-1 pl-1',
           file.status === 'error' ? 'border-danger/40 bg-danger-subtle' :
           file.status === 'success' ? 'border-success/40 bg-success-subtle' :
           file.status === 'uploading' ? 'border-brand/40 bg-brand-subtle' :

@@ -1,11 +1,13 @@
-import { computed } from 'vue';
+import { computed, reactive, toRefs, watch } from 'vue';
 
 import {
   buildReviewConfirmSnapshotPayload,
   buildReviewConfirmSnapshotPayloadFromRecords,
   buildUnsavedReviewEvidencePayload,
+  confirmCurrentDataSafely,
   hasReviewEvidenceData,
   hasUnsavedReviewEvidenceChanges,
+  resolveReviewEvidenceSaveErrorMessage,
 } from '@/components/review/reviewPanelActions';
 import { useAnnotationDraftSession } from '@/composables/useAnnotationDraftSession';
 import { useReviewStore, type ConfirmedRecord } from '@/composables/useReviewStore';
@@ -17,10 +19,21 @@ import {
   type ObbAnnotationRecord,
   type RectAnnotationRecord,
 } from '@/composables/useToolStore';
+import { useUserStore } from '@/composables/useUserStore';
 
 type ConfirmSessionRecord = Parameters<typeof buildReviewConfirmSnapshotPayloadFromRecords>[0][number];
 
 export type ReviewConfirmRecordDraft = Omit<ConfirmedRecord, 'id' | 'confirmedAt'>;
+
+// 画布浮层、校审和批注处理共用一次确认。备注只保留在当前会话内，不写入本机存储。
+const editor = reactive({
+  confirmNote: '',
+  confirmSaving: false,
+  confirmError: null as string | null,
+  noteBeforeEdit: null as string | null,
+});
+let editorScope = '';
+let generation = 0;
 
 /**
  * 三处确认入口共用的草稿、已确认基线和回执戳。
@@ -34,6 +47,33 @@ export function useReviewConfirmSession(options: {
   const toolStore = useToolStore();
   const reviewStore = useReviewStore();
   const draftSession = useAnnotationDraftSession();
+  const userStore = useUserStore();
+
+  // 草稿功能关闭时仍按任务、单据、节点和操作人隔离。刷新同一任务不打断编辑。
+  watch(() => {
+    const task = reviewStore.currentTask.value;
+    return JSON.stringify([
+      draftSession.state.value.epoch, task?.id, task?.formId, task?.currentNode,
+      userStore.currentUser?.value?.id ?? userStore.currentUserId?.value,
+    ]);
+  }, (scope) => {
+    if (scope === editorScope) return;
+    editorScope = scope;
+    generation++;
+    editor.confirmNote = '';
+    editor.noteBeforeEdit = null;
+    editor.confirmSaving = false;
+    editor.confirmError = null;
+  }, { immediate: true, flush: 'sync' });
+
+  // 两个侧栏直接编辑备注。画布取消时只撤销侧栏最后一次输入之后的改动。
+  const panelNote = computed({
+    get: () => editor.confirmNote,
+    set(value: string) {
+      editor.confirmNote = value;
+      if (editor.noteBeforeEdit !== null) editor.noteBeforeEdit = value;
+    },
+  });
 
   const currentDraftConfirmPayload = computed(() => buildReviewConfirmSnapshotPayload({
     annotations: [...(toolStore.annotations?.value ?? [])],
@@ -88,6 +128,39 @@ export function useReviewConfirmSession(options: {
     };
   }
 
+  async function saveEvidence(options: {
+    hasPendingData: boolean;
+    failureMessage: string;
+    onSaved: () => void | Promise<void>;
+  }) {
+    if (editor.confirmSaving || !options.hasPendingData) return;
+    const current = generation;
+    const stamp = captureReceiptStamp();
+    const isCurrent = () => current === generation && isReceiptCurrent(stamp);
+    const note = editor.confirmNote;
+    editor.confirmSaving = true;
+    editor.confirmError = null;
+    try {
+      const saved = await confirmCurrentDataSafely({
+        hasPendingData: options.hasPendingData,
+        payload: buildConfirmRecord(note),
+        addConfirmedRecord: reviewStore.addConfirmedRecord,
+        // 保存的是整份证据，保留画布内容，避免回放中断时清空批注。
+        clearDraftData: () => {},
+        resetNote: () => {
+          if (!isCurrent() || editor.confirmNote !== note) return;
+          editor.confirmNote = '';
+          editor.noteBeforeEdit = null;
+        },
+      });
+      if (saved && isCurrent()) await options.onSaved();
+    } catch (error) {
+      if (isCurrent()) editor.confirmError = resolveReviewEvidenceSaveErrorMessage(error, options.failureMessage);
+    } finally {
+      if (current === generation) editor.confirmSaving = false;
+    }
+  }
+
   function captureReceiptStamp() {
     return draftSession.currentStamp();
   }
@@ -101,6 +174,9 @@ export function useReviewConfirmSession(options: {
   }
 
   return {
+    ...toRefs(editor),
+    panelNote,
+    saveEvidence,
     currentDraftConfirmPayload,
     confirmedSnapshotPayload,
     unsavedConfirmPayload,

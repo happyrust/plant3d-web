@@ -8,7 +8,7 @@ import type {
 
 import { UserRole } from '@/types/auth';
 
-/** 本测试环境没有 localStorage / sessionStorage 全局；U0 截图回执要写别的 scope 的本机容器，先给内存实现 */
+/** Node 25 未指定存储文件时也可能暴露空对象。截图回执测试需要可用的本机容器。 */
 vi.hoisted(() => {
   const createMemoryStorage = (): Storage => {
     const map = new Map<string, string>();
@@ -21,8 +21,8 @@ vi.hoisted(() => {
       setItem: (key: string, value: string) => { map.set(key, String(value)); },
     } as Storage;
   };
-  if (typeof globalThis.localStorage === 'undefined') vi.stubGlobal('localStorage', createMemoryStorage());
-  if (typeof globalThis.sessionStorage === 'undefined') vi.stubGlobal('sessionStorage', createMemoryStorage());
+  if (typeof globalThis.localStorage?.clear !== 'function') vi.stubGlobal('localStorage', createMemoryStorage());
+  if (typeof globalThis.sessionStorage?.clear !== 'function') vi.stubGlobal('sessionStorage', createMemoryStorage());
 });
 
 type RoRecord = { callback: ResizeObserverCallback; elements: Element[] };

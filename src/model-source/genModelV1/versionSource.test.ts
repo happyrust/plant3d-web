@@ -679,7 +679,7 @@ describe('genModelV1 ModelVersionSource：快照被服务端回收（条数上�
     let round = 0;
     const historyGenerate = vi.fn(async () => ({ task_id: `t-${++round}` }));
     const historyQuery = vi.fn(async (_key: string, tool: string) => {
-      if (tool === 'snapshot') return null;
+      if (tool === 'snapshot') return round === 2 ? { snapshot_key: _key } : null;
       return tool === 'instances' && round === 2 ? [valveRow] : [];
     }) as unknown as GenModelV1VersionApi['historyQuery'];
     const source = createGenModelV1ModelVersionSource(api({ historyGenerate, historyQuery }));
@@ -703,6 +703,55 @@ describe('genModelV1 ModelVersionSource：快照被服务端回收（条数上�
     expect(historyQuery).toHaveBeenCalledWith('24381_145018@66', 'snapshot', { signal: undefined });
     expect(geometry.refnos).toEqual([]);
     expect(geometry.handle).toBe('24381_145018@66');
+  });
+
+  it.each(['instances', 'tubes'])('loadVersion：%s 读完后快照失效，两份数据都按新句柄重读', async (first) => {
+    const tube = {
+      ...valveRow, source_refno: version.unitRefno, container_refno: version.unitRefno,
+      leave_refno: '24381_145020', arrive_refno: '24381_145021', mesh_id: 'm-tube', invalid: false,
+    };
+    const historyQuery = vi.fn(async (key: string, tool: string) => {
+      if (tool === 'snapshot') return null;
+      if (key === 'old' && tool !== first) return [];
+      return tool === 'instances' ? [valveRow] : [tube];
+    }) as unknown as GenModelV1VersionApi['historyQuery'];
+    const taskGet = vi.fn().mockResolvedValueOnce(succeeded('old')).mockResolvedValue(succeeded('new'));
+    const source = createGenModelV1ModelVersionSource(api({ historyQuery, taskGet }));
+    const geometry = await source.loadVersion(version);
+    expect(geometry.handle).toBe('new');
+    expect(geometry.refnos.sort()).toEqual(['24381_145018', '24381_145020']);
+    expect(vi.mocked(historyQuery).mock.calls.map(([key, tool]) => [key, tool])).toEqual([
+      ['old', 'instances'], ['old', 'tubes'], ['old', 'snapshot'], ['new', 'instances'], ['new', 'tubes'],
+    ]);
+  });
+
+  it('loadVersion：重建后查询失败时还新句柄，DELETE 失败也保留查询原错', async () => {
+    const failure = new Error('tubes timeout');
+    const historyQuery = vi.fn(async (key: string, tool: string) => {
+      if (tool === 'snapshot') return null;
+      if (key === 'new' && tool === 'tubes') throw failure;
+      return [];
+    }) as unknown as GenModelV1VersionApi['historyQuery'];
+    const taskGet = vi.fn().mockResolvedValueOnce(succeeded('old')).mockResolvedValue(succeeded('new'));
+    const historyDelete = vi.fn().mockRejectedValue(new Error('DELETE failed'));
+    const source = createGenModelV1ModelVersionSource(api({ historyQuery, taskGet, historyDelete }));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(source.loadVersion(version)).rejects.toBe(failure);
+      expect(historyDelete.mock.calls).toEqual([['new']]);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('loadVersion：重建失败时不对已失效的旧键再发 DELETE', async () => {
+    const historyQuery = vi.fn().mockRejectedValue(snapshotGone());
+    const historyGenerate = vi.fn().mockResolvedValueOnce({ task_id: 'first' }).mockRejectedValue(new Error('renew failed'));
+    const backend = api({ historyQuery, historyGenerate });
+    await expect(createGenModelV1ModelVersionSource(backend).loadVersion(version)).rejects.toThrow('renew failed');
+    expect(historyGenerate).toHaveBeenCalledTimes(2);
+    expect(backend.historyDelete).not.toHaveBeenCalled();
   });
 
   it('loadVersion：重建之后那一格还是没了 → 报「重建后仍取不到」，不试第三次', async () => {

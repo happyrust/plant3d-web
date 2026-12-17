@@ -326,7 +326,7 @@
               <div class="text-xs font-semibold text-muted-foreground">
                 目标类型 · {{ computeState.structureCategory === 'all' ? '半径内' : '返回' }} {{ computeState.nounFacets.length }} 类 / {{ branFacetTotal }} 个候选
               </div>
-              <div class="flex items-center gap-2 text-[11px] font-semibold">
+              <div class="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
                 <button type="button" class="text-brand hover:underline" data-testid="bran-noun-facet-all" @click="setAllBranNounFacets(true)">全选</button>
                 <button type="button" class="text-muted-foreground hover:underline" data-testid="bran-noun-facet-none" @click="setAllBranNounFacets(false)">清空</button>
                 <template v-if="refiningAll">
@@ -337,10 +337,18 @@
                   type="button"
                   :disabled="refinableDrawnCount === 0 || computeState.loading"
                   class="text-brand hover:underline disabled:cursor-not-allowed disabled:opacity-50 disabled:no-underline"
-                  title="把当前画出标注的候选全部升级为网格外表面精算（surface-clearance），并发 3、可停止"
+                  title="精算当前已标注的候选，遇到降级或过期可重测。最多同时计算 3 项，可停止"
                   data-testid="bran-refine-all"
                   @click="refineAllDrawnCandidates()">
-                  全部精算 ({{ refinableDrawnCount }})
+                  精算已标注项 ({{ refinableDrawnCount }})
+                </button>
+                <button v-if="!refiningAll && refinableListedCount > refinableDrawnCount"
+                  type="button"
+                  class="text-brand hover:underline"
+                  title="精算当前列表中可重测的候选，包括未标注项。最多同时计算 3 项，可停止"
+                  data-testid="bran-refine-listed"
+                  @click="refineAllListedCandidates()">
+                  精算列表 ({{ refinableListedCount }})
                 </button>
               </div>
             </div>
@@ -361,12 +369,15 @@
               </button>
             </div>
             <div class="mt-1.5 text-[11px] leading-relaxed text-gray-400">
-              每类最多返回 3 条，默认只标注最近 1 条；其余候选可逐条开关「标注」。已排除自身成员 {{ computeState.excludedSelfMembers }} 个。
+              每类最多返回 3 条，默认标注估算最近的 1 条。已排除自身成员 {{ computeState.excludedSelfMembers }} 个。
+              <div data-testid="bran-clearance-coverage" class="text-muted-foreground">
+                列表中 {{ unverifiedCount }} 项净距待核实<span v-if="unreturnedCount">，另有 {{ unreturnedCount }} 个候选未返回</span>。结果仅覆盖所列候选，不能排除其他构件相交。
+              </div>
             </div>
           </div>
 
           <!-- Result Table -->
-          <div v-if="computeState.warnings.length" data-testid="clearance-warnings" class="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+          <div v-if="displayWarnings.length" data-testid="clearance-warnings" class="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
             <p v-for="label in warningSummary.degraded" :key="label" data-testid="clearance-degraded-warning" class="font-bold text-amber-950">降级：{{ label }}</p>
             <p v-for="warning in warningSummary.other" :key="warning">{{ warning }}</p>
           </div>
@@ -413,9 +424,9 @@
                     </div>
                   </div>
                   <div class="ml-auto flex shrink-0 items-center gap-1">
-                    <button v-if="row.candidateKey" type="button" :data-testid="`bran-refine-${row.candidateKey}`"
-                      :disabled="computeState.refiningKeys.includes(row.candidateKey) || computeState.loading || isBranRowTargetMissing(row)"
-                      :title="isBranRowTargetMissing(row) ? '所测构件已不在场景中' : computeState.refiningKeys.includes(row.candidateKey) ? '正在进行网格外表面精算，复杂构件可能需要数秒' : '按真实三角网格精算外表面净距'"
+                    <button v-if="row.candidateKey && !row.parallel" type="button" :data-testid="`bran-refine-${row.candidateKey}`"
+                      :disabled="!canRefineCandidate(row.candidateKey)"
+                      :title="isBranTargetMissing(row.refno) ? '所测构件已不在场景中' : computeState.refiningKeys.includes(row.candidateKey) ? '正在精算' : '重新计算外表面净距'"
                       class="whitespace-nowrap rounded border border-gray-200 bg-white px-1.5 py-0.5 text-[11px] disabled:opacity-50"
                       @click="refineBranCandidate(row.candidateKey)">
                       {{ computeState.refiningKeys.includes(row.candidateKey) ? '精算中…' : '精算' }}
@@ -441,20 +452,21 @@
                     </button>
                   </div>
                 </div>
-                <div v-if="isBranScenario" :title="row.label" class="mt-1 flex items-center gap-1.5 truncate text-[11px] text-muted-foreground">
+                <div v-if="isBranScenario" :title="[row.label, ...(row.warnings ?? [])].join('\n')" class="mt-1 flex items-center gap-1.5 truncate text-[11px] text-muted-foreground">
                   <span class="shrink-0 font-mono text-[11px] tabular-nums"
-                    :title="row.intersects ? '包围盒估算相交——盒比实体大可能是假相交，点「精算」拿真实净距' : undefined"
+                    :title="row.confirmedIntersection ? row.label : row.intersects ? '估算可能相交，请核实实体几何' : undefined"
                     :class="row.intersects
                       ? 'font-semibold text-amber-600'
                       : isRowEmphasized(row, idx) ? 'font-semibold text-brand' : 'font-semibold text-foreground'">
-                    {{ formatDistanceMm(row.distanceMm) }}
+                    {{ row.approximate ? '≈' : '' }}{{ formatDistanceMm(row.distanceMm) }}
                   </span>
-                  <span v-if="row.intersects" class="inline-flex shrink-0 rounded bg-amber-100 px-1 py-0.5 align-middle text-[10px] font-bold text-amber-700">相交?</span>
+                  <span v-if="row.intersects" class="inline-flex shrink-0 rounded px-1 py-0.5 align-middle text-[10px] font-bold"
+                    :class="row.confirmedIntersection ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-700'">{{ row.confirmedIntersection ? '相交' : '相交?' }}</span>
                   <span v-if="row.exceedsRadius"
                     data-testid="bran-exceeds-radius-badge"
                     :title="computeState.queriedRadius !== null ? `当前精算或估算净距超出查询半径 (${computeState.queriedRadius} mm)` : '净距超出当前查询半径'"
                     class="inline-flex shrink-0 rounded bg-amber-100 px-1 py-0.5 align-middle text-[10px] font-bold text-amber-800">超出半径</span>
-                  <span v-if="isBranRowTargetMissing(row)" class="shrink-0 rounded bg-rose-50 px-1 py-0.5 text-[10px] font-medium text-rose-700">所测构件已不在场景中</span>
+                  <span v-if="isBranTargetMissing(row.refno)" class="shrink-0 rounded bg-rose-50 px-1 py-0.5 text-[10px] font-medium text-rose-700">所测构件已不在场景中</span>
                   <span class="truncate">{{ row.label || '-' }}</span>
                 </div>
               </div>
@@ -493,6 +505,7 @@ import { Check, ChevronDown, Loader2 } from 'lucide-vue-next';
 
 import type { SpatialComputeResultRow, SpatialComputeScenarioField } from '@/composables/useSpatialCompute';
 
+import { branAnnotationPointsMm } from '@/clearance/adapters/branClearanceEvidence';
 import { summarizeClearanceWarnings } from '@/clearance/services/clearanceContract';
 import { useClearanceStore } from '@/clearance/stores/useClearanceStore';
 import { deliveryUnitSceneRefnos } from '@/composables/deliveryUnitScene';
@@ -510,15 +523,7 @@ defineEmits<{
 }>();
 
 const spatialCompute = useSpatialCompute();
-const getWorkMeasurementSync = useGetWorkMeasurementSync();
-
-function isBranRowTargetMissing(row: SpatialComputeResultRow): boolean {
-  void getWorkMeasurementSync.spatialComputeMissingRefnos?.value;
-  return Boolean(
-    getWorkMeasurementSync.isSpatialComputeRefnoMissing?.(spatialCompute.scenarios.branNearestClearance.queriedSourceRefno)
-    || getWorkMeasurementSync.isSpatialComputeRefnoMissing?.(row.refno),
-  );
-}
+useGetWorkMeasurementSync();
 const {
   panelMode,
   activeScenario,
@@ -537,6 +542,10 @@ const {
   branRangeDistance,
   submitScenario,
   refineBranCandidate,
+  canRefineCandidate,
+  isBranTargetMissing,
+  refinableKeys,
+  refineAllListedCandidates,
   refiningAll,
   refineAllProgress,
   refineAllDrawnCandidates,
@@ -553,15 +562,20 @@ const spatialQuery = useSpatialQuery();
 const clearanceStore = useClearanceStore();
 
 const computeState = currentScenarioState;
-const warningSummary = computed(() => summarizeClearanceWarnings(computeState.value.warnings));
+const displayWarnings = computed(() => [...new Set([
+  ...computeState.value.warnings,
+  ...computeState.value.resultRows.flatMap(row => (row.warnings ?? []).map(text => `${row.refno} · ${text}`)),
+])]);
+const warningSummary = computed(() => summarizeClearanceWarnings(displayWarnings.value));
 const isBranScenario = computed(() => activeScenario.value === 'branNearestClearance');
 /** facet 上的候选总数（`noun_counts` 之和，截断前口径）。 */
 const branFacetTotal = computed(() => computeState.value.nounFacets.reduce((sum, facet) => sum + facet.count, 0));
-/** 「全部精算」按钮上的条数：当前画出标注、还不是网格精算的非平行候选（provenance 缺省 = 服务端估算）。 */
-const refinableDrawnCount = computed(() => isBranScenario.value
-  ? computeState.value.annotationCandidates.filter(item =>
-    !item.candidate.parallel && (item.provenance?.method ?? 'centerline-to-aabb') !== 'surface-to-surface').length
-  : 0);
+const refinableDrawnCount = computed(() => refinableKeys('drawn').length);
+const refinableListedCount = computed(() => refinableKeys('listed').length);
+const unverifiedCount = computed(() => computeState.value.resultRows.filter(row => !row.parallel && (row.approximate
+  || isBranTargetMissing(row.refno) || (row.candidateKey && computeState.value.candidateProvenance[row.candidateKey]?.status === 'stale'))).length);
+const unreturnedCount = computed(() => Math.max(0, branFacetTotal.value
+  - computeState.value.branGroups.reduce((sum, group) => sum + group.candidates.length, 0)));
 
 let focusTransformTimer: number | null = null;
 
@@ -612,8 +626,7 @@ function focusSourceBran(): void {
   const annotationAabb = (): Aabb | null => {
     const points: [number, number, number][] = [];
     for (const item of state.annotationCandidates) {
-      const start = item.candidate.annotation?.start_point;
-      const end = item.candidate.annotation?.end_point;
+      const { start, end } = branAnnotationPointsMm(item.candidate, item.provenance);
       if (start && end && [start.x, start.y, start.z, end.x, end.y, end.z].every(Number.isFinite)) {
         points.push([start.x, start.y, start.z], [end.x, end.y, end.z]);
       }
@@ -857,8 +870,9 @@ async function jumpToRow(row: SpatialComputeResultRow) {
     ? (computeState.value.annotationCandidates.find(item => branCandidateKey(item.targetGroup, item.candidate) === row.candidateKey)?.candidate
       ?? findBranCandidateByKey(computeState.value.branGroups, row.candidateKey)?.item)
     : undefined;
-  const start = candidate?.annotation?.start_point;
-  const end = candidate?.annotation?.end_point;
+  const { start, end } = candidate && row.candidateKey
+    ? branAnnotationPointsMm(candidate, computeState.value.candidateProvenance[row.candidateKey])
+    : { start: undefined, end: undefined };
   const nums = [start?.x, start?.y, start?.z, end?.x, end?.y, end?.z].map(Number);
   if (nums.every(Number.isFinite)) {
     const m = 500;

@@ -167,6 +167,52 @@ describe('SpatialComputePanel · BRAN 净距的类型 facet', () => {
     expect(host.querySelector('[data-testid="bran-draw-toggle-WALL:24381_11"]')?.textContent?.trim()).toBe('标注');
   });
 
+  it('精算列表包含未标注的墙，保留标注开关，跳转使用相交见证点', async () => {
+    const flyTo = vi.fn();
+    viewerContextStub.viewerRef.value = {
+      scene: { ensureRefnos: vi.fn(), setObjectsVisible: vi.fn(), setObjectsSelected: vi.fn(), getAABB: vi.fn() },
+      cameraFlight: { flyTo },
+    };
+    const point = { x: 6400, y: -3500, z: 2800 };
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json(nounGroupedResponse)).mockImplementation((url: string) => {
+      const hit = new URL(url, 'http://localhost').searchParams.get('target_refno') === '24381/11';
+      return Response.json({
+        success: true, unit: 'mm', method: 'surface_to_surface', accuracy_class: 'exact-surface', error_bound_mm: 0.5,
+        warnings: hit ? ['按重叠中心定位'] : [],
+        result: {
+          distance_mm: hit ? 0 : 200, intersects: hit, witness: hit ? 'aabb-overlap-center' : 'closest-points',
+          source_leaf_refno: '24381/145019', source_point: point, target_point: hit ? point : { ...point, z: 3000 },
+        },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    mounted = mountPanel();
+    const { host } = mounted;
+    const store = useSpatialCompute();
+    await store.submitScenario();
+    await nextTick();
+    expect(host.querySelector('[data-testid="bran-refine-all"]')?.textContent).toContain('精算已标注项 (2)');
+    const listed = host.querySelector<HTMLButtonElement>('[data-testid="bran-refine-listed"]')!;
+    expect(listed.textContent).toContain('精算列表 (3)');
+    const coverage = host.querySelector('[data-testid="bran-clearance-coverage"]')!;
+    expect(coverage.textContent).toContain('3 项净距待核实');
+    expect(coverage.textContent).toContain('7 个候选未返回');
+    listed.click();
+    await vi.waitFor(() => expect(coverage.textContent).toContain('0 项净距待核实'));
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(rowStates(host)[0]).toBe('24381_11|false');
+    const first = host.querySelector<HTMLElement>('[data-testid="bran-result-row"]')!;
+    expect(first.textContent).toContain('相交');
+    expect(first.textContent).not.toContain('相交?');
+    expect(first.textContent).toContain('近似定位');
+    expect(host.querySelector('[data-testid="clearance-warnings"]')?.textContent).toContain('24381_11 · 按重叠中心定位');
+    first.querySelectorAll('button')[2]!.click();
+    await vi.waitFor(() => expect(flyTo).toHaveBeenCalledWith({
+      aabb: [5900, -4000, 2300, 6900, -3000, 3300], fit: true, duration: 0.8,
+    }));
+    viewerContextStub.viewerRef.value = null;
+  });
+
   it('点 chip 只在前端过滤：行与标注候选跟着桶进出，fetch 不重发；清空后给出提示；行上的「标注」开关逐条切', async () => {
     mounted = mountPanel();
     const { host } = mounted;

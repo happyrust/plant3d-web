@@ -1,19 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 
-import {
-  Calendar,
-  CheckCircle2,
-  Clock3,
-  FileText,
-  GitBranch,
-  Info,
-  Package,
-  Ruler,
-  RefreshCw,
-  User,
-  XCircle,
-} from 'lucide-vue-next';
+import { RefreshCw } from 'lucide-vue-next';
 
 import AssociatedFilesList from './AssociatedFilesList.vue';
 import {
@@ -93,20 +81,6 @@ const showReturnedPanel = computed(() => {
   if (!latestSubmitTimestamp.value || !latestReturnTimestamp.value) return true;
   return latestReturnTimestamp.value > latestSubmitTimestamp.value;
 });
-const latestReturnStep = computed<WorkflowStep | null>(() => {
-  const metadata = returnedMetadata.value;
-  if (metadata.latestReturnStep) return metadata.latestReturnStep;
-  if (!metadata.returnReason) return null;
-
-  return {
-    node: metadata.returnNode ?? taskView.value.currentNode ?? 'sj',
-    action: 'return',
-    operatorId: '',
-    operatorName: taskView.value.approverName || taskView.value.checkerName || taskView.value.reviewerName || '系统',
-    comment: metadata.returnReason,
-    timestamp: taskView.value.updatedAt,
-  };
-});
 
 /** 预览面板在主界面 dock 中，详情弹窗会遮挡它，因此打开预览后关闭弹窗 */
 function handlePreviewAttachment(attachment: ReviewAttachment): void {
@@ -122,42 +96,34 @@ const detailRows = computed(() => [
   {
     label: '模型名称',
     value: taskView.value.modelName || '未提供',
-    icon: Package,
   },
   {
     label: '发起人',
     value: taskView.value.requesterName || '-',
-    icon: User,
   },
   {
     label: '校核人',
     value: taskView.value.checkerName || taskView.value.reviewerName || '-',
-    icon: User,
   },
   {
     label: '审核人',
     value: taskView.value.approverName || '-',
-    icon: User,
   },
   {
     label: '当前节点',
     value: formatWorkflowNode(taskView.value.currentNode),
-    icon: GitBranch,
   },
   {
     label: '创建时间',
     value: formatDateTime(taskView.value.createdAt),
-    icon: Calendar,
   },
   {
     label: '更新时间',
     value: formatDateTime(taskView.value.updatedAt),
-    icon: Clock3,
   },
   {
     label: '截止时间',
     value: taskView.value.dueDate ? formatDateTime(taskView.value.dueDate) : '未设置',
-    icon: Calendar,
   },
 ]);
 
@@ -256,21 +222,6 @@ function getHistoryActionClass(action: WorkflowStep['action'] | string): string 
   }
 }
 
-function getHistoryMarkerClass(action: WorkflowStep['action'] | string): string {
-  switch (action) {
-    case 'submit':
-      return 'border-brand bg-brand-subtle';
-    case 'return':
-      return 'border-danger bg-danger-subtle';
-    case 'approve':
-      return 'border-success bg-success-subtle';
-    case 'reject':
-      return 'border-warning bg-warning-subtle';
-    default:
-      return 'border-slate-300 bg-slate-100';
-  }
-}
-
 async function loadWorkflowHistory() {
   isLoadingHistory.value = true;
   workflowError.value = null;
@@ -336,205 +287,162 @@ onMounted(() => {
 <template>
   <Dialog v-model:open="open"
     title="任务详情"
-    panel-class="max-w-[64rem]"
-    body-class="space-y-6 max-h-[78vh] overflow-y-auto px-6 py-5"
+    panel-class="inspection-pane flex max-h-[90dvh] max-w-[60rem] flex-col rounded-sm"
+    header-class="shrink-0 items-center gap-2 border-border px-4 py-2"
+    body-class="min-h-0 overflow-y-auto p-0"
     @close="emit('close')">
     <template #title="{ titleId }">
-      <div class="flex min-w-0 items-start justify-between gap-4">
-        <div class="min-w-0">
-          <p class="text-xs font-semibold uppercase tracking-[0.2em] text-slate-400">Task detail</p>
-          <h2 :id="titleId" class="mt-2 truncate text-xl font-semibold text-slate-900">{{ task.title }}</h2>
-          <p class="mt-2 text-sm text-slate-500">{{ taskSummary }}</p>
-        </div>
-        <div class="flex flex-wrap items-center justify-end gap-2">
-          <span :class="['inline-flex items-center rounded-full px-3 py-1 text-xs font-medium', taskStatus.color]">
-            {{ taskStatus.label }}
-          </span>
-          <span :class="['inline-flex items-center rounded-full px-3 py-1 text-xs font-medium', priorityDisplay.color]">
-            {{ priorityDisplay.label }}
-          </span>
+      <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+        <h2 :id="titleId" class="min-w-0 truncate text-sm font-semibold" :title="task.title">{{ task.title }}</h2>
+        <span class="text-xs text-muted-foreground">{{ taskSummary }}</span>
+        <div class="ml-auto flex shrink-0 gap-1.5 text-xs font-medium">
+          <span :class="['px-1.5 py-0.5', taskStatus.color]">{{ taskStatus.label }}</span>
+          <span :class="['px-1.5 py-0.5', priorityDisplay.color]">优先级 {{ priorityDisplay.label }}</span>
         </div>
       </div>
     </template>
 
-    <div v-if="showReturnedPanel" class="rounded-2xl border border-danger bg-danger-subtle p-4">
-      <div class="flex items-start gap-3">
-        <XCircle class="mt-0.5 h-5 w-5 shrink-0 text-danger" />
-        <div class="space-y-2 text-sm text-danger">
-          <p class="font-semibold">退回信息</p>
-          <p>
-            <span class="font-medium text-danger">退回节点：</span>
-            {{ formatWorkflowNode(returnedMetadata.returnNode || props.task.currentNode) }}
-          </p>
-          <p>
-            <span class="font-medium text-danger">退回原因：</span>
-            {{ returnedMetadata.returnReason || '未填写' }}
-          </p>
-          <div class="flex flex-wrap items-center gap-3 pt-1">
-            <button v-if="canResubmit"
-              type="button"
-              class="inline-flex items-center gap-2 rounded-xl bg-warning px-4 py-2 text-sm font-medium text-white transition hover:bg-warning disabled:cursor-not-allowed disabled:bg-warning"
-              :disabled="resubmitLoading"
-              @click="handleResubmit">
-              <RefreshCw :class="['h-4 w-4', resubmitLoading && 'animate-spin']" />
-              {{ resubmitLoading ? '再次提交中...' : '再次提交' }}
-            </button>
-            <span v-if="resubmitError" class="text-sm text-danger">{{ resubmitError }}</span>
-          </div>
-        </div>
-      </div>
-    </div>
+    <section v-if="showReturnedPanel" class="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-l-[3px] border-l-amber-600 bg-amber-50/70 px-4 py-2">
+      <h3 class="shrink-0 font-semibold text-amber-900">退回信息</h3>
+      <p>退回节点：{{ formatWorkflowNode(returnedMetadata.returnNode || props.task.currentNode) }}</p>
+      <p class="min-w-0 flex-auto basis-64 whitespace-pre-wrap">退回原因：{{ returnedMetadata.returnReason || '未填写' }}</p>
+      <button v-if="canResubmit"
+        type="button"
+        class="inline-flex items-center gap-1 rounded-sm bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+        :disabled="resubmitLoading"
+        @click="handleResubmit">
+        <RefreshCw :class="['h-3.5 w-3.5', resubmitLoading && 'animate-spin']" />
+        {{ resubmitLoading ? '再次提交中...' : '再次提交' }}
+      </button>
+      <p v-if="resubmitError" role="alert" class="basis-full text-danger">{{ resubmitError }}</p>
+    </section>
 
-    <section class="grid gap-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
-      <div class="space-y-6">
-        <div class="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
-          <div class="mb-4 flex items-center gap-2 text-sm font-semibold text-slate-900">
-            <Info class="h-4 w-4 text-slate-500" />
-            完整任务信息
-          </div>
-          <div class="grid gap-4 sm:grid-cols-2">
-            <div v-for="row in detailRows" :key="row.label" class="rounded-xl bg-white px-4 py-3 shadow-sm ring-1 ring-slate-100">
-              <div class="flex items-center gap-2 text-xs font-medium uppercase tracking-[0.18em] text-slate-400">
-                <component :is="row.icon" class="h-3.5 w-3.5" />
-                <span>{{ row.label }}</span>
-              </div>
-              <p class="mt-2 break-words text-sm font-medium text-slate-800">{{ row.value }}</p>
+    <section class="grid items-start gap-4 px-4 py-3 md:grid-cols-2">
+      <div class="min-w-0 space-y-3">
+        <section>
+          <h3 class="inspection-section">完整任务信息</h3>
+          <dl class="divide-y border-b">
+            <div v-for="row in detailRows" :key="row.label" class="grid grid-cols-[minmax(80px,30%)_1fr] items-baseline gap-2 px-2 py-1">
+              <dt class="text-xs text-muted-foreground">{{ row.label }}</dt>
+              <dd>{{ row.value }}</dd>
             </div>
-          </div>
-        </div>
+          </dl>
+        </section>
 
-        <div class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div class="mb-3 flex items-center gap-2 text-sm font-semibold text-slate-900">
-            <FileText class="h-4 w-4 text-slate-500" />
-            描述
-          </div>
-          <p class="whitespace-pre-wrap break-words text-sm leading-6 text-slate-600">{{ task.description || '暂无描述' }}</p>
-        </div>
+        <section>
+          <h3 class="inspection-section">描述</h3>
+          <p class="whitespace-pre-wrap px-2 py-1.5 text-slate-700">{{ task.description || '暂无描述' }}</p>
+        </section>
 
-        <div class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div class="mb-3 flex items-center gap-2 text-sm font-semibold text-slate-900">
-            <Package class="h-4 w-4 text-slate-500" />
-            构件列表
-            <span class="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">{{ componentCount }}</span>
-          </div>
-          <div v-if="task.components.length" class="space-y-2">
-            <div v-for="component in task.components"
+        <section>
+          <h3 class="inspection-section">构件列表 <span class="font-normal text-muted-foreground">{{ componentCount }} 个</span></h3>
+          <ul v-if="task.components.length" class="list-none divide-y border-b">
+            <li v-for="component in task.components"
               :key="component.id"
-              class="flex flex-wrap items-center gap-2 rounded-xl bg-slate-50 px-3 py-2 text-sm text-slate-700">
-              <span class="font-medium text-slate-900">{{ component.name }}</span>
-              <span class="rounded-full bg-white px-2 py-0.5 text-xs text-slate-500">{{ component.refNo }}</span>
-              <span v-if="component.type" class="text-xs text-slate-400">{{ component.type }}</span>
-            </div>
-          </div>
-          <p v-else class="text-sm text-slate-500">暂无构件信息</p>
-        </div>
+              class="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-2 py-1.5">
+              <span class="flex-1 basis-24 font-medium">{{ component.name }}</span>
+              <span class="font-mono text-xs text-muted-foreground">{{ component.refNo }}</span>
+              <span v-if="component.type" class="text-xs text-muted-foreground">{{ component.type }}</span>
+            </li>
+          </ul>
+          <p v-else class="px-2 py-2 text-xs text-muted-foreground">暂无构件信息</p>
+        </section>
 
         <AssociatedFilesList :attachments="taskView.attachments ?? []"
           title="附件"
-          description="PDF / Word / 图片可在预览面板中查看，其余格式下载后查看"
+          :description="attachmentCount ? 'PDF / Word / 图片可在预览面板中查看，其余格式下载后查看' : ''"
           empty-text="暂无附件"
+          empty-hint=""
           :previewable="true"
           @preview="handlePreviewAttachment" />
       </div>
 
-      <div class="space-y-4">
-        <div class="flex items-center justify-between gap-3">
-          <div class="flex items-center gap-2 text-sm font-semibold text-slate-900">
-            <GitBranch class="h-4 w-4 text-slate-500" />
-            工作流历史时间线
-          </div>
-          <button type="button"
-            class="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 transition hover:bg-slate-50"
+      <div class="order-first min-w-0 space-y-2">
+        <div class="inspection-section !py-0.5">
+          <h3>工作流历史时间线</h3>
+          <button type="button" class="inspection-action font-normal"
+            aria-label="刷新流转历史"
             :disabled="isLoadingHistory"
             @click="loadWorkflowHistory">
-            <RefreshCw :class="['h-4 w-4', isLoadingHistory && 'animate-spin']" />
+            <RefreshCw :class="['h-3.5 w-3.5', isLoadingHistory && 'animate-spin']" />
             刷新
           </button>
         </div>
 
-        <div v-if="workflowError" class="rounded-2xl border border-warning bg-warning-subtle px-4 py-3 text-sm text-warning">
+        <div v-if="workflowError" class="border-l-2 border-warning px-2 py-1 text-xs text-warning">
           {{ workflowError }}
         </div>
 
-        <div class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div v-if="isLoadingHistory" class="flex items-center justify-center gap-2 py-10 text-sm text-slate-500">
+        <div class="border-b">
+          <div v-if="isLoadingHistory" class="flex items-center justify-center gap-2 py-3 text-xs text-muted-foreground">
             <RefreshCw class="h-4 w-4 animate-spin" />
             <span>正在加载工作流历史...</span>
           </div>
-          <div v-else-if="workflowHistory.length === 0" class="py-10 text-center text-sm text-slate-500">
+          <div v-else-if="workflowHistory.length === 0" class="px-2 pb-2 text-xs text-muted-foreground">
             暂无工作流历史记录
           </div>
-          <ol v-else class="relative space-y-4 before:absolute before:bottom-2 before:left-[0.55rem] before:top-2 before:w-px before:bg-slate-200">
+          <ol v-else class="list-none divide-y">
             <li v-for="(step, index) in workflowHistory"
               :key="`${step.action}-${step.timestamp}-${index}`"
-              class="relative pl-8">
-              <span class="absolute left-0 top-1 inline-flex h-5 w-5 items-center justify-center rounded-full border-2"
-                :class="getHistoryMarkerClass(step.action)" />
-              <div class="rounded-xl bg-slate-50 px-4 py-3 ring-1 ring-slate-100">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <span :class="['inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium', getHistoryActionClass(step.action)]">
-                      {{ getHistoryActionLabel(step.action) }}
-                    </span>
-                    <span class="text-sm font-medium text-slate-900">{{ formatWorkflowNode(step.node) }}</span>
-                  </div>
-                  <span class="text-xs text-slate-400">{{ formatDateTime(step.timestamp) }}</span>
-                </div>
-                <p class="mt-2 text-sm text-slate-700">操作人：{{ step.operatorName || step.operatorId || '系统' }}</p>
-                <p v-if="step.comment" class="mt-2 rounded-lg bg-white px-3 py-2 text-sm text-slate-600">备注：{{ step.comment }}</p>
+              class="space-y-1 px-2 py-2 first:pt-0">
+              <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span :class="['px-1.5 py-0.5 text-xs font-medium', getHistoryActionClass(step.action)]">
+                  {{ getHistoryActionLabel(step.action) }}
+                </span>
+                <span class="font-medium">{{ formatWorkflowNode(step.node) }}</span>
+                <span class="ml-auto text-xs text-muted-foreground">{{ formatDateTime(step.timestamp) }}</span>
               </div>
+              <p class="text-xs text-muted-foreground">操作人：{{ step.operatorName || step.operatorId || '系统' }}</p>
+              <p v-if="step.comment" class="whitespace-pre-wrap">备注：{{ step.comment }}</p>
             </li>
           </ol>
         </div>
 
-        <div class="flex items-center justify-between gap-3">
-          <div class="flex items-center gap-2 text-sm font-semibold text-slate-900">
-            <Ruler class="h-4 w-4 text-slate-500" />
-            已确认测量回放
-          </div>
-          <button type="button"
-            class="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 transition hover:bg-slate-50"
+        <div class="inspection-section !py-0.5">
+          <h3>已确认测量回放</h3>
+          <button type="button" class="inspection-action font-normal"
+            aria-label="刷新已确认测量"
             :disabled="isLoadingConfirmedRecords"
             @click="loadConfirmedRecords">
-            <RefreshCw :class="['h-4 w-4', isLoadingConfirmedRecords && 'animate-spin']" />
+            <RefreshCw :class="['h-3.5 w-3.5', isLoadingConfirmedRecords && 'animate-spin']" />
             刷新
           </button>
         </div>
 
-        <div v-if="confirmedRecordsError" class="rounded-2xl border border-warning bg-warning-subtle px-4 py-3 text-sm text-warning">
+        <div v-if="confirmedRecordsError" class="border-l-2 border-warning px-2 py-1 text-xs text-warning">
           {{ confirmedRecordsError }}
         </div>
 
-        <div class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div v-if="isLoadingConfirmedRecords" class="flex items-center justify-center gap-2 py-10 text-sm text-slate-500">
+        <div class="border-b">
+          <div v-if="isLoadingConfirmedRecords" class="flex items-center justify-center gap-2 py-3 text-xs text-muted-foreground">
             <RefreshCw class="h-4 w-4 animate-spin" />
             <span>正在加载确认测量...</span>
           </div>
-          <div v-else-if="measurementRecords.length === 0" class="py-10 text-center text-sm text-slate-500">
+          <div v-else-if="measurementRecords.length === 0" class="px-2 pb-2 text-xs text-muted-foreground">
             暂无已确认测量记录
           </div>
-          <div v-else class="space-y-3" data-testid="task-review-detail-measurements">
+          <div v-else class="divide-y" data-testid="task-review-detail-measurements">
             <div v-for="record in measurementRecords"
               :key="record.id"
-              class="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+              class="px-2 py-2 first:pt-0">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div class="text-sm font-semibold text-slate-900">{{ record.measurements.length }} 条测量</div>
                   <div class="mt-1 text-xs text-slate-500">确认时间：{{ formatDateTime(record.confirmedAt) }}</div>
                 </div>
-                <span class="rounded-full bg-slate-900 px-2.5 py-1 text-xs font-medium text-white">
+                <span class="font-mono text-xs text-muted-foreground">
                   {{ record.formId || record.taskId || '未绑定谱系' }}
                 </span>
               </div>
-              <div v-if="record.note?.trim()" class="mt-2 rounded-lg bg-white px-3 py-2 text-xs text-slate-600">
+              <div v-if="record.note?.trim()" class="mt-1 whitespace-pre-wrap">
                 备注：{{ record.note }}
               </div>
-              <div class="mt-3 space-y-2">
+              <div class="mt-2 divide-y border-t">
                 <div v-for="measurement in record.measurements"
                   :key="measurement.id"
-                  class="rounded-lg border border-slate-200 bg-white px-3 py-2">
+                  class="py-1.5">
                   <div class="flex flex-wrap items-center gap-2">
-                    <span class="rounded-full bg-success-subtle px-2 py-0.5 text-xs font-medium text-success">
+                    <span class="font-medium text-foreground">
                       {{ formatMeasurementKind(measurement.kind) }}
                     </span>
                     <span class="text-xs text-slate-400">{{ measurement.id }}</span>

@@ -97,7 +97,7 @@ function controllerStub() {
     browseBadge: vi.fn((text: string) => { badges.push(text); }),
     browseExit: vi.fn(),
     replaceSide: vi.fn(),
-    open: vi.fn(async () => undefined),
+    open: vi.fn(async () => true),
   } as unknown as ModelUnitCompareBrowseApi & Pick<ModelUnitCompareController, 'open'>;
   return { api, shows, pending, missing, badges };
 }
@@ -213,6 +213,136 @@ describe('useVersionFrames：取数时机（Requirement 3.3、3.4、3.5）', () 
     frames.cursorChanged(10, 'click');
     await settle();
     expect(shows.map((s) => s.sesno)).toEqual([12, 10]);
+  });
+});
+
+describe('useVersionFrames：版本对比联动回归', () => {
+  it('进浏览保留两钉，复用已有帧，换 A 只替换 A 并同步新视图，清钉回原游标', async () => {
+    const { source, calls } = sourceWith((call) => ok(call));
+    const { api, shows } = controllerStub();
+    const onCompare = vi.fn();
+    const closeCompare = vi.fn();
+    const frames = useVersionFrames({ source, controller: api, onCompare, closeCompare, schedule: fakeSchedule() });
+    await frames.enterBrowse(contextOf({ pins: { a: 10, b: 15 } }));
+    expect(shows.at(-1)?.diffRows).toBeUndefined();
+    await frames.enterCompare();
+    expect(api.open).toHaveBeenCalledTimes(1);
+    expect(calls.map((call) => call.sesno)).toEqual([10, 15]);
+    expect(onCompare.mock.calls[0]?.[0].treeContext).toMatchObject({ fromSesno: 10, toSesno: 15 });
+    frames.pinsChanged({ a: 12, b: 15 });
+    await settle();
+    await settle();
+    expect(calls.map((call) => call.sesno)).toEqual([10, 15, 12]);
+    expect(api.replaceSide).toHaveBeenCalledWith('before', expect.objectContaining({ sesno: 12 }),
+      expect.objectContaining({ before: expect.objectContaining({ sesno: 12 }), after: expect.objectContaining({ sesno: 15 }) }),
+      expect.any(Function));
+    expect(onCompare.mock.calls.at(-1)?.[0].treeContext).toMatchObject({ fromSesno: 12, toSesno: 15 });
+    expect(api.open).toHaveBeenCalledTimes(1);
+    frames.pinsChanged({ a: null, b: null });
+    await settle();
+    expect(closeCompare).toHaveBeenCalledOnce();
+    expect(frames.mode.value).toBe('browse');
+    expect(api.browseEnter).toHaveBeenCalledTimes(2);
+    expect(shows.at(-1)).toMatchObject({ sesno: 10, diffRows: undefined });
+  });
+
+  it('三维打开失败时不发差异树，换钉要重新打开两侧', async () => {
+    const { source } = sourceWith((call) => ok(call));
+    const { api } = controllerStub();
+    vi.mocked(api.open).mockResolvedValueOnce(false);
+    const onCompare = vi.fn();
+    const frames = useVersionFrames({ source, controller: api, onCompare, schedule: fakeSchedule() });
+    await frames.enterBrowse(contextOf({ pins: { a: 10, b: 15 } }));
+    await frames.enterCompare();
+    expect(onCompare).not.toHaveBeenCalled();
+    frames.pinsChanged({ a: 12, b: 15 });
+    await settle();
+    await settle();
+    expect(api.open).toHaveBeenCalledTimes(2);
+    expect(api.replaceSide).not.toHaveBeenCalled();
+    expect(onCompare).toHaveBeenCalledTimes(1);
+  });
+
+  it('UNIT_NOT_PRESENT 的一侧保留 tombstone 身份', async () => {
+    const { frames, api } = setup({
+      respond: (call) => call.sesno === 15
+        ? Promise.reject(new HistoryQueryError('UNIT_NOT_PRESENT', { status: 404, reason: 'deleted' }))
+        : ok(call),
+    });
+    await frames.enterBrowse(contextOf({ pins: { a: 10, b: 15 } }));
+    await frames.enterCompare();
+    const detail = vi.mocked(api.open).mock.calls[0]?.[0];
+    expect(detail?.after.version.impactKind).toBe('tombstone');
+    expect(detail?.before.version.impactKind).toBe('mesh');
+    expect(detail?.rows.map((row) => row.status)).toEqual(['deleted']);
+  });
+
+  it('切钉后旧请求晚到，已打开的新对比不重建', async () => {
+    let release!: () => void;
+    const { frames, api } = setup({
+      respond: (call) => call.sesno === 15
+        ? new Promise((resolve) => { release = () => resolve(ok(call)); })
+        : ok(call),
+    });
+    await frames.enterBrowse(contextOf({ pins: { a: 10, b: 15 } }));
+    const first = frames.enterCompare();
+    frames.pinsChanged({ a: 10, b: 12 });
+    await settle();
+    await settle();
+    release();
+    await first;
+    expect(api.open).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.open).mock.calls[0]?.[0].after.sesno).toBe(12);
+  });
+
+  it('子树只装成功的变化单元，最新版本撤掉历史层，不照搬上一对版本的分组', async () => {
+    const { frames, source, shows, api, badges } = setup({
+      respond: (call) => call.unitRefno === '1_3' ? Promise.reject(new Error('offline')) : ok(call),
+    });
+    vi.mocked(source.diffSummary).mockResolvedValue(summaryWith([
+      { unitRefno: '1_2', added: 1, deleted: 0, modified: 0 },
+      { unitRefno: '1_3', added: 1, deleted: 0, modified: 0 },
+    ]));
+    await frames.enterBrowse(contextOf({ rootRefno: '1_1', scope: 'subtree', latest: 15 }));
+    expect(source.diffSummary).toHaveBeenCalledWith(8000, '1_1', 10, 15, 'subtree');
+    expect(shows[0]).toMatchObject({ sesno: 10, units: 1 });
+    expect(vi.mocked(api.browseShow).mock.calls[0]?.[0].units[0]?.unitRefno).toBe('1_2');
+    expect(badges.at(-1)).toContain('1 个单元加载失败');
+    frames.cursorChanged(15, 'click');
+    await settle();
+    expect(shows.at(-1)).toMatchObject({ sesno: 15, units: 0 });
+    expect(badges.at(-1)).toContain('最新版本');
+  });
+
+  it('子树确认全部查询后保留当前游标的所有帧，超过缓存上限也不漏装', async () => {
+    const { frames, source, shows } = setup();
+    vi.mocked(source.diffSummary).mockResolvedValue(summaryWith(
+      Array.from({ length: 21 }, (_, i) => ({ unitRefno: `1_${i}`, added: 1, deleted: 0, modified: 0 })),
+    ));
+    await frames.enterBrowse(contextOf({ rootRefno: '1_1', scope: 'subtree', latest: 15 }));
+    frames.answerConfirm('all');
+    for (let i = 0; i < 12; i++) await settle();
+    expect(shows.at(-1)).toMatchObject({ sesno: 10, units: 21 });
+    expect(frames.debug.value.cacheKeys).toBe(21);
+    frames.cursorChanged(15, 'click');
+    await settle();
+    expect(frames.debug.value.cacheKeys).toBeLessThanOrEqual(12);
+  });
+
+  it('旧会话的并发上限返回后不会重新挂载，重进后的游标仍能拖动', async () => {
+    const { frames, source, calls, api, schedule } = setup();
+    let finish!: (limit: number) => void;
+    vi.mocked(source.readRealtimeLimit!).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const pending = frames.enterBrowse(contextOf());
+    await frames.exitBrowse();
+    finish(4);
+    await pending;
+    expect(api.browseEnter).not.toHaveBeenCalled();
+    await frames.enterBrowse(contextOf());
+    frames.cursorChanged(12, 'drag');
+    schedule.fire(150);
+    await settle();
+    expect(calls.map((call) => call.sesno)).toEqual([10, 12]);
   });
 });
 

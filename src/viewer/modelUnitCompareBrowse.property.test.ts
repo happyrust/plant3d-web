@@ -43,6 +43,8 @@ class FakeLayer {
   raycastObject(): null { return null; }
   setObjectMaterial(): void { /* 属性测试不看着色 */ }
   dispose(): void { this.disposed = true; }
+  removeObjects(ids: string[]): number { return ids.filter((id) => this.objects.delete(id)).length; }
+  recompile(): void {}
   asLayer(): DTXLayer { return this as unknown as DTXLayer; }
 }
 
@@ -135,6 +137,8 @@ describe('Property 14: 相同 geometryKey 不重装', () => {
         const lastKey = new Map<string, string | null>();
         let expected = 0;
         for (const frame of frames) {
+          // 每一帧是完整的历史单元集合，离开本帧的单元已从隔离层撤下。
+          for (let i = frame.keys.length; i < unitCount; i++) lastKey.delete(`1_${i + 1}`);
           const detail: BrowseFrameDetail = {
             dbnum: 8000,
             sesno: frame.sesno,
@@ -161,7 +165,10 @@ describe('Property 14: 相同 geometryKey 不重装', () => {
           let previous: string | null | undefined;
           for (const frame of frames) {
             const key = frame.keys[i];
-            if (key === undefined) continue;
+            if (key === undefined) {
+              previous = undefined;
+              continue;
+            }
             if (previous === undefined || key === null || previous === null || previous !== key) unitExpected += 1;
             previous = key;
           }

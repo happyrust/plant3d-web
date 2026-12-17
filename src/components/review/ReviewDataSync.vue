@@ -170,9 +170,9 @@ async function importFromFile(event: Event) {
 </script>
 
 <template>
-  <div class="rounded-md border border-border bg-background p-3">
+  <div class="min-w-0">
     <div class="flex items-center justify-between">
-      <div class="text-sm font-semibold">数据同步（后端）</div>
+      <div class="text-sm font-semibold">服务器数据同步</div>
       <label class="flex items-center gap-2 text-xs text-muted-foreground">
         <input v-model="syncOverwrite" type="checkbox" />
         导入覆盖
@@ -184,25 +184,25 @@ async function importFromFile(event: Event) {
         :disabled="syncExporting"
         @click="exportFromServer">
         <Download class="h-3.5 w-3.5" />
-        导出(后端)
+        导出 JSON
       </button>
       <label class="flex h-8 flex-1 items-center justify-center gap-1 rounded-md border border-input bg-background text-xs hover:bg-muted disabled:opacity-50 cursor-pointer"
         :class="{ 'opacity-50 pointer-events-none': syncImporting }">
         <FileText class="h-3.5 w-3.5" />
-        导入(后端)
+        导入 JSON
         <input type="file" accept=".json,application/json" class="hidden" @change="importFromFile" />
       </label>
     </div>
     <div class="mt-2 text-xs text-muted-foreground">
-      说明：导出/导入走 `/api/review/sync/export|import`；勾选“导入覆盖”会用文件中的任务与记录覆盖同标识现有数据，未勾选时保留现有数据并跳过重复项。
+      勾选后会覆盖同标识的任务和记录，未勾选时保留现有数据并跳过重复项。
     </div>
     <div class="mt-1 text-xs text-muted-foreground">
-      导入成功后会刷新当前工作台任务、确认记录与相关上下文，优先保留当前选中的任务焦点。
+      导入成功后会刷新当前工作台任务和确认记录。
     </div>
-    <div v-if="currentTask" class="mt-2 rounded-md bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground">
+    <div v-if="currentTask" class="mt-2 text-xs text-muted-foreground">
       当前同步上下文：<span class="font-medium text-foreground">{{ currentTaskTitle }}</span>
       <span v-if="currentTaskFormId"> · Form ID {{ currentTaskFormId }}</span>
-      <span v-else> · 未绑定正式 formId，将仅按任务 ID 尝试重新挂载上下文</span>
+      <span v-else> · 未绑定单据，将按任务 ID 恢复</span>
     </div>
     <div v-if="syncError" class="mt-2 text-xs text-danger">{{ syncError }}</div>
   </div>

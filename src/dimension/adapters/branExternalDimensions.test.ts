@@ -159,7 +159,7 @@ describe('branClearanceToExternalDimensions', () => {
     ]);
   });
 
-  it('精算确认的真相交不画净距线（进 skipped，由列表的「相交?」徽标表达）', () => {
+  it('精算确认的真相交不画净距线（进 skipped，由列表的「相交」徽标表达）', () => {
     const result = branClearanceToExternalDimensions([{
       targetGroup: 'WALL', index: 0,
       provenance: { method: 'surface-to-surface', accuracyClass: 'exact-surface' },
@@ -222,6 +222,41 @@ describe('branClearanceToExternalDimensions', () => {
           { at: [1, 2, 3], shape: 'cross' },
           { at: [1, 2, 3], shape: 'circle', radiusPx: 6 },
         ],
+      },
+    });
+  });
+
+  it.each(['current', 'stale'] as const)('老快照按精算见证点定位且只为有效相交画确认靶心（%s）', status => {
+    const witness = { x: 6175, y: -8500, z: 150 };
+    const result = branClearanceToExternalDimensions([{
+      targetGroup: 'PANE', index: 0,
+      provenance: { method: 'surface-to-surface', accuracyClass: 'exact-surface', status },
+      candidate: {
+        refno: '24381_35639', noun: 'PANE', distance_mm: 0, intersects: true,
+        nearest: { source_point: witness, target_point: witness, vector: { dx: 0, dy: 0, dz: 0 } },
+        annotation: { start_point: { x: 1, y: 2, z: 3 }, end_point: { x: 4, y: 5, z: 6 }, label_mm: 0 },
+      },
+    }], undefined, { showConfirmedIntersectionMarkers: true });
+    expect(result.records[0]?.layout).toMatchObject({
+      labelAnchor: [6.175, -8.5, 0.15],
+      formattedLabel: status === 'current' ? 'PANE 相交' : 'PANE （过期）相交?',
+    });
+    expect(result.records[0]?.layout).toHaveProperty('markers.length', status === 'current' ? 2 : 1);
+  });
+
+  it.each(['vertical-aabb', 'vertical-ray-miss', 'legacy'] as const)('垂直估算 %s 不能显示为确认相交靶心', method => {
+    const at = { x: -1200, y: 2500, z: 0 };
+    const result = branClearanceToExternalDimensions([{
+      targetGroup: 'FLOOR', index: 0,
+      provenance: method === 'legacy' ? { method: 'surface-to-surface', accuracyClass: 'exact-surface' }
+        : { method, accuracyClass: 'approximate-bounds', witness: method },
+      candidate: { refno: '24381_903', noun: 'FLOOR', distance_mm: 0, intersects: true, vertical: true,
+        annotation: { start_point: at, end_point: at, label_mm: 0 } },
+    }], undefined, { showConfirmedIntersectionMarkers: true });
+    expect(result.records[0]).toMatchObject({
+      role: 'approximate', layout: {
+        formattedLabel: expect.stringContaining('≈相交?'),
+        markers: [{ at: [-1.2, 2.5, 0], shape: 'cross' }],
       },
     });
   });

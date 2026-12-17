@@ -28,7 +28,7 @@ function fakeApi(overrides: Partial<VersionBrowseApi> = {}): VersionBrowseApi {
     browseBadge: vi.fn(),
     replaceSide: vi.fn(async () => {}),
     browseExit: vi.fn(),
-    open: vi.fn(async () => {}),
+    open: vi.fn(async () => true),
     ...overrides,
   };
 }

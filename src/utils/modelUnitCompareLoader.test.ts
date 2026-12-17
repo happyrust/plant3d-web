@@ -137,6 +137,19 @@ describe('pickModelUnitCompareGeometry', () => {
     expect(pickModelUnitCompareGeometry(loaded, 'after', 'nowhere', 'lenient')).toBe(loaded[0]!.geometries.after);
   });
 
+  it('改挂后各侧按自己的单元取属性，缺失侧沿用另一侧的单元，单元根不回落到第一份', () => {
+    const moved = [
+      { pair: pair('1_1', 10, 20), geometries: { before: geometry({ e: 'x' }), after: geometry({}) } },
+      { pair: pair('1_2', 10, 20), geometries: { before: geometry({ removed: 'x' }), after: geometry({ e: 'x' }) } },
+    ];
+    for (const mode of ['strict', 'lenient'] as const) {
+      expect(pickModelUnitCompareGeometry(moved, 'before', 'e', mode)).toBe(moved[0]!.geometries.before);
+      expect(pickModelUnitCompareGeometry(moved, 'after', 'e', mode)).toBe(moved[1]!.geometries.after);
+      expect(pickModelUnitCompareGeometry(moved, 'after', 'removed', mode)).toBe(moved[1]!.geometries.after);
+      expect(pickModelUnitCompareGeometry(moved, 'before', '1_2', mode)).toBe(moved[1]!.geometries.before);
+    }
+  });
+
   it('严格：单元根 / refnos / 属主表恰好命中一份才给，否则报错', () => {
     expect(pickModelUnitCompareGeometry(loaded, 'before', '1_2', 'strict')).toBe(loaded[1]!.geometries.before);
     expect(pickModelUnitCompareGeometry(loaded, 'after', 'e_99', 'strict')).toBe(loaded[0]!.geometries.after);
@@ -182,5 +195,32 @@ describe('buildModelUnitCompareView', () => {
     });
     expect(forced.detail.unitRefno).toBe('9_9');
     expect(forced.detail.units).toHaveLength(1);
+  });
+
+  it('改挂构件全局只比较一次，保留分组明细，树按 B 侧属主定位，交换组序不影响结果', () => {
+    const from = loadedPair('1_1', { moved: 'x', changed: 'old' }, {}, { after: { impactKind: 'tombstone' } });
+    const to = loadedPair('1_2', {}, { moved: 'x', changed: 'new' });
+    from.geometries.before.ownerByRefno = new Map([['changed', '1_1'], ['1_1', '9_9']]);
+    to.geometries.after.ownerByRefno = new Map([['changed', '1_2']]);
+    for (const list of [[from, to], [to, from]]) {
+      const { detail, treeContext, units } = buildModelUnitCompareView(list, {
+        dbnum: 8000, container: { unitRefno: '9_9', unitNoun: 'PIPE' }, attributesAt,
+      });
+      expect(detail.refnos).toEqual(['changed', 'moved']);
+      expect(detail.rows.map(row => row.status)).toEqual(['modified', 'unchanged']);
+      expect(treeContext.models).toMatchObject([
+        { refno: 'changed', status: 'modified', ownerRefno: '1_2' },
+        { refno: '1_1', status: 'deleted', ownerRefno: '9_9' },
+      ]);
+      expect(units.find(unit => unit.unitRefno === '1_1')!.rows.map(row => row.status)).toEqual(['deleted', 'deleted']);
+    }
+  });
+
+  it('所有单元都被删时，只补各自的删除根，不把容器标为已删除', () => {
+    const { treeContext } = buildModelUnitCompareView(['1_1', '1_2'].map(unit =>
+      loadedPair(unit, {}, {}, { after: { impactKind: 'tombstone' } })), {
+      dbnum: 8000, container: { unitRefno: '9_9', unitNoun: 'PIPE' }, attributesAt,
+    });
+    expect(treeContext.refnos).toEqual(['1_1', '1_2']);
   });
 });

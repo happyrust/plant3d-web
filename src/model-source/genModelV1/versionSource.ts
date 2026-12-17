@@ -13,7 +13,7 @@
  *   行与 `element/attributes` 同型；没有句柄的几何（tombstone）不打后端、回 `exists: false`。
  * - 快照被回收：服务端按条数封顶（缺省 16 格，最久没 generate 的先丢），键 `refno@sesno` 全局共用（别的标签页 / 别人
  *   退出对比的 DELETE 会删到同一格）。`attributesAt` 撞上 404 `SNAPSHOT_NOT_FOUND`、`loadVersion` 取几何时那一格已经没了
- *   （服务端对没了的快照取 instances / tubes 回空数组而不是 404，所以两样都空时再问 `tool=snapshot`，回执为 null 才算没了），
+ *   （服务端对没了的快照取 instances / tubes 回空数组，任一为空时再问 `tool=snapshot`，回执为 null 才算没了），
  *   都按几何自己的版本重建一次、换上新句柄再取；重建后仍不在才报错。同一个键同时只重建一份。
  * - 节点版本视图（ADR 0066）的四条：`attributeHistory`（`element/attribute-history`）、`attributeDiff`（`element/attribute-diff`）、
  *   `listNodeVersions`（`node/versions`）、`diffSummary`（`node/diff-summary`）；旧服务端没有那条路由（无信封 404）一律抛
@@ -708,7 +708,7 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
     return untilAborted(pending, signal);
   }
 
-  /** instances + tubes；两样都空且回执也没了 = 那一格在 generate 之后就被回收了，回 null。回执还在 = 这一版本来就没几何。 */
+  /** 两类查询之间也可能被回收。任一类为空时核对回执，丢失就作废整组结果。 */
   async function queryGeometryRows(snapshotKey: string, requestOptions: GenModelV1RequestOptions): Promise<GeometryRows | null> {
     const [instances, tubes] = await Promise.all([
       api.historyQuery<HistoryInstanceRowDto[]>(snapshotKey, 'instances', requestOptions),
@@ -718,9 +718,25 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
       instances: Array.isArray(instances) ? instances : [],
       tubes: Array.isArray(tubes) ? tubes : [],
     };
-    if (rows.instances.length > 0 || rows.tubes.length > 0) return rows;
+    if (rows.instances.length > 0 && rows.tubes.length > 0) return rows;
     const receipt = await api.historyQuery<unknown>(snapshotKey, 'snapshot', requestOptions);
     return receipt ? rows : null;
+  }
+
+  async function readGeneratedGeometry(snapshotKey: string, unitRefno: string, requestOptions: GenModelV1RequestOptions) {
+    try {
+      const rows = await queryGeometryRows(snapshotKey, requestOptions);
+      return rows ? mapHistoryRows(unitRefno, rows) : null;
+    } catch (error) {
+      if (isSnapshotGone(error)) return null;
+      // 调用方还没有拿到 release，独立于已取消的查询信号回收快照，并保留原始错误。
+      try {
+        await api.historyDelete(snapshotKey);
+      } catch (cleanupError) {
+        if (!isSnapshotGone(cleanupError)) console.warn('[versionSource] 历史快照回收失败', cleanupError);
+      }
+      throw error;
+    }
   }
 
   async function loadVersion(version: ModelVersion, options: ModelVersionLoadOptions = {}): Promise<ModelVersionGeometry> {
@@ -729,13 +745,12 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
     }
     const requestOptions: GenModelV1RequestOptions = { signal: options.signal };
     let snapshotKey = await generateSnapshot(version, requestOptions);
-    let rows = await queryGeometryRows(snapshotKey, requestOptions);
-    if (!rows) {
+    let mapped = await readGeneratedGeometry(snapshotKey, version.unitRefno, requestOptions);
+    if (!mapped) {
       snapshotKey = await renewSnapshot(snapshotKey, version, options.signal);
-      rows = await queryGeometryRows(snapshotKey, requestOptions);
-      if (!rows) throw snapshotGoneError(snapshotKey);
+      mapped = await readGeneratedGeometry(snapshotKey, version.unitRefno, requestOptions);
+      if (!mapped) throw snapshotGoneError(snapshotKey);
     }
-    const mapped = mapHistoryRows(version.unitRefno, rows);
     const lease: SnapshotLease = { version, key: snapshotKey, released: false };
     const geometry: ModelVersionGeometry = {
       ...mapped,

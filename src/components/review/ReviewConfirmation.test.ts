@@ -1,16 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createApp, h, nextTick, ref } from 'vue';
+import { createApp, effectScope, h, nextTick, ref } from 'vue';
 
 import ReviewConfirmation from './ReviewConfirmation.vue';
 
 import { ReviewApiHttpError } from '@/api/reviewApi';
+import { useReviewConfirmSession } from '@/composables/useReviewConfirmSession';
 
+const currentUserId = ref('user-1');
 const addConfirmedRecordMock = vi.fn();
 const emitToastMock = vi.fn();
 
 const reviewStoreMock = {
   reviewMode: { value: true },
-  currentTask: { value: { id: 'task-1' } },
+  currentTask: ref<{ id: string; formId?: string; currentNode?: string }>({ id: 'task-1' }),
   sortedConfirmedRecords: { value: [] as Record<string, unknown>[] },
   dimensionDocumentDirty: { value: false },
   dimensionDocumentRecordCount: { value: 0 },
@@ -43,6 +45,10 @@ vi.mock('@/composables/useReviewStore', () => ({
   useReviewStore: () => reviewStoreMock,
 }));
 
+vi.mock('@/composables/useUserStore', () => ({
+  useUserStore: () => ({ currentUserId }),
+}));
+
 vi.mock('@/composables/useToolStore', () => ({
   useToolStore: () => toolStoreMock,
 }));
@@ -54,6 +60,7 @@ vi.mock('@/ribbon/toastBus', () => ({
 describe('ReviewConfirmation', () => {
   beforeEach(() => {
     document.body.innerHTML = '';
+    currentUserId.value = 'user-1';
     addConfirmedRecordMock.mockReset();
     emitToastMock.mockReset();
     reviewStoreMock.reviewMode.value = true;
@@ -84,23 +91,104 @@ describe('ReviewConfirmation', () => {
   });
 
   afterEach(() => {
+    mountedApp?.unmount();
+    mountedApp = undefined;
     document.body.innerHTML = '';
     sessionStorage.clear();
   });
 
+  let mountedApp: ReturnType<typeof createApp> | undefined;
   async function mountComponent(props: Record<string, unknown> = {}) {
     const host = document.createElement('div');
     document.body.appendChild(host);
 
-    createApp({
+    mountedApp = createApp({
       render: () => h(ReviewConfirmation, props),
-    }).mount(host);
+    });
+    mountedApp.mount(host);
 
     await vi.dynamicImportSettled();
     await nextTick();
     await Promise.resolve();
     await nextTick();
   }
+
+  it('两个入口只提交一次，失败保留备注，重试成功后同步清空', async () => {
+    const scope = effectScope();
+    try {
+      const panel = scope.run(() => useReviewConfirmSession())!;
+      const canvas = scope.run(() => useReviewConfirmSession())!;
+      const save = { hasPendingData: true, onSaved: vi.fn(), failureMessage: '保存失败' };
+      panel.panelNote.value = ' 核实安装净距 ';
+      addConfirmedRecordMock.mockRejectedValueOnce(new Error('保存失败')).mockResolvedValueOnce('record-2');
+      const first = canvas.saveEvidence(save);
+      expect(panel.confirmSaving.value).toBe(true);
+      await Promise.all([first, panel.saveEvidence(save)]);
+      expect(addConfirmedRecordMock).toHaveBeenCalledTimes(1);
+      expect(addConfirmedRecordMock).toHaveBeenCalledWith(expect.objectContaining({ note: '核实安装净距' }));
+      expect(panel.confirmError.value).toContain('保存失败');
+      expect(canvas.confirmNote.value).toBe(' 核实安装净距 ');
+      expect(save.onSaved).not.toHaveBeenCalled();
+      await panel.saveEvidence(save);
+      expect(save.onSaved).toHaveBeenCalledTimes(1);
+      expect(canvas.confirmNote.value).toBe('');
+      expect(canvas.confirmError.value).toBeNull();
+    } finally {
+      scope.stop();
+    }
+  });
+
+  it('刷新保留备注，任务往返后旧回执不能清空新备注或触发旧任务回放', async () => {
+    const scope = effectScope();
+    try {
+      const session = scope.run(() => useReviewConfirmSession())!;
+      const save = { hasPendingData: true, onSaved: vi.fn(), failureMessage: '保存失败' };
+      session.confirmNote.value = '复核间距';
+      session.noteBeforeEdit.value = '修改前';
+      reviewStoreMock.currentTask.value = { id: 'task-1' };
+      expect(session.confirmNote.value).toBe('复核间距');
+      let resolve!: (id: string) => void;
+      addConfirmedRecordMock.mockReturnValueOnce(new Promise<string>(done => { resolve = done; }));
+      const pending = session.saveEvidence(save);
+      reviewStoreMock.currentTask.value = { id: 'task-2' };
+      expect(session.confirmNote.value).toBe('');
+      expect(session.noteBeforeEdit.value).toBeNull();
+      expect(session.confirmSaving.value).toBe(false);
+      reviewStoreMock.currentTask.value = { id: 'task-1' };
+      session.confirmNote.value = '复核间距';
+      resolve('old-record');
+      await pending;
+      expect(session.confirmNote.value).toBe('复核间距');
+      expect(save.onSaved).not.toHaveBeenCalled();
+      expect(session.confirmError.value).toBeNull();
+      session.confirmNote.value = '';
+    } finally {
+      scope.stop();
+    }
+  });
+
+  it('同一任务换单据、节点或操作人时清除备注与旧错误', () => {
+    const scope = effectScope();
+    try {
+      const session = scope.run(() => useReviewConfirmSession())!;
+      const task = reviewStoreMock.currentTask.value;
+      for (const change of [
+        () => { task.formId = 'form-2'; },
+        () => { task.currentNode = 'sh'; },
+        () => { currentUserId.value = 'user-2'; },
+      ]) {
+        session.panelNote.value = '上一轮记录';
+        session.noteBeforeEdit.value = '旧值';
+        session.confirmError.value = '服务不可用';
+        change();
+        expect(session.confirmNote.value).toBe('');
+        expect(session.noteBeforeEdit.value).toBeNull();
+        expect(session.confirmError.value).toBeNull();
+      }
+    } finally {
+      scope.stop();
+    }
+  });
 
   it('二次确认提交当前完整草稿，避免同槽已确认批注被覆盖', async () => {
     reviewStoreMock.sortedConfirmedRecords.value = [

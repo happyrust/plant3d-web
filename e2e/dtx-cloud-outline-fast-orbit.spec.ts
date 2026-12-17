@@ -16,7 +16,7 @@
  * （≈244,132,132）也照样算红，而 demo 构件最红也只到 r-g≈77，够不着门槛。
  *
  * 两条对照兜住这把尺子本身：
- *  - 删掉云线后按**最后一份几何**的同一批位置再采样，命中率必须掉到近 0（证明量的是线，不是背景）；
+ *  - 删掉云线后按**最后一帧的屏幕坐标**再采样，命中率必须掉到近 0（证明量的是线，不是背景）；
  *  - 把工具层几何改回**渲染之后**重建（即 44530e4 之前的顺序），同样的快拖必须拍到整段落在画面外的帧
  *    （证明这条用例测得动）。
  *
@@ -45,7 +45,7 @@ type MotionFrame = {
   hits: number;
   /** hits / samples */
   hitRatio: number;
-  /** 这一帧用的是删云线前缓存的那份几何（只出现在删除后的对照阶段） */
+  /** 这一帧用的是删云线前缓存的屏幕采样点（只出现在删除后的对照阶段） */
   cached: boolean;
   /** 相对上一帧，相机绕 target 转过的角度（度）——手速的客观刻度 */
   orbitDeg: number;
@@ -83,21 +83,17 @@ async function installFramebufferProbe(page: Page, opts: { stale?: boolean } = {
 
     /** 采样点上限：折线点数远不止这些，均匀抽稀就够判「线在不在」 */
     const MAX_SAMPLES = 240;
-    let lastPositions: number[] | null = null;
+    let lastSamples: number[] = [];
 
     /**
      * 画之前量这一帧交给 renderer 的那份几何：还在不在视锥里、折线落在哪些像素上。
-     * 云线被删掉之后（对照阶段）退回最后一份几何，好在同一批位置上复量一次。
+     * 删除后相机仍会惯性转动，重投影旧几何会移出视锥。对照帧复用最后一帧的屏幕采样点。
      */
     const measureOutline = (camera: any) => {
       // three 在 render 内部才结算 matrixWorld，这里先自己算一次，拿到的就是本帧真正用于投影的那个矩阵
       camera.updateMatrixWorld();
-      const live: number[] = tools.debugCloudOutlines()[0]?.worldPositions ?? [];
-      let cached = false;
-      let pts = live;
-      if (live.length > 0) lastPositions = live;
-      else if (lastPositions) { pts = lastPositions; cached = true; }
-      if (pts.length === 0) return { onScreen: false, samples: [] as number[], cached };
+      const pts: number[] = tools.debugCloudOutlines()[0]?.worldPositions ?? [];
+      if (!pts.length) return { onScreen: false, samples: lastSamples, cached: true };
 
       const w = canvas.width;
       const h = canvas.height;
@@ -131,7 +127,8 @@ async function installFramebufferProbe(page: Page, opts: { stale?: boolean } = {
       }
       const onScreen = !behind && !!box
         && box[1] >= -1 && box[0] <= 1 && box[3] >= -1 && box[2] <= 1 && box[5] >= -1 && box[4] <= 1;
-      return { onScreen, samples, cached };
+      lastSamples = samples;
+      return { onScreen, samples, cached: false };
     };
 
     const toPng = (buf: Uint8Array, w: number, h: number): string => {
@@ -344,7 +341,7 @@ test.describe('DTX 云线轮廓 · 快速拖动 orbit', () => {
       `有 ${stale.length}/${motion.length} 帧画的是按别的相机摆的轮廓几何，例：${JSON.stringify(stale[0])}`,
     ).toBe(0);
 
-    // 这把尺子量的确实是线不是背景：删掉云线，再按最后一份几何的同一批位置采样，命中率必须掉下去
+    // 这把尺子量的确实是线不是背景：删掉云线，再按最后一帧的同一批像素采样，命中率必须掉下去
     await setPhase(page, 'cleared');
     await page.evaluate(() => (window as any).__viewerToolStore.clearAll());
     await nudgeCamera(page, rect);

@@ -1,11 +1,12 @@
 import { isReviewModelContext, reviewModelVersionKey, type ReviewModelContext } from './reviewModelContext';
 
+import { BRAN_COORDINATE_SPACE } from '@/clearance/adapters/branClearanceEvidence';
 import { cloneResultSnapshot } from '@/clearance/services/resultSnapshot';
 
 export type ReviewClearanceSnapshot = Readonly<{
   schemaVersion: 1;
   modelContext: ReviewModelContext;
-  coordinateSpaces: Readonly<{ component: 'design-world-m'; pipe: 'e3d-world-mm'; bran: 'e3d-world-mm' }>;
+  coordinateSpaces: Readonly<{ component: 'design-world-m'; pipe: 'e3d-world-mm'; bran: typeof BRAN_COORDINATE_SPACE }>;
   component: unknown;
   pipe: unknown;
   bran: unknown;
@@ -107,7 +108,7 @@ export function normalizeReviewClearanceSnapshot(value: unknown): ReviewClearanc
   const data = value as Partial<ReviewClearanceSnapshot>;
   if (!data || data.schemaVersion !== 1 || !isReviewModelContext(data.modelContext)
     || data.coordinateSpaces?.component !== 'design-world-m' || data.coordinateSpaces.pipe !== 'e3d-world-mm'
-    || data.coordinateSpaces.bran !== 'e3d-world-mm' || !data.component || !data.pipe || !data.bran
+    || data.coordinateSpaces.bran !== BRAN_COORDINATE_SPACE || !data.component || !data.pipe || !data.bran
     || JSON.stringify(data).length > 1024 * 1024) throw new Error('云端净距快照格式、单位或模型版本无效');
   return cloneResultSnapshot(data as ReviewClearanceSnapshot);
 }
@@ -115,7 +116,7 @@ export function normalizeReviewClearanceSnapshot(value: unknown): ReviewClearanc
 export function captureReviewClearanceSnapshot(modelContext: ReviewModelContext, stores: ReviewClearanceStores): ReviewClearanceSnapshot {
   if (!isReviewModelContext(modelContext)) throw new Error('净距保存的模型版本上下文无效');
   const snapshot: ReviewClearanceSnapshot = cloneResultSnapshot({ schemaVersion: 1, modelContext,
-    coordinateSpaces: { component: 'design-world-m', pipe: 'e3d-world-mm', bran: 'e3d-world-mm' },
+    coordinateSpaces: { component: 'design-world-m', pipe: 'e3d-world-mm', bran: BRAN_COORDINATE_SPACE },
     component: stores.component.captureSnapshot(), pipe: stores.pipe.captureSnapshot(), bran: stores.bran.captureSnapshot() });
   // 保存与恢复采用相同域校验；不以能序列化代替完整性证明。
   prepareReviewClearanceRestore(snapshot, modelContext, stores);

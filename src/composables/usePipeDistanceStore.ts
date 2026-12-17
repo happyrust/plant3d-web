@@ -29,7 +29,7 @@ import {
   pipeDistanceResultToClearanceRecord,
 } from '@/clearance/adapters/pipeDistanceRecords';
 import { commitPipeRowDetection, confirmPipeRowGroup, isPipeRowRecord } from '@/clearance/adapters/pipeRowRecords';
-import { clearanceRecordId, withClearanceStatus, type ClearanceRecord } from '@/clearance/domain/clearanceRecord';
+import { clearanceRecordId, withClearanceStatus, type ClearanceModelVersion, type ClearanceRecord } from '@/clearance/domain/clearanceRecord';
 import {
   PIPE_CONNECTED_CLEARANCE_MM,
   pipeConnection,
@@ -91,6 +91,7 @@ export type NearbyDetectionGroup = Readonly<{
   sourceRefno: string;
   radiusMm: number;
   candidateRefnos: readonly string[];
+  hasInvalidatedHits: boolean;
   records: readonly ClearanceRecord[];
 }>;
 
@@ -129,6 +130,7 @@ const lastNearbyContext = ref<Readonly<{
   sourceRefno: string;
   radiusMm: number;
   candidateRefnos: readonly string[];
+  hitIds: readonly string[];
 }> | null>(null);
 /** 检测模式：`all-pairs` 外表面净距全对；`pipe-row` 连排相邻（真实中心线归排，见 plan §7）。 */
 const detectionMode = ref<'all-pairs' | 'pipe-row'>('all-pairs');
@@ -174,12 +176,42 @@ const confirmedRowKeys = ref<ReadonlySet<string>>(new Set());
 /** 最近一次连排检测的提交上下文；`sequence` 与当前不符 = 之后有新检测 / 清空 / 换上下文，预览确认作废。 */
 let lastRowContext: Readonly<{
   sequence: number;
+  selection: string;
   sesnoByBran: Readonly<Record<string, number | null>>;
   sourceAnnotation: Readonly<{ id: string; type: string }> | null;
 }> | null = null;
 let detectionSequence = 0;
 /** 正在跑的所有管对检测：取消时把已有结论的管对按管对序落库。 */
-let activeRun: Readonly<{ sequence: number; commit: () => void }> | null = null;
+let activeRun: Readonly<{ sequence: number; commit: () => void; finish: () => void }> | null = null;
+let pendingGeometry: { sequence: number; refnos: readonly string[] } | null = null;
+
+function nextDetection() {
+  activeRun?.finish();
+  activeRun = null;
+  pendingGeometry = null;
+  detectProgress.value = null;
+  return ++detectionSequence;
+}
+
+function rowSelection() {
+  return JSON.stringify([selectedBranRefnos.value, selectedTubeKeys.value]);
+}
+
+/** 连排依赖整组选管的相对位置。任一成员变化都会影响邻接，不能继续确认旧预览。 */
+function geometryRefnos(): readonly string[] {
+  if (pendingGeometry?.sequence === detectionSequence) return pendingGeometry.refnos;
+  return lastRowContext?.sequence === detectionSequence ? Object.keys(lastRowContext.sesnoByBran) : [];
+}
+
+function invalidateChangedGeometry(changed: (refno: string) => boolean) {
+  if (!geometryRefnos().some(changed)) return;
+  nextDetection();
+  isDetecting.value = false;
+  lastRowContext = null;
+  lastRowDetection.value = null;
+  lastRunSettledCount.value = 0;
+  detectError.value = '模型已变化，请重新检测管道距离。';
+}
 let calculationsAllowed = true;
 
 /** 本抽屉的结果域：ClearanceStore 里 BRAN↔BRAN 的 component-to-component 记录。 */
@@ -224,17 +256,16 @@ const listedResults = computed(() => {
 const nearbyGroup = computed<NearbyDetectionGroup | null>(() => {
   const ctx = lastNearbyContext.value;
   if (!ctx || detectionMode.value !== 'all-pairs') return null;
-  const candidateSet = new Set(ctx.candidateRefnos);
-  const records = listedResults.value.filter((record) => {
-    if (record.pipeRow) return false;
-    const s = normalizeBranRefno(record.inputs.sourceRefno);
-    const t = normalizeBranRefno(record.inputs.targetRefno);
-    return (s === ctx.sourceRefno && candidateSet.has(t)) || (t === ctx.sourceRefno && candidateSet.has(s));
-  });
+  const hits = new Set(ctx.hitIds);
+  const records = listedResults.value.filter(record =>
+    hits.has(record.id) && record.status === 'current' && !!record.snapshot
+    && record.provenance.accuracyClass === 'exact-surface'
+    && record.snapshot.distanceM <= ctx.radiusMm / 1000);
   return {
     sourceRefno: ctx.sourceRefno,
     radiusMm: ctx.radiusMm,
     candidateRefnos: ctx.candidateRefnos,
+    hasInvalidatedHits: records.length !== hits.size,
     records,
   };
 });
@@ -393,10 +424,8 @@ const persistence = createScopedResultPersistence({
   restore: restorePipeSnapshot,
   invalidate: allowed => {
     calculationsAllowed = allowed;
-    detectionSequence += 1;
+    nextDetection();
     isDetecting.value = false;
-    detectProgress.value = null;
-    activeRun = null;
   },
 });
 
@@ -628,10 +657,21 @@ export function usePipeDistanceStore() {
     return created;
   }
 
-  async function runDetection(options: PipeDistanceDetectionOptions = {}) {
-    const sequence = ++detectionSequence;
-    detectProgress.value = null;
-    activeRun = null;
+  function runDetection(options: PipeDistanceDetectionOptions = {}) {
+    return detectPairs(options);
+  }
+
+  async function detectPairs(options: PipeDistanceDetectionOptions, nearby?: {
+    sequence: number;
+    source: string;
+    radius: number;
+    originalLimit: number;
+    selection: string;
+    targets: string[];
+  }) {
+    // 周边粗筛与精算属于同一次检测。源管发生变化时整轮失效，单个目标变化由管对请求分别处理。
+    const sequence = nearby?.sequence ?? nextDetection();
+    if (nearby) pendingGeometry = { sequence, refnos: [nearby.source] };
     if (!calculationsAllowed) { detectError.value = '历史版本对比中不能使用当前模型检测管间净距，请退出对比后重算。'; return false; }
     if (!options.preserveSelection) {
       lastNearbyContext.value = null;
@@ -663,15 +703,18 @@ export function usePipeDistanceStore() {
       if (i > 0 && !allPairs) break;
       for (let j = i + 1; j < branRefnos.length; j += 1) pairs.push(orderedPair(branRefnos[i]!, branRefnos[j]!, allPairs));
     }
-    const distanceLimit = Number.isFinite(maxDistance.value) && maxDistance.value > 0 ? maxDistance.value : 500;
+    const distanceLimit = nearby?.radius ?? (Number.isFinite(maxDistance.value) && maxDistance.value > 0 ? maxDistance.value : 500);
     const limited = allPairs || options.withinMaxDistance === true;
-
+    const requests = pairs.map(([sourceRefno, targetRefno]) =>
+      clearanceStore.beginPairRequest({ sourceRefno, targetRefno }, true));
+    const finish = () => requests.forEach(request => request.finish());
+    const versions = new Map<number, ClearanceModelVersion>();
     // 本轮各管对的结论先收在这里，正常结束或取消时按管对序统一落库。
     // 超限（没靠近）是服务端给的结论，不是失败：只计数，收尾时汇总成一句提示；红字只留真正算失败的管对
-    const failures: string[] = [];
-    let beyond = 0;
+    const errors = new Map<number, string>();
+    const outOfRange = new Set<number>();
     // 相连的管（首尾或支管相接）外表面本来就贴着，不计净距：确定相连的不发请求，疑似的回来不超过 1 mm 才算相连
-    const connected: { pair: [string, string]; kind: PipeConnectionKind }[] = [];
+    const connections = new Map<number, PipeConnectionKind>();
     const settled: (ClearanceRecord | null)[] = Array(pairs.length).fill(null);
     // 现存记录要改的状态先记下，等回包到齐、本轮仍有效时再改：迟到的回包不许把已清空、已换上下文的记录写回去
     const invalidated = new Map<number, 'stale' | 'failed'>();
@@ -681,7 +724,25 @@ export function usePipeDistanceStore() {
       if (sequence === detectionSequence) detectProgress.value = { done, total: pairs.length };
     };
     const commit = (cancelled: boolean) => {
+      if (nearby && (maxDistance.value !== nearby.originalLimit || selectedBranRefnos.value.join('|') !== nearby.selection)) {
+        detectError.value = '检测范围或所选管道已变化，请重新检测';
+        return false;
+      }
+      const hitIds: string[] = [];
+      const discarded = new Set<number>();
+      const older = new Set<number>();
+      for (const [index, request] of requests.entries()) {
+        const version = versions.get(index);
+        if (!request.current()) discarded.add(index);
+        else if (version && request.olderThanKnown(version)) older.add(index);
+      }
+      const valid = (index: number) => !discarded.has(index) && !older.has(index);
+      const failures = [...errors].filter(([index]) => valid(index)).map(([, message]) => message);
+      const beyond = [...outOfRange].filter(valid).length;
+      const connected = [...connections].filter(([index]) => valid(index))
+        .map(([index, kind]) => ({ pair: pairs[index]!, kind }));
       for (const [index, status] of invalidated) {
+        if (!valid(index)) continue;
         const [sourceRefno, targetRefno] = pairs[index]!;
         for (const record of pairRecords(sourceRefno, targetRefno)) {
           if (status === 'failed' ? record.status !== 'failed' : record.status === 'current') {
@@ -696,7 +757,7 @@ export function usePipeDistanceStore() {
       lastRunSettledCount.value = 0;
       let first: ClearanceRecord | null = null;
       for (const [index, record] of settled.entries()) {
-        if (!record) continue;
+        if (!record || !valid(index)) continue;
         // 反序选过留下的另一方向旧记录由这一条接替，隐藏状态跟过来
         const [sourceRefno, targetRefno] = pairs[index]!;
         const previous = pairRecords(sourceRefno, targetRefno);
@@ -705,9 +766,15 @@ export function usePipeDistanceStore() {
           if (old.id !== record.id) clearanceStore.removeRecord(old.id);
         }
         const saved = clearanceStore.upsertRecord(record);
+        if (nearby) hitIds.push(saved.id);
         if (hidden) clearanceStore.setHidden(saved.id, true);
         lastRunSettledCount.value += 1;
         first ??= saved;
+      }
+      if (nearby) {
+        lastNearbyContext.value = {
+          sourceRefno: nearby.source, radiusMm: nearby.radius, candidateRefnos: nearby.targets, hitIds,
+        };
       }
       clearanceStore.setActive(first?.id ?? null);
       lastRunOutcome.value = {
@@ -717,6 +784,8 @@ export function usePipeDistanceStore() {
       const limitText = limited ? `在 ${distanceLimit} mm 内` : '在服务端最大距离内';
       const notes: string[] = [];
       if (cancelled) notes.push(`已取消：${done} / ${pairs.length} 对已有结论，算出的结果已保留`);
+      if (discarded.size) notes.push(`${discarded.size} 对已过期、移除或重新测量，已忽略旧结果`);
+      if (older.size) notes.push(`${older.size} 对响应来自更早的模型版本，已保留原结果，请重测`);
       if (beyond === pairs.length) notes.push(`所选 ${pairs.length} 对管道${limitText}都没有靠近，未出结果`);
       else if (beyond > 0) notes.push(`另有 ${beyond} 对${limitText}没有靠近，未出结果`);
       if (connected.length > 0) notes.push(`${connected.length} 对相连（首尾或支管相接），不计净距`);
@@ -735,8 +804,9 @@ export function usePipeDistanceStore() {
           ? `${failures.length} 对计算失败：${failures.slice(0, FAILURE_LINES_SHOWN).join('；')}；其余见明细`
           : failures.join('；');
       }
+      return true;
     };
-    activeRun = { sequence, commit: () => commit(true) };
+    activeRun = { sequence, commit: () => commit(true), finish };
     progress();
 
     try {
@@ -757,10 +827,10 @@ export function usePipeDistanceStore() {
         const sourceBox = boxes.get(sourceRefno);
         const targetBox = boxes.get(targetRefno);
         if (connection === 'ends') {
-          connected.push({ pair: [sourceRefno, targetRefno], kind: 'ends' });
+          connections.set(index, 'ends');
           done += 1;
         } else if (sourceBox && targetBox && modelBoxDistanceMm(sourceBox, targetBox) > distanceLimit) {
-          beyond += 1;
+          outOfRange.add(index);
           invalidated.set(index, 'stale');
           done += 1;
         } else {
@@ -774,6 +844,7 @@ export function usePipeDistanceStore() {
         while (cursor < jobs.length && sequence === detectionSequence) {
           const { index, suspected } = jobs[cursor++]!;
           const [sourceRefno, targetRefno] = pairs[index]!;
+          if (!requests[index]!.current()) { done += 1; progress(); continue; }
           const inputs = { ...pipeDistanceInputs(sourceRefno, targetRefno), maxDistanceMm: distanceLimit };
           try {
             const resp = await genModelV1SurfaceClearance({
@@ -784,14 +855,17 @@ export function usePipeDistanceStore() {
               ...(limited ? { maxDistanceMm: distanceLimit } : {}),
             });
             if (sequence !== detectionSequence) return;
+            versions.set(index, {
+              sourceSesno: resp.model?.source_sesno ?? null, targetSesno: resp.model?.target_sesno ?? null,
+            });
             if (!resp.success || resp.unit !== 'mm' || resp.method !== 'surface_to_surface' || resp.accuracy_class !== 'exact-surface'
               || !Number.isFinite(resp.error_bound_mm) || resp.error_bound_mm < 0 || resp.error_bound_mm > 10) {
-              failures.push(`${sourceRefno} ↔ ${targetRefno}：净距口径或误差界无效`);
+              errors.set(index, `${sourceRefno} ↔ ${targetRefno}：净距口径或误差界无效`);
               invalidated.set(index, 'stale');
               continue;
             }
             if (!resp.result || (limited && resp.result.distance_mm > distanceLimit)) {
-              beyond += 1;
+              outOfRange.add(index);
               // 重算说「没有靠近」：现存记录口径已不成立，标 stale 而不是装没看见。
               invalidated.set(index, 'stale');
               continue;
@@ -799,12 +873,12 @@ export function usePipeDistanceStore() {
             if (!Number.isFinite(resp.result.distance_mm) || resp.result.distance_mm < 0
             || ![resp.result.source_point, resp.result.target_point].every(point =>
               [point.x, point.y, point.z].every(Number.isFinite))) {
-              failures.push(`${sourceRefno} ↔ ${targetRefno}：距离或最近点无效`);
+              errors.set(index, `${sourceRefno} ↔ ${targetRefno}：距离或最近点无效`);
               invalidated.set(index, 'stale');
               continue;
             }
             if (suspected && resp.result.distance_mm <= PIPE_CONNECTED_CLEARANCE_MM) {
-              connected.push({ pair: [sourceRefno, targetRefno], kind: 'branch' });
+              connections.set(index, 'branch');
               continue;
             }
             // 先收进按管对序的 settled，worker 全部结束后统一 upsert——记录顺序不随请求完成先后漂。
@@ -812,7 +886,7 @@ export function usePipeDistanceStore() {
           } catch (error) {
             if (sequence !== detectionSequence) return;
             const message = isGenModelV1ApiError(error) ? error.message : error instanceof Error ? error.message : String(error);
-            failures.push(`${sourceRefno} ↔ ${targetRefno}：${message}`);
+            errors.set(index, `${sourceRefno} ↔ ${targetRefno}：${message}`);
             // 计算出错：已有记录标 failed 留住旧快照（与 store.compute 的语义一致）。
             invalidated.set(index, 'failed');
           } finally {
@@ -823,20 +897,22 @@ export function usePipeDistanceStore() {
       };
       await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, worker));
       if (sequence !== detectionSequence) return false;
-      commit(false);
+      return commit(false);
     } catch (e) {
       if (sequence !== detectionSequence) return false;
       const msg = e instanceof Error ? e.message : String(e);
       detectError.value = `检测失败: ${msg}`;
       console.error('[PipeDistance] runDetection failed:', e);
+      return false;
     } finally {
+      finish();
       if (sequence === detectionSequence) {
         isDetecting.value = false;
         detectProgress.value = null;
         activeRun = null;
+        pendingGeometry = null;
       }
     }
-    return true;
   }
 
   /** 取消所有管对检测：已有结论的管对按管对序落库，之后到的回包丢掉。 */
@@ -844,10 +920,8 @@ export function usePipeDistanceStore() {
     const run = activeRun;
     if (!run || run.sequence !== detectionSequence) return;
     run.commit();
-    detectionSequence += 1;
+    nextDetection();
     isDetecting.value = false;
-    detectProgress.value = null;
-    activeRun = null;
   }
 
   /**
@@ -855,7 +929,7 @@ export function usePipeDistanceStore() {
    * 每对相邻管两条记录（`piperow` 命名空间：截面中心距 + 外径推导间隔）。
    *
    * - 只认真实中心线：任一已选 BRAN 拉不到中心线，本次就不归排、不写新结果（R13 / §5.7：缺了它，
-   *   隔着它的两根管会被当成相邻）；它参与过的旧连排记录标 `failed` 留旧快照，其余记录不动。
+   *   隔着它的两根管会被当成相邻）；它参与过的旧记录标 failed，同次重测的其他邻接标 stale。
    *   不挂 `detectDtxBranchAxisDistances` 的网格拟合兜底——拟合轴线的归排没有意义（§1 决策）。
    * - 摘除范围 = 本次全部 BRAN 的直段锚点 ∪ 旧记录里两侧都属本次 BRAN 的锚点
    *   （同一 BRAN 重算后锚点漂移的旧记录也能被收走）。多解 / 分组不完整的排不出正式记录，见 `commitPipeRowDetection`。
@@ -868,9 +942,7 @@ export function usePipeDistanceStore() {
     supportNormal?: Vec3Mm;
     sourceAnnotation?: Readonly<{ id: string; type: string }> | null;
   } = {}): Promise<boolean> {
-    const sequence = ++detectionSequence;
-    detectProgress.value = null;
-    activeRun = null;
+    const sequence = nextDetection();
     if (!calculationsAllowed) { detectError.value = '历史版本对比中不能使用当前模型检测管道连排，请退出对比后重算。'; return false; }
     const alignMode = options.alignMode ?? pipeRowAlignMode.value;
     const branRefnos = [...selectedBranRefnos.value];
@@ -881,6 +953,8 @@ export function usePipeDistanceStore() {
       detectError.value = '连排相邻检测请至少选择 2 根管道';
       return false;
     }
+    const selection = rowSelection();
+    pendingGeometry = { sequence, refnos: [...branRefnos, ...[...tubeSegments.values()].flatMap(set => [...set])] };
     isDetecting.value = true;
     detectError.value = null;
     detectNotice.value = null;
@@ -896,7 +970,7 @@ export function usePipeDistanceStore() {
           const refno = branRefnos[cursor]!; cursor += 1;
           try {
             const resp = await genModelV1SpatialCenterline(refno);
-            if (!resp || !Array.isArray(resp.segments)
+            if (!resp || !Array.isArray(resp.segments) || resp.segments.length === 0
               || resp.segments.some(s => !s || typeof s.refno !== 'string'
                 || ![s.start?.x, s.start?.y, s.start?.z, s.end?.x, s.end?.y, s.end?.z].every(Number.isFinite))) {
               throw new Error('中心线响应无效');
@@ -909,6 +983,12 @@ export function usePipeDistanceStore() {
       };
       await Promise.all(Array.from({ length: Math.min(4, branRefnos.length) }, worker));
       if (sequence !== detectionSequence) return false;
+      if (selection !== rowSelection()) {
+        detectError.value = '所选管道或直段已变化，请重新检测。';
+        lastRowDetection.value = null;
+        lastRunSettledCount.value = 0;
+        return false;
+      }
 
       const inputs: PipeRowRunInput[] = [];
       const sesnoByBran: Record<string, number | null> = {};
@@ -943,6 +1023,10 @@ export function usePipeDistanceStore() {
           const missing = [...keep].filter(segmentRefno => !placed.has(segmentRefno)).length;
           if (missing > 0) warnings.push(`${refno}：${missing} 段所选直段不在可归排的直段上（中心线里没有这一段，或它太短），不参与`);
         }
+        if (runs.length === 0) {
+          failed.set(refno, keep ? '所选直段全部失效，请重新选择直段' : '没有可用于归排的直段');
+          continue;
+        }
         for (const run of runs) {
           inputs.push({ branRefno: refno, run });
         }
@@ -956,8 +1040,14 @@ export function usePipeDistanceStore() {
       if (failed.size > 0) {
         for (const record of pipeResults.value) {
           if (!isPipeRowRecord(record) || record.pipeRow?.alignMode !== alignMode || record.status === 'failed') continue;
-          if (operandBrans(record).some(bran => failed.has(bran))) {
-            clearanceStore.upsertRecord(withClearanceStatus(record, 'failed'));
+          const brans = operandBrans(record);
+          if (brans.some(bran => failed.has(bran))) {
+            clearanceStore.upsertRecord(withClearanceStatus(record, 'failed'), { keepRestoredHidden: true });
+          } else if (record.status === 'current' && brans.length === 2 && brans.every(bran => lines.has(bran))
+            && (!tubeSegments.has(brans[0]!) || remeasuredAnchors.has(record.inputs.sourceRefno))
+            && (!tubeSegments.has(brans[1]!) || remeasuredAnchors.has(record.inputs.targetRefno))) {
+            // 本次新增的管道可能恰在这两根之间，旧邻接不能继续作为已核实结果。
+            clearanceStore.upsertRecord(withClearanceStatus(record, 'stale'), { keepRestoredHidden: true });
           }
         }
         lastRowDetection.value = null;
@@ -1007,7 +1097,7 @@ export function usePipeDistanceStore() {
         options: { sesnoByBran, sourceAnnotation: options.sourceAnnotation ?? null, computedAt: new Date() },
       });
       lastRunSettledCount.value = created.length;
-      lastRowContext = { sequence, sesnoByBran, sourceAnnotation: options.sourceAnnotation ?? null };
+      lastRowContext = { sequence, selection, sesnoByBran, sourceAnnotation: options.sourceAnnotation ?? null };
       clearanceStore.setActive((created.find(isMetricShown) ?? created[0])?.id ?? null);
       if (detection.groups.length === 0) warnings.push('没有检测到成排的相邻管道');
       detectReport.value = { notice: warnings.length > 0 ? warnings.join('；') : null, diagnostics };
@@ -1018,7 +1108,10 @@ export function usePipeDistanceStore() {
       console.error('[PipeDistance] runPipeRowDetection failed:', e);
       return false;
     } finally {
-      if (sequence === detectionSequence) isDetecting.value = false;
+      if (sequence === detectionSequence) {
+        isDetecting.value = false;
+        pendingGeometry = null;
+      }
     }
   }
 
@@ -1033,7 +1126,7 @@ export function usePipeDistanceStore() {
     }
     const detection = lastRowDetection.value;
     const context = lastRowContext;
-    if (!detection || !context || context.sequence !== detectionSequence) {
+    if (!detection || !context || context.sequence !== detectionSequence || context.selection !== rowSelection()) {
       detectError.value = '识别预览已过期（之后有新的检测、清空或上下文切换），请重新检测后再确认';
       return 0;
     }
@@ -1041,7 +1134,7 @@ export function usePipeDistanceStore() {
     let created = 0;
     for (const key of rowKeys) {
       const group = detection.groups.find(candidate => candidate.key === key);
-      if (!group || isFormalPipeRowGroup(group) || confirmed.has(key)) continue;
+      if (!group || group.incomplete || isFormalPipeRowGroup(group) || confirmed.has(key)) continue;
       created += confirmPipeRowGroup({
         group,
         records: clearanceStore.records.value,
@@ -1063,11 +1156,13 @@ export function usePipeDistanceStore() {
   }
 
   async function detectNearbyBrans(sourceRefno: string) {
-    const sequence = ++detectionSequence;
+    const sequence = nextDetection();
     const source = normalizeBranRefno(sourceRefno);
     const originalSelection = selectedBranRefnos.value.join('|');
     if (!calculationsAllowed) { detectError.value = '历史版本对比中不能使用当前模型检测管间净距，请退出对比后重算。'; return false; }
     if (!source) { detectError.value = '请先选择一根 BRAN 管道'; return false; }
+    const geometry = [source];
+    pendingGeometry = { sequence, refnos: geometry };
     isDetecting.value = true;
     detectError.value = null;
     detectNotice.value = null;
@@ -1094,7 +1189,7 @@ export function usePipeDistanceStore() {
         let added = 0;
         for (const item of response.results) {
           const refno = normalizeBranRefno(item.refno);
-          if (refno !== source && !targetSet.has(refno)) { targetSet.add(refno); added += 1; }
+          if (refno !== source && !targetSet.has(refno)) { targetSet.add(refno); geometry.push(refno); added += 1; }
         }
         for (const warning of response.warnings ?? []) warnings.add(warning);
         truncated ||= response.truncated_candidates;
@@ -1111,19 +1206,19 @@ export function usePipeDistanceStore() {
         : '';
       const extraWarnings = incomplete ? [] : warningList;
       if (!targets.length) {
-        lastNearbyContext.value = { sourceRefno: source, radiusMm: radius, candidateRefnos: [] };
+        lastNearbyContext.value = { sourceRefno: source, radiusMm: radius, candidateRefnos: [], hitIds: [] };
         detectNotice.value = [coverage, ...extraWarnings, `在 ${radius} mm 范围内没有找到周边 BRAN 管道；原有结果已保留。`]
           .filter(Boolean).join('；');
         return true;
       }
-      const applied = await runDetection({
+      const applied = await detectPairs({
         refnos: [source, ...targets],
         pairMode: 'source-to-targets',
         withinMaxDistance: true,
         preserveSelection: true,
-      });
-      if (applied && sequence + 1 === detectionSequence) {
-        lastNearbyContext.value = { sourceRefno: source, radiusMm: radius, candidateRefnos: targets };
+      }, { sequence, source, radius, originalLimit, selection: originalSelection, targets });
+      if (sequence !== detectionSequence) return false;
+      if (applied) {
         const notices = [coverage, ...extraWarnings, detectNotice.value].filter(Boolean);
         detectReport.value = {
           notice: notices.length > 0 ? notices.join('；') : null,
@@ -1146,16 +1241,17 @@ export function usePipeDistanceStore() {
       detectError.value = `周边检测失败，原有结果已保留：${error instanceof Error ? error.message : String(error)}`;
       return false;
     } finally {
-      if (sequence === detectionSequence) isDetecting.value = false;
+      if (sequence === detectionSequence) {
+        isDetecting.value = false;
+        pendingGeometry = null;
+      }
     }
   }
 
   /** 清空本域的全部净距记录（显式用户动作；记录平时跨抽屉开合保留在 ClearanceStore）。 */
   function clearResults() {
-    detectionSequence += 1;
+    nextDetection();
     isDetecting.value = false;
-    detectProgress.value = null;
-    activeRun = null;
     for (const record of pipeResults.value) {
       clearanceStore.removeRecord(record.id);
     }
@@ -1168,10 +1264,8 @@ export function usePipeDistanceStore() {
 
   /** 列表上的「清空」：只清当前模式的记录——其他模式的结果不在这个列表里，不该被看不见的按钮清掉。 */
   function clearModeResults() {
-    detectionSequence += 1;
+    nextDetection();
     isDetecting.value = false;
-    detectProgress.value = null;
-    activeRun = null;
     for (const record of modeResults.value) {
       clearanceStore.removeRecord(record.id);
     }
@@ -1239,6 +1333,8 @@ export function usePipeDistanceStore() {
     setTubeKeys,
     clearTubeKeys,
     setActiveResult,
+    geometryRefnos,
+    invalidateChangedGeometry,
     runDetection,
     cancelDetection,
     runPipeRowDetection,
