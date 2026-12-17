@@ -563,6 +563,21 @@ describe('gen-model-v1 spatialSource', () => {
     expect(spatialNearbyToLegacyResult({ refno: '24381_145018', radius: 1500 }, nearbyResponse())).not.toHaveProperty('warnings');
   });
 
+  it('相交状态与房间相交标记穿过适配器，旧响应保留缺省', async () => {
+    const response = treeResponse();
+    expect(spatialTreeToLegacyResult(response)).not.toHaveProperty('room_intersections');
+    const tree = spatialTreeToLegacyResult({ ...response, room_intersections: 'partial',
+      rooms: [{ refno: '24381/35580', room_num: 'R432', count: 0, intersects_range: true, specs: [], name: null }] });
+    expect(tree.room_intersections).toBe('partial');
+    expect(tree.rooms).toEqual([{ refno: '24381_35580', room_num: 'R432', name: null, count: 0, intersects_range: true, specs: [] }]);
+    const nearbyTree = vi.fn(async () => response);
+    const source = createGenModelV1SpatialSource({ api: {
+      nearby: vi.fn(), nearbyRefnos: vi.fn(), negativeNouns: vi.fn(), nearbyTree,
+    } });
+    await source.tree({ x: 1, y: 2, z: 3, radius: 1000, include_intersecting_rooms: true }, { leafPage: 2 });
+    expect(nearbyTree).toHaveBeenCalledWith(expect.objectContaining({ includeIntersectingRooms: true }), { leafPage: 2 });
+  });
+
   it('房间层级树（ADR 0068）：refno 归一 a_b、五层原样、未内联的单元不带 elements、room_status / warnings 带出；请求与 nearby 同译、不发 sort / page', async () => {
     const mapped = spatialTreeToLegacyResult(treeResponse());
     expect(mapped.success).toBe(true);

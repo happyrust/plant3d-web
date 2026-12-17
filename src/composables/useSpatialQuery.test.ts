@@ -2987,6 +2987,43 @@ describe('房间层级树（ADR 0068，plan 2026-09-20 spatial-room-hierarchy-tr
     return tree;
   }
 
+  it('相交查询沿用提交时的半径和开关，按页过滤后保留仅相交房间', async () => {
+    const fetchTree = vi.fn(async (_p: SpatialNearbyParams, selector?: SpatialTreeRead) => {
+      const t = batchTree(selector && 'leafPage' in selector ? selector.leafPage : 0, 'v1');
+      t.room_intersections = 'complete';
+      t.rooms[1]!.intersects_range = true;
+      return t;
+    });
+    const { store } = makeStore({ fetchTree, queryNearbyByPosition: async () => ({ ...facetResult(), match_revision: 'm' }) });
+    expect(store.draft.includeIntersectingRooms).toBe(false);
+    store.draft.onlyLoaded = true;
+    store.draft.includeIntersectingRooms = true;
+    const submit = store.submitQuery();
+    store.draft.includeIntersectingRooms = false;
+    store.draft.radius = 8000;
+    await submit;
+    expect(fetchTree).toHaveBeenCalledTimes(2);
+    for (const [p] of fetchTree.mock.calls) {
+      expect(p).toMatchObject({ include_intersecting_rooms: true, radius: 3000, rooms: 'room_1,room_2' });
+    }
+    expect(store.resultSet.value?.tree?.rooms.map(r => r.count)).toEqual([1, 0]);
+    expect(store.resultSet.value?.fullMatches?.refnos).toEqual(['loaded_a']);
+    expect(store.resultSet.value?.request.includeIntersectingRooms).toBe(true);
+  });
+
+  it('旧服务未返回相交状态时提示能力缺失，仍保留原命中和默认查询', async () => {
+    const fetchTree = vi.fn(async (_p: SpatialNearbyParams) => treeResult());
+    const { store } = makeStore({ fetchTree, queryNearbyByPosition: async () => facetResult() });
+    await store.submitQuery();
+    expect(fetchTree.mock.calls[0]![0]).not.toHaveProperty('include_intersecting_rooms');
+    expect(store.resultSet.value?.warnings.join('')).not.toContain('相交房间');
+    store.draft.includeIntersectingRooms = true;
+    await store.submitQuery();
+    expect(store.resultSet.value?.warnings.join('')).toContain('未返回相交房间');
+    expect(store.resultSet.value?.total).toBe(4);
+    expect(store.status.value).toBe('ready');
+  });
+
   it('分批读取总数不变但归属变更时，只按已提交条件重查一次', async () => {
     const versions = ['old', 'new', 'new', 'new'];
     const fetchTree = vi.fn(async (_p: SpatialNearbyParams, selector?: SpatialTreeRead) =>

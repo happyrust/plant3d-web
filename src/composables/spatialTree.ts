@@ -21,19 +21,39 @@ import type {
 import type { SpatialQueryFullMatchSet, SpatialQuerySortBy } from '@/types/spatialQuery';
 
 import { nounLabel } from '@/utils/propertyDisplay';
+import { toRefnoKey } from '@/utils/refnoKey';
 
 export { assertCompatibleTree, assertMatchRevision, SpatialRevisionError } from './spatialTreeRevision';
 
 export const UNASSIGNED_ROOM = 'unassigned';
 
-/** 房间、已识别的专业和单元按各自的身份去重。未归属是一个构件分组，空房间没有命中。 */
+/** 房间清单和结果树支持同一套编号写法，包括从属性面板复制的 =a/b。 */
+export function roomSearchMatches(query: string, roomNum: string, name: string | null, refno: string): boolean {
+  const text = query.trim().toLowerCase();
+  if (!text || roomNum.toLowerCase().includes(text) || name?.toLowerCase().includes(text)) return true;
+  const key = toRefnoKey(text);
+  return !!key && toRefnoKey(refno).toLowerCase().includes(key);
+}
+
+/** 显式筛选的房间即使没有命中也可能出现在响应中，只有几何相交才能独立保留。 */
+export function isIntersectionOnly(room: SpatialTreeRoomNode): boolean {
+  return room.refno !== UNASSIGNED_ROOM && room.intersects_range === true && !room.count && !room.tube_count;
+}
+
+export function hasRoomResult(room: SpatialTreeRoomNode): boolean {
+  return Boolean(room.count || room.tube_count) || isIntersectionOnly(room);
+}
+
+/** 房间按身份计数，仅相交房间不增加专业和交付单元数。 */
 export function summarizeSpatialTree(tree: SpatialTreeResult) {
   const rooms = new Set<string>();
   const specs = new Set<number>();
   const units = new Set<string>();
+  const intersectionOnly = new Set<string>();
   let unassignedCount = 0;
   for (const room of tree.rooms) {
-    if (!room.count && !room.tube_count) continue;
+    if (!hasRoomResult(room)) continue;
+    if (isIntersectionOnly(room)) intersectionOnly.add(room.refno);
     if (room.refno === UNASSIGNED_ROOM) unassignedCount = room.count;
     else rooms.add(room.refno);
     for (const spec of room.specs) {
@@ -41,7 +61,10 @@ export function summarizeSpatialTree(tree: SpatialTreeResult) {
       for (const group of spec.unit_types) for (const unit of group.units) units.add(unit.refno);
     }
   }
-  return { roomCount: rooms.size, specCount: specs.size, unitCount: units.size, unassignedCount };
+  return {
+    roomCount: rooms.size, specCount: specs.size, unitCount: units.size, unassignedCount,
+    ...(tree.room_intersections ? { intersectionOnlyCount: intersectionOnly.size } : {}),
+  };
 }
 
 export function treeLeafKey(selector: SpatialTreeLeafSelector): string {
@@ -396,7 +419,7 @@ export function filterTreeLeaves(
     }).filter((spec) => spec.count > 0 || (spec.tube_count ?? 0) > 0);
     return { ...room, specs, count: specs.reduce((sum, spec) => sum + spec.count, 0),
       ...(room.tube_count === undefined && tree.total_tube_count === undefined ? {} : { tube_count: specs.reduce((sum, spec) => sum + (spec.tube_count ?? 0), 0) }) };
-  }).filter((room) => room.count > 0 || (room.tube_count ?? 0) > 0);
+  }).filter(hasRoomResult);
   return { ...tree, rooms, total_count: refnos.size, leaf_count: leafCount, leaves_inline: true,
     leaf_pages: undefined, inlined: null,
     ...(tree.total_tube_count === undefined ? {} : { total_tube_count: tubes.size }) };

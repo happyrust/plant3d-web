@@ -50,7 +50,7 @@ function sameGroups(a: SpatialTreeResult, b: SpatialTreeResult) {
   const rooms = new Map(a.rooms.map(room => [room.refno, room]));
   return b.rooms.every(room => {
     const prev = rooms.get(room.refno);
-    if (!prev || prev.count !== room.count || prev.tube_count !== room.tube_count
+    if (!prev || prev.intersects_range !== room.intersects_range || prev.count !== room.count || prev.tube_count !== room.tube_count
       || prev.room_num !== room.room_num || prev.specs.length !== room.specs.length) return false;
     return room.specs.every(spec => {
       const old = prev.specs.find(s => s.spec_value === spec.spec_value);
@@ -68,6 +68,7 @@ export function assertCompatibleTree(initial: SpatialTreeResult, partial: Spatia
   assertMatchRevision(initial.match_revision, partial.match_revision);
   assertMatchRevision(initial.tree_revision, partial.tree_revision);
   if ((initial !== partial && !sameGroups(initial, partial))
+    || initial.room_intersections !== partial.room_intersections
     || initial.truncated_candidates !== partial.truncated_candidates || initial.tubes_truncated !== partial.tubes_truncated
     || initial.total_count !== partial.total_count || initial.total_tube_count !== partial.total_tube_count
     || initial.leaf_count !== partial.leaf_count || initial.room_status?.definition_version !== partial.room_status?.definition_version

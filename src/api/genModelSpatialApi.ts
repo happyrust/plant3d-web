@@ -55,6 +55,8 @@ export type SpatialQuerySpecGroup = {
 };
 
 export type SpatialNearbyParams = {
+  /** 仅用于房间层级请求。 */
+  include_intersecting_rooms?: boolean;
   signal?: AbortSignal;
   refno?: string;
   x?: number;
@@ -200,6 +202,8 @@ export type SpatialTreeSpecNode = {
 };
 
 export type SpatialTreeRoomNode = {
+  /** 仅服务端通过闭合房间网格确认相交时为 true。 */
+  intersects_range?: boolean;
   refno: string;
   room_num: string;
   name: string | null;
@@ -219,6 +223,7 @@ export type SpatialTreeRead = SpatialTreeLeafSelector | { leafPage: number };
  * 按 `SpatialTreeLeafSelector` 再取一组（那一次响应 `inlined` 说明是哪一组）。
  */
 export type SpatialTreeResult = {
+  room_intersections?: 'complete' | 'partial' | 'unavailable';
   match_revision?: string;
   tree_revision?: string;
   success: boolean;

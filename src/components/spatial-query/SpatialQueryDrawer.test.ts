@@ -175,6 +175,7 @@ function mountDrawer() {
 
 function resetDraft() {
   const initial: DraftState = {
+    includeIntersectingRooms: false,
     mode: 'distance',
     resultView: 'tree',
     rangeCenterSource: 'selected',
@@ -431,6 +432,26 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     expect(stubState.draft.resultView).toBe('list');
     expect(get('spatial-page-limit')).toBeTruthy();
     expect(get('spatial-sort-distanceAsc')).toBeTruthy();
+    unmount();
+  });
+
+  it('两个入口在房间层级提供相交选项，列表不提供，编辑条件不立即重查', async () => {
+    stubState.spatialCapabilities.value = { ...stubState.spatialCapabilities.value, rooms: true, tree: true };
+    const { host, unmount } = mountDrawer();
+    const get = (id: string) => host.querySelector<HTMLInputElement>(`[data-testid="${id}"]`);
+    const box = () => get('spatial-include-intersecting-rooms');
+    expect(box()?.checked).toBe(false);
+    box()!.click();
+    await nextTick();
+    expect(stubState.draft.includeIntersectingRooms).toBe(true);
+    get('spatial-mode-range')!.click();
+    await nextTick();
+    expect(box()).not.toBeNull();
+    get('spatial-view-list')!.click();
+    await nextTick();
+    expect(box()).toBeNull();
+    expect(submitQuery).not.toHaveBeenCalled();
+    expect(requeryResults).not.toHaveBeenCalled();
     unmount();
   });
 
@@ -991,6 +1012,10 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     await nextTick();
     expect(host.querySelectorAll('[data-testid="room-option"]')).toHaveLength(3);
 
+    input.value = '=17496/2';
+    input.dispatchEvent(new Event('input'));
+    await nextTick();
+    expect(Array.from(host.querySelectorAll('[data-testid="room-option"]')).map(el => el.getAttribute('data-room-refno'))).toEqual(['17496_2']);
     input.value = '泵房';
     input.dispatchEvent(new Event('input'));
     await nextTick();
@@ -1562,6 +1587,97 @@ describe('SpatialQueryDrawer (distance 模式)', () => {
     expect(loadResults).toHaveBeenCalledTimes(1);
     expect(loadResults).toHaveBeenCalledWith({ dbnum: 24381, flyTo: true });
 
+    unmount();
+  });
+
+  it('仅相交结果保留房间选择、清空与恢复操作，修改开关后提示重新查询', async () => {
+    stubState.spatialCapabilities.value = { ...stubState.spatialCapabilities.value, tree: true, rooms: true };
+    stubState.draft.includeIntersectingRooms = true;
+    const base = makeResultSet(0, { perPage: 1 });
+    stubState.resultSet.value = {
+      ...base, request: { ...base.request, resultView: 'tree', includeIntersectingRooms: true },
+      coverage: 'global-tree',
+      tree: {
+        success: true, total_count: 0, candidate_count: 0, truncated_candidates: false, candidate_cap: 200000,
+        leaves_inline: true, leaf_cap: 5000, leaf_count: 0, delivery_unit_types: [], room_intersections: 'complete',
+        rooms: [{ room_num: 'R320', refno: '7997_320', name: null, intersects_range: true, specs: [], count: 0 }],
+      },
+    };
+    const { host, unmount } = mountDrawer();
+    const byId = (id: string) => host.querySelector<HTMLElement>(`[data-testid="spatial-${id}"]`);
+    await nextTick();
+    expect(byId('tree-summary')?.textContent).toContain('1 间房');
+    expect(byId('summary')?.textContent).toContain('0 个构件');
+    expect(byId('load-unloaded')).toBeNull();
+    expect(host.querySelector('[aria-label="隔离结果"]')).toBeNull();
+    expect(host.querySelector('[aria-label="恢复场景"]')).toBeTruthy();
+    expect(host.querySelector('[aria-label="清空"]')).toBeTruthy();
+    expect(byId('tree-intersection')).toBeTruthy();
+    expect(byId('intersections-pending')).toBeNull();
+    byId('include-intersecting-rooms')!.click();
+    await nextTick();
+    expect(byId('intersections-pending')?.textContent).toContain('重新查询');
+    expect(byId('tree-intersection')).toBeTruthy();
+    expect(submitQuery).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('混合结果筛到仅相交房间时不提供隐藏构件的批量操作，取消筛选后恢复', async () => {
+    stubState.spatialCapabilities.value = { ...stubState.spatialCapabilities.value, tree: true, rooms: true };
+    stubState.draft.includeIntersectingRooms = true;
+    const base = makeResultSet(1);
+    const mixed: SpatialQueryResultSet = {
+      ...base, request: { ...base.request, resultView: 'tree', includeIntersectingRooms: true },
+      coverage: 'global-tree',
+      tree: {
+        success: true, total_count: 1, candidate_count: 1, truncated_candidates: false, candidate_cap: 200000,
+        leaves_inline: true, leaf_cap: 5000, leaf_count: 1, delivery_unit_types: [], room_intersections: 'complete',
+        rooms: [
+          { room_num: 'R320', refno: '7997_320', name: null, intersects_range: true, specs: [], count: 0 },
+          { room_num: 'R321', refno: '7997_321', name: null, count: 1, specs: [{
+            spec_value: 3, count: 1, unit_types: [], others: { count: 1, by_noun: [{
+              noun: 'PANE', count: 1, min_distance: 1, elements: [{ noun: 'PANE', refno: base.items[0]!.refno, distance: 1 }],
+            }] },
+          }] },
+        ],
+      },
+    };
+    stubState.resultSet.value = mixed;
+    const { host, unmount } = mountDrawer();
+    const get = (id: string) => host.querySelector<HTMLInputElement>(`[data-testid="${id}"]`);
+    await nextTick();
+    expect(get('spatial-load-unloaded')).toBeTruthy();
+    get('copy-refnos-menu')!.click();
+    await nextTick();
+    expect(get('copy-refnos-options')).toBeTruthy();
+    get('spatial-tree-intersection-filter')!.click();
+    await nextTick();
+    expect(get('spatial-load-unloaded')).toBeNull();
+    expect(get('copy-refnos-menu')).toBeNull();
+    expect(get('spatial-tree-intersection')).toBeTruthy();
+    expect(host.querySelector('[aria-label="隔离结果"]')).toBeNull();
+    expect(get('spatial-tree-summary')?.textContent).toContain('2 间房');
+    expect(get('spatial-result-actions')?.textContent).toContain('查看属性');
+    get('spatial-tree-intersection-filter')!.click();
+    await nextTick();
+    expect(get('spatial-load-unloaded')).toBeTruthy();
+    expect(get('copy-refnos-options')).toBeNull();
+    const search = get('spatial-tree-search')!;
+    search.value = 'R320';
+    search.dispatchEvent(new Event('input'));
+    await nextTick();
+    expect(get('spatial-load-unloaded')).toBeNull();
+    search.value = 'R321';
+    search.dispatchEvent(new Event('input'));
+    await nextTick();
+    expect(get('spatial-load-unloaded')).toBeTruthy();
+    get('spatial-tree-intersection-filter')!.click();
+    await nextTick();
+    stubState.resultSet.value = { ...mixed, request: { ...mixed.request, radius: 5000 } };
+    await nextTick();
+    expect(get('spatial-tree-intersection-filter')?.checked).toBe(false);
+    expect(get('spatial-load-unloaded')).toBeTruthy();
+    expect(submitQuery).not.toHaveBeenCalled();
     unmount();
   });
 
