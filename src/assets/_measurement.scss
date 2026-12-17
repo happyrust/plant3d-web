@@ -164,7 +164,7 @@
       min-height: 30px;
       color: white;
       font-weight: 600;
-      &:enabled:hover { background: #08558e; }
+      &:enabled:hover { background: #08558e; color: white; }
     }
     &:disabled { background: var(--m-bg); color: #718295; cursor: not-allowed; border-color: #dde4eb; }
   }

@@ -111,6 +111,11 @@ export function formatShortestMeasurementInfo(info: ShortestMeasurementInfo): st
   const pair = SHORTEST_PAIR_LABELS[info.kind] ?? '两项';
   const first = measurementDisplayLabel(info.firstLabel).replace(/（[点线面]）$/, '');
   const second = measurementDisplayLabel(info.secondLabel).replace(/（[点线面]）$/, '');
+  if (info.kind === 'line-line' && first === '直管轴线' && second === first) {
+    if (info.parallel) return '平行直管轴线，起点取首次拾取位置';
+    if (info.skew) return '异面直管轴线，取公垂线段';
+    return '两条直管轴线';
+  }
   const surfacePair = info.kind === 'point-point' && first === '模型表面点' && second === first;
   const items = surfacePair ? '两个模型表面点' : `${first || '第一项'} × ${second || '第二项'}`;
   const witness = info.parallel

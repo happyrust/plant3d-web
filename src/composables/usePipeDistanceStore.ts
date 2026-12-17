@@ -21,7 +21,6 @@ import {
   genModelV1SpatialNearbyBranches,
   genModelV1SurfaceClearance,
   isGenModelV1ApiError,
-  type SpatialCenterlineResponse,
 } from '@/api/genModelV1Api';
 import {
   isPipeClearanceRecord,
@@ -35,6 +34,7 @@ import {
   pipeConnection,
   pipeConnectivityLine,
   type PipeConnectionKind,
+  type PipeConnectivityLine,
 } from '@/clearance/domain/pipeConnectivity';
 import {
   detectPipeRows,
@@ -219,6 +219,8 @@ let calculationsAllowed = true;
 const pipeResults = computed(() => clearanceStore.records.value.filter(isPipeClearanceRecord));
 
 const showAnnotations = clearanceStore.showAnnotations;
+// 临时聚焦不写入隐藏集，也不改变其他测量工具的标注。
+const onlyActiveAnnotation = ref(false);
 const hiddenResultIds = clearanceStore.hiddenIds;
 
 function recordDistanceMm(record: ClearanceRecord): number | null {
@@ -284,6 +286,17 @@ const visibleResults = computed(() => listedResults.value.filter(record => {
   return distanceMm === null || resultMinDistance.value === null || distanceMm >= resultMinDistance.value;
 }));
 
+const annotationRecords = computed(() => {
+  const records = clearanceStore.visibleRecords.value;
+  if (!onlyActiveAnnotation.value) return records;
+  const id = clearanceStore.activeId.value;
+  // 定位已隐藏的一行时，不把另一条管道的标注当作当前读数。
+  const active = id && hiddenResultIds.value.has(id)
+    ? undefined
+    : visibleResults.value.find(record => record.id === id) ?? visibleResults.value[0];
+  return records.filter(record => !isPipeClearanceRecord(record) || record.id === active?.id);
+});
+
 function preparePipeSnapshot(value: unknown): () => void {
   if (value === null) return () => resetPipeSnapshot();
   // 脱离响应及实时 store，校验期间不改变任何显示或本机草稿。
@@ -294,6 +307,7 @@ function preparePipeSnapshot(value: unknown): () => void {
 }
 
 function resetPipeSnapshot() {
+  onlyActiveAnnotation.value = false;
   selectedBranRefnos.value = [];
   selectedTubeKeys.value = [];
   resultMinDistance.value = null;
@@ -462,8 +476,15 @@ function dedupeReversePipeRecords() {
   }
 }
 
-/** 每根 BRAN 发一个请求（最多 4 个同时在飞）；取不到的不进结果，调用方照常发净距请求。新检测 / 清空 / 换上下文后不再发。 */
-async function fetchPerBran<T>(refnos: readonly string[], sequence: number, fetchOne: (refno: string) => Promise<T | null>): Promise<Map<string, T>> {
+// AMS 读取中心线会打开多个模型库。限制同时读取的根数，避免文件句柄耗尽导致漏判相连管道。
+const CENTERLINE_CONCURRENCY = 2;
+
+async function fetchPerBran<T>(
+  refnos: readonly string[],
+  sequence: number,
+  fetchOne: (refno: string) => Promise<T | null>,
+  concurrency = 4,
+): Promise<Map<string, T>> {
   const found = new Map<string, T>();
   let cursor = 0;
   const worker = async () => {
@@ -473,8 +494,32 @@ async function fetchPerBran<T>(refnos: readonly string[], sequence: number, fetc
       if (value !== null) found.set(refno, value);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(4, refnos.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(concurrency, refnos.length) }, worker));
   return found;
+}
+
+/** 等其他中心线读完，再逐根补查一次临时失败项。取消、换模型或另起检测后不再发请求。 */
+async function fetchCenterlines(refnos: readonly string[], sequence: number, failed?: Map<string, string>) {
+  const retry: string[] = [];
+  const read = async (refno: string, canRetry: boolean) => {
+    try {
+      return await genModelV1SpatialCenterline(refno);
+    } catch (error) {
+      if (canRetry && isGenModelV1ApiError(error) && (error.status === 500 || error.code === 'network')) {
+        retry.push(refno);
+      } else {
+        failed?.set(refno, modelOperationError(error, '无法获取量距数据'));
+      }
+      return null;
+    }
+  };
+  const lines = await fetchPerBran(refnos, sequence, refno => read(refno, true), CENTERLINE_CONCURRENCY);
+  for (const refno of retry) {
+    if (sequence !== detectionSequence) break;
+    const line = await read(refno, false);
+    if (line) lines.set(refno, line);
+  }
+  return lines;
 }
 
 type ModelBox = Readonly<{ min: readonly number[]; max: readonly number[] }>;
@@ -612,6 +657,7 @@ export function usePipeDistanceStore() {
 
   /** 重置当前列表的筛选：只放出当前模式里隐藏的记录（其他模式被一键隐藏的结果不在这个列表里）。 */
   function resetResultFilters() {
+    onlyActiveAnnotation.value = false;
     for (const record of modeResults.value) {
       if (hiddenResultIds.value.has(record.id)) clearanceStore.setHidden(record.id, false);
     }
@@ -782,14 +828,14 @@ export function usePipeDistanceStore() {
         total: pairs.length, settled: lastRunSettledCount.value, beyond, connected: connected.length, failed: failures.length,
       };
 
-      const limitText = limited ? `在 ${distanceLimit} mm 内` : '在服务端最大距离内';
+      const limitText = limited ? ` ${distanceLimit} mm` : '检测上限';
       const notes: string[] = [];
       if (cancelled) notes.push(`已取消：${done} / ${pairs.length} 对已有结论，算出的结果已保留`);
       if (discarded.size) notes.push(`${discarded.size} 对已过期、移除或重新测量，已忽略旧结果`);
       if (older.size) notes.push(`${older.size} 对结果版本过旧，已保留原值，请重测`);
-      if (beyond === pairs.length) notes.push(`所选 ${pairs.length} 对管道${limitText}都没有靠近，未出结果`);
-      else if (beyond > 0) notes.push(`另有 ${beyond} 对${limitText}没有靠近，未出结果`);
-      if (connected.length > 0) notes.push(`${connected.length} 对相连（首尾或支管相接），不计净距`);
+      if (beyond > 0) notes.push(`${beyond} 对超出${limitText}`);
+      if (unlined.length) notes.push(`${unlined.length} 根管道未核实连接关系`);
+      if (connected.length > 0) notes.push(`${connected.length} 对相连，不计净距`);
       // 有几对没算出来就如实列出（两侧都写），别让「N 条结果」盖住缺的那几对；太多时红字只列前几条，全部进明细
       const folded = failures.length > FAILURE_LINES_SHOWN;
       detectReport.value = {
@@ -812,14 +858,20 @@ export function usePipeDistanceStore() {
 
     try {
       // 先取中心线判相连；管对比管道多时再取模型边界预筛（盒距不大于真实距离，筛掉的一定超限）
-      const [lines, boxes] = await Promise.all([
-        fetchPerBran(branRefnos, sequence, async refno => pipeConnectivityLine(refno, await genModelV1SpatialCenterline(refno))),
+      const [centerlines, boxes] = await Promise.all([
+        fetchCenterlines(branRefnos, sequence),
         limited && pairs.length > branRefnos.length
           ? fetchPerBran(branRefnos, sequence, async refno => modelBox(await genModelV1ModelBounds(refno)))
           : new Map<string, ModelBox>(),
       ]);
       if (sequence !== detectionSequence) return false;
-      unlined.push(...branRefnos.filter(refno => !lines.has(refno)));
+      const lines = new Map<string, PipeConnectivityLine>();
+      for (const refno of branRefnos) {
+        const response = centerlines.get(refno);
+        const line = Array.isArray(response?.segments) && pipeConnectivityLine(refno, response);
+        if (line) lines.set(refno, line);
+        else unlined.push(refno);
+      }
       const jobs: { index: number; suspected: boolean }[] = [];
       for (const [index, [sourceRefno, targetRefno]] of pairs.entries()) {
         const sourceLine = lines.get(sourceRefno);
@@ -963,26 +1015,16 @@ export function usePipeDistanceStore() {
     lastRowContext = null;
     try {
       const warnings: string[] = [];
-      const lines = new Map<string, SpatialCenterlineResponse>();
       const failed = new Map<string, string>();
-      let cursor = 0;
-      const worker = async () => {
-        while (cursor < branRefnos.length && sequence === detectionSequence) {
-          const refno = branRefnos[cursor]!; cursor += 1;
-          try {
-            const resp = await genModelV1SpatialCenterline(refno);
-            if (!resp || !Array.isArray(resp.segments) || resp.segments.length === 0
-              || resp.segments.some(s => !s || typeof s.refno !== 'string'
-                || ![s.start?.x, s.start?.y, s.start?.z, s.end?.x, s.end?.y, s.end?.z].every(Number.isFinite))) {
-              throw new Error('中心线响应无效');
-            }
-            lines.set(refno, resp);
-          } catch (error) {
-            failed.set(refno, modelOperationError(error, '无法获取量距数据'));
-          }
+      const lines = await fetchCenterlines(branRefnos, sequence, failed);
+      for (const [refno, resp] of lines) {
+        if (!Array.isArray(resp?.segments) || resp.segments.length === 0
+          || resp.segments.some(s => !s || typeof s.refno !== 'string'
+            || ![s.start?.x, s.start?.y, s.start?.z, s.end?.x, s.end?.y, s.end?.z].every(Number.isFinite))) {
+          lines.delete(refno);
+          failed.set(refno, '中心线响应无效');
         }
-      };
-      await Promise.all(Array.from({ length: Math.min(4, branRefnos.length) }, worker));
+      }
       if (sequence !== detectionSequence) return false;
       if (selection !== rowSelection()) {
         detectError.value = '所选管道或直段已变化，请重新检测。';
@@ -1161,7 +1203,7 @@ export function usePipeDistanceStore() {
     const source = normalizeBranRefno(sourceRefno);
     const originalSelection = selectedBranRefnos.value.join('|');
     if (!calculationsAllowed) { detectError.value = '请退出版本对比后检测管间净距。'; return false; }
-    if (!source) { detectError.value = '请先选择一根 BRAN 管道'; return false; }
+    if (!source) { detectError.value = '请先选择一根管道'; return false; }
     const geometry = [source];
     pendingGeometry = { sequence, refnos: geometry };
     isDetecting.value = true;
@@ -1208,7 +1250,7 @@ export function usePipeDistanceStore() {
       const extraWarnings = incomplete ? [] : warningList;
       if (!targets.length) {
         lastNearbyContext.value = { sourceRefno: source, radiusMm: radius, candidateRefnos: [], hitIds: [] };
-        detectNotice.value = [coverage, ...extraWarnings, `在 ${radius} mm 范围内没有找到周边 BRAN 管道；原有结果已保留。`]
+        detectNotice.value = [coverage, ...extraWarnings, `${radius} mm 内未找到周边管道，已保留原结果`]
           .filter(Boolean).join('；');
         return true;
       }
@@ -1265,6 +1307,7 @@ export function usePipeDistanceStore() {
 
   /** 列表上的「清空」：只清当前模式的记录——其他模式的结果不在这个列表里，不该被看不见的按钮清掉。 */
   function clearModeResults() {
+    onlyActiveAnnotation.value = false;
     nextDetection();
     isDetecting.value = false;
     for (const record of modeResults.value) {
@@ -1293,6 +1336,8 @@ export function usePipeDistanceStore() {
       };
     },
     showAnnotations,
+    onlyActiveAnnotation,
+    annotationRecords,
     maxDistance,
     maxAngle,
     selectedBranRefnos,

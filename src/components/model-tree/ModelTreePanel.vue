@@ -51,6 +51,7 @@ import { emitToast } from '@/ribbon/toastBus';
 import { appendMbdRefno, formatMbdRefnos, parseMbdRefnos } from '@/utils/mbdRefnoParam';
 import { MODEL_UNIT_VERSION_COMPARE_EVENT, requestModelVersionInspect } from '@/utils/modelUnitVersionCompare';
 import { nounLabel } from '@/utils/propertyDisplay';
+import { parseTreeSearchRefno } from '@/utils/refnoKey';
 
 const props = defineProps<{
   viewer: DtxCompatViewer | null;
@@ -1036,13 +1037,13 @@ function locateModelVersionCompareRefno(refno: string): void {
   window.dispatchEvent(new CustomEvent(MODEL_UNIT_VERSION_COMPARE_EVENT, { detail: { action: 'focus', refno: target } }));
 }
 
-async function focusAndCenterInTree(id: string) {
+async function focusAndCenterInTree(id: string, syncScene = false) {
   const seq = ++focusAndCenterSeq;
   const targetId = normalizeRefnoKeyLike(id);
 
   try {
-    // “搜索结果定位”仅需在树里展开/选中并滚动到居中；避免触发三维飞行与场景选中同步。
-    await pdmsTree.focusNodeById(targetId, { flyTo: false, syncSceneSelection: false, clearSearch: false });
+    // 双击只在树内定位并保留筛选。单击和回车同时定位已加载的模型。
+    await pdmsTree.focusNodeById(targetId, { flyTo: syncScene, syncSceneSelection: syncScene, clearSearch: syncScene });
   } catch (e) {
     if (import.meta.env.DEV) {
       console.warn('[model-tree] focusAndCenterInTree failed', e);
@@ -1081,17 +1082,6 @@ async function focusAndCenterInTree(id: string) {
   }
 }
 
-async function onPickSearchItem(refno: string) {
-  const targetId = normalizeRefnoKeyLike(refno);
-  try {
-    await pdmsTree.focusNodeById(targetId);
-  } catch (e) {
-    if (import.meta.env.DEV) {
-      console.warn('[model-tree] focusNodeById failed', e);
-    }
-  }
-}
-
 function onPickSearchItemClick(refno: string) {
   // 区分单击/双击：避免双击触发两次后端查询与 focus。
   if (pickClickTimer !== null) {
@@ -1100,7 +1090,7 @@ function onPickSearchItemClick(refno: string) {
   pickClickTimer = window.setTimeout(() => {
     pickClickTimer = null;
     closeTreePopovers();
-    void onPickSearchItem(refno);
+    void focusAndCenterInTree(refno, true);
   }, 220);
 }
 
@@ -1489,15 +1479,10 @@ function addMbdDimensionsToView() {
 }
 
 function onSearchEnter(value: string) {
-  const trimmed = value.trim();
-  if (!trimmed) return;
-
-  // 如果输入的是 RefNo 格式，直接尝试定位，无需等待搜索结果
-  if (isRefnoLike(trimmed)) {
-    console.log(`[ModelTreePanel] Enter pressed with RefNo-like input: ${trimmed}, triggering direct focus`);
-    void onPickSearchItem(trimmed);
-    closeTreePopovers();
-  }
+  const refno = parseTreeSearchRefno(value);
+  if (!refno) return;
+  closeTreePopovers();
+  void focusAndCenterInTree(refno, true);
 }
 
 </script>

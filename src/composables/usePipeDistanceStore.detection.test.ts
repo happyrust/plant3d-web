@@ -153,7 +153,7 @@ describe('usePipeDistanceStore · 净距检测', () => {
     const last = JSON.parse(JSON.stringify(store.pipeResults.value));
     expect(await store.detectNearbyBrans('24381_1001')).toBe(true);
     expect(store.detectError.value).toBeNull();
-    expect(store.detectNotice.value).toContain('没有找到周边 BRAN 管道');
+    expect(store.detectNotice.value).toContain('未找到周边管道');
     expect(store.pipeResults.value).toEqual(last);
     let done!: (value: unknown) => void;
     v1ApiMocks.genModelV1SpatialNearbyBranches.mockImplementation(() => new Promise(resolve => { done = resolve; }));
@@ -314,7 +314,7 @@ describe('usePipeDistanceStore · 净距检测', () => {
     expect(store.pipeResults.value).toHaveLength(1);
     expect(store.pipeResults.value[0]!.inputs.targetRefno).toBe('24381_1002');
     expect(store.detectError.value).toBeNull();
-    expect(store.detectNotice.value).toBe('另有 1 对在服务端最大距离内没有靠近，未出结果');
+    expect(store.detectNotice.value).toBe('1 对超出检测上限');
     expect(store.lastRunOutcome.value).toEqual({ total: 2, settled: 1, beyond: 1, connected: 0, failed: 0 });
   });
 
@@ -353,7 +353,7 @@ describe('usePipeDistanceStore · 净距检测', () => {
     expect(store.lastRunSettledCount.value).toBe(0);
     expect(store.activeResultId.value).toBeNull();
     expect(store.detectError.value).toBeNull();
-    expect(store.detectNotice.value).toBe('所选 1 对管道在服务端最大距离内都没有靠近，未出结果');
+    expect(store.detectNotice.value).toBe('1 对超出检测上限');
   });
 
   it('连排模式：三根平行管出两对相邻，每对各两条记录；中间管取不到中心线时整批不出结果，两端不成相邻（R13）', async () => {
@@ -750,7 +750,7 @@ describe('usePipeDistanceStore · 净距检测', () => {
     expect(store.pipeResults.value).toHaveLength(1);
     expect(store.pipeResults.value[0]!.snapshot?.distanceM).toBe(0);
     expect(store.detectError.value).toContain('最近点无效');
-    expect(store.detectNotice.value).toBe(`另有 1 对在 ${store.maxDistance.value} mm 内没有靠近，未出结果`);
+    expect(store.detectNotice.value).toBe(`1 对超出 ${store.maxDistance.value} mm`);
   });
 
   it('失败超过 5 对时红字只列前 5 对，全部写进明细', async () => {
@@ -1016,6 +1016,46 @@ describe('usePipeDistanceStore · 净距检测', () => {
     expect(store.pipeResults.value.map(record => record.status)).toEqual(['stale']);
   });
 
+  it('周边与连排读取中心线时最多并发两根，避免模型库同时打开过多文件', async () => {
+    const store = usePipeDistanceStore();
+    const brans = ['24381_1001', '24381_1002', '24381_1003', '24381_1004'];
+    let pending = 0;
+    let peak = 0;
+    v1ApiMocks.genModelV1SpatialCenterline.mockImplementation(async (refno: string) => {
+      peak = Math.max(peak, ++pending);
+      await Promise.resolve();
+      pending--;
+      return centerlineResponse(refno, brans.indexOf(refno) * 200);
+    });
+    v1ApiMocks.genModelV1SpatialNearbyBranches.mockResolvedValue({
+      results: brans.slice(1).map(refno => ({ refno, noun: 'BRAN', distance: 20 })),
+      total_count: 3, has_more: false, truncated_candidates: false, radius: 500, center: { source: 'refno_aabb_center' }, warnings: [],
+    });
+    v1ApiMocks.genModelV1SurfaceClearance.mockResolvedValue(surfaceClearanceResponse());
+    store.maxDistance.value = 500;
+    store.setBranRefnos([brans[0]!]);
+    expect(await store.detectNearbyBrans(brans[0]!)).toBe(true);
+    expect(peak).toBe(2);
+    peak = 0;
+    store.setBranRefnos(brans);
+    await store.runPipeRowDetection({ alignMode: 'center' });
+    expect(peak).toBe(2);
+    expect(v1ApiMocks.genModelV1SpatialCenterline).toHaveBeenCalledTimes(8);
+  });
+
+  it('中心线临时读取失败后只补查失败项，核实相连的管道不列为相交', async () => {
+    const store = usePipeDistanceStore();
+    v1ApiMocks.genModelV1SpatialCenterline
+      .mockRejectedValueOnce(new GenModelV1ApiError({ status: 500, code: 'internal', path: '/api/v1/spatial/centerline', message: '无法读取' }))
+      .mockImplementation(async (refno: string) => refno === '24381_1001'
+        ? polylineResponse(refno, [['TUBI', [0, 0, 0], [5000, 0, 0]]])
+        : polylineResponse(refno, [['TUBI', [5000, 0, 0], [9000, 0, 0]]]));
+    await store.autoDetectBrans(['24381_1001', '24381_1002'], { pairMode: 'all-pairs' });
+    expect(v1ApiMocks.genModelV1SpatialCenterline.mock.calls.map(call => call[0])).toEqual(['24381_1001', '24381_1002', '24381_1001']);
+    expect(v1ApiMocks.genModelV1SurfaceClearance).not.toHaveBeenCalled();
+    expect(store.detectNotice.value).toBe('1 对相连，不计净距');
+  });
+
   it('首尾相接的管对不发净距请求，汇总成「相连，不计净距」，之前存下的 0 mm 记录撤掉', async () => {
     const store = usePipeDistanceStore();
     // 取不到中心线时无从判相连，相接处的相交照常出一条 0 mm 记录
@@ -1025,6 +1065,7 @@ describe('usePipeDistanceStore · 净距检测', () => {
     }));
     await store.autoDetectBrans(['24381_1001', '24381_1002'], { pairMode: 'all-pairs' });
     expect(store.pipeResults.value).toHaveLength(1);
+    expect(store.detectNotice.value).toContain('2 根管道未核实连接关系');
     expect(store.detectDiagnostics.value).toEqual(['2 根管道缺少中心线，无法判断连接关系：24381_1001、24381_1002']);
 
     v1ApiMocks.genModelV1SpatialCenterline.mockImplementation(async (refno: string) => (refno === '24381_1001'
@@ -1035,7 +1076,7 @@ describe('usePipeDistanceStore · 净距检测', () => {
     expect(v1ApiMocks.genModelV1SurfaceClearance).not.toHaveBeenCalled();
     expect(store.pipeResults.value).toEqual([]);
     expect(store.detectError.value).toBeNull();
-    expect(store.detectNotice.value).toBe('1 对相连（首尾或支管相接），不计净距');
+    expect(store.detectNotice.value).toBe('1 对相连，不计净距');
     expect(store.detectDiagnostics.value).toEqual(['相连：24381_1001 ↔ 24381_1002（首尾相接）']);
     expect(store.lastRunOutcome.value).toEqual({ total: 1, settled: 0, beyond: 0, connected: 1, failed: 0 });
   });
@@ -1180,7 +1221,7 @@ describe('usePipeDistanceStore · 净距检测', () => {
     expect(v1ApiMocks.genModelV1SurfaceClearance).toHaveBeenCalledTimes(1);
     expect(v1ApiMocks.genModelV1SurfaceClearance).toHaveBeenCalledWith(expect.objectContaining({ sourceRefno: '24381_1001', targetRefno: '24381_1002' }));
     expect(store.lastRunOutcome.value).toEqual({ total: 6, settled: 1, beyond: 5, connected: 0, failed: 0 });
-    expect(store.detectNotice.value).toBe('另有 5 对在 500 mm 内没有靠近，未出结果');
+    expect(store.detectNotice.value).toBe('5 对超出 500 mm');
   });
 
   it('取消检测：已有结论的管对按管对序落库，之后到的回包丢掉', async () => {

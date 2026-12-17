@@ -12,6 +12,7 @@ import {
   computeElevationDeltaMeasurementResultInFrame,
   computeElevationPointMeasurementResultInFrame,
   formatMeasurementSummary,
+  formatShortestMeasurementInfo,
 } from './xeokitMeasurementFormat';
 
 import type { Vec3, XeokitDistanceMeasurementRecord } from '@/composables/useToolStore';
@@ -709,6 +710,12 @@ describe('buildAngleMeasurementResultRows · E3D Measure Angle 结果表（golde
         '最短距离 线 × 线 · 网格边 · 型钢 24381/177330 × 网格边 · 面板 24381/177335 · 平行，起点取首次拾取位置',
       );
       expect(summary).not.toContain('起点 ');
+    });
+
+    it('平行直管只说明轴线和起点取法', () => {
+      const axis = 'TUBI 轴线（BEND P-Point #1 → BEND P-Point #2） · Snap（线）';
+      expect(formatShortestMeasurementInfo({ ...shortest, firstLabel: axis, secondLabel: axis }))
+        .toBe('平行直管轴线，起点取首次拾取位置');
     });
 
     it('同类表面点只显示一次来源', () => {

@@ -20,3 +20,9 @@
 export function toRefnoKey(value: string | null | undefined): string {
   return String(value ?? '').trim().replace(/^=/, '').replace(/\//g, '_');
 }
+
+/** 树搜索只对完整的数字编号做精确定位，名称和部分编号仍按关键字搜索。 */
+export function parseTreeSearchRefno(text: string): string | null {
+  const match = /^=?\s*(\d+)\s*[/_,]\s*(\d+)$/.exec(text.trim());
+  return match ? `${match[1]}_${match[2]}` : null;
+}

@@ -496,7 +496,14 @@ onMounted(() => {
           <span>显示直线尺寸</span>
         </label>
 
-        <label v-if="distanceVariant === 'point-to-point'" class="m-check">
+        <label v-if="distanceVariant === 'shortest'" class="m-check">
+          <input type="checkbox"
+            data-testid="measurement-shortest-axis-toggle"
+            :checked="measurementStyle.state.shortestShowAxisBreakdown"
+            @change="measurementStyle.updateStyle({ shortestShowAxisBreakdown: ($event.target as HTMLInputElement).checked })" />
+          <span>标注轴向分量</span>
+        </label>
+        <label v-else class="m-check">
           <input type="checkbox"
             data-testid="measurement-result-perpendicular-toggle"
             :checked="measurementStyle.state.perpendicularTo"

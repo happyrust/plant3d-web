@@ -52,9 +52,21 @@ function displayToken(token: string): string {
     .replace(/^Intersection\[(\d+)\]$/, '交点 $1');
 }
 
+// 直管轴线的英文端点标记只用于追溯，提示条和记录展示构件类型及非默认捕捉方式。
+const tubingAxis = /^(?:TUBI |BRAN )?轴线（(?:[A-Z0-9_]+ )?P-Point #\d+(?: → (?:[A-Z0-9_]+ )?P-Point #\d+)?）$/;
+
 export function measurementDisplayLabel(raw?: string | null): string {
   if (!raw) return '';
-  return raw.split(' · ').map((part) => {
+  const parts = raw.split(' · ');
+  const head = parts[0]!.replace(/（线）$/, '');
+  if (tubingAxis.test(head) || head === 'TUBI 轴线') {
+    parts[0] = '直管轴线' + parts[0]!.slice(head.length);
+    if (parts[1] === 'Snap' || parts[1] === 'Snap（线）') {
+      parts[0] += parts[1].slice(4);
+      parts.splice(1, 1);
+    }
+  }
+  return parts.map((part) => {
     const core = part.replace(/(?: (?:圆面|轴线|法向面|所在平面))?(?:垂足)?(?:（[点线面]）)?$/, '');
     const match = /^([A-Z][A-Z0-9_]*) (.+)$/.exec(core);
     if (match) {

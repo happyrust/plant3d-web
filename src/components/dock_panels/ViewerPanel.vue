@@ -1421,8 +1421,8 @@ let demoPrimitiveCount = 1000;
 let cadGridEnabled = true;
 
 const dragPoseTracker = createDragPoseTracker();
-const tmpCameraPos = new Vector3();
-const tmpCameraTarget = new Vector3();
+const lastCameraPos = new Vector3();
+const lastCameraTarget = new Vector3();
 const tmpProjMatrix = new Matrix4();
 let hasLastProjMatrix = false;
 const CAMERA_EPS_SQ = 1e-12;
@@ -2415,7 +2415,11 @@ const componentToWallClearance = useComponentToWallClearance({
   toast: emitToast,
   onRecord: flyToClearanceRecord,
 });
-useClearanceDimensionSync(viewerContext.dimensionSystem, clearanceStore, requestRender, {
+useClearanceDimensionSync(viewerContext.dimensionSystem, {
+  visibleRecords: pipeDistanceStore.annotationRecords,
+  showAnnotations: clearanceStore.showAnnotations,
+  activeId: clearanceStore.activeId,
+}, requestRender, {
   pipeRowBothMetrics: pipeDistanceStore.pipeRowBothMetrics,
   pipeRowKeyPoints: pipeDistanceStore.pipeRowKeyPoints,
   showIntersectionMarkers: ref(true),
@@ -3500,10 +3504,14 @@ async function copyMeasurementText(text: string | null, successMessage: string):
   }
 }
 
+const measurementAxisKey = computed(() => {
+  const record = measurementContextMenuRecord.value;
+  return record?.kind === 'distance' && record.shortest ? 'shortestShowAxisBreakdown' : 'distanceShowAxisBreakdown';
+});
+
 function onMeasurementMenuToggleAxis(): void {
-  measurementStyle.updateStyle({
-    distanceShowAxisBreakdown: !measurementStyle.state.distanceShowAxisBreakdown,
-  });
+  const key = measurementAxisKey.value;
+  measurementStyle.updateStyle({ [key]: !measurementStyle.state[key] });
 }
 
 const usesDistanceUnit = computed(() =>
@@ -3856,21 +3864,20 @@ function renderFrame() {
     const dtxLayer = dtxLayerRef.value;
     if (!dtxViewer || !dtxLayer) return;
 
-    // 计算相机是否变化（支持 enableDamping / flyTo / resize 后的按需刷新）
-    tmpCameraPos.copy(dtxViewer.camera.position);
-    tmpCameraTarget.copy(dtxViewer.controls.target);
+    // flyTo 和鼠标交互可能在两次 renderFrame 之间更新相机。
+    // 以实际绘制的上一帧为基准，否则尺寸文字已移动，命中区仍留在旧投影上。
     if (!hasLastProjMatrix) {
+      lastCameraPos.copy(dtxViewer.camera.position);
+      lastCameraTarget.copy(dtxViewer.controls.target);
       tmpProjMatrix.copy(dtxViewer.camera.projectionMatrix);
       hasLastProjMatrix = true;
     }
     dtxViewer.controls.update();
-    const posDeltaSq = tmpCameraPos.distanceToSquared(
-      dtxViewer.camera.position,
-    );
-    const targetDeltaSq = tmpCameraTarget.distanceToSquared(
-      dtxViewer.controls.target,
-    );
-    if (posDeltaSq > CAMERA_EPS_SQ || targetDeltaSq > CAMERA_EPS_SQ) {
+    const poseChanged = lastCameraPos.distanceToSquared(dtxViewer.camera.position) > CAMERA_EPS_SQ
+      || lastCameraTarget.distanceToSquared(dtxViewer.controls.target) > CAMERA_EPS_SQ;
+    if (poseChanged) {
+      lastCameraPos.copy(dtxViewer.camera.position);
+      lastCameraTarget.copy(dtxViewer.controls.target);
       // 推进/缩放改变相机距离时按需收缩 near，并同步拖拽投影基线避免静帧误触发降级（#191 / #102）
       if (dtxViewer.syncDynamicNearPlane(sceneBaseNearM)) {
         syncDragProjectionBaseline(dtxViewer);
@@ -3878,8 +3885,7 @@ function renderFrame() {
       }
     }
     const projChanged = !tmpProjMatrix.equals(dtxViewer.camera.projectionMatrix);
-    const cameraChanged =
-            posDeltaSq > CAMERA_EPS_SQ || targetDeltaSq > CAMERA_EPS_SQ || projChanged;
+    const cameraChanged = poseChanged || projChanged;
     if (projChanged) tmpProjMatrix.copy(dtxViewer.camera.projectionMatrix);
 
     const qualityRestored = updateDragDowngrade(dtxViewer, frameStart);
@@ -5203,7 +5209,7 @@ onMounted(async () => {
             prepared.find(group => group.dbno === dbno)?.noGeometryReason ?? null;
         }
         perGroupDetail.push(
-          `dbnum ${dbno}：${result.loadedObjects} 对象（${result.loadedRefnos} 个 refno，跳过 ${result.skippedRefnos}）`,
+          `库 ${dbno}：${result.loadedObjects} 个对象`,
         );
         console.log('[show_refno] 组加载完成', { dbno, result });
       }
@@ -5263,12 +5269,15 @@ onMounted(async () => {
 
       // 不存在的 BRAN 装载器只记进 `missingRefnos`，不进提示就会在画面上静默消失。
       const missingSuffix = missingRefnos.size > 0
-        ? `，缺失 refno：${[...missingRefnos].slice(0, 5).join('、')}`
+        ? `，缺失编号：${[...missingRefnos].slice(0, 5).join('、')}`
           + (missingRefnos.size > 5 ? ` 等 ${missingRefnos.size} 个` : '')
         : '';
-      const detail =
-        `对象 ${totalObjects}（已加载 ${totalLoadedRefnos}，跳过 ${totalSkippedRefnos}，` +
-        `mesh 缺失 ${missingMesh404.size}，无几何 ${missingNoGeo.size}）${missingSuffix}`;
+      const detail = [
+        `已加载 ${totalObjects} 个模型对象`,
+        totalSkippedRefnos && `跳过 ${totalSkippedRefnos} 个构件`,
+        missingMesh404.size && `${missingMesh404.size} 个构件缺少网格`,
+        missingNoGeo.size && `${missingNoGeo.size} 个构件无几何`,
+      ].filter(Boolean).join('，') + missingSuffix;
       const groupSuffix = perGroupDetail.length > 1 ? `；${perGroupDetail.join('；')}` : '';
       const failureSuffix = failureText ? `；${failureText}` : '';
       // `unresolved` 是「连库号都解析不出来」的 BRAN，它没进 `prepared`，也就不会
@@ -5276,7 +5285,7 @@ onMounted(async () => {
       // `?show_refno=A,garbage` 会报「[成功] 对象 N」而画面里少一个包——
       // 正是本轮要修的那类信息失真。
       const unresolvedSuffix = unresolved.length > 0
-        ? `；无法解析 dbnum：${unresolved.join('、')}`
+        ? `；无法确定库号：${unresolved.join('、')}`
         : '';
       const requestedGroupCount = prepared.length + prepareFailures.length;
       const succeededGroupCount = loadOutcome.succeeded.length;
@@ -5295,7 +5304,7 @@ onMounted(async () => {
         // 且级别必须是 error：单 BRAN 装载抛错的旧行为就是 `[错误] 加载失败：…`。
         const allFailed = hasAnyFailure && succeededGroupCount === 0;
         if (allFailed) {
-          const reasonText = failureText || `无法解析 dbnum：${unresolved.join('、')}`;
+          const reasonText = failureText || `无法确定库号：${unresolved.join('、')}`;
           emitToast({
             message: `[错误] 加载失败：${reasonText}`,
             level: 'error',
@@ -5321,7 +5330,7 @@ onMounted(async () => {
           `[show_refno] ${partialPrefix}。${detail}${failureSuffix}${unresolvedSuffix}`,
         );
       } else {
-        emitToast({ message: `[成功] ${detail}${groupSuffix}`, level: 'success' });
+        emitToast({ message: detail, level: missingMesh404.size || missingRefnos.size ? 'warning' : 'success' });
       }
       console.log('[show_refno] ✅ 加载完成', {
         refnos: loadRefnos,
@@ -6985,7 +6994,7 @@ onUnmounted(() => {
         :x="measurementContextMenu.x"
         :y="measurementContextMenu.y"
         :record="measurementContextMenuRecord"
-        :axis-breakdown-enabled="measurementStyle.state.distanceShowAxisBreakdown"
+        :axis-breakdown-enabled="measurementStyle.state[measurementAxisKey]"
         :can-repeat="store.toolMode.value === 'xeokit_measure_distance' && measurementStyle.state.distanceMeasureVariant === 'point-to-point' && !store.currentXeokitDistanceDraft.value"
         :display-unit="measurementMenuUnit"
         :uses-distance-unit="usesDistanceUnit"

@@ -124,6 +124,56 @@ describe('layoutLinear', () => {
     );
   });
 
+  it('外部短净距把数字移出两端箭头，保留测点和文字命中区', () => {
+    const short = input({
+      role: 'external', textSource: 'external', authoritativeText: '33mm',
+      b: [0.033, 0, 0],
+    });
+    const layout = layoutLinear(short, context);
+    expect(layout.derived.formattedLabel).toBe('33mm');
+    const arrows = layout.primitives.filter((p): p is ScreenLine => p.kind === 'line' && p.part === 'arrow');
+    expect(arrows[0]!.from).toEqual([200, 180]);
+    expect(arrows[3]!.from).toEqual([203.3, 180]);
+    expect(arrows[0]!.to[0]).toBeLessThan(200);
+    expect(arrows[3]!.to[0]).toBeGreaterThan(203.3);
+    expect(layout.labelBounds.x).toBeGreaterThan(arrows[3]!.to[0]);
+    expect(layout.hitRegions).toContainEqual(expect.objectContaining({ kind: 'rect', part: 'label' }));
+    const tails = layout.primitives.filter((p): p is ScreenLine => p.kind === 'line' && p.part === 'dimension');
+    expect(Math.min(...tails.flatMap(line => [line.from[0], line.to[0]]))).toBeLessThan(arrows[0]!.to[0]);
+    expect(Math.max(...tails.flatMap(line => [line.from[0], line.to[0]]))).toBeCloseTo(layout.labelBounds.x);
+    const zoomed = layoutLinear(short, { ...context, projector: createTestProjector(2000) });
+    expect(zoomed.labelBounds.x).toBeGreaterThan(200);
+    expect(zoomed.labelBounds.x + zoomed.labelBounds.width).toBeLessThan(266);
+  });
+
+  it('外置数字优先留在画布内，竖向与斜向都按尺寸方向避开箭头', () => {
+    for (const [dx, dy] of [[1, 0], [0, 1], [0.6, 0.8]] as const) {
+      const layout = layoutLinear(input({
+        role: 'external', textSource: 'external', authoritativeText: '33mm',
+        a: [1.8, 1.8, 0], b: [1.8 + dx * 0.033, 1.8 + dy * 0.033, 0],
+        placement: { offsetM: 0, labelT: 0.5, side: 1 },
+      }), context);
+      const box = layout.labelBounds;
+      expect(box.x + box.width).toBeLessThanOrEqual(400);
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      const along = (box.x + box.width / 2 - 380) * dx - (box.y + box.height / 2 - 20) * dy;
+      expect(along).toBeLessThan(-context.theme.arrowLengthPx);
+    }
+  });
+
+  it('固定标注、用户尺寸和已经外置的文字沿用指定位置', () => {
+    const short = input({ b: [0.033, 0, 0] });
+    const fixed = input({ ...short, role: 'external', textSource: 'external', authoritativeText: '33mm', labelPinned: true });
+    for (const dimension of [short, fixed]) {
+      const box = layoutLinear(dimension, context).labelBounds;
+      expect(box.x + box.width / 2).toBeCloseTo(201.65);
+    }
+    const outside = layoutLinear(input({
+      ...fixed, labelPinned: false, placement: { offsetM: 0.2, labelT: -10, side: 1 },
+    }), context).labelBounds;
+    expect(outside.x + outside.width / 2).toBeCloseTo(167);
+  });
+
   it('uses semantic roles unless interaction state overrides them', () => {
     const approximate = layoutLinear(input({ role: 'approximate' }), context);
     const invalid = layoutLinear(input({ role: 'invalid' }), {

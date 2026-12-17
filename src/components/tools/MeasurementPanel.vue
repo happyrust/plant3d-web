@@ -139,12 +139,14 @@ const allVisibilityLabel = computed(() => (
 const canShowStyleSettings = computed(() => !!xeokitTools.value);
 const activeDistanceAxes = computed(() => measurementReferenceFrame.axisLabels.value.join('/'));
 const activeWrtLabel = computed(() => measurementReferenceFrame.resolvedLabel.value);
+const showDistanceAxes = computed(() => measurementStyle.state.distanceMeasureVariant === 'shortest'
+  ? measurementStyle.state.shortestShowAxisBreakdown : measurementStyle.state.distanceShowAxisBreakdown);
 const distanceStylePreview = computed(() => {
   const items: string[] = [];
   if (measurementStyle.state.distanceKeepDimensions) items.push('保留历史尺寸');
   if (measurementStyle.state.distanceShowTotalLabel) items.push('总长标签');
   if (measurementStyle.state.distanceShowMarkers) items.push('端点');
-  if (measurementStyle.state.distanceShowAxisBreakdown) {
+  if (showDistanceAxes.value) {
     items.push(`${activeWrtLabel.value} ${activeDistanceAxes.value} 分量`);
   }
   return items.length > 0 ? items.join(' · ') : '仅保留主线';
@@ -197,7 +199,6 @@ const recordRows = computed(() => {
   const unit = unitSettings.displayUnit.value;
   const precision = unitSettings.precision.value;
   const options = {
-    showAxisBreakdown: measurementStyle.state.distanceShowAxisBreakdown,
     referenceFrame: measurementReferenceFrame.resolvedFrame.value,
     angleUnits: measurementStyle.state.measurementAngleUnits,
     distanceFormat: showXeokit.value ? distanceFormat.value : undefined,
@@ -206,7 +207,11 @@ const recordRows = computed(() => {
     record,
     label: formatMeasurementRecordLabel(record),
     summary: record.kind === 'distance'
-      ? buildDistanceSummary(record, unit, precision, options)
+      ? buildDistanceSummary(record, unit, precision, {
+        ...options,
+        showAxisBreakdown: 'shortest' in record && record.shortest
+          ? measurementStyle.state.shortestShowAxisBreakdown : measurementStyle.state.distanceShowAxisBreakdown,
+      })
       : record.kind === 'angle'
         ? buildAngleSummary(record, options)
         : { value: null, components: [], sources: [formatMeasurementSummary(record, unit, precision, options)] },
@@ -579,7 +584,7 @@ watch(
                 @change="updateMeasurementStyle('distanceShowMarkers', ($event.target as HTMLInputElement).checked)" />
               <span>显示端点</span>
             </label>
-            <label class="m-check">
+            <label v-if="measurementStyle.state.distanceMeasureVariant !== 'shortest'" class="m-check">
               <input data-testid="measurement-style-distance-axis"
                 type="checkbox"
                 :checked="measurementStyle.state.distanceShowAxisBreakdown"

@@ -116,6 +116,18 @@ describe('useXeokitMeasurementStyleStore · measurementPickMode', () => {
     expect(style.state.measurementPickSources.mesh_pick_point.snap).toBe(true);
   });
 
+  it('最短距离默认只画直接尺寸，分量开关与两点距离分别保留', async () => {
+    const style = (await import('@/composables/useXeokitMeasurementStyleStore')).useXeokitMeasurementStyleStore();
+    expect(style.state.shortestShowAxisBreakdown).toBe(false);
+    expect(style.state.distanceShowAxisBreakdown).toBe(true);
+    style.updateStyle({ shortestShowAxisBreakdown: true, distanceShowAxisBreakdown: false });
+    await nextTick();
+    vi.resetModules();
+    const restored = (await import('@/composables/useXeokitMeasurementStyleStore')).useXeokitMeasurementStyleStore();
+    expect(restored.state.shortestShowAxisBreakdown).toBe(true);
+    expect(restored.state.distanceShowAxisBreakdown).toBe(false);
+  });
+
   it('V5 老用户迁移时一次性强开轴向分量，其余用户值保留', async () => {
     // 先写一次持久化，取得实际的 scoped V9 key，从而推导同 scope 的 V5 key。
     {

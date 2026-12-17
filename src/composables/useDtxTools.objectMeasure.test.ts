@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextTick, ref, shallowRef } from 'vue';
 
-import { BoxGeometry, BufferGeometry, Matrix4, Vector3 } from 'three';
+import { BoxGeometry, BufferGeometry, CylinderGeometry, Matrix4, Vector3 } from 'three';
 
 const selectedRefno = ref<string | null>(null);
 const selectedRefnos = ref<string[]>([]);
@@ -177,6 +177,37 @@ describe('useDtxTools object measure helpers', () => {
     expect(result?.sourcePoint[2]).toBeCloseTo(result?.targetPoint[2] ?? 0, 6);
   });
 
+  it('倾斜平行管的两个估算点都在管壁上，包围盒角点和离面拾取点不能缩短间距', () => {
+    const layer = new DTXLayer({ maxVertices: 4096, maxIndices: 4096, maxObjects: 16 });
+    layer.addGeometry('tube', new CylinderGeometry(0.01, 0.01, 2, 32));
+    const angle = 0.01;
+    const normal = new Vector3(0, -Math.sin(angle), Math.cos(angle));
+    const placement = new Matrix4().makeRotationX(angle);
+    layer.addObject('a', 'tube', placement);
+    layer.addObject('b', 'tube', placement.clone().setPosition(normal.clone().multiplyScalar(0.2)));
+
+    for (const [sourceObjectId, targetObjectId] of [['a', 'b'], ['b', 'a']] as const) {
+      const result = computeApproxNearestBetweenObjects(layer, {
+        sourceObjectId, targetObjectId, sourceHitPoint: [0, 0, 0.1],
+      })!;
+      expect(result.distance).toBeCloseTo(0.18, 6);
+      const a = new Vector3(...result.sourcePoint);
+      const b = new Vector3(...result.targetPoint);
+      expect(layer.closestPointToObject(sourceObjectId, a)?.distance).toBeLessThan(1e-8);
+      expect(layer.closestPointToObject(targetObjectId, b)?.distance).toBeLessThan(1e-8);
+      expect(a.distanceTo(b)).toBeCloseTo(result.distance, 8);
+    }
+  });
+
+  it('只有包围盒和拾取点、没有三角面时不能生成距离', () => {
+    const layer = createLayerWithBoxes(3);
+    const read = layer.getObjectGeometryData.bind(layer);
+    vi.spyOn(layer, 'getObjectGeometryData').mockImplementation(id => id.endsWith('1001:0') ? null : read(id));
+    expect(computeApproxNearestBetweenObjects(layer, {
+      sourceObjectId: 'o:24381_1001:0', targetObjectId: 'o:24381_1002:0', sourceHitPoint: [1, 0, 0],
+    })).toBeNull();
+  });
+
   it('同对象或空几何时不返回结果', () => {
     const layer = createLayerWithBoxes(3);
 
@@ -245,6 +276,10 @@ describe('useDtxTools object measure tree flow', () => {
     expect(rec.provenance.accuracyClass).toBe('approximate-sampled');
     expect(rec.snapshot?.distanceM).toBeCloseTo(2, 6);
     expect(rec.snapshot?.witness).toBe('closest-points');
+    expect(tools.objectToObjectUiState.value).toMatchObject({
+      sourceRefno: '24381_1001', targetRefno: '24381_1002', canReset: true,
+    });
+    expect(tools.objectToObjectUiState.value.statusText).toMatch(/^估算距离 /);
 
     selectionStoreMock.setSelectedRefnos(['24381_1001', '24381_1002'], '24381_1002');
     await nextTick();
@@ -398,6 +433,24 @@ describe('useDtxTools object measure tree flow', () => {
     expect(tools.statusText.value).toBe('24381_1000 ↔ 24381_2000，1 对平行直段，中心距 600mm');
     expect(tools.statusText.value).not.toContain('估算');
     expect(tools.statusText.value).not.toContain('尺寸');
+  });
+
+  it('超过四对平行直段时，保留全部记录并在状态栏显示含末段在内的最小中心距', async () => {
+    installTwoParallelBrans();
+    const segments = [600, 500, 400, 300, 200].map((z, i) =>
+      centerlineSegment(`24381_${2001 + i}`, i, [500, 0, z], [2500, 0, z]));
+    centerlineByRefno.set('24381_2000', {
+      refno: '24381_2000', dbnum: 24381, segment_count: segments.length,
+      outside_diameter_mm: 168.3, centerline_bbox: null, warnings: [], segments,
+    });
+    const tools = createPipeMeasureTools('measure_pipe_to_pipe', [
+      { objectId: 'o:24381_1001:0', point: new Vector3(0, 0, 0) },
+      { objectId: 'o:24381_1002:0', point: new Vector3(3, 0, 0) },
+    ]);
+    await nextTick();
+    await clickTwoPipes(tools);
+    expect(useClearanceStore().records.value).toHaveLength(5);
+    expect(tools.statusText.value).toContain('5 对平行直段，最小中心距 200mm');
   });
 
   it('管-管间距：点到不属于 BRAN 的构件、同一条 BRAN 点两次都只提示；没有平行直段清掉旧记录并直说', async () => {

@@ -16,13 +16,13 @@ import {
 import { Vector3, type Matrix4 } from 'three';
 
 import type { ClearanceRecord } from '@/clearance/domain/clearanceRecord';
-import type { PipeRowSideOd } from '@/clearance/domain/pipeRowTypes';
 import type { OutsideDiameterEvidence } from '@/composables/branParallelSpacing';
 import type { Vec3 } from '@/types/vec3';
 
 import { pipeClearanceLeavesText } from '@/clearance/adapters/pipeDistanceRecords';
-import { pipeRowPairKey, pipeRowValueText } from '@/clearance/adapters/pipeRowRecords';
+import { PIPE_ROW_NOMINAL_CONTACT_TOLERANCE_MM, pipeRowPairKey, pipeRowValueText } from '@/clearance/adapters/pipeRowRecords';
 import { isFormalPipeRowGroup, type PipeRowGroup } from '@/clearance/domain/pipeRowGeometry';
+import { pipeRowGapEstimated, type PipeRowSideOd } from '@/clearance/domain/pipeRowTypes';
 import { useClearanceStore } from '@/clearance/stores/useClearanceStore';
 import { clampedNumberInput, positiveMmInput } from '@/components/pipe-distance/numberInput';
 import { computationMethodLabel, computationWarningsText } from '@/composables/measurementMethodLabel';
@@ -46,7 +46,9 @@ import { useSpatialCompute } from '@/composables/useSpatialCompute';
 import { useSpatialQuery } from '@/composables/useSpatialQuery';
 import { useToolStore } from '@/composables/useToolStore';
 import { showModelByRefnosWithAck, useViewerContext } from '@/composables/useViewerContext';
+import { toLegacyApproximate } from '@/measurement/domain/computationProvenance';
 import { emitCommand } from '@/ribbon/commandBus';
+import { nounLabel } from '@/utils/propertyDisplay';
 import {
   detectDtxBranchAxisDistances,
   resolveDtxAxisDistanceDbnum,
@@ -95,6 +97,7 @@ const spatialCompute = useSpatialCompute();
 const ctx = useViewerContext();
 const nearbyIsolated = ref(false);
 
+const drawer = ref<HTMLElement | null>(null);
 const collapsed = ref(false);
 let pendingPick: ((picked: string[]) => void) | null = null;
 const isPicking = computed(() => toolStore.toolMode.value === 'pick_refno' && toolStore.pickRefnoCallback.value === pendingPick && !!pendingPick);
@@ -223,8 +226,16 @@ const diagnosticsSummary = computed(() => {
 
 // 换检测模式 / 归排方式后，上一次检测的提示与错误说的是另一套结果，不留在当前模式下误导。
 watch([() => store.detectionMode.value, () => store.pipeRowAlignMode.value], () => {
+  store.onlyActiveAnnotation.value = false;
   store.detectNotice.value = null;
   store.detectError.value = null;
+});
+
+watch([store.onlyActiveAnnotation, store.visibleResults], ([onlyActive, records]) => {
+  if (!onlyActive) return;
+  if (!records.some(record => record.id === store.activeResultId.value) && records[0]) {
+    store.setActiveResult(records[0].id);
+  }
 });
 
 // 周边成员变化时退出旧隔离，避免重测或取最新后继续只显示旧对象。
@@ -267,7 +278,7 @@ function tubeChipText(key: string): string {
   const tube = parseTubeKey(key);
   if (!tube) return key;
   const end = (refno: string, atContainer: string) =>
-    refno === tube.unitRefno ? atContainer : (findNounByRefnoAcrossAllDbnos(refno) || refno);
+    refno === tube.unitRefno ? atContainer : (nounLabel(findNounByRefnoAcrossAllDbnos(refno)) || refno);
   return `${tube.unitRefno} · ${end(tube.from, '头')}→${end(tube.to, '尾')}`;
 }
 
@@ -519,7 +530,14 @@ function focusDesignPoints(points: readonly Vec3[], refnos: readonly string[], e
         ? [transform(points[0]!), transform(points[1]!)] as const
         : null;
       if (aabb) {
-        viewer.cameraFlight.flyTo({ aabb, fit: true, duration: 0.8, segmentPoints });
+        const canvas = viewer.__dtxViewer?.canvas?.getBoundingClientRect();
+        const pane = drawer.value?.getBoundingClientRect();
+        let leftInsetPx = canvas && pane && !collapsed.value ? Math.max(0, pane.right - canvas.left) : 0;
+        if (canvas && leftInsetPx > 0 && canvas.width - leftInsetPx < 300) {
+          collapsed.value = true;
+          leftInsetPx = 0;
+        }
+        viewer.cameraFlight.flyTo({ aabb, fit: true, duration: 0.8, segmentPoints, leftInsetPx });
       }
     };
     applyFocus();
@@ -536,54 +554,14 @@ function focusDesignPoints(points: readonly Vec3[], refnos: readonly string[], e
 /** 行点击 / 定位：选中两侧构件（优先 provenance 实体 refno——平行直段记录的 inputs 是直段锚），飞到净距两端点的包围盒。 */
 function onResultClick(record: ClearanceRecord) {
   store.setActiveResult(record.id);
-  if (record.pipeRow) {
-    // 连排记录定位到测量截面：两中心点（无快照时取截面点），不飞整条 BRAN 包围盒（§8）
-    const points = record.snapshot ? [record.snapshot.sourcePoint, record.snapshot.targetPoint] : [record.pipeRow.section.point];
-    focusDesignPoints(
-      points.map(point => [point[0] * 1000, point[1] * 1000, point[2] * 1000] as Vec3),
-      [record.provenance.source.refno || record.inputs.sourceRefno, record.provenance.target.refno || record.inputs.targetRefno],
-      record.id,
-    );
-    return;
-  }
-  const viewer = ctx.viewerRef.value;
-  if (!viewer) return;
-  try {
-    const seq = ++focusRequestSeq;
-    const refnos = [record.provenance.source.refno || record.inputs.sourceRefno,
-      record.provenance.target.refno || record.inputs.targetRefno];
-    const applyFocus = () => {
-      // 取消之前的选中
-      const prev = viewer.scene.selectedObjectIds;
-      if (prev.length > 0) viewer.scene.setObjectsSelected(prev, false);
-      // 高亮选中的管道对
-      viewer.scene.ensureRefnos(refnos);
-      viewer.scene.setObjectsSelected(refnos, true);
-      // 飞行定位：优先飞到净距快照的两端点（design 米 → mm → 外扩 FOCUS_MARGIN_MM 后转场景），没有快照退回构件包围盒
-      const transform = createSceneTransformPoint();
-      const [s, e] = record.snapshot
-        ? [record.snapshot.sourcePoint, record.snapshot.targetPoint]
-        : [null, null];
-      const sMm: Vec3 | null = s ? [s[0] * 1000, s[1] * 1000, s[2] * 1000] : null;
-      const eMm: Vec3 | null = e ? [e[0] * 1000, e[1] * 1000, e[2] * 1000] : null;
-      const aabb = transform && sMm && eMm
-        ? paddedSceneAabb([sMm, eMm], transform)
-        : viewer.scene.getAABB(refnos);
-      const segmentPoints = transform && sMm && eMm
-        ? [transform(sMm), transform(eMm)] as const
-        : null;
-      if (aabb) {
-        viewer.cameraFlight.flyTo({ aabb, fit: true, duration: 0.8, segmentPoints });
-      }
-    };
-    applyFocus();
-    ensureBransLoadedInScene(refnos, () => {
-      if (!props.open || seq !== focusRequestSeq || store.activeResultId.value !== record.id) return;
-      applyFocus();
-    });
-  } catch {
-    // ignore
-  }
+  const points = record.snapshot
+    ? [record.snapshot.sourcePoint, record.snapshot.targetPoint]
+    : record.pipeRow ? [record.pipeRow.section.point] : [];
+  focusDesignPoints(
+    points.map(point => [point[0] * 1000, point[1] * 1000, point[2] * 1000] as Vec3),
+    [record.provenance.source.refno || record.inputs.sourceRefno, record.provenance.target.refno || record.inputs.targetRefno],
+    record.id,
+  );
 }
 
 function close() {
@@ -591,6 +569,7 @@ function close() {
 }
 
 function releaseDrawer() {
+  store.onlyActiveAnnotation.value = false;
   focusRequestSeq += 1;
   onResultRowHover(null);
   if (nearbyIsolated.value) {
@@ -651,12 +630,36 @@ function recordDistanceMm(record: ClearanceRecord): number | null {
   return Number.isFinite(distanceM) ? distanceM! * 1000 : null;
 }
 
-/** 行内数值：连排记录自带口径与单位（名义接触 / 名义重叠 / 缺外径 / 估算 ≈），其余记录给整数毫米、单位另起一格，相交写「相交」。 */
+/** 行内数值：连排记录自带口径与单位（名义接触 / 名义重叠 / 缺外径 / 估算 ≈），其余记录与三维标注精度一致，相交写「相交」。 */
 function recordDistanceText(record: ClearanceRecord): string {
   if (record.pipeRow) return pipeRowValueText(record);
   if (record.snapshot?.intersects) return '相交';
   const mm = recordDistanceMm(record);
-  return mm === null ? '—' : `${Math.round(mm)}`;
+  if (mm === null) return '—';
+  const prefix = toLegacyApproximate(record.provenance.accuracyClass) ? '≈' : '';
+  return prefix + (mm < 10 ? mm.toFixed(1) : Math.round(mm));
+}
+
+function metricLabel(record: ClearanceRecord): string {
+  if (record.pipeRow) return record.pipeRow.metric === 'center-distance' ? '中心距' : '名义间隔';
+  if (record.provenance.method === 'pca-axis') return '估算中心距';
+  if (record.provenance.method === 'surface-to-surface') return '外表面净距';
+  return computationMethodLabel(record.provenance.method);
+}
+
+function detailValue(record: ClearanceRecord): string {
+  const mm = recordDistanceMm(record);
+  if (mm === null || record.snapshot?.intersects) return recordDistanceText(record);
+  if (record.pipeRow?.metric === 'derived-gap' && (record.pipeRow.signedGapM ?? 0) * 1000 <= PIPE_ROW_NOMINAL_CONTACT_TOLERANCE_MM) {
+    return pipeRowValueText(record);
+  }
+  const approximate = record.pipeRow ? pipeRowGapEstimated(record.pipeRow) : toLegacyApproximate(record.provenance.accuracyClass);
+  return `${approximate ? '≈' : ''}${mm.toFixed(1)} mm`;
+}
+
+function revealDetail(event: Event) {
+  const details = event.currentTarget as HTMLDetailsElement;
+  if (details.open) details.closest('.pipe-result')?.scrollIntoView({ block: 'nearest' });
 }
 
 function recordMissingReason(record: ClearanceRecord): string | null {
@@ -732,7 +735,7 @@ function recordDetailTitle(record: ClearanceRecord): string | undefined {
   const warnings = computationWarningsText(record.provenance.warnings);
   if (!pipeRow) {
     return [
-      computationMethodLabel(record.provenance.method),
+      `${metricLabel(record)} ${detailValue(record)}`,
       pipeClearanceLeavesText(record, findNounByRefnoAcrossAllDbnos),
       warnings,
     ].filter(Boolean).join('\n') || undefined;
@@ -745,9 +748,8 @@ function recordDetailTitle(record: ClearanceRecord): string | undefined {
   const centers = pair.find(item => item.pipeRow?.metric === 'center-distance')?.snapshot;
   const surface = pair.find(item => item.pipeRow?.metric === 'derived-gap')?.snapshot;
   const bottom = pipeRow.bottomPoints;
-  const currentMetricLabel = pipeRow.metric === 'center-distance' ? '中心距离（连排截面中心距）' : '名义距离（连排外径推导间隔）';
   return [
-    `${currentMetricLabel}：${pipeRowValueText(record)}${sibling?.pipeRow ? ` · ${sibling.pipeRow.metric === 'center-distance' ? '中心距离' : '名义距离'}：${pipeRowValueText(sibling)}` : ''}`,
+    pair.map(item => `${metricLabel(item)} ${detailValue(item)}`).join(' · '),
     `${pipeRow.alignMode === 'center' ? '管中心成排' : '管底对齐'} · 截面点 (${x.toFixed(3)}, ${y.toFixed(3)}, ${z.toFixed(3)}) m · 沿管向 ${pipeRow.section.axialStartM.toFixed(3)}–${pipeRow.section.axialEndM.toFixed(3)} m`,
     `外径：${od(pipeRow.sourceOd)} / ${od(pipeRow.targetOd)}`,
     centers ? `中心点：${pointText(centers.sourcePoint)} / ${pointText(centers.targetPoint)} m` : '',
@@ -875,6 +877,7 @@ function onResultRowHover(id: string | null) {
 
 <template>
   <section v-if="open"
+    ref="drawer"
     class="measure-pane m-float pipe-dist"
     aria-label="管道距离"
     data-testid="pipe-distance-drawer"
@@ -967,7 +970,7 @@ function onResultRowHover(id: string | null) {
           <div class="m-row m-between">
             <span>
               已选 {{ selectedCount }} 根管道
-              <span v-if="store.selectedTubeKeys.value.length">
+              <span v-if="isRowMode && store.selectedTubeKeys.value.length">
                 ，含 {{ store.selectedTubeKeys.value.length }} 个直段
               </span>
             </span>
@@ -977,7 +980,7 @@ function onResultRowHover(id: string | null) {
           </div>
           <div class="m-scroll pipe-selection">
             <span v-for="refno in store.selectedBranRefnos.value" :key="refno" class="m-row">
-              {{ refno }}{{ isTubeRestricted(refno) ? '（直段）' : '' }}
+              {{ refno }}{{ isRowMode && isTubeRestricted(refno) ? '（直段）' : '' }}
               <button type="button"
                 class="m-icon"
                 :title="'移除管道 ' + refno"
@@ -986,7 +989,7 @@ function onResultRowHover(id: string | null) {
                 <X />
               </button>
             </span>
-            <div v-if="store.selectedTubeKeys.value.length" data-testid="pipe-row-selected-tubes">
+            <div v-if="isRowMode && store.selectedTubeKeys.value.length" data-testid="pipe-row-selected-tubes">
               <div v-for="key in store.selectedTubeKeys.value" :key="key" class="m-row m-between" :title="key">
                 {{ tubeChipText(key) }}
                 <button type="button"
@@ -1000,7 +1003,7 @@ function onResultRowHover(id: string | null) {
             </div>
           </div>
           <p v-if="store.selectedTubeKeys.value.length && !isRowMode" class="m-help">
-            此模式测整根管道。仅连排模式支持直段。
+            按整根管道检测。
           </p>
         </template>
         <p v-if="selectedCount < 2 && !store.isDetecting.value" class="m-help" role="status">
@@ -1138,6 +1141,15 @@ function onResultRowHover(id: string | null) {
             <input v-model="store.showAnnotations.value" type="checkbox" />
             显示距离标注
           </label>
+          <label v-if="store.listedResults.value.length > 1 || store.onlyActiveAnnotation.value"
+            class="m-check"
+            title="只显示当前管对的标注，关闭面板后恢复">
+            <input v-model="store.onlyActiveAnnotation.value"
+              :disabled="!store.showAnnotations.value"
+              type="checkbox"
+              data-testid="pipe-distance-only-active" />
+            仅标当前
+          </label>
           <label class="m-check" title="保留测量对象的原色，关闭后恢复。">
             <input v-model="clearanceStore.xrayUnrelatedModels.value"
               type="checkbox"
@@ -1237,7 +1249,7 @@ function onResultRowHover(id: string | null) {
         </div>
         <span v-if="hiddenCount > 0" class="m-help">已隐藏 {{ hiddenCount }} 条标注</span>
       </div>
-      <div v-if="store.otherModeVisibleCount.value" data-testid="pipe-distance-other-mode" class="m-section">
+      <div v-if="store.otherModeVisibleCount.value && !store.onlyActiveAnnotation.value" data-testid="pipe-distance-other-mode" class="m-section">
         <div class="m-row">
           <span class="m-grow">三维中还有 {{ store.otherModeVisibleCount.value }} 条其他模式的结果</span>
           <button type="button" @click="store.hideOtherModeResults()">隐藏其他</button>
@@ -1291,10 +1303,7 @@ function onResultRowHover(id: string | null) {
             {{ recordDistanceText(record) }}
             <span v-if="!record.pipeRow && !record.snapshot?.intersects && recordDistanceMm(record) !== null">mm</span>
           </strong>
-          <span class="pipe-pair">
-            {{ record.provenance.source.refno || record.inputs.sourceRefno }} ↔
-            {{ record.provenance.target.refno || record.inputs.targetRefno }}
-          </span>
+          <span class="m-grow m-subtle">{{ metricLabel(record) }}</span>
           <span v-if="isResultHidden(record.id)" class="m-subtle">已隐藏</span>
           <button v-if="canRemeasurePipeRecord(record)"
             type="button"
@@ -1313,12 +1322,16 @@ function onResultRowHover(id: string | null) {
           </button>
           <button type="button" class="m-icon" title="定位" @click.stop="onResultClick(record)"><Locate /></button>
         </div>
+        <span class="pipe-pair">
+          {{ record.provenance.source.refno || record.inputs.sourceRefno }} ↔
+          {{ record.provenance.target.refno || record.inputs.targetRefno }}
+        </span>
         <div class="m-row m-between">
           <span v-if="recordStatusPrefix(record) || record.pipeRow || recordVectorText(record)"
             :class="recordMissingReason(record) ? 'm-error' : recordStatusPrefix(record) ? 'm-warning' : 'm-subtle'">
             {{ recordStatusPrefix(record) }}{{ record.pipeRow ? pipeRowSectionText(record) : recordVectorText(record) }}
           </span>
-          <details v-if="resultDetails.get(record.id)" class="m-inline-fold" @click.stop>
+          <details v-if="resultDetails.get(record.id)" class="m-inline-fold" @toggle="revealDetail" @click.stop>
             <summary>测量依据</summary>
             <p class="pipe-detail">{{ resultDetails.get(record.id) }}</p>
           </details>
@@ -1354,7 +1367,7 @@ function onResultRowHover(id: string | null) {
   padding-block: 6px;
   gap: 2px;
   cursor: pointer;
-  .pipe-pair { flex: 1 1 auto; }
+  .pipe-pair { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   .m-inline-fold[open] { flex-basis: 100%; }
 }
 .pipe-result[data-hidden='true'] .m-value { color: var(--m-muted); }

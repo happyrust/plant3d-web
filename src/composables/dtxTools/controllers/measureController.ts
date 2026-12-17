@@ -155,9 +155,11 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
         return false;
       }
       lastAppliedObjectMeasurePairKey.value = buildObjectMeasurePairKey(source.refno, target.refno);
-      clearObjectMeasureCandidates();
+      // 保留结果对应的两个编号，下一次点选直接开始新的一组。
+      objectToObjectSourceCandidate.value = source;
+      objectToObjectTargetCandidate.value = target;
       setObjectMeasureStatus(
-        `${source.refno} ↔ ${target.refno}，估算距离 ${formatLengthMeters(approx.distance, ctx.unitSettings.displayUnit.value, ctx.unitSettings.precision.value)}`,
+        `估算距离 ${formatLengthMeters(approx.distance, ctx.unitSettings.displayUnit.value, ctx.unitSettings.precision.value)}`,
       );
       ctx.requestRender?.();
       return true;
@@ -209,12 +211,11 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
     }
 
     const pairKey = buildObjectMeasurePairKey(sourceCandidate.refno, targetCandidate.refno);
+    if (lastAppliedObjectMeasurePairKey.value === pairKey
+      && objectToObjectSourceCandidate.value?.refno === sourceCandidate.refno
+      && objectToObjectTargetCandidate.value?.refno === targetCandidate.refno) return;
     objectToObjectSourceCandidate.value = sourceCandidate;
     objectToObjectTargetCandidate.value = targetCandidate;
-    if (lastAppliedObjectMeasurePairKey.value === pairKey) {
-      setObjectMeasureStatus(`已选 ${sourceCandidate.refno} 与 ${targetCandidate.refno}`);
-      return;
-    }
 
     void commitObjectToObjectMeasurement(sourceCandidate, targetCandidate);
   }
@@ -420,8 +421,9 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
     const pairs = findParallelRunPairs(sourceRuns, targetRuns);
     clearPipeToPipeCandidate();
 
-    const distances = pairs.map((item) => formatMillimetres(item.axisDistanceMm));
-    const distanceText = distances.length > 4 ? `${distances.slice(0, 4).join(' / ')} …` : distances.join(' / ');
+    const distanceText = pairs.length > 4
+      ? `最小中心距 ${formatMillimetres(pairs.reduce((min, item) => Math.min(min, item.axisDistanceMm), Infinity))}`
+      : `中心距 ${pairs.map(item => formatMillimetres(item.axisDistanceMm)).join(' / ')}`;
     const runsText = `${sourceRuns.length} / ${targetRuns.length} 条直段`;
 
     try {
@@ -445,7 +447,7 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
     }
 
     setPipeMeasureStatus(pairs.length > 0
-      ? `${pair}，${pairs.length} 对平行直段，中心距 ${distanceText}`
+      ? `${pair}，${pairs.length} 对平行直段，${distanceText}`
       : `${pair} 无平行直段（${runsText}，容差 ${DEFAULT_PARALLEL_ANGLE_TOLERANCE_DEG}°），已清除这对管道的旧记录`);
     ctx.requestRender?.();
     return pairs.length > 0;
@@ -692,7 +694,7 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
       if (objectToObjectSourceCandidate.value) {
         return '请选择第二个构件。';
       }
-      return '在视图中依次选择两个构件，或在模型树中双选。';
+      return '点选两个构件，或在模型树中双选。';
     }
     if (mode === 'measure_pipe_to_structure') {
       if (pipeMeasureBusy.value) {
@@ -842,7 +844,7 @@ export function createMeasureController(ctx: DtxToolsContext, hooks: MeasureCont
         return true;
       }
 
-      if (!objectToObjectSourceCandidate.value) {
+      if (!objectToObjectSourceCandidate.value || objectToObjectTargetCandidate.value) {
         applyObjectMeasureSourceCandidate(candidate);
         return true;
       }

@@ -506,7 +506,7 @@ export function createCloudCreationFlow(ctx: DtxToolsContext, hooks: CloudCreati
 
     if (tubeBoxPick) {
       if (selectedRefnos.length === 0) {
-        emitToast({ message: '框选范围内没有可选的直段（直管 TUBI），请扩大框选范围或先加载模型。', level: 'warning' });
+        emitToast({ message: '框内没有直段，请扩大范围。', level: 'warning' });
       }
       for (const key of selectedRefnos) ctx.store.addPickedRefno(key);
       ctx.store.confirmPickRefno();
@@ -522,7 +522,9 @@ export function createCloudCreationFlow(ctx: DtxToolsContext, hooks: CloudCreati
       }
       if (resolution.refnos.length === 0) {
         emitToast({
-          message: '框选范围内未检测到已加载构件，请扩大框选范围或先加载模型。',
+          message: filterUpper.length === 1 && filterUpper[0] === 'BRAN'
+            ? '框内没有管道，请扩大范围。'
+            : '框内没有可选构件，请扩大范围。',
           level: 'warning',
         });
       }

@@ -208,8 +208,8 @@ function onToggleExpand(ev: MouseEvent) {
  */
 const loadSession = computed(() => (props.loading ? modelLoadSessionView(props.row.id) : null));
 const canStopLoading = computed(() => props.loading === true && loadSession.value?.stoppable === true);
-const loadingTitle = computed(() => {
-  if (!props.loading) return undefined;
+const visibilityTitle = computed(() => {
+  if (!props.loading) return isVisible.value ? '隐藏模型' : '显示模型';
   if (canStopLoading.value && loadSession.value?.queued) return '排队中，点击取消';
   if (canStopLoading.value) return '加载中，点击停止并隐藏本次加载的模型。已下载的数据将保留。';
   if (loadSession.value?.stopping) return '正在停止…';
@@ -476,7 +476,8 @@ onUnmounted(() => {
       <button v-if="!ghost && !hideEye" type="button" class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground focus:opacity-100 transition-opacity disabled:cursor-wait disabled:opacity-100"
         :class="!isVisible ? 'opacity-100 text-destructive/70' : showEyeIcon || props.loading ? 'opacity-100' : 'opacity-0'"
         :disabled="props.loading && !canStopLoading"
-        :title="loadingTitle"
+        :title="visibilityTitle"
+        :aria-label="visibilityTitle"
         data-testid="model-tree-eye"
         :data-loading="props.loading ? 'true' : undefined"
         :data-stoppable="canStopLoading ? 'true' : undefined"
