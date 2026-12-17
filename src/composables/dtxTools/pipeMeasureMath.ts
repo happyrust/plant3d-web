@@ -8,11 +8,11 @@ import { vec3ToTuple } from './geometry';
 import type { Vec3 } from '@/composables/useToolStore';
 import type { DTXLayer } from '@/utils/three/dtx';
 
+import { tryGetDbnumByRefno } from '@/composables/useDbMetaInfo';
 import { resolveDtxObjectIdsByRefno } from '@/composables/useDbnoInstancesDtxLoader';
 
 export const PIPE_STRUCTURE_BACKEND_MAX_CANDIDATES = 20;
 export const PIPE_STRUCTURE_FRONTEND_TOP_CANDIDATES = 5;
-export const PIPE_STRUCTURE_SOURCE_SAMPLE_LIMIT = 128;
 /** 交互式「管-墙/柱」使用的后端预置目标组（与 gen-model `spatial_clearance::preset_group` 一致） */
 export const PIPE_STRUCTURE_TARGET_GROUPS: readonly string[] = Object.freeze(['wall', 'column']);
 /** 预置组 `wall` / `column` 展开后的全部构件 NOUN 白名单（用于前端二次校验） */
@@ -30,6 +30,7 @@ export const PIPE_STRUCTURE_DEFAULT_NOUNS: readonly string[] = Object.freeze([
 
 /** 管-墙/柱候选的最小形状（退役前 `/api/space/wall-distance` 的候选行，现由 v1 `nearest-clearance` 的候选折出来）。 */
 export type PipeWallDistanceCandidate = {
+  dbnum?: number | null;
   refno: string;
   noun: string;
   distance_mm: number;
@@ -96,11 +97,7 @@ export function normalizeRefnoKey(raw: string): string {
 }
 
 export function parseDbnumFromRefno(raw: string): number | null {
-  const normalized = normalizeRefnoKey(raw);
-  const head = normalized.split('_')[0] || '';
-  const value = Number(head);
-  if (!Number.isFinite(value) || value <= 0) return null;
-  return Math.floor(value);
+  return tryGetDbnumByRefno(normalizeRefnoKey(raw));
 }
 
 export function asVec3(value: unknown): Vec3 | null {
@@ -308,9 +305,4 @@ export function fromSeed(seed: PipeMeasureSeed, targetObjectId: string, targetRe
     targetObjectId,
     targetRefno,
   };
-}
-
-export function vec3ByMatrix(vec: Vec3, matrix: any): Vec3 {
-  const p = new Vector3(vec[0], vec[1], vec[2]).applyMatrix4(matrix);
-  return [p.x, p.y, p.z];
 }
