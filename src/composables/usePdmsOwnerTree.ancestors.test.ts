@@ -92,6 +92,21 @@ describe('usePdmsOwnerTree.hasAncestorWhere：沿树往上找上级', () => {
     __resetGenModelV1ServiceLifecycleForTests();
   });
 
+  it('按完整编号过滤时保留目标及父链，支持斜杠、下划线和等号', async () => {
+    const { tree, stop } = await mountTree([root('1_1', 'ZONE'), root('1_9', 'ZONE')], ['1_1', '1_2', '1_3'], 5);
+    try {
+      tree.nodesById.value['1_3']!.name = '/AMS-BRANCH';
+      for (const text of ['1/3', '1_3', '=1/3', '1,3', 'ams-branch']) {
+        tree.setFilter(text);
+        expect(tree.flatRows.value.map(row => row.id)).toEqual(['1_1', '1_2', '1_3']);
+      }
+      tree.setFilter('1/30');
+      expect(tree.flatRows.value).toHaveLength(0);
+    } finally {
+      stop();
+    }
+  });
+
   it('主位置的父链：直接的上级和隔着几层的上级都算；自己、下级、不相干的节点不算', async () => {
     // ZONE › PIPE › BRAN › ELBO 四行，加上不相干的 ZONE 一行
     const { tree, stop } = await mountTree([root('1_1', 'ZONE'), root('1_9', 'ZONE')], ['1_1', '1_2', '1_3'], 5);

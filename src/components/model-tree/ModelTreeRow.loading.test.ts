@@ -49,13 +49,24 @@ describe('ModelTreeRow 行尾：加载中点击停止', () => {
     try {
       expect(eye().disabled).toBe(false);
       expect(eye().getAttribute('data-loading')).toBeNull();
-      expect(eye().getAttribute('title')).toBeNull();
+      expect(eye().getAttribute('title')).toBe('显示模型');
+      expect(eye().getAttribute('aria-label')).toBe('显示模型');
       expect(stopIcon()).toBeNull();
       const buttons = host.querySelectorAll('button');
       expect(buttons[buttons.length - 1]).toBe(eye());
       eye().click();
       expect(onToggleVisible).toHaveBeenCalledWith('24383_80211', true);
       expect(onStopLoading).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+    }
+  });
+
+  it('模型已显示时，眼睛按钮说明隐藏操作', async () => {
+    const { eye, unmount } = await mountRow({ checkState: 'checked' });
+    try {
+      expect(eye().getAttribute('title')).toBe('隐藏模型');
+      expect(eye().getAttribute('aria-label')).toBe('隐藏模型');
     } finally {
       unmount();
     }

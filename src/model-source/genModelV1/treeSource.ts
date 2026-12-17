@@ -53,6 +53,7 @@ import {
   createGenModelV1GenerationGuard,
   type GenModelV1GenerationGuard,
 } from '@/model-source/genModelV1/serviceLifecycle';
+import { parseTreeSearchRefno } from '@/utils/refnoKey';
 
 export const GEN_MODEL_V1_ROOT_PREFIX = 'gm-root:';
 
@@ -499,6 +500,15 @@ export function createGenModelV1TreeSource(options: GenModelV1TreeSourceOptions 
         }
         if (!resp.truncated || resp.next_cursor === null || resp.next_cursor === undefined) break;
         cursor = resp.next_cursor;
+      }
+      // 名称索引不一定包含构件编号。完整编号查不到时，复用当前数据源的节点定位和代际校验。
+      const refno = parseTreeSearchRefno(keyword);
+      if (!items.length && refno) {
+        const result = await node(refno);
+        guard.assertCurrent();
+        if (result.node && (!wanted.size || wanted.has(result.node.noun.toUpperCase()))) {
+          items.push(result.node);
+        }
       }
       rememberGroups(items);
       return { success: true, items };

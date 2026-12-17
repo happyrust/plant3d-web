@@ -17,6 +17,7 @@ import { aggregateCheckState, recomputeViewAncestors } from '@/composables/useMo
 import { useModelTreeSourceStore } from '@/composables/useModelTreeSourceStore';
 import { collectLoadedSubtreeIds, useSceneGraphOps } from '@/composables/useSceneGraph';
 import { getModelSource } from '@/model-source';
+import { parseTreeSearchRefno } from '@/utils/refnoKey';
 import { flyToScope } from '@/viewer/camera/focusScope';
 
 export const NOUN_TYPES = [
@@ -230,14 +231,6 @@ export function usePdmsOwnerTree(viewerRef: { value: DtxCompatViewer | null }) {
     return rootIds.value.find((id) => ancestorSet.has(id)) ?? fallback;
   }
 
-  function matchesFilter(node: TreeNode) {
-    const q = filterText.value.trim().toLowerCase();
-    const typeSet = selectedTypes.value;
-    const textOk = !q || node.name.toLowerCase().includes(q);
-    const typeOk = typeSet.size === 0 || typeSet.has(node.type);
-    return textOk && typeOk;
-  }
-
   const allTypes = computed(() => {
     const set = new Set<string>();
     for (const id of Object.keys(nodesById.value)) {
@@ -259,7 +252,9 @@ export function usePdmsOwnerTree(viewerRef: { value: DtxCompatViewer | null }) {
     const roots = rootIds.value;
     const out: FlatRow[] = [];
 
-    const hasText = filterText.value.trim().length > 0;
+    const keyword = filterText.value.trim().toLowerCase();
+    const refno = parseTreeSearchRefno(keyword);
+    const hasText = keyword.length > 0;
     const hasType = selectedTypes.value.size > 0;
     const filterActive = hasText || hasType;
 
@@ -283,7 +278,8 @@ export function usePdmsOwnerTree(viewerRef: { value: DtxCompatViewer | null }) {
         return false;
       }
 
-      let ok = matchesFilter(node);
+      const textMatches = !hasText || node.id === refno || node.name.toLowerCase().includes(keyword);
+      let ok = textMatches && (!hasType || selectedTypes.value.has(node.type));
       if (!ok) {
         for (const childId of node.childrenIds) {
           if (subtreeMatches(childId)) {

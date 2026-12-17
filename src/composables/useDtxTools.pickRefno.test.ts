@@ -79,6 +79,18 @@ describe('resolveBoxPickRefnos', () => {
     });
   });
 
+  it('只查到所属管道时仍按首次命中顺序去重，其他筛选不查管道', () => {
+    const findBran = vi.fn((refno: string) => refno === 'bend' ? 'pipe' : null);
+    expect(resolveBoxPickRefnos(['bend', 'bend'], ['BRAN'], () => null, findBran)).toEqual({
+      kind: 'ok', refnos: ['pipe'],
+    });
+    findBran.mockClear();
+    expect(resolveBoxPickRefnos(['bend'], ['WALL'], () => 'BEND', findBran)).toEqual({
+      kind: 'ok', refnos: [],
+    });
+    expect(findBran).not.toHaveBeenCalled();
+  });
+
   it('一个 noun 都解析不出来时报告类型缓存未就绪，而不是返回空集', () => {
     expect(resolveBoxPickRefnos(['a', 'b'], ['BRAN'], () => null)).toEqual({
       kind: 'noun_unavailable',

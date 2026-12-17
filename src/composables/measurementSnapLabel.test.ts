@@ -47,6 +47,10 @@ describe('formatMeasurementSnapLabel', () => {
 describe('测量界面标签', () => {
   it.each([
     ['VALVE P-Point #3 · Snap', '阀门 连接点 3 · 就近捕捉'],
+    ['TUBI 轴线（BEND P-Point #1 → BEND P-Point #2） · Snap（线）', '直管轴线（线）'],
+    ['轴线（ELBO P-Point #2 → ELBO P-Point #1） · Snap', '直管轴线'],
+    ['TUBI 轴线 · Mid-Point', '直管轴线 · 中点'],
+    ['TUBI 轴线工程 A', 'TUBI 轴线工程 A'],
     ['PTSET #2 圆面垂足', '连接点 2 圆面垂足'],
     ['Item 原点 24381_121', '构件原点 24381_121'],
     ['Graphics 边 · SCTN 24381/177330（线）', '网格边 · 型钢 24381/177330（线）'],

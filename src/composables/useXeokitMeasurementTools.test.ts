@@ -1985,6 +1985,9 @@ describe('useXeokitMeasurementTools', () => {
       click();
       expect(tools.statusText.value).toContain('选择第一项');
       expect(tools.canvasHint.value).not.toContain('已选');
+      expect(store.xeokitPointerLensState.value.visible).toBe(false);
+      expect(store.xeokitMarkerState.value.visible).toBe(false);
+      expect(tools.hoverSnapTarget.value).toBeNull();
       expect(store.measurementDraftResult.value?.shortest?.kind).toBe('point-point');
       expect(store.measurementDraftResult.value?.distance).toBeCloseTo(0.5);
       expect(tools.repeatLastDistanceMeasurement()).toBe(false);
@@ -2758,7 +2761,7 @@ describe('useXeokitMeasurementTools', () => {
      * ELBO 145019 P2 = A 起点、结点构件 145020（ATTA 或 OLET）P1 = P2 = 相接点、ELBO 145021 P1 = B 终点。
      * 相机 / 画布同 `setupTubingTools`：px = 100 + (x − 2) × 100。
      */
-    async function setupSplitTubingTools(junctionNoun: 'ATTA' | 'OLET') {
+    async function setupSplitTubingTools(junctionNoun: 'ATTA' | 'OLET', warm = true) {
       vi.useFakeTimers();
       const branRefno = '24381_145018';
       // 场景 = 0.001 × 设计(mm) + (−10, −20, −30)：设计 mm = (场景 − 平移) / 0.001。
@@ -2893,11 +2896,66 @@ describe('useXeokitMeasurementTools', () => {
       const hoverAt = (x: number, y: number) => tools.onCanvasPointerMove(canvas, new PointerEvent('pointermove', { clientX: x, clientY: y }));
       const clickAt = (x: number, y: number) => tools.onCanvasPointerUp(canvas, new PointerEvent('pointerup', { clientX: x, clientY: y, button: 0 }));
       // 悬停一次触发 BRAN 点集拉取（80 ms 防抖 → BRAN 无点 → 成员点集落缓存）。
-      hoverAt(125, 92);
-      await vi.advanceTimersByTimeAsync(200);
-      await Promise.resolve();
+      if (warm) {
+        hoverAt(125, 92);
+        await vi.advanceTimersByTimeAsync(200);
+      }
       return { store, measurementStyle, tools, hoverAt, clickAt, getObjectGeometryData, listTubingObjectIds, pieceA, pieceB };
     }
+
+    it('最短距离首次点击等待成员连接点，加载完成后只选中一次直管轴线', async () => {
+      const { measurementStyle, tools, clickAt } = await setupSplitTubingTools('ATTA', false);
+      try {
+        measurementStyle.updateStyle({ distanceMeasureVariant: 'shortest' });
+        await nextTick();
+        clickAt(125, 92);
+        clickAt(125, 92);
+        expect(tools.stepText.value).toContain('1/2');
+        await vi.advanceTimersByTimeAsync(200);
+        expect(tools.stepText.value).toContain('2/2');
+        expect(tools.canvasHint.value).toContain('轴线');
+        expect(tools.canvasHint.value).not.toMatch(/P-Point|ELBO|TUBI|轴线.*轴线/);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(tools.stepText.value).toContain('2/2');
+      } finally {
+        tools.dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(['关闭轴线捕捉', '等待时改用其他捕捉'] as const)('%s时不会补选直管轴线', async (mode) => {
+      const { measurementStyle, tools, clickAt, store } = await setupSplitTubingTools('ATTA', false);
+      try {
+        measurementStyle.updateStyle({ distanceMeasureVariant: 'shortest' });
+        await nextTick();
+        if (mode === '等待时改用其他捕捉') clickAt(125, 92);
+        measurementStyle.updateMeasurementPickSource('tubing_axis', { snap: false });
+        if (mode === '关闭轴线捕捉') clickAt(125, 92);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(tools.stepText.value).toContain('1/2');
+        expect(tools.pickPointMessage.value).not.toBe('请重新选择管道轴线');
+        expect(store.measurementDraftResult.value).toBeNull();
+      } finally {
+        tools.dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it('等待成员连接点期间重置会撤销尚未完成的点击', async () => {
+      const { measurementStyle, tools, clickAt, store } = await setupSplitTubingTools('ATTA', false);
+      try {
+        measurementStyle.updateStyle({ distanceMeasureVariant: 'shortest' });
+        await nextTick();
+        clickAt(125, 92);
+        expect(tools.reset()).toBe(true);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(tools.stepText.value).toContain('1/2');
+        expect(store.measurementDraftResult.value).toBeNull();
+      } finally {
+        tools.dispose();
+        vi.useRealTimers();
+      }
+    });
 
     it('ATTA 处断开的两段直管合成一条轴线（EDGTUBING.line 跳 ATTA）：Snap 近端越过 ATTA 取远端 ELBO，Mid-Point 是合并后的中点，标签两端都是 ELBO', async () => {
       const { store, measurementStyle, tools, hoverAt, clickAt, getObjectGeometryData, listTubingObjectIds, pieceA, pieceB } = await setupSplitTubingTools('ATTA');

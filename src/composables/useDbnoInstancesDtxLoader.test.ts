@@ -170,6 +170,45 @@ describe('useDbnoInstancesDtxLoader', () => {
     expect(mod.getDtxRefnoLoadSource(dbno + 1, refno)).toBeNull();
   });
 
+  it('整管拾取按生成根归并隐式直管与弯管，排除支吊架和编号相似的其他构件', async () => {
+    const { DTXLayer } = await import('@/utils/three/dtx');
+    const loader = await import('./useDbnoInstancesDtxLoader');
+    const { resolveBoxPickRefnos, resolvePickedRefnoForFilter } = await import('./dtxTools/pickCandidates');
+    const bran = '24381_146810';
+    const bend = '24381_146816';
+    const other = '24381_146830';
+    const hang = '24381_14701';
+    const support = '24381_14702';
+    const legacy = '24381_148';
+    const valve = '24381_1482';
+    const entry = (refno: string, noun: string, owner_refno = '', owner_noun = '') => ({
+      ...makeInstanceEntry(refno),
+      uniforms: { refno, noun, owner_refno, owner_noun, is_tubi: noun === 'TUBI' },
+    });
+    const rows = new Map([
+      [bran, [entry(bran, 'TUBI', bran, 'BRAN')]],
+      [bend, [entry(bend, 'BEND', bran, 'BRAN')]],
+      [other, [entry(other, 'TUBI', other, 'BRAN')]],
+      [hang, [entry(hang, 'HANG')]],
+      [support, [entry(support, 'ATTA', hang, 'HANG')]],
+      [legacy, [entry(legacy, 'BRAN')]],
+      [valve, [entry(valve, 'VALV')]],
+    ]);
+    recordSourceMocks.instanceEntriesByRefnos.mockResolvedValue(rows);
+    const layer = new DTXLayer({ maxVertices: 512, maxIndices: 1024, maxObjects: 16 });
+    await loader.loadDbnoInstancesForVisibleRefnosDtx(layer, 99178, [...rows.keys()], { dataSource: 'gen-model-v1' });
+
+    expect(loader.findNounByRefnoAcrossAllDbnos(bran)).toBe('TUBI');
+    expect(resolvePickedRefnoForFilter(bran, ['BRAN'])).toBe(bran);
+    expect(resolvePickedRefnoForFilter(bend, ['BRAN'])).toBe(bran);
+    expect(resolvePickedRefnoForFilter(bend, ['BEND'])).toBe(bend);
+    expect(resolvePickedRefnoForFilter(support, ['BRAN'])).toBeNull();
+    expect(resolvePickedRefnoForFilter(valve, ['BRAN'])).toBeNull();
+    expect(resolveBoxPickRefnos([bend, other, bran, hang, support, valve, legacy], ['BRAN'])).toEqual({
+      kind: 'ok', refnos: [bran, other, legacy],
+    });
+  });
+
   it('逐段眼睛（方案 B T4）：直管实例的 uniforms.tube 登进 tubeKey(BRAN, from, to, ordinal) → 对象 id 索引，跨库可查；没有 tube 的直管 / 构件不登；对象级隐藏覆盖表独立于 refno 状态，按 BRAN 前缀清', async () => {
     const { DTXLayer } = await import('@/utils/three/dtx');
     const mod = await import('./useDbnoInstancesDtxLoader');

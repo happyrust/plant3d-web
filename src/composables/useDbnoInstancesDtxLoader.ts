@@ -1588,13 +1588,12 @@ export function findOwnerRefnoByTubi(childRefno: string): string | null {
       if (ownerNoun === 'BRAN' || ownerNoun === 'HANG') return ownerRefno;
     }
   }
-  // fallback: 通过前缀匹配查找
-  for (const cache of cachesByDbno.values()) {
-    for (const [branRefno, noun] of cache.refnoToNoun.entries()) {
-      if ((noun === 'BRAN' || noun === 'HANG') && childRefno.startsWith(branRefno)) {
-        return branRefno;
-      }
-    }
+  // 旧的多段编号只按完整层级回退。普通 a_b 的数字前缀不能推断归属，框选时也无需扫描整库。
+  const rootEnd = childRefno.indexOf('_');
+  for (let i = childRefno.lastIndexOf('_'); i > rootEnd; i = childRefno.lastIndexOf('_', i - 1)) {
+    const parent = childRefno.slice(0, i);
+    const noun = findNounByRefnoAcrossAllDbnos(parent);
+    if (noun === 'BRAN' || noun === 'HANG') return parent;
   }
   return null;
 }

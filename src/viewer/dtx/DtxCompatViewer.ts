@@ -39,6 +39,22 @@ function aabbFromBox3(box: Box3): Aabb6 {
   return [box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z];
 }
 
+/** 把目标投到左侧浮窗以外的视区中心。两端等量平移，保持原来的视角与缩放。 */
+export function applyLeftViewportInset(
+  position: Vector3,
+  target: Vector3,
+  camera: DtxViewer['camera'],
+  heightPx: number,
+  insetPx: number,
+): void {
+  if (!(insetPx > 0 && heightPx > 0)) return;
+  const direction = target.clone().sub(position);
+  const halfHeight = direction.length() * Math.tan(camera.getEffectiveFOV() * Math.PI / 360);
+  const offset = direction.cross(camera.up).normalize().multiplyScalar(-halfHeight * insetPx / heightPx);
+  position.add(offset);
+  target.add(offset);
+}
+
 export function computeFlyToPositionFromAabb(
   aabb: Aabb6,
   segmentPoints?: FlyToSegmentPoints | null,
@@ -1094,6 +1110,7 @@ export class DtxCompatViewer {
       aabb?: Aabb6 | number[] | null;
       duration?: number;
       fit?: boolean;
+      leftInsetPx?: number;
       segmentPoints?: FlyToSegmentPoints | null;
     }) => void
     jumpTo: (options: {
@@ -1126,6 +1143,7 @@ export class DtxCompatViewer {
       aabbInput: Aabb6 | number[] | null | undefined,
       durationSeconds?: number,
       segmentPoints?: FlyToSegmentPoints | null,
+      leftInsetPx = 0,
     ) => {
       if (!aabbInput) return;
       if (!Array.isArray(aabbInput) || aabbInput.length !== 6) return;
@@ -1141,6 +1159,10 @@ export class DtxCompatViewer {
         // ignore
       }
       const { position, target } = computeFlyToPositionFromAabb(aabb, segmentPoints);
+      if (leftInsetPx > 0) {
+        const { camera, canvas } = this.__dtxViewer;
+        applyLeftViewportInset(position, target, camera, canvas.clientHeight, leftInsetPx);
+      }
       const durationMs =
         typeof durationSeconds === 'number' && Number.isFinite(durationSeconds) ? Math.max(0, durationSeconds) * 1000 : 800;
       this.__dtxViewer.flyTo(position, target, { duration: durationMs });
@@ -1149,7 +1171,7 @@ export class DtxCompatViewer {
     this.cameraFlight = {
       flyTo: (options) => {
         void options.fit;
-        flyToImpl(options.aabb as any, options.duration, options.segmentPoints);
+        flyToImpl(options.aabb, options.duration, options.segmentPoints, options.leftInsetPx);
       },
       jumpTo: (options) => {
         flyToImpl(options.aabb as any, 0, options.segmentPoints);

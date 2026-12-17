@@ -472,6 +472,15 @@ describe('MeasurementResultInspector', () => {
     app.mount(host);
     await nextTick();
 
+    const axis = host.querySelector<HTMLInputElement>('[data-testid="measurement-shortest-axis-toggle"]')!;
+    expect(axis.checked).toBe(false);
+    expect(style.state.distanceShowAxisBreakdown).toBe(true);
+    axis.click();
+    expect(style.state.shortestShowAxisBreakdown).toBe(true);
+    axis.click();
+    expect(style.state.shortestShowAxisBreakdown).toBe(false);
+    expect(style.state.distanceShowAxisBreakdown).toBe(true);
+
     // 结果表照旧是那五行——Shortest 只换两端怎么来的，不换表。
     const rows = Array.from(host.querySelectorAll('[data-testid^="measurement-result-row-"]'));
     expect(rows.map(row => [

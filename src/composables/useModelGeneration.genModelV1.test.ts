@@ -375,7 +375,7 @@ describe('showModelByRefno（gen-model-v1）', () => {
     expect(planLoadBatchSizes(800)).toEqual([800]);
     expect(planLoadBatchSizes(0)).toEqual([]);
     expect(gen.lastLoadDebug.value?.result).toEqual({ loadedRefnos: 2500, skippedRefnos: 0, loadedObjects: 2500 });
-    expect(emitToastMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'success', message: expect.stringContaining('2500 个几何实例') }));
+    expect(emitToastMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'success', message: expect.stringContaining('2500 个模型对象') }));
   });
 
   it('显示先按祖先查 records；查空走一次默认重新生成，未产出仍是提示、不装载', async () => {
@@ -1258,7 +1258,7 @@ describe('showModelByRefno 边取边画（方案 2026-11-10 A3）', () => {
       [[SITE, '24381_6'], true],
     ]);
     expect(gen.lastLoadDebug.value?.result).toEqual({ loadedRefnos: 6, skippedRefnos: 0, loadedObjects: 12 });
-    expect(emitToastMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'success', message: expect.stringContaining('12 个几何实例') }));
+    expect(emitToastMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'success', message: expect.stringContaining('12 个模型对象') }));
     expect(gen.isModelActuallyLoaded(SITE)).toBe(true);
     expect(memberListeners.size).toBe(0);
   });
@@ -2785,7 +2785,7 @@ describe('showModelByRefno 模型资产补齐：预检、确认、分块生成�
     // 新生成的构件置为可见、不替换已有对象
     expect(viewer.scene.setObjectsVisible).toHaveBeenCalledWith([SITE, ...NEW_536], true);
     expect(loadInstancesMock.mock.calls[1]![3]).toMatchObject({ dataSource: 'gen-model-v1', replaceExistingObjects: false });
-    expect(emitToastMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'success', message: expect.stringContaining('已从 gen-model 加载 6 个几何实例') }));
+    expect(emitToastMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'success', message: expect.stringContaining('已加载 6 个模型对象') }));
     expect(emitToastMock).toHaveBeenLastCalledWith(expect.objectContaining({
       level: 'success', message: `[成功] ${SITE}：已生成并显示 2 块（3 个构件）`,
     }));
@@ -2963,7 +2963,7 @@ describe('showModelByRefno 模型资产补齐：预检、确认、分块生成�
     expect(noteLoadedNodeMock).toHaveBeenCalledWith(SITE, 7997, expect.anything());
     expect(gen.lastLoadDebug.value?.result).toEqual({ loadedRefnos: 3, skippedRefnos: 0, loadedObjects: 6 });
     expect(emitToastMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'success', message: `[成功] ${SITE}：已生成并显示 2 块（3 个构件）` }));
-    expect(emitToastMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'success', message: expect.stringContaining('已从 gen-model 加载 6 个几何实例') }));
+    expect(emitToastMock).toHaveBeenCalledWith(expect.objectContaining({ level: 'success', message: expect.stringContaining('已加载 6 个模型对象') }));
   });
 
   it('生成到一半这个节点被隐藏了（人不要它了）：和叫停一样——不再发后面的块，这一次画出来的收回去；行上留「生成」', async () => {
@@ -6163,7 +6163,7 @@ describe('这一次显示不弹提示（quiet）：「取最新」一轮重载�
     return gen;
   }
 
-  it('重载做成了：不弹「已从 gen-model 加载…」，控制台照记', async () => {
+  it('重载做成了：不弹「已加载…」，控制台照记', async () => {
     const gen = await loaded();
     visibleInstsMock.mockResolvedValueOnce({ success: true, refno: ROOT, refnos: MEMBERS });
 
@@ -6180,7 +6180,7 @@ describe('这一次显示不弹提示（quiet）：「取最新」一轮重载�
     expect(await gen.showModelByRefno(ROOT, { refresh: true, flyTo: false })).toBe(true);
 
     expect(emitToastMock).toHaveBeenCalledTimes(1);
-    expect(emitToastMock).toHaveBeenCalledWith({ message: '[成功] 已从 gen-model 加载 4 个几何实例', level: 'success' });
+    expect(emitToastMock).toHaveBeenCalledWith({ message: '已加载 4 个模型对象', level: 'success' });
   });
 
   it('查空撤下：不弹「已从场景撤下」，控制台照记', async () => {
@@ -6285,7 +6285,7 @@ describe('这一次显示不弹提示（quiet）：「取最新」一轮重载�
     await everyOutcome(gen, false);
 
     expect(emitToastMock.mock.calls.map(([payload]) => [payload.level, payload.message])).toEqual([
-      ['success', '[成功] 已从 gen-model 加载 4 个几何实例'],
+      ['success', '已加载 4 个模型对象'],
       ['warning', expect.stringContaining(`${ROOT} 重载未完成`)],
       ['error', '[错误] 模型加载失败：网格解不开'],
       ['info', `[提示] ${ROOT}：已停止重载，场景保持原样`],

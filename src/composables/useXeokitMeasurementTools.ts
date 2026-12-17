@@ -247,6 +247,8 @@ export type MeasurementViewerSnapCandidate = Readonly<{
   arc?: Readonly<{ center: Vec3; rim: Vec3; normal: Vec3 }>;
 }>;
 type PtsetPickResult = {
+  /** 等待高优先级连接点或关键点时，当前命中的直管轴线。 */
+  pendingTubeAxis?: boolean;
   hit: PickHit | null;
   preview: PickHit | null;
   surfaceRefno: string | null;
@@ -968,7 +970,7 @@ export function useXeokitMeasurementTools(options: {
 
   function scheduleHoverPtsetFetch(refno: string | null): void {
     if (!sourceNeedsHoverData(measurementStyle.state.measurementPickSources.ptset) || !refno) return;
-    if (requestedPtsetRefnos.has(refno) || ptsetSnap.hasCandidates(refno)) return;
+    if (pendingHoverRefno === refno || requestedPtsetRefnos.has(refno) || ptsetSnap.hasCandidates(refno)) return;
     if (
       pendingHoverRefno
       && pendingHoverRefno !== refno
@@ -979,61 +981,65 @@ export function useXeokitMeasurementTools(options: {
     pendingHoverRefno = refno;
     ptsetLoadStateByRefno.set(refno, 'debouncing');
     if (hoverFetchTimer !== null) clearTimeout(hoverFetchTimer);
-    hoverFetchTimer = setTimeout(() => {
-      hoverFetchTimer = null;
-      const r = pendingHoverRefno;
-      pendingHoverRefno = null;
-      if (!r || requestedPtsetRefnos.has(r)) return;
-      if (ptsetSnap.hasCandidates(r)) {
-        ptsetLoadStateByRefno.set(r, 'ready');
-        return;
-      }
-      requestedPtsetRefnos.add(r);
-      ptsetLoadStateByRefno.set(r, 'loading');
-      // dbnum 仅 legacy parquet 路径需要；db_meta 不可用（如未导出 db_meta_info.json）
-      // 时回落 dbno=0 走后端 ptset API，不再静默放弃关键点显示。gen-model-v1 源不看它。
-      let dbno = 0;
-      try {
-        dbno = getDbnumByRefno(r);
-      } catch {
-        dbno = 0;
-      }
-      queryPtsetForMeasurement(dbno, r)
-        .then(async (resp) => {
-          if (resp?.success && resp.ptset.length > 0) {
-            ptsetResponseByRefno.set(r, resp);
-            ptsetErrorByRefno.delete(r);
-            ptsetSnap.upsertCandidates(r, resp);
-            ptsetLoadStateByRefno.set(r, 'ready');
-            if (currentHoverRefno === r || lockedMeasurementRefnos.has(r)) {
-              showHoverPtset(currentHoverRefno);
-            }
-            requestRender?.();
-            return;
+    hoverFetchTimer = setTimeout(fetchPendingPtset, 80);
+  }
+
+  function fetchPendingPtset(): void {
+    if (hoverFetchTimer !== null) clearTimeout(hoverFetchTimer);
+    hoverFetchTimer = null;
+    const r = pendingHoverRefno;
+    pendingHoverRefno = null;
+    if (!r || requestedPtsetRefnos.has(r)) return;
+    if (ptsetSnap.hasCandidates(r)) {
+      ptsetLoadStateByRefno.set(r, 'ready');
+      return;
+    }
+    requestedPtsetRefnos.add(r);
+    ptsetLoadStateByRefno.set(r, 'loading');
+    // dbnum 仅 legacy parquet 路径需要；db_meta 不可用（如未导出 db_meta_info.json）
+    // 时回落 dbno=0 走后端 ptset API，不再静默放弃关键点显示。gen-model-v1 源不看它。
+    let dbno = 0;
+    try {
+      dbno = getDbnumByRefno(r);
+    } catch {
+      dbno = 0;
+    }
+    queryPtsetForMeasurement(dbno, r)
+      .then(async (resp) => {
+        if (resp?.success && resp.ptset.length > 0) {
+          ptsetResponseByRefno.set(r, resp);
+          ptsetErrorByRefno.delete(r);
+          ptsetSnap.upsertCandidates(r, resp);
+          ptsetLoadStateByRefno.set(r, 'ready');
+          if (currentHoverRefno === r || lockedMeasurementRefnos.has(r)) {
+            showHoverPtset(currentHoverRefno);
           }
-          // 根级构件（如 BRAN）自身无 P-Point：回落直属子构件的点集，
-          // hover 分支即显示成员关键点（E3D 元素级捕捉的等价口径）。
-          const childRefnos = await fetchChildrenPtsets(r, dbno);
-          if (childRefnos.length > 0) {
-            ptsetChildRefnosByOwner.set(r, childRefnos);
-            ptsetErrorByRefno.delete(r);
-            ptsetLoadStateByRefno.set(r, 'ready');
-            if (currentHoverRefno === r || lockedMeasurementRefnos.has(r)) {
-              showHoverPtset(currentHoverRefno);
-            }
-            requestRender?.();
-            return;
+          requestRender?.();
+          return;
+        }
+        // 根级构件（如 BRAN）自身无 P-Point：回落直属子构件的点集，
+        // hover 分支即显示成员关键点（E3D 元素级捕捉的等价口径）。
+        const childRefnos = await fetchChildrenPtsets(r, dbno);
+        if (childRefnos.length > 0) {
+          ptsetChildRefnosByOwner.set(r, childRefnos);
+          ptsetErrorByRefno.delete(r);
+          ptsetLoadStateByRefno.set(r, 'ready');
+          if (currentHoverRefno === r || lockedMeasurementRefnos.has(r)) {
+            showHoverPtset(currentHoverRefno);
           }
-          ptsetErrorByRefno.set(r, resp?.error_message || '此构件没有连接点');
-          ptsetLoadStateByRefno.set(r, 'empty');
           requestRender?.();
-        })
-        .catch((error) => {
-          ptsetErrorByRefno.set(r, error instanceof Error ? error.message : String(error));
-          ptsetLoadStateByRefno.set(r, 'error');
-          requestRender?.();
-        });
-    }, 80);
+          return;
+        }
+        ptsetErrorByRefno.set(r, resp?.error_message || '此构件没有连接点');
+        ptsetLoadStateByRefno.set(r, 'empty');
+        requestRender?.();
+      })
+      .catch((error) => {
+        ptsetErrorByRefno.set(r, error instanceof Error ? error.message : String(error));
+        ptsetLoadStateByRefno.set(r, 'error');
+        requestRender?.();
+      })
+      .finally(resumeTubePicks);
   }
 
   /** 拉取直属子构件的 P-Point 并登记为吸附/显示候选；返回有点的子 refno。 */
@@ -1175,6 +1181,7 @@ export function useXeokitMeasurementTools(options: {
   }
 
   function clearMeasurementVisualAssists(): void {
+    cancelTubePicks();
     const compat = compatViewerRef.value;
     if (compat?.scene && temporaryXrayRefnos.size > 0) {
       compat.scene.setObjectsXRayed(Array.from(temporaryXrayRefnos), false);
@@ -1242,6 +1249,7 @@ export function useXeokitMeasurementTools(options: {
       })
       .finally(() => {
         loadingPrimitiveKeypointRefnos.delete(refno);
+        resumeTubePicks();
       });
   }
 
@@ -2398,6 +2406,7 @@ export function useXeokitMeasurementTools(options: {
     if (!resultValues) {
       pickPointMessage.value = '无法确定最近点的设计坐标，请重新选择。';
       clearShortestPending();
+      clearHoverFeedback();
       requestRender?.();
       return;
     }
@@ -2427,6 +2436,7 @@ export function useXeokitMeasurementTools(options: {
     if (keepMeasurementAnnotation) saveDistanceResult(result);
     pickPointMessage.value = null;
     clearShortestPending();
+    clearHoverFeedback();
     clearMeasurementVisualAssists();
     syncFromStore();
     if (keepMeasurementAnnotation) updateSelectionBinding(id);
@@ -3059,30 +3069,19 @@ export function useXeokitMeasurementTools(options: {
     showHoverPickCandidates(resolution.visibleCandidates, resolution.hit);
 
     const ptsetPending = isPtsetPickPending(surfaceRefno);
-    if (ptsetPending) {
-      pickPointMessage.value = '正在加载连接点…';
-      return {
-        hit: null,
-        preview: base,
-        surfaceRefno,
-        source: null,
-        reason: pickPointMessage.value,
-      };
-    }
-
-    if (
-      surfaceRefno
+    const keypointPending = surfaceRefno
       && measurementStyle.state.measurementPickMode === 'e3d'
       && measurementStyle.state.measurementPickSources.primitive_key_point.snap
-      && loadingPrimitiveKeypointRefnos.has(surfaceRefno)
-    ) {
-      pickPointMessage.value = '正在加载几何关键点…';
+      && loadingPrimitiveKeypointRefnos.has(surfaceRefno);
+    if (ptsetPending || keypointPending) {
+      pickPointMessage.value = ptsetPending ? '正在加载连接点…' : '正在加载几何关键点…';
       return {
         hit: null,
         preview: base,
         surfaceRefno,
         source: null,
         reason: pickPointMessage.value,
+        pendingTubeAxis: resolution.hit?.source === 'tubing_axis',
       };
     }
 
@@ -3607,7 +3606,7 @@ export function useXeokitMeasurementTools(options: {
       } else if (
         record.kind === 'distance'
         && !isDraft
-        && measurementStyle.state.distanceShowAxisBreakdown
+        && (record.shortest ? measurementStyle.state.shortestShowAxisBreakdown : measurementStyle.state.distanceShowAxisBreakdown)
       ) {
         const parentId = `${DIMENSION_XEOKIT_PREFIX}${record.id}`;
         const a = toDesignPoint(record.origin, options.sceneWorldToDesignMetres);
@@ -3753,6 +3752,13 @@ export function useXeokitMeasurementTools(options: {
    * （S3）→ 丢弃临时结果；两者皆无返回 false，由调用方退出测量模式。
    */
   function reset(): boolean {
+    if (cancelTubePicks()) {
+      clearShortestPending();
+      clearHoverFeedback();
+      clearMeasurementVisualAssists();
+      requestRender?.();
+      return true;
+    }
     if (clearIntersectSession()) {
       pickPointMessage.value = null;
       clearHoverFeedback();
@@ -3936,6 +3942,57 @@ export function useXeokitMeasurementTools(options: {
     }
   }
 
+  // 直管轴线需等所属分支的连接点校正。首次点击立即发起查询，按点击顺序处理这一对。
+  type TubePick = { canvas: HTMLCanvasElement; event: PointerEvent; refno: string; objectId: string };
+  const tubePicks: TubePick[] = [];
+
+  function cancelTubePicks(): boolean {
+    if (!tubePicks.length) return false;
+    tubePicks.length = 0;
+    pickPointMessage.value = null;
+    return true;
+  }
+
+  function resumeTubePicks(): void {
+    while (tubePicks.length) {
+      const { canvas, event, refno, objectId } = tubePicks[0]!;
+      if (!isShortestDistanceMode() || !ready.value || isIntersectPickType()) {
+        cancelTubePicks();
+        return;
+      }
+      if (isPtsetPickPending(refno) || loadingPrimitiveKeypointRefnos.has(refno)) return;
+      // 相机或模型在加载期间可能改变，不能把原点击转给其他对象。
+      if (pickModelSurfacePoint(canvas, event)?.objectId !== objectId) {
+        cancelTubePicks();
+        return;
+      }
+      tubePicks.shift();
+      const pick = pickSurfacePoint(canvas, event);
+      if (!pick.hit || pick.hit.objectId !== objectId || pick.hit.source !== 'tubing_axis') {
+        tubePicks.length = 0;
+        pickPointMessage.value = '请重新选择管道轴线';
+        return;
+      }
+      syncMeasurementVisualAssists(pick.surfaceRefno, pick.hit);
+      handleShortestPick(canvas, event, pick.hit, false);
+    }
+  }
+
+  function queueTubePick(canvas: HTMLCanvasElement, event: PointerEvent, pick: PtsetPickResult): boolean {
+    if (!isShortestDistanceMode() || isIntersectPickType()) return false;
+    const refno = pick.surfaceRefno;
+    const objectId = (pick.preview ?? pick.hit)?.objectId;
+    if (!refno || !objectId || (!pick.pendingTubeAxis && pick.hit?.source !== 'tubing_axis')) {
+      cancelTubePicks();
+      return false;
+    }
+    if (!tubePicks.length && !pick.pendingTubeAxis) return false;
+    if (tubePicks.some(p => p.objectId === objectId) || tubePicks.length >= (shortestPending ? 1 : 2)) return true;
+    tubePicks.push({ canvas, event, refno, objectId });
+    if (pendingHoverRefno === refno) fetchPendingPtset();
+    return true;
+  }
+
   function onCanvasPointerUp(canvas: HTMLCanvasElement, e: PointerEvent) {
     if (suppressStoreMeasurements) return;
     if (!isActiveMode()) return;
@@ -3948,6 +4005,7 @@ export function useXeokitMeasurementTools(options: {
     clickTracker.value = { down: null, moved: false };
 
     const pick = pickSurfacePoint(canvas, e);
+    if (queueTubePick(canvas, e, pick)) return;
     let hit = pick.hit;
     currentHoverRefno = pick.surfaceRefno;
     if (hit && isIntersectPickType()) {
@@ -4387,6 +4445,14 @@ export function useXeokitMeasurementTools(options: {
         requestRender?.();
       }
     },
+  );
+
+  watch(
+    () => [store.toolMode.value, measurementStyle.state.distanceMeasureVariant, measurementStyle.state.measurementPickMode,
+      measurementStyle.state.measurementPickLayer.pickType, measurementStyle.state.measurementPickLayer.filter,
+      measurementStyle.state.measurementPickSources.tubing_axis.snap, dtxLayerRef.value],
+    () => { cancelTubePicks(); },
+    { flush: 'sync' },
   );
 
   // 切 Point to Point ↔ Shortest（Web 增强，d-619）：丢掉进行中的两点草稿 / 已选的第一项。
