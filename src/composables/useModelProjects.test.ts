@@ -115,6 +115,25 @@ describe('useModelProjects（gen-model-v1：/api/v1/health 的单项目）', () 
     consoleErrorSpy.mockRestore();
   });
 
+  it('同项目的迟到健康检查保留当前测量，切到另一项目清空交互', async () => {
+    window.history.replaceState({}, '', '/?output_project=ProjectA');
+    let reply!: (value: Response) => void;
+    fetchMock.mockImplementation(() => new Promise<Response>(resolve => { reply = resolve; }));
+    const { loadProjects, currentProject, switchProject } = await createModelProjects();
+    const { useToolStore } = await import('./useToolStore');
+    const store = useToolStore();
+    store.setToolMode('xeokit_measure_distance');
+    const pending = loadProjects();
+    reply(buildHealthResponse('ProjectB'));
+    await pending;
+    expect(currentProject.value?.path).toBe('ProjectA');
+    expect(store.toolMode.value).toBe('xeokit_measure_distance');
+
+    switchProject('ProjectB');
+    expect(currentProject.value?.path).toBe('ProjectB');
+    expect(store.toolMode.value).toBe('none');
+  });
+
   it('并发 loadProjects 合并成一次请求', async () => {
     let resolveFetch!: (value: Response) => void;
     const pending = new Promise<Response>((resolve) => {
