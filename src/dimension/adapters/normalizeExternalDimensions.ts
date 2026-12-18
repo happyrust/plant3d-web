@@ -18,6 +18,7 @@ export type ExternalDimensionSource =
   | 'measurement'
   | 'pipe-distance'
   | 'pipe-information'
+  | 'branch-port'
   | 'xeokit-measurement'
   | 'grid';
 
