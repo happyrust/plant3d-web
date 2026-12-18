@@ -64,6 +64,13 @@ function project(row: Row, p: ViewportProjector): Candidate | undefined {
   return { row, score, at, span, scale: scaleAt(p, at) };
 }
 
+function detailReading(row: Row) {
+  const info = row.pipeInfo;
+  if (!info || info.auxiliary) return false;
+  return row.layout.pipe3d === 'angle' || row.layout.pipe3d === 'slope'
+    || ['焊口号', '弯头', '弯管', '标高'].includes(info.kind);
+}
+
 function secondary(row: Row) {
   return row.layout.lod?.tier === 'secondary' && !row.layout.pipeAttaOnly;
 }
@@ -167,17 +174,19 @@ export class PipeFocus {
       if (this.isolated && subject !== this.isolated) continue;
       const rows: Candidate[] = [];
       for (const row of members) {
-        if (!row.pipeFiltered && !row.layout.dimension3d && !row.layout.tag?.pipeReference && row !== selected) continue;
+        const detail = !row.pipeFiltered && !row.layout.dimension3d && !row.layout.tag?.pipeReference && row !== selected;
+        if (detail && !detailReading(row)) continue;
         const item = project(row, p);
         if (!item) continue;
         inFrame = true;
+        if (detail && item.scale < policy.detail) continue;
         if (item.scale < (subject === this.previous ? policy.exit : policy.enter)) continue;
         if (!item.span && row.layout.dimension3d && row !== selected) continue;
         rows.push(item);
       }
       rows.sort(byScore);
       const best = rows.find(x => x.row === selected)
-        ?? rows.find(x => x.row.pipeFiltered || !secondary(x.row)) ?? rows.find(x => x.scale >= policy.detail);
+        ?? rows.find(x => x.row.pipeFiltered || (!detailReading(x.row) && !secondary(x.row))) ?? rows.find(x => x.scale >= policy.detail);
       if (best) branches.push({ subject, rows, score: best.score, scale: best.scale });
     }
     branches.sort((a, b) => a.score - b.score || a.subject.localeCompare(b.subject));
@@ -237,8 +246,9 @@ export class PipeFocus {
     const reveal = new Set<string>();
     if (current) {
       const candidates = single ? [single] : current.rows.filter(c => c.row.pipeFiltered || !secondary(c.row) || c.scale >= policy.detail);
+      const order = (row: Row) => row.pipeFiltered ? 0 : detailReading(row) ? 2 : Number(secondary(row));
       const first = candidates.find(c => !secondary(c.row));
-      candidates.sort((a, b) => Number(secondary(a.row)) - Number(secondary(b.row))
+      candidates.sort((a, b) => order(a.row) - order(b.row)
         || Number(!!first?.row.chainId && b.row.chainId === first.row.chainId)
           - Number(!!first?.row.chainId && a.row.chainId === first.row.chainId)
         || byScore(a, b));
@@ -255,7 +265,8 @@ export class PipeFocus {
         priority.push(row.id);
         hidden.delete(row.id);
         const key = this.groupKey(row);
-        if (single && key) {
+        if (!row.pipeFiltered && detailReading(row)) reveal.add(row.id);
+        if ((single || detailReading(row)) && key) {
           for (const member of this.related.get(key) ?? []) {
             hidden.delete(member.id);
             reveal.add(member.id);
@@ -264,7 +275,10 @@ export class PipeFocus {
       }
       for (const row of this.groups.get(current.subject)!) {
         const parent = mbdCompanionParentId(row);
-        if (parent && priority.includes(parent)) hidden.delete(row.id);
+        if (parent && priority.includes(parent)) {
+          hidden.delete(row.id);
+          if (reveal.has(parent)) reveal.add(row.id);
+        }
       }
     }
     return { state, hidden, priority, reveal, retryIn };

@@ -369,7 +369,11 @@ export async function createDimensionSystem(
       },
       focusExternalDimension(id): boolean {
         const record = externalRegistry.visibleRecord(id);
-        return !!record && focusRecords([record], 'measurement');
+        if (!record) return false;
+        const group = record.pipeInfo?.group;
+        const related = group ? externalRegistry.snapshot.visibleRecords.filter(r =>
+          r.mbdSubjectRefno === record.mbdSubjectRefno && r.pipeInfo?.group === group) : [record];
+        return focusRecords(related, 'measurement');
       },
       focusVisiblePipes(): boolean {
         const { visibleRecords, pipeSubjects, isolatedPipe } = externalRegistry.snapshot;

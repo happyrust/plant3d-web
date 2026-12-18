@@ -196,6 +196,21 @@ describe('管道视距与聚焦', () => {
     expect(ids()).toEqual(['main']);
   });
 
+  it('细节只占用近景空余名额，不挤掉主长度', () => {
+    const detail = Array.from({ length: 8 }, (_, i): ExternalDimensionRecord => ({
+      ...record('s'+i, 'p', 0.3+i*0.16, { pipe3d: 'slope', dimension3d: undefined,
+        formattedLabel: i+'%', textHeightM: 0.001, lod: { tier: 'detail' },
+        lines: [{ from: [0, 0.3+i*0.16, 0], to: [0.2, 0.3+i*0.16, 0], part: 'dimension' }] }),
+      pipeInfo: { kind: '坡度' },
+    }));
+    const { ids, zoom } = setup([record('main', 'p', -0.5), ...detail], 120);
+    expect(ids()).toEqual(['main']);
+    zoom(190);
+    expect(ids()).toContain('main');
+    expect(ids().length).toBeGreaterThan(1);
+    expect(ids().length).toBeLessThanOrEqual(6);
+  });
+
   it('仅保留辅助线的管道包在远景仍不可见', () => {
     const auxiliary = { ...record('aid', 'p', 0, {
       pipe3d: undefined, dimension3d: undefined, formattedLabel: '',
