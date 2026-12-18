@@ -1305,6 +1305,44 @@ let dimensionMountDisposed = false;
 let dimensionInitializationVersion = 0;
 const dimensionViewerAdapter = createDtxDimensionViewerAdapter({
   getCamera: () => dtxViewerRef.value?.camera,
+  focusWorldAnglePlane: (center, eyeDirection, radius, unitsPerMetre) => {
+    const viewer = dtxViewerRef.value;
+    const canvas = mainCanvas.value;
+    if (!viewer || !canvas || isModelUnitSplitCompareReady()) return null;
+    const { camera, controls } = viewer;
+    const height = canvas.clientHeight;
+    const shortestSide = Math.min(canvas.clientWidth, height);
+    if (!shortestSide) return null;
+    const focal = height / (2 * Math.tan(camera.getEffectiveFOV() * Math.PI / 360));
+    // Keep the arc centred, with space for the legs and both direction notes.
+    const distance = Math.min(
+      focal * unitsPerMetre / (PIPE_DISPLAY_POLICY.enter * 1.12),
+      Math.max(0.1 * unitsPerMetre, radius * focal / (0.24 * shortestSide)),
+    );
+    if (!Number.isFinite(distance) || distance <= 0) return null;
+    const previousEye = camera.position.clone();
+    const previousTarget = controls.target.clone();
+    const aim = (position: Vector3, target: Vector3) => {
+      supersedeCameraIntents();
+      const damping = controls.enableDamping;
+      controls.enableDamping = false;
+      try {
+        controls.update();
+        viewer.flyTo(position, target, { duration: 0 });
+      } finally {
+        controls.enableDamping = damping;
+      }
+      viewer.syncDynamicNearPlane(sceneBaseNearM);
+      camera.far = Math.max(camera.far, position.distanceTo(target) + radius);
+      camera.updateProjectionMatrix();
+    };
+    aim(center.clone().addScaledVector(eyeDirection, distance), center);
+    return () => {
+      if (dtxViewerRef.value !== viewer || isModelUnitSplitCompareReady()) return false;
+      aim(previousEye, previousTarget);
+      return true;
+    };
+  },
   focusPipeWorldBounds: (box, unitsPerMetre) => {
     const viewer = dtxViewerRef.value;
     if (!viewer) return;

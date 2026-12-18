@@ -151,6 +151,40 @@ function mbdLine(id: string): ExternalDimensionRecord {
 }
 
 describe('createDimensionSystem', () => {
+  it('正视当前 MBD 角度，返回只对原记录有效且不会改变测量值', async () => {
+    const restore = vi.fn(() => true);
+    const focusAnglePlane = vi.fn(() => restore);
+    const viewer = createViewerAdapter({ focusAnglePlane });
+    const system = await createdSystem(createHarness({ viewer }));
+    const arc = { center: [1, 2, 3], normal: [0, 0, 1], radiusM: 0.04,
+      startAngle: 0, endAngle: Math.PI / 2, part: 'dimension' } as const;
+    const angle: ExternalDimensionRecord = {
+      ...mbdLine('turn'), mbdSubjectRefno: '1_1',
+      layout: { id: 'turn', role: 'external', pipe3d: 'angle', labelPinned: true,
+        lines: [], arrowLines: [], labelAnchor: [1, 2, 3], formattedLabel: '90°', arcs: [arc] },
+    };
+    system.replaceExternalSource('mbd', [angle, mbdLine('other')]);
+    expect(system.focusSelectedAnglePlane()).toBeNull();
+    system.viewport.setSelection('other');
+    expect(system.focusSelectedAnglePlane()).toBeNull();
+    system.viewport.setSelection('turn');
+    const back = system.focusSelectedAnglePlane();
+    expect(focusAnglePlane).toHaveBeenCalledExactlyOnceWith(arc);
+    expect(back?.()).toBe(true);
+    expect(back?.()).toBe(false);
+    expect(restore).toHaveBeenCalledOnce();
+    expect(system.viewport.getSelection()).toBe('turn');
+    expect(system.document.state.records).toHaveLength(0);
+    const stale = system.focusSelectedAnglePlane();
+    system.replaceExternalSource('mbd', [{ ...angle }]);
+    expect(stale?.()).toBe(false);
+    system.externalRegistry.setHidden('turn', true);
+    expect(system.focusSelectedAnglePlane()).toBeNull();
+    expect(restore).toHaveBeenCalledOnce();
+    system.dispose();
+    expect(system.focusSelectedAnglePlane()).toBeNull();
+  });
+
   it('targets the measured feature instead of a displaced label and includes surface clearance', async () => {
     const focusBounds = vi.fn();
     const system = await createdSystem(createHarness({ viewer: createViewerAdapter({ focusBounds }) }));

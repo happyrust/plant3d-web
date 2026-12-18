@@ -133,6 +133,44 @@ function draftInput(host: HTMLElement): HTMLInputElement {
 }
 
 describe('DimensionPanelDock', () => {
+  it('选中角度后可正视并返回，隐藏或更换记录后清除旧的返回入口', async () => {
+    const restore = vi.fn(() => true);
+    const focusSelectedAnglePlane = vi.fn(() => restore);
+    const system = { ...createSystem(), focusSelectedAnglePlane };
+    const angle: ExternalDimensionRecord = {
+      id: 'angle', source: 'mbd', role: 'external', sourceLabel: 'MBD', mbdSubjectRefno: '1_2',
+      layout: {
+        id: 'angle', role: 'external', labelPinned: true, formattedLabel: '45°', pipe3d: 'angle',
+        lines: [], arrowLines: [], labelAnchor: [0, 0, 0],
+        arcs: [{ center: [0, 0, 0], radiusM: 0.05, normal: [0, 0, 1],
+          startAngle: 0, endAngle: Math.PI / 4, part: 'dimension' }],
+      },
+    };
+    system.externalRegistry.replaceSource('mbd', [angle]);
+    mocks.dimensionSystem.value = system;
+    const host = mountPanel();
+    const button = () => host.querySelector<HTMLButtonElement>('[data-testid="mbd-angle-plane"]');
+    expect(button()).toBeNull();
+    host.querySelector<HTMLElement>('[data-dimension-id="angle"]')!.click();
+    await nextTick();
+    expect(button()?.textContent?.trim()).toBe('正对角度平面');
+    button()!.click();
+    await nextTick();
+    expect(button()?.textContent?.trim()).toBe('返回原视角');
+    button()!.click();
+    await nextTick();
+    expect(restore).toHaveBeenCalledOnce();
+    expect(button()?.textContent?.trim()).toBe('正对角度平面');
+    button()!.click();
+    await nextTick();
+    system.externalRegistry.replaceSource('mbd', [{ ...angle }]);
+    await nextTick();
+    expect(button()?.textContent?.trim()).toBe('正对角度平面');
+    system.externalRegistry.setHidden('angle', true);
+    await nextTick();
+    expect(button()).toBeNull();
+  });
+
   it('finds a folded tag or a short reading, switches isolation and retains individual visibility', async () => {
     const system = createSystem();
     const record = (id: string, owner: string, text: string, tag = false): ExternalDimensionRecord => ({
