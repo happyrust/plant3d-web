@@ -138,6 +138,8 @@ export function extractRefnoFromDtxObjectId(objectId: string): string {
 interface OverlayDtxLayerLike {
   getAllObjectIds?: () => Iterable<string>;
   setObjectColor?: (objectId: string, color: Color) => void;
+  getObject?: (objectId: string) => { hasColorOverride: boolean } | undefined;
+  getObjectColor?: (objectId: string) => Color | null;
   resetObjectColor?: (objectId: string) => void;
 }
 
@@ -173,12 +175,14 @@ function createInitialOverlayState() {
 }
 
 const overlayState = reactive(createInitialOverlayState());
+const originalColors = new Map<string, Color>();
 let paintedObjectIds: string[] = [];
 let paintedRefnos: string[] = [];
 let dimmedRefnos: string[] = [];
 let applyGeneration = 0;
 
 export function resetRuleCheckOverlayStore() {
+  originalColors.clear();
   paintedObjectIds = [];
   paintedRefnos = [];
   dimmedRefnos = [];
@@ -196,13 +200,16 @@ export function useRuleCheckOverlay() {
 
     if (layer?.resetObjectColor && paintedObjectIds.length > 0) {
       for (const objectId of paintedObjectIds) {
-        layer.resetObjectColor(objectId);
+        const previous = originalColors.get(objectId);
+        if (previous && layer.setObjectColor) layer.setObjectColor(objectId, previous);
+        else layer.resetObjectColor(objectId);
       }
     }
     if (viewer?.scene?.setObjectsXRayed && dimmedRefnos.length > 0) {
       viewer.scene.setObjectsXRayed(dimmedRefnos, false);
     }
 
+    originalColors.clear();
     paintedObjectIds = [];
     paintedRefnos = [];
     dimmedRefnos = [];
@@ -266,11 +273,11 @@ export function useRuleCheckOverlay() {
 
   async function applyOverlay(
     violations: UnifiedRuleViolation[],
-    options: { mode: RuleCheckOverlayMode; xrayOthers?: boolean },
+    options: { mode: RuleCheckOverlayMode; xrayOthers?: boolean; alreadyLoaded?: boolean },
   ): Promise<{ paintedRefnos: number; paintedObjects: number; cancelled?: boolean }> {
     const gen = ++applyGeneration;
     const xrayOthers = options.xrayOthers ?? overlayState.xrayOthers;
-    if (options.mode !== 'isolate') {
+    if (options.mode !== 'isolate' && !options.alreadyLoaded) {
       overlayState.xrayOthers = xrayOthers;
     }
     overlayState.applying = true;
@@ -294,7 +301,7 @@ export function useRuleCheckOverlay() {
         return { paintedRefnos: 0, paintedObjects: 0 };
       }
 
-      await spatialQuery.ensureRefnosLoaded(targetRefnos).catch(() => null);
+      if (!options.alreadyLoaded) await spatialQuery.ensureRefnosLoaded(targetRefnos).catch(() => null);
       if (gen !== applyGeneration) {
         return { paintedRefnos: 0, paintedObjects: 0, cancelled: true };
       }
@@ -331,6 +338,11 @@ export function useRuleCheckOverlay() {
         if (!refno) continue;
         const cat = expandedCategory.get(refno);
         if (!cat) continue;
+        // DTX returns the material palette even if no override was set.
+        if (layer.getObject?.(objectId)?.hasColorOverride !== false) {
+          const previous = layer.getObjectColor?.(objectId);
+          if (previous) originalColors.set(objectId, previous.clone());
+        }
         layer.setObjectColor(objectId, colorCache[cat]);
         matchedObjects.push(objectId);
         matchedRefnos.add(refno);

@@ -7,7 +7,7 @@ import {
 } from '@/api/ruleCheckApi';
 import {
   cancelRuleCheckRun, getRuleCheckFindings, getRuleCheckRun, normalizeQuickBatch, tryQuickRuleRun,
-  type CheckRunRecord, type QuickRunResponse, type RuleCheckRequest,
+  type FindingScope, type CheckRunRecord, type QuickRunResponse, type RuleCheckRequest,
 } from '@/api/ruleCheckRuns';
 
 export interface EngineRunPlan {
@@ -80,24 +80,31 @@ export async function readStoredPage(
   run: CheckRunRecord,
   offset: number,
   options: GenModelV1RequestOptions,
-  kind?: 'pending_review',
+  filter?: 'pending_review' | FindingScope,
+  expectedTotal?: number,
 ) {
   const id = run.run_id;
   options.signal?.throwIfAborted();
-  const page = await getRuleCheckFindings(id, offset, options, kind);
-  const expected = (kind ? 0 : run.summary.total_findings) + (run.summary.pending_count ?? 0);
+  const page = await getRuleCheckFindings(id, offset, options, filter);
+  const scope = typeof filter === 'object' ? filter : undefined;
+  const kind = typeof filter === 'string' ? filter : scope?.kind;
+  const expected = scope ? expectedTotal : (kind ? 0 : run.summary.total_findings) + (run.summary.pending_count ?? 0);
   if (page.run_id !== id || page.offset !== offset || !Number.isSafeInteger(page.total)
-    || (run.summary.details_complete && page.total !== expected)
-    || page.total < offset + page.items.length || (!page.items.length && offset < page.total)) {
+    || (run.summary.details_complete && expected != null && page.total !== expected)
+    || page.total < offset + page.items.length || (!page.items.length && offset < page.total)
+    || (scope && (page.items.length !== Math.min(50, Math.max(0, page.total - offset)) || page.limit !== 50))) {
     throw new Error('批次明细分页不完整，请从历史记录重新加载');
   }
-  const seq = new Set<number>();
-  for (const row of page.items) {
-    if (row.run_id !== id || !Number.isSafeInteger(row.seq) || seq.has(row.seq) || (kind && row.kind !== kind)) {
-      throw new Error('明细批次不匹配或序号重复');
+  let previous = -1;
+  for (const [index, row] of page.items.entries()) {
+    if (row.run_id !== id || !Number.isSafeInteger(row.seq) || row.seq <= previous
+      || (kind && (row.kind ?? 'violation') !== kind)
+      || (scope && (row.engine !== scope.engine || row.rule_id !== scope.rule_id
+        || (scope.severity && scope.severity !== row.severity)))) {
+      throw new Error('明细批次或规则不匹配、序号重复或乱序');
     }
-    if (!kind && run.summary.details_complete && row.seq !== offset + seq.size) throw new Error('明细序号不连续');
-    seq.add(row.seq);
+    if (!filter && run.summary.details_complete && row.seq !== offset + index) throw new Error('明细序号不连续');
+    previous = row.seq;
   }
   return page;
 }

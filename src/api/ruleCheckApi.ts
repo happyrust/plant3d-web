@@ -24,6 +24,8 @@ export interface RuleCoverage {
   measured?: number;
   proven_safe?: number;
   from_baseline?: number;
+  selected_items?: number;
+  unchecked_rooms?: string[];
   unchecked: number;
   not_applicable: number;
   pending: number;
@@ -41,6 +43,8 @@ export interface RuleResultEvidence {
 }
 
 export interface RulePendingReview {
+  seq?: number;
+  fingerprint?: string;
   source_refno: string;
   target_refno: string;
   measured_mm?: number;
@@ -83,7 +87,20 @@ export interface SpatialItemJson {
   noun: string;
 }
 
+export interface RuleWitness {
+  source_point: [number, number, number];
+  target_point: [number, number, number];
+  intersects: boolean;
+  method: string;
+}
+
+export interface RuleTriggerEvidence {
+  condition: string;
+  refnos: string[];
+}
+
 export interface SpatialViolationJson {
+  witness?: RuleWitness;
   source: SpatialItemJson;
   target: SpatialItemJson;
   measured_mm: number;
@@ -293,6 +310,7 @@ export interface AttrRuleCatalogRow {
 }
 
 export interface AttrViolationJson {
+  evidence?: RuleTriggerEvidence[];
   source_refno: string;
   source_noun: string;
   target_refno?: string;
@@ -349,6 +367,11 @@ export interface UnifiedRuleCatalogRow {
 }
 
 export interface UnifiedRuleViolation {
+  witness?: RuleWitness;
+  evidence?: RuleTriggerEvidence[];
+  fingerprint?: string;
+  seq?: number;
+  pendingReason?: string;
   key: string;
   engine: RuleCheckEngine;
   ruleId: string;
@@ -395,6 +418,7 @@ export interface UnifiedPreciseStats {
 }
 
 export interface UnifiedRuleResult {
+  coverageUnknown?: boolean;
   coverage?: RuleCoverage;
   verdict?: RuleVerdict;
   retainedCount?: number;
@@ -431,6 +455,7 @@ export interface UnifiedRoomDiagnostics {
 }
 
 export interface UnifiedRuleCheckBatchResult {
+  geometryCoverageVersion?: number;
   rulePackRevision?: number;
   rulePackChecksum?: string;
   readinessStatus?: string;
@@ -894,6 +919,7 @@ export function normalizeSpatialResponse(
         highlightRefnos: (v.highlight_refnos ?? []).map(normalizeRuleRefnoToken).filter(Boolean),
         accuracy,
         exactSurfaceMm: v.exact_surface_mm,
+        witness: v.witness,
         copyNamed: v.copy_named === true || undefined,
         detail: `${v.source.noun} ${srcRef} ↔ ${v.target.noun} ${tgtRef} 实测 ${v.measured_mm.toFixed(1)} ${r.unit}（${basis}规范 ${r.effective_requirement || r.requirement}${threshold}）`,
       };
@@ -1128,6 +1154,7 @@ export function normalizeAttrResponse(res: AttrRuleCheckResponse): UnifiedRuleCh
         thresholdMm: v.threshold_mm,
         unit: r.unit,
         severity: normalizeSeverity(r.severity),
+        evidence: v.evidence,
         highlightColor: normalizeHighlightColor(v.highlight_color),
         highlightRefnos: (v.highlight_refnos ?? []).map(normalizeRuleRefnoToken).filter(Boolean),
         detail: v.detail,

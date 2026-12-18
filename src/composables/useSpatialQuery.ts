@@ -136,6 +136,7 @@ type ToolStoreLike = {
 };
 
 type BatchLoadOptions = {
+  signal?: AbortSignal;
   flyTo?: boolean;
   /** 结果自带的 refno → dbnum（gen-model-v1 服务端直接给）；有它就不再按 refno 查库号，缺失的才 `getDbnumByRefno` */
   dbnumByRefno?: ReadonlyMap<string, number>;
@@ -885,9 +886,9 @@ async function loadRefnosBySource(
 async function batchLoadSpatialQueryRefnos(
   viewerRef: Ref<ViewerLike | null>,
   refnos: string[],
-  options: BatchLoadOptions & { isCurrent?: () => boolean; branRoots?: string[]; signal?: AbortSignal } = {},
+  options: BatchLoadOptions & { isCurrent?: () => boolean; branRoots?: string[] } = {},
 ): Promise<BatchLoadResult> {
-  const isCurrent = options.isCurrent ?? (() => true);
+  const isCurrent = () => !options.signal?.aborted && (options.isCurrent?.() ?? true);
   const viewer = viewerRef.value as ViewerRuntimeLike | null;
   const normalizedRefnos = uniqStrings(refnos);
   if (normalizedRefnos.length === 0) {
@@ -2675,14 +2676,14 @@ export function createSpatialQueryStore(options: SpatialQueryStoreOptions = {}) 
    * 也就不会触发 `__dtxAfterInstancesLoaded` 的重置+重查（那会把调用方的查看模式带进
    * 「清空 → 回填」的循环里）。
    */
-  async function ensureRefnosLoaded(refnos: string[]): Promise<BatchLoadResult> {
+  async function ensureRefnosLoaded(refnos: string[], signal?: AbortSignal): Promise<BatchLoadResult> {
     const wanted = withCompanions(uniqStrings(refnos), 'given', []);
     const viewer = viewerRef.value;
     if (!viewer || wanted.length === 0) return { ok: wanted, fail: [] };
     const loaded = new Set(resolveLoadedRefnos(viewer).map((item) => normalizeRefno(item)));
     const missing = wanted.filter((refno) => !loaded.has(refno));
     if (missing.length === 0) return { ok: wanted, fail: [] };
-    const result = await batchLoadRefnos(missing, { flyTo: false });
+    const result = await batchLoadRefnos(missing, { flyTo: false, signal });
     const okSet = new Set(result.ok.map((item) => normalizeRefno(item)));
     const failSet = new Set(result.fail.map((item) => normalizeRefno(item.refno)));
     return {

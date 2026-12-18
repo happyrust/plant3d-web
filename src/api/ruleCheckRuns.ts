@@ -21,6 +21,8 @@ import {
   type RuleCheckEngine,
   type RuleResultEvidence,
   type RuleVerdict,
+  type RuleTriggerEvidence,
+  type RuleWitness,
   type SpatialRuleCheckResponse,
   type UnifiedRuleCatalogRow,
   type UnifiedRuleCheckBatchResult,
@@ -58,6 +60,7 @@ interface RunMetadata {
   readiness_status?: string;
   warnings?: string[];
   summary: {
+    geometry_coverage_version?: number;
     verdict?: RuleVerdict;
     details_complete?: boolean;
     rule_results?: StoredRuleResult[];
@@ -89,7 +92,16 @@ export interface QuickRunResponse extends RunMetadata {
   attrs?: AttrRuleCheckResponse;
 }
 
+export interface FindingScope {
+  engine: RuleCheckEngine;
+  rule_id: string;
+  kind: 'violation' | 'pending_review';
+  severity?: string;
+}
+
 export interface StoredFinding {
+  witness?: RuleWitness;
+  evidence?: RuleTriggerEvidence[];
   run_id: string;
   seq: number;
   kind?: 'violation' | 'pending_review';
@@ -174,10 +186,12 @@ export function getRuleCheckFindings(
   id: string,
   offset: number,
   options?: GenModelV1RequestOptions,
-  kind?: StoredFinding['kind'],
+  kind?: StoredFinding['kind'] | FindingScope,
 ) {
   return genModelV1Fetch<RuleRunPage<StoredFinding> & { run_id: string }>(runPath(id) + '/findings', {
-    ...options, cache: 'no-store', query: { limit: 200, offset, kind },
+    ...options, cache: 'no-store', query: typeof kind === 'object'
+      ? { limit: 50, offset, ...kind }
+      : { limit: 200, offset, kind },
   });
 }
 
@@ -191,14 +205,20 @@ export function ruleCheckReportUrl(
   return buildGenModelV1Url(runPath(run.run_id) + '/report') + '?' + query;
 }
 
+export function hasCurrentGeometryCoverage(response: RunMetadata): boolean {
+  return response.summary.geometry_coverage_version === 1;
+}
+
 function metadata(response: RunMetadata) {
   return {
+    geometryCoverageVersion: response.summary.geometry_coverage_version ?? 0,
+    legacy: !hasCurrentGeometryCoverage(response),
     warnings: [...(response.warnings ?? []), ...(response.summary.degraded_reasons ?? [])],
     rulePackRevision: response.rule_pack_revision,
     rulePackChecksum: response.rule_pack_checksum,
     readinessStatus: response.readiness_status,
     detailsComplete: response.summary.details_complete,
-    verdict: response.summary.verdict,
+    verdict: hasCurrentGeometryCoverage(response) ? response.summary.verdict : undefined,
   };
 }
 
@@ -214,6 +234,7 @@ export function normalizeQuickBatch(response: QuickRunResponse, request: RuleChe
   if (engine === 'attrs' && response.attrs) batch = normalizeAttrResponse(response.attrs);
   if (!batch) throw new Error(response.warnings?.join(' · ') || '校验服务未返回该引擎的检查结果');
   const meta = metadata(response);
+  if (meta.legacy) batch.results.forEach((r) => { r.coverageUnknown = true; });
   return { ...batch, ...meta, warnings: [...new Set([...meta.warnings, ...batch.warnings])] };
 }
 
@@ -256,11 +277,13 @@ export function normalizeStoredBatches(
     }
     if (finding.kind === 'pending_review') {
       rule.pendingReviews?.push({
+        seq: finding.seq, fingerprint: finding.fingerprint,
         source_refno: source, target_refno: target ?? '', measured_mm: finding.measured_mm, reason: finding.reason || finding.detail,
       });
       continue;
     }
     rule.violations.push({
+      witness: finding.witness, evidence: finding.evidence, seq: finding.seq, fingerprint: finding.fingerprint,
       key: run.run_id + ':' + finding.seq, engine: finding.engine, ruleId: finding.rule_id,
       issue: finding.issue, discipline: finding.discipline, title: rule.title,
       requirement: finding.effective_requirement || rule.requirement, severity: normalizeSeverity(finding.severity),
@@ -279,6 +302,7 @@ export function normalizeStoredBatches(
   const meta = metadata(run);
   return run.engines.map((engine) => {
     const rows = [...results.values()].filter((r) => r.engine === engine);
+    if (meta.legacy) rows.forEach((r) => { r.coverageUnknown = true; });
     return {
       ...meta, engine, results: rows, rulesRun: rows.length,
       precise: engine === 'spatial' && run.precise && rows.some((r) => !!r.precise),
@@ -286,7 +310,7 @@ export function normalizeStoredBatches(
         ? run.summary.degraded_reasons?.includes('spatial precise_status=failed') ? 'failed' as const
           : rows.some((r) => r.precise?.unavailable || r.precise?.capped) ? 'partial' as const : 'full' as const
         : undefined,
-      legacy: !run.summary.rule_results?.length, scopeApplied: engine === 'spatial' || engine === 'bran' ? run.scope : undefined,
+      legacy: meta.legacy || !run.summary.rule_results?.length, scopeApplied: engine === 'spatial' || engine === 'bran' ? run.scope : undefined,
       branchRefno: engine === 'bran' ? run.bran_refno : undefined,
     };
   });

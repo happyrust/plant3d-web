@@ -336,11 +336,12 @@ describe('ReviewAuxData', () => {
     expect(mounted.host.textContent).toContain('请重新执行正式校验');
     const picker = mounted.host.querySelector('select[aria-label="查看历史校验批次"]') as HTMLSelectElement;
     picker.value='rc-old';
-    reviewGetAuxDataMock.mockResolvedValueOnce({...sample,rule_source:{status:'history',run_id:'rc-old'}});
+    reviewGetAuxDataMock.mockResolvedValueOnce({...sample,rule_source:{status:'history',run_id:'rc-old', reason:'历史覆盖未知，需重新校验'}});
     picker.dispatchEvent(new Event('change'));
     await flushUi();
     expect(reviewGetAuxDataMock).toHaveBeenLastCalledWith(expect.objectContaining({ history_run_id:'rc-old'}),expect.any(Object));
     expect(mounted.host.textContent).toContain('历史批次（只读）');
+    expect(mounted.host.textContent).toContain('历史覆盖未知，需重新校验');
     mounted.unmount();
   });
 });

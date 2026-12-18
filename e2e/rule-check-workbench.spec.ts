@@ -196,7 +196,7 @@ test('新版快速检查单列未测与待复核，正式校验恢复原批次�
   const coverage = { unit: 'source', applicable: 2, checked: 1, unchecked: 1, pending: 1, not_applicable: 0, reasons: { mesh_unavailable: 1 } };
   const assessed = { ...row, coverage, effective_requirement: '≥ 600 mm', engine: 'spatial', verdict: 'partial',
     rule_id: row.id, violation_total: 0, retained_count: 0, truncated: false };
-  const summary = { verdict: 'partial', details_complete: true, total_findings: 0, pending_count: 1,
+  const summary = { geometry_coverage_version: 1, verdict: 'partial', details_complete: true, total_findings: 0, pending_count: 1,
     rule_results: [assessed], rules_run: 1 };
   const meta = { summary, warnings: [], readiness_status: 'passed', rule_pack_revision: 8, rule_pack_checksum: 'pack8' };
   let quickCount = 0;
@@ -216,13 +216,14 @@ test('新版快速检查单列未测与待复核，正式校验恢复原批次�
     ...meta, run_id: 'rc-e2e', project: 'AMS', namespace: 'N', mdb: 'M', rules: [row.id],
     engines: ['spatial'], status: 'completed', durable: true, precise: true,
     created_at: '2026-12-17T00:00:00Z', elapsed_ms: 123,
-    summary: { ...summary, verdict: 'violated', total_findings: 2, pending_count: 0,
-      rule_results: [{ ...assessed, coverage: { ...coverage, checked: 2, pending: 0, unchecked: 0, reasons: {} },
-        verdict: 'violated', violation_total: 2, retained_count: 2 }] },
+    summary: { ...summary, verdict: 'violated', total_findings: 61, pending_count: 0,
+      rule_results: [{ ...assessed, coverage: { ...coverage, checked: 61, applicable: 61, pending: 0, unchecked: 0, reasons: {} },
+        verdict: 'violated', violation_total: 61, retained_count: 61, severity_counts: { error: 51, warning: 10 } }] },
   };
-  const findings = [0, 1].map((seq) => ({
+  const pages: number[] = [];
+  const findings = Array.from({ length: 61 }, (_, seq) => ({
     seq, kind: 'violation', engine: 'spatial', source_refno: `1/${seq}`, target_refno: '2/1', rule_id: row.id,
-    run_id: 'rc-e2e', severity: 'violation', measured_mm: 501, threshold_mm: 600,
+    run_id: 'rc-e2e', severity: seq % 6 === 1 ? 'warning' : 'error', measured_mm: 501, threshold_mm: 600,
     discipline: row.discipline, detail: `少于 600 mm · ${seq}`, issue: row.issue,
   }));
   let created = 0;
@@ -234,7 +235,12 @@ test('新版快速检查单列未测与待复核，正式校验恢复原批次�
     }
     if (url.pathname.endsWith('/findings')) {
       const offset = Number(url.searchParams.get('offset'));
-      return route.fulfill({ json: { total: 2, items: [findings[offset]], offset, limit: 1, run_id: 'rc-e2e' } });
+      expect(Object.fromEntries(url.searchParams)).toMatchObject({
+        engine: 'spatial', rule_id: row.id, kind: 'violation', severity: 'error', limit: '50',
+      });
+      pages.push(offset);
+      const selected = findings.filter(f => f.severity === 'error');
+      return route.fulfill({ json: { total: selected.length, items: selected.slice(offset, offset + 50), offset, limit: 50, run_id: 'rc-e2e' } });
     }
     if (url.pathname.endsWith('/rc-e2e')) return route.fulfill({ json: formal });
     if (route.request().method() === 'POST') {
@@ -251,31 +257,64 @@ test('新版快速检查单列未测与待复核，正式校验恢复原批次�
   await page.getByTestId('rule-check-run-btn').click();
   await expect(page.getByTestId('rule-check-pending')).toContainText('待复核 1 对');
   await expect(page.getByTestId('rule-check-all-passed')).toHaveCount(0);
+  await page.getByTestId('rule-check-warnings-toggle').click();
   await expect(page.getByTestId('rule-check-precise-summary')).toContainText('已精算 0 对');
-  await page.getByTestId('rule-check-pending').locator('summary').click();
-  await expect(page.getByTestId('rule-check-pending')).toContainText('1/2 ↔ 1/3');
+  await expect(page.getByText('1/2 ↔ 1/3')).toHaveCount(0);
+  await page.getByTestId('rule-check-pending').click();
+  const category = page.getByTestId('rule-check-category-' + row.id);
+  await category.click();
+  await expect(page.getByTestId('rule-check-location')).toContainText('1/2 ↔ 1/3');
+  await expect(page.getByTestId('rule-check-evidence')).toContainText('网格不可用');
+  await page.getByTestId('rule-check-back').click();
   await page.getByTestId('rule-check-settings-summary').click();
   await page.getByTestId('rule-check-mode-formal').click();
   await page.getByTestId('rule-check-run-btn').click();
-  await expect(page.getByTestId('rule-check-violation-row')).toHaveCount(1);
-  await expect(page.getByTestId('rule-check-pager')).toContainText('1–1 / 2');
+  await expect(category).toContainText('61');
+  expect(pages).toEqual([]);
+  await page.getByTestId('rule-check-warnings-toggle').click();
   await expect(page.getByTestId('rule-check-pack')).toContainText('v8');
-  await page.getByTestId('rule-check-pager').getByText('下一页').click();
-  await expect(page.getByTestId('rule-check-pager')).toContainText('2–2 / 2');
-  await page.getByTestId('rule-check-result-search').fill('1/1');
-  await expect(page.getByTestId('rule-check-violation-row')).toHaveCount(1);
+  await page.getByTestId('rule-check-filter-toggle').click();
+  await page.getByLabel('按严重度筛选').selectOption('violation');
+  await page.getByTestId('rule-check-result-search').fill(row.id);
+  await expect(category).toContainText('51');
+  await category.click();
+  const position = page.getByTestId('rule-check-position');
+  await expect(page.getByTestId('rule-check-finding')).toHaveAttribute('data-violation-key', 'rc-e2e:0');
+  expect(pages).toEqual([0]);
+  await position.click();
+  await page.getByLabel('问题序号').fill('50');
+  await page.getByLabel('问题序号').press('Enter');
+  await expect(position).toContainText('50 / 51');
+  await expect.poll(() => pages.slice()).toEqual([0, 50]);
+  await page.keyboard.press('ArrowDown');
+  await expect(position).toContainText('51 / 51');
+  await expect(page.getByTestId('rule-check-finding')).toHaveAttribute('data-violation-key', 'rc-e2e:60');
+  await expect(page.getByTestId('rule-check-next')).toBeDisabled();
+  await page.keyboard.press('ArrowUp');
+  await expect(position).toContainText('50 / 51');
+  await page.keyboard.press('Escape');
+  await expect(category).toBeFocused();
+  await expect(page.getByTestId('rule-check-result-search')).toHaveValue(row.id);
+  await page.getByTestId('rule-check-export-toggle').click();
+  const [summaryFile] = await Promise.all([page.waitForEvent('download'), page.getByTestId('rule-check-export-csv-btn').click()]);
+  const summaryCsv = await fs.readFile((await summaryFile.path())!, 'utf8');
+  expect(summaryCsv).toContain('规则标题,检出总数');
+  expect(summaryCsv).toContain(row.id);
+  expect(summaryCsv).toContain('summary_only');
+  expect(summaryCsv).not.toContain('1/60');
   const [report] = await Promise.all([page.waitForEvent('download', { timeout: 15000 }), page.getByTestId('rule-check-report-json').click()]);
-  expect(JSON.parse(await fs.readFile((await report.path())!, 'utf8')).findings).toHaveLength(2);
+  expect(JSON.parse(await fs.readFile((await report.path())!, 'utf8')).findings).toHaveLength(61);
   await page.getByTestId('rule-check-history-tab').click();
   await page.getByTestId('rule-check-history-rc-e2e').click();
-  await expect(page.getByTestId('rule-check-violation-row')).toHaveCount(1);
-  await expect(page.getByTestId('rule-check-pager')).toContainText('1–1 / 2');
+  await expect(category).toContainText('61');
+  await expect(page.getByTestId('rule-check-finding')).toHaveCount(0);
+  expect(pages).toEqual([0, 50]);
   expect(created).toBe(1);
   expect(quickCount).toBe(1);
   expect(pageErrors).toEqual([]);
 });
 
-test('全量运行四套引擎校验，验证徽标渲染、火灾分区着色图例/还原及 CSV/JSON 文件下载内容', async ({ page }) => {
+test('四套引擎归类后按项查看位置、证据、红黄着色和当前视图快照', async ({ page }) => {
   await mockAllRuleCheckCatalogs(page);
 
   await page.route('**/api/v1/rule-check/quick-run', (route) => route.fulfill({ status: 404, body: '' }));
@@ -452,8 +491,8 @@ test('全量运行四套引擎校验，验证徽标渲染、火灾分区着色�
 
   await page.getByTestId('rule-check-run-btn').click();
 
-  const rows = page.getByTestId('rule-check-violation-row');
-  await expect(rows).toHaveCount(5);
+  const rows = page.locator('[data-category]');
+  await expect(rows).toHaveCount(4);
 
   // 验证四引擎均被调用且 refno 规范化正确
   expect(capturedUrls.spatial).toBeDefined();
@@ -461,12 +500,9 @@ test('全量运行四套引擎校验，验证徽标渲染、火灾分区着色�
   expect(capturedUrls.rooms).toBeDefined();
   expect(capturedUrls.attrs?.searchParams.get('refno')).toBe('24381_10,24381_20');
 
-  // 验证分级 / 有柱 / 火灾分区红黄徽标全部渲染（概览统计格也写「提醒」，只在违规行里找）
-  await expect(page.getByText('配电室 R101 盘前局部有柱，通道净宽不足')).toBeVisible();
-  await expect(rows.getByText('有柱', { exact: true })).toBeVisible();
-  await expect(rows.getByText('扩散性火灾', { exact: true })).toBeVisible();
-  await expect(rows.getByText('局部性火灾', { exact: true })).toBeVisible();
-  await expect(rows.getByText('提醒', { exact: true })).toBeVisible();
+  await expect(page.getByText('配电室 R101 盘前局部有柱，通道净宽不足')).toHaveCount(0);
+  await expect(page.getByTestId('rule-check-detail')).toHaveCount(0);
+  await expect(page.getByTestId('rule-check-category-INST-225')).toContainText('提醒');
 
   // 在浏览器侧注入轻量 DTX 视口桩，使离线无后端场景也能完整验通「定位高亮」「火灾着色」「还原」全链路
   await page.evaluate(async () => {
@@ -511,22 +547,21 @@ test('全量运行四套引擎校验，验证徽标渲染、火灾分区着色�
     };
   });
 
-  // 点击首条违规的「定位高亮」验证三维相机飞行调用
-  await page.getByTestId('rule-check-focus-btn').first().click();
+  await page.getByTestId('rule-check-category-ELEC-250').click();
+  await expect(page.getByTestId('rule-check-location')).toContainText('有柱');
+  await expect(page.getByTestId('rule-check-evidence')).toContainText('配电室 R101 盘前局部有柱，通道净宽不足');
+  await page.getByTestId('rule-check-back').click();
+  await page.getByTestId('rule-check-category-ELEC-282').click();
+  await expect(page.getByTestId('rule-check-evidence')).toContainText('扩散性火灾');
   await expect.poll(() => page.evaluate(() => (window as AppModuleWindow).__ruleCheckFlownTo)).toEqual([0, 0, 0, 10, 10, 10]);
 
-  // 点击火灾着色并验证红/黄着色覆盖层与实时图例，随后一键还原
-  await page.getByTestId('rule-check-firezone-overlay-btn').click();
-  await expect(page.getByTestId('rule-check-overlay-legend')).toBeVisible();
-  await expect(page.getByTestId('rule-check-overlay-legend')).toContainText('已着色 2 构件 / 2 图元');
-  const painted = await page.evaluate(() => (window as AppModuleWindow).__ruleCheckPainted);
-  expect(painted).toEqual({
-    'o:24381_500:0': '#ef4444',
-    'o:24381_501:0': '#eab308',
-  });
-
-  await page.getByTestId('rule-check-clear-overlay-btn').click();
-  await expect(page.getByTestId('rule-check-overlay-legend')).toHaveCount(0);
+  const colors = () => page.evaluate(() => (window as AppModuleWindow).__ruleCheckPainted);
+  await expect.poll(colors).toEqual({ 'o:24381_500:0': '#ef4444' });
+  await page.getByTestId('rule-check-next').click();
+  await expect(page.getByTestId('rule-check-evidence')).toContainText('局部性火灾');
+  await expect.poll(colors).toEqual({ 'o:24381_501:0': '#eab308' });
+  await page.getByTestId('rule-check-back').click();
+  await page.getByTestId('rule-check-export-toggle').click();
   const afterClear = await page.evaluate(() => (window as AppModuleWindow).__ruleCheckPainted);
   expect(afterClear).toEqual({});
 
@@ -535,7 +570,7 @@ test('全量运行四套引擎校验，验证徽标渲染、火灾分区着色�
     page.waitForEvent('download'),
     page.getByTestId('rule-check-export-csv-btn').click(),
   ]);
-  expect(csvDownload.suggestedFilename()).toMatch(/^rule-check-report-\d{8}-\d{6}\.csv$/);
+  expect(csvDownload.suggestedFilename()).toMatch(/^rule-check-view-\d{8}-\d{6}\.csv$/);
   const csvPath = await csvDownload.path();
   expect(csvPath).toBeTruthy();
   const csvText = await fs.readFile(csvPath!, 'utf8');
@@ -550,7 +585,7 @@ test('全量运行四套引擎校验，验证徽标渲染、火灾分区着色�
     page.waitForEvent('download'),
     page.getByTestId('rule-check-export-json-btn').click(),
   ]);
-  expect(jsonDownload.suggestedFilename()).toMatch(/^rule-check-report-\d{8}-\d{6}\.json$/);
+  expect(jsonDownload.suggestedFilename()).toMatch(/^rule-check-view-\d{8}-\d{6}\.json$/);
   const jsonPath = await jsonDownload.path();
   expect(jsonPath).toBeTruthy();
   const report = JSON.parse(await fs.readFile(jsonPath!, 'utf8')) as {
@@ -567,18 +602,13 @@ test('全量运行四套引擎校验，验证徽标渲染、火灾分区着色�
   expect(report.violations).toHaveLength(5);
 
   // 结果分级快筛（火灾分区 → 2/5）+ 按规则分组折叠与组级定位
-  await page.getByTestId('rule-check-result-filter-firezone').click();
-  await expect(page.getByTestId('rule-check-result-filtered-count')).toHaveText('2/5');
-  await expect(page.getByTestId('rule-check-violation-row')).toHaveCount(2);
+  await page.getByTestId('rule-check-result-search').fill('ELEC-282');
+  await expect(rows).toHaveCount(1);
   const [view] = await Promise.all([page.waitForEvent('download'), page.getByTestId('rule-check-export-json-btn').click()]);
   const filtered = JSON.parse(await fs.readFile((await view.path())!, 'utf8'));
-  expect(filtered.snapshot).toMatchObject({ filters: { severity: 'firezone' }, totalCount: 5, retainedCount: 5, exportedCount: 2 });
+  expect(filtered.snapshot).toMatchObject({ filters: { keyword: 'ELEC-282' }, totalCount: 5, retainedCount: 5, exportedCount: 2 });
   expect(filtered.violations).toHaveLength(2);
-
-  await page.getByTestId('rule-check-group-toggle-btn').click();
-  await expect(page.getByTestId('rule-check-violation-group')).toHaveCount(1);
-  await page.getByTestId('rule-check-group-header').first().click();
-  await expect(page.getByTestId('rule-check-violation-row')).toHaveCount(0);
+  expect(filtered.results).toHaveLength(1);
 
   expect(pageErrors).toEqual([]);
 });
@@ -597,4 +627,51 @@ test('单引擎目录 503 时容错降级加载其余三引擎，阻止运行目
   await expect(page.getByTestId('rule-check-run-error')).toContainText('目录不可用');
 
   expect(pageErrors).toEqual([]);
+});
+
+test('局部火灾分区按完整房间检查，缺面板时显示未查并保留旧批次追溯', async ({ page }) => {
+  test.setTimeout(120_000);
+  await mockAllRuleCheckCatalogs(page);
+  const rule = { ...ATTR_CATALOG[0]!, id: 'elec-042', title: '扩散性火灾分区', issue: 282 };
+  await page.route('**/api/v1/rule-check/attrs/rules*', route => route.fulfill({ json: [rule] }));
+  const coverage = { unit: 'room', selected_items: 1, checked: 1, unchecked: 1, applicable: 2,
+    pending: 0, not_applicable: 0, unchecked_rooms: ['R-B'], reasons: { missing_room_panels: 1 } };
+  const row = { ...rule, rule_id: rule.id, engine: 'attrs', checked_items: 1, violation_total: 0,
+    coverage, verdict: 'partial', truncated: false, violations: [] };
+  const summary = { rules_run: 1, total_findings: 0, details_complete: true, geometry_coverage_version: 1,
+    rule_results: [row], verdict: 'partial' };
+  await page.route('**/api/v1/rule-check/quick-run', route => {
+    expect(route.request().postDataJSON()).toMatchObject({ engines: ['attrs'], attr_refnos: ['12_34'] });
+    return route.fulfill({ json: { summary, readiness_status: 'passed', warnings: [],
+      attrs: { results: [row], tree_state: 'Ready', rules_run: 1, elapsed_ms: 5, warnings: [] } } });
+  });
+  const old = { project: 'AMS', mdb: 'M', namespace: 'N', run_id: 'old-04', durable: true, engines: ['attrs'],
+    status: 'completed', elapsed_ms: 4, created_at: '2026-12-17T00:00:00Z',
+    summary: { ...summary, geometry_coverage_version: undefined, verdict: 'passed', rule_results: [
+      { ...row, verdict: 'passed', coverage: { ...coverage, unchecked: 0, applicable: 1, unchecked_rooms: [], reasons: {} } },
+    ] } };
+  await page.route('**/api/v1/rule-check/runs**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/findings')) return route.fulfill({ json: { run_id: old.run_id, items: [], total: 0, limit: 200, offset: 0 } });
+    if (path.endsWith('/old-04')) return route.fulfill({ json: old });
+    return route.fulfill({ json: { items: [old], total: 1, limit: 20, offset: 0 } });
+  });
+  const errors = await openRuleCheckWorkbench(page);
+  await page.getByTestId('rule-check-engine-select').selectOption('attrs');
+  await page.getByLabel('选集构件编号（可选）').fill('12/34');
+  await page.getByTestId('rule-check-run-btn').click();
+  await page.getByTestId('rule-check-incomplete-summary').click();
+  await page.getByTestId('rule-check-category-' + rule.id).click();
+  const info = page.getByTestId('rule-check-coverage');
+  for (const part of ['选中桥架 1 件', '实查 1 间', '未查房间 R-B', '房间面板缺失']) await expect(info).toContainText(part);
+  await expect(page.getByTestId('rule-check-all-passed')).toHaveCount(0);
+  await page.getByTestId('rule-check-history-tab').click();
+  const history = page.getByTestId('rule-check-history-old-04');
+  await expect(history).toContainText('历史覆盖未知');
+  await history.click();
+  await expect(page.getByTestId('rule-check-legacy')).toContainText('需重新校验');
+  await page.getByTestId('rule-check-export-toggle').click();
+  await expect(page.getByTestId('rule-check-report-json')).toBeVisible();
+  await expect(page.getByTestId('rule-check-all-passed')).toHaveCount(0);
+  expect(errors).toEqual([]);
 });

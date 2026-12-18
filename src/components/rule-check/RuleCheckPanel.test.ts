@@ -174,6 +174,19 @@ describe('RuleCheckPanel', () => {
     host.remove();
   });
 
+  const element = (id: string) => host.querySelector<HTMLElement>('[data-testid="rule-check-' + id + '"]')!;
+  const categories = () => host.querySelectorAll('[data-category]');
+  async function click(id: string) {
+    element(id).click();
+    await flushUi();
+  }
+  async function setField(selector: string, value: string) {
+    const field = host.querySelector<HTMLInputElement | HTMLSelectElement>(selector)!;
+    field.value = value;
+    field.dispatchEvent(new Event(field.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+    await flushUi();
+  }
+
   it('loads catalogs on mount, executes rule check, renders badges, and focuses 3D viewer on click', async () => {
     const ensureRefnos = vi.fn();
     const setObjectsVisible = vi.fn();
@@ -196,21 +209,20 @@ describe('RuleCheckPanel', () => {
     runBtn!.click();
     await flushUi();
 
-    const rows = host.querySelectorAll('[data-testid="rule-check-violation-row"]');
-    expect(rows.length).toBe(2);
-    expect(host.textContent).toContain('扩散性火灾');
-    expect(host.textContent).toContain('实测 240.0 mm');
-
-    const focusBtns = host.querySelectorAll<HTMLButtonElement>('[data-testid="rule-check-focus-btn"]');
-    focusBtns[0]!.click();
-    await flushUi();
-
-    expect(selectionStub.setSelectedRefno).toHaveBeenCalledWith('24381_10');
-    expect(spatialQueryStub.ensureRefnosLoaded).toHaveBeenCalledWith(['24381_10', '24381_20']);
+    expect(categories()).toHaveLength(2);
+    expect(host.textContent).not.toContain('实测 240.0 mm');
+    expect(host.textContent).not.toContain('24381_10');
+    expect(element('detail')).toBeNull();
+    expect(spatialQueryStub.ensureRefnosLoaded).not.toHaveBeenCalled();
+    await click('category-LAY-189');
+    expect(element('evidence').textContent).toContain('实测 240.0 mm');
+    expect(element('location').textContent).toContain('PIPE 24381_10');
+    expect(selectionStub.setSelectedRefno).not.toHaveBeenCalled();
+    expect(spatialQueryStub.ensureRefnosLoaded).toHaveBeenCalledWith(['24381_10', '24381_20'], expect.any(AbortSignal));
     expect(ensureRefnos).toHaveBeenCalledWith(['24381_10', '24381_20']);
     expect(setObjectsVisible).toHaveBeenCalledWith(['24381_10', '24381_20'], true);
-    expect(setObjectsSelected).toHaveBeenCalledWith(['24381_10', '24381_20'], true);
-    expect(flyTo).toHaveBeenCalledWith({ aabb: [0, 0, 0, 10, 10, 10], fit: true, duration: 0.8 });
+    expect(setObjectsSelected).not.toHaveBeenCalled();
+    expect(flyTo).toHaveBeenCalledWith(expect.objectContaining({ aabb: [0, 0, 0, 10, 10, 10], fit: true }));
   });
 
   it('applies and restores firezone 3D overlay and exports CSV/JSON reports', async () => {
@@ -232,7 +244,7 @@ describe('RuleCheckPanel', () => {
         setObjectsVisible: vi.fn(),
         setObjectsSelected: vi.fn(),
         setObjectsXRayed,
-        getAABB: vi.fn(() => null),
+        getAABB: vi.fn(() => [0, 0, 0, 1, 1, 1]),
       },
       cameraFlight: { flyTo: vi.fn() },
     };
@@ -244,18 +256,11 @@ describe('RuleCheckPanel', () => {
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
     await flushUi();
 
-    const fireBtn = host.querySelector<HTMLButtonElement>('[data-testid="rule-check-firezone-overlay-btn"]');
-    expect(fireBtn).not.toBeNull();
-    fireBtn!.click();
-    await flushUi();
-
+    await click('category-ELEC-282');
     expect(setObjectColor).toHaveBeenCalledTimes(2);
-    expect(host.querySelector('[data-testid="rule-check-overlay-legend"]')?.textContent).toContain('已着色 2 构件 / 2 图元');
-
-    const clearBtn = host.querySelector<HTMLButtonElement>('[data-testid="rule-check-clear-overlay-btn"]');
-    expect(clearBtn).not.toBeNull();
-    clearBtn!.click();
-    await flushUi();
+    expect(setObjectColor.mock.calls[0]![1].getHexString()).toBe('ef4444');
+    expect(element('evidence').textContent).toContain('扩散性火灾');
+    await click('back');
     expect(resetObjectColor).toHaveBeenCalledTimes(2);
 
     const createSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock');
@@ -271,50 +276,30 @@ describe('RuleCheckPanel', () => {
     clickSpy.mockRestore();
   });
 
-  it('filters results by severity/keyword, toggles rule grouping with collapse, and focuses group refnos', async () => {
-    const setObjectsSelected = vi.fn();
-    const flyTo = vi.fn();
-    viewerContextStub.viewerRef.value = {
-      scene: {
-        ensureRefnos: vi.fn(),
-        setObjectsVisible: vi.fn(),
-        setObjectsSelected,
-        getAABB: vi.fn(() => [1, 2, 3, 4, 5, 6]),
-      },
-      cameraFlight: { flyTo },
-    };
-
+  it('keeps the filters, scroll position and focus when returning to categories', async () => {
     app = createApp({ render: () => h(RuleCheckPanel) });
     app.mount(host);
     await flushUi();
-
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
-    await flushUi();
-    expect(host.querySelectorAll('[data-testid="rule-check-violation-row"]').length).toBe(2);
-
-    // 切到「火灾分区」结果快筛 → 仅剩 1 条，并展示 1/2 过滤计数
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-result-filter-firezone"]')!.click();
-    await flushUi();
-    expect(host.querySelectorAll('[data-testid="rule-check-violation-row"]').length).toBe(1);
-    expect(host.querySelector('[data-testid="rule-check-result-filtered-count"]')?.textContent?.trim()).toBe('1/2');
-
-    // 切到「按规则分组」→ 展开/折叠组，点击「定位本组」聚焦该组全部 refno
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-group-toggle-btn"]')!.click();
-    await flushUi();
-    expect(host.querySelectorAll('[data-testid="rule-check-violation-group"]').length).toBe(1);
-
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-focus-group-btn"]')!.click();
-    await flushUi();
-    expect(setObjectsSelected).toHaveBeenCalledWith(['24381_500', '24381_501'], true);
-    expect(flyTo).toHaveBeenCalledWith({ aabb: [1, 2, 3, 4, 5, 6], fit: true, duration: 0.8 });
-
-    // 折叠组头后子违规行隐藏
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-group-header"]')!.click();
-    await flushUi();
-    expect(host.querySelectorAll('[data-testid="rule-check-violation-row"]').length).toBe(0);
+    await click('run-btn');
+    await click('filter-toggle');
+    await setField('[aria-label="按专业筛选"]', '电气');
+    await setField('[aria-label="按严重度筛选"]', 'warning');
+    expect(categories()).toHaveLength(0);
+    await setField('[aria-label="按严重度筛选"]', 'violation');
+    await setField('[data-testid="rule-check-result-search"]', '282');
+    expect(categories()).toHaveLength(1);
+    element('result-list').scrollTop = 123;
+    await click('category-ELEC-282');
+    expect(element('result-list').style.display).toBe('none');
+    await click('back');
+    expect(categories()).toHaveLength(1);
+    expect(element('result-list').scrollTop).toBe(123);
+    expect(document.activeElement).toBe(element('category-ELEC-282'));
+    expect((element('result-search') as HTMLInputElement).value).toBe('282');
+    expect(host.querySelector<HTMLSelectElement>('[aria-label="按专业筛选"]')?.value).toBe('电气');
   });
 
-  it('requests precise review and labels exact and estimated rows with an accuracy filter', async () => {
+  it('shows exact and estimated evidence separately when switching between findings', async () => {
     runSpatialRuleCheckMock.mockResolvedValue({
       tree_state: 'ready',
       precise: true,
@@ -375,20 +360,16 @@ describe('RuleCheckPanel', () => {
 
     expect(runSpatialRuleCheckMock).toHaveBeenCalledWith(undefined, expect.anything(), { precise: true });
     expect(host.querySelector('[data-testid="rule-check-precise-summary"]')?.textContent).toContain('已精算 6 对');
-    const badges = Array.from(host.querySelectorAll('[data-testid="rule-check-accuracy-badge"]')).map((el) =>
-      el.textContent?.trim(),
-    );
-    expect(badges).toEqual(['精算', '估算']);
-    expect(host.querySelectorAll('[data-testid="rule-check-copy-badge"]').length).toBe(1);
-    expect(host.textContent).toContain('外表面 290.0 mm');
-
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-filter-toggle"]')!.click();
-    await flushUi();
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-accuracy-filter-aabb"]')!.click();
-    await flushUi();
-    expect(host.querySelectorAll('[data-testid="rule-check-violation-row"]').length).toBe(1);
-    expect(host.querySelector('[data-testid="rule-check-active-filter"]')?.textContent).toContain('口径：估算');
-    expect(host.querySelector('[data-testid="rule-check-result-filtered-count"]')?.textContent?.trim()).toBe('1/3');
+    expect(element('accuracy-badge')).toBeNull();
+    await click('category-LAY-189');
+    expect(element('accuracy-badge').textContent).toContain('网格精算');
+    expect(element('copy-badge')).toBeNull();
+    expect(element('evidence').textContent).toContain('外表面距离 290.0 mm');
+    expect(element('witness')).toBeNull();
+    await click('next');
+    expect(element('accuracy-badge').textContent).toContain('包围盒估算');
+    expect(element('copy-badge')).toBeTruthy();
+    expect(element('evidence').textContent).not.toContain('外表面距离');
   });
 
   it('folds the run settings into a one-line summary after a run and reopens them on demand', async () => {
@@ -431,13 +412,13 @@ describe('RuleCheckPanel', () => {
     expect(runStatus('spatial')).toBe('done');
     expect(runStatus('rooms')).toBe('failed');
     expect(runStatus('attrs')).toBe('running');
-    expect(host.querySelectorAll('[data-testid="rule-check-violation-row"]').length).toBe(1);
+    expect(host.querySelectorAll('[data-category]').length).toBe(1);
 
     attrs.resolve(attrResponse);
     await flushUi();
 
     expect(host.querySelector('[data-testid="rule-check-progress"]')).toBeNull();
-    expect(host.querySelectorAll('[data-testid="rule-check-violation-row"]').length).toBe(2);
+    expect(host.querySelectorAll('[data-category]').length).toBe(2);
     const failure = () => host.querySelector('[data-testid="rule-check-engine-failure"]');
     expect(failure()?.textContent).toContain('房间语义 没有跑完');
 
@@ -456,20 +437,20 @@ describe('RuleCheckPanel', () => {
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
     await flushUi();
 
-    const clearBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="rule-check-clear-results-btn"]');
-    const rowCount = () => host.querySelectorAll('[data-testid="rule-check-violation-row"]').length;
+    const clearBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="rule-check-clear-btn"]');
+    const rowCount = () => host.querySelectorAll('[data-category]').length;
     clearBtn()!.click();
     await flushUi();
-    expect(clearBtn()?.textContent).toContain('再点一次');
+    expect(clearBtn()?.textContent).toContain('确认清空');
     expect(rowCount()).toBe(2);
 
     clearBtn()!.click();
     await flushUi();
     expect(rowCount()).toBe(0);
-    expect(host.querySelector('[data-testid="rule-check-empty-not-run"]')).not.toBeNull();
+    expect(element('empty-not-run')).not.toBeNull();
   });
 
-  it('expands a row into details, isolates it in 3D, and narrows the list to its rule', async () => {
+  it('isolates only the current item in 3D and restores the rest on return', async () => {
     const setObjectColor = vi.fn();
     const setObjectsXRayed = vi.fn();
     viewerContextStub.viewerRef.value = {
@@ -485,7 +466,7 @@ describe('RuleCheckPanel', () => {
         setObjectsVisible: vi.fn(),
         setObjectsSelected: vi.fn(),
         setObjectsXRayed,
-        getAABB: vi.fn(() => null),
+        getAABB: vi.fn(() => [0, 0, 0, 1, 1, 1]),
       },
       cameraFlight: { flyTo: vi.fn() },
     };
@@ -496,70 +477,57 @@ describe('RuleCheckPanel', () => {
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
     await flushUi();
 
-    host.querySelectorAll<HTMLElement>('[data-testid="rule-check-violation-row"]')[0]!.click();
-    await flushUi();
-    const details = host.querySelector('[data-testid="rule-check-violation-details"]');
-    expect(details?.textContent).toContain('规范要求');
-    expect(details?.textContent).toContain('24381_10, 24381_20');
-
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-detail-isolate"]')!.click();
-    await flushUi();
+    await click('category-LAY-189');
+    expect(element('finding').textContent).toContain('规范要求');
+    expect(element('finding').textContent).toContain('24381_10、24381_20');
     expect(setObjectColor).toHaveBeenCalledTimes(2);
+    await click('detail-isolate');
     expect(setObjectsXRayed).toHaveBeenCalledWith(['24381_500'], true);
-    expect(host.textContent).toContain('隔离显示中');
-
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-detail-only-rule"]')!.click();
-    await flushUi();
-    expect(host.querySelectorAll('[data-testid="rule-check-violation-row"]').length).toBe(1);
-    expect(host.querySelector('[data-testid="rule-check-active-filter"]')?.textContent).toContain('规则：LAY-189');
-    expect(host.querySelector('[data-testid="rule-check-result-filtered-count"]')?.textContent?.trim()).toBe('1/2');
+    expect(element('detail-isolate').textContent).toContain('取消隔离');
+    await click('back');
+    expect(setObjectsXRayed).toHaveBeenCalledWith(['24381_500'], false);
+    expect(element('detail')).toBeNull();
   });
 
-  it('walks the results with the keyboard: arrows move, Enter flies to the row, Esc folds the details', async () => {
+  it('uses keyboard navigation to switch, refocus, close the index and return', async () => {
+    const base = await runSpatialRuleCheckMock();
+    const rule = base.results[0];
+    rule.violation_total = 2;
+    rule.violations.push({ ...rule.violations[0], highlight_refnos: ['24381_99', '24381_20'] });
+    runSpatialRuleCheckMock.mockResolvedValueOnce(base);
     const flyTo = vi.fn();
     viewerContextStub.viewerRef.value = {
-      scene: {
-        ensureRefnos: vi.fn(),
-        setObjectsVisible: vi.fn(),
-        setObjectsSelected: vi.fn(),
-        getAABB: vi.fn(() => [0, 0, 0, 1, 1, 1]),
-      },
+      scene: { setObjectsVisible: vi.fn(), getAABB: () => [1, 2, 3, 4, 5, 6] },
       cameraFlight: { flyTo },
     };
     app = createApp({ render: () => h(RuleCheckPanel) });
     app.mount(host);
     await flushUi();
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
-    await flushUi();
-
-    const list = host.querySelector<HTMLElement>('[data-testid="rule-check-result-list"]')!;
-    const press = async (key: string) => {
-      list.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    await click('run-btn');
+    await click('category-LAY-189');
+    const key = async (key: string) => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
       await flushUi();
     };
-    const rowKeys = Array.from(host.querySelectorAll('[data-testid="rule-check-violation-row"]'))
-      .map((el) => el.getAttribute('data-violation-key'));
-    const activeKey = () =>
-      host.querySelector('[data-testid="rule-check-violation-row"][data-active="true"]')?.getAttribute('data-violation-key');
-
-    await press('ArrowDown');
-    expect(activeKey()).toBe(rowKeys[0]);
-    await press('ArrowDown');
-    expect(activeKey()).toBe(rowKeys[1]);
-    expect(host.querySelector('[data-testid="rule-check-result-position"]')?.textContent?.trim()).toBe('第 2 / 2 项');
-
-    await press('Enter');
-    await flushUi();
     expect(flyTo).toHaveBeenCalledTimes(1);
-
-    host.querySelectorAll<HTMLElement>('[data-testid="rule-check-violation-row"]')[1]!.click();
-    await flushUi();
-    expect(host.querySelector('[data-testid="rule-check-violation-details"]')).not.toBeNull();
-    await press('Escape');
-    expect(host.querySelector('[data-testid="rule-check-violation-details"]')).toBeNull();
+    await key('ArrowDown');
+    expect(element('position').textContent).toContain('2 / 2');
+    expect(element('location').textContent).toContain('24381_99');
+    await key('ArrowDown');
+    expect(flyTo).toHaveBeenCalledTimes(2);
+    await key('ArrowUp');
+    expect(element('position').textContent).toContain('1 / 2');
+    await key('Enter');
+    expect(flyTo).toHaveBeenCalledTimes(4);
+    await click('position');
+    await key('Escape');
+    expect(element('index')).toBeNull();
+    expect(element('detail')).toBeTruthy();
+    await key('Escape');
+    expect(element('detail')).toBeNull();
   });
 
-  it('renders long lists 50 rows at a time and says when the backend cut a rule short', async () => {
+  it('limits the quick index to a page and jumps to any retained item', async () => {
     const violations = Array.from({ length: 60 }, (_, i) => ({
       source: { refno: `24381_${1000 + i}`, noun: 'PIPE' },
       target: { refno: '24381_20', noun: 'WALL' },
@@ -597,21 +565,20 @@ describe('RuleCheckPanel', () => {
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
     await flushUi();
 
-    const rowCount = () => host.querySelectorAll('[data-testid="rule-check-violation-row"]').length;
-    expect(rowCount()).toBe(50);
-    expect(host.querySelector('[data-testid="rule-check-show-more"]')?.textContent).toContain('再显示 10 条');
-    expect(host.querySelector('[data-testid="rule-check-truncated-notice"]')?.textContent).toContain('LAY-189 共 532 项，仅显示前 60 项');
-
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-show-more"]')!.click();
+    expect(categories()).toHaveLength(1);
+    expect(element('truncated-notice').textContent).toContain('60');
+    await click('category-LAY-189');
+    expect(element('detail').textContent).toContain('共 532 项');
+    expect(element('detail').textContent).toContain('仅保留 60 项');
+    await click('position');
+    expect(element('index').querySelectorAll('.index-item')).toHaveLength(50);
+    await setField('[aria-label="问题序号"]', '60');
+    element('index').querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
     await flushUi();
-    expect(rowCount()).toBe(60);
-    expect(host.querySelector('[data-testid="rule-check-show-more"]')).toBeNull();
-
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-group-toggle-btn"]')!.click();
-    await flushUi();
-    expect(host.querySelector('[data-testid="rule-check-group-truncated"]')?.textContent).toContain('只列前 60 / 532');
-    expect(rowCount()).toBe(50);
-    expect(host.querySelector('[data-testid="rule-check-group-show-more"]')).not.toBeNull();
+    expect(element('location').textContent).toContain('24381_1059');
+    expect((element('next') as HTMLButtonElement).disabled).toBe(true);
+    await click('position');
+    expect(element('index').querySelectorAll('.index-item')).toHaveLength(10);
   });
 
   it('groups the catalog by discipline, selects a whole discipline, and shows each rule result after a run', async () => {
@@ -712,8 +679,8 @@ describe('RuleCheckPanel', () => {
     expect(host.querySelector('[data-testid="rule-check-run-error"]')).toBeNull();
 
     expect(host.querySelector('[data-testid="rule-check-warnings-toggle"]')?.textContent).toContain('3 条提示');
-    expect(host.querySelector('[data-testid="rule-check-warnings-list"]')).toBeNull();
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-warnings-toggle"]')!.click();
+    expect(element('warnings-toggle').closest('details')!.open).toBe(false);
+    element('warnings-toggle').click();
     await flushUi();
     expect(host.querySelectorAll('[data-testid="rule-check-warnings-list"] li').length).toBe(3);
   });
@@ -935,7 +902,7 @@ describe('RuleCheckPanel', () => {
     expect(roomDiag).toContain('常见设备后缀 SWG(12)');
   });
 
-  it('folds secondary exact-duplicate spatial rule results by default and shows relation badges (#419)', async () => {
+  it('keeps both exact-related rules independently accessible (#419)', async () => {
     runSpatialRuleCheckMock.mockResolvedValueOnce({
       tree_state: 'ready',
       rules_run: 2,
@@ -997,21 +964,13 @@ describe('RuleCheckPanel', () => {
 
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
     await flushUi();
-
-    // 默认折叠次要完全等价规则 layout-023，只显示 1 条有效违规；切分组视图可见「已合并 layout-023」
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-group-toggle-btn"]')!.click();
     await flushUi();
-    expect(host.querySelectorAll('[data-testid="rule-check-violation-group"]').length).toBe(1);
-    expect(host.querySelector('[data-testid="rule-check-group-relation"]')?.textContent).toContain('已合并 layout-023');
-
-    // 在筛选面板取消勾选「折叠完全等价规则」后，两条规则各自独立展示
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-filter-toggle"]')!.click();
-    await flushUi();
-    const foldBox = host.querySelector<HTMLInputElement>('[data-testid="rule-check-fold-exact"]')!;
-    expect(foldBox.checked).toBe(true);
-    foldBox.click();
-    await flushUi();
-    expect(host.querySelectorAll('[data-testid="rule-check-violation-group"]').length).toBe(2);
+    expect(categories()).toHaveLength(2);
+    await click('category-layout-022');
+    expect(element('detail').textContent).toContain('双金属');
+    await click('back');
+    await click('category-layout-023');
+    expect(element('detail').textContent).toContain('压力式');
   });
 
   it('resets catalogOnlyHit when clearing results so catalog rules reappear', async () => {
@@ -1046,7 +1005,7 @@ describe('RuleCheckPanel', () => {
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-results-tab"]')!.click();
     await flushUi();
 
-    const clearBtn = host.querySelector<HTMLButtonElement>('[data-testid="rule-check-clear-results-btn"]')!;
+    const clearBtn = host.querySelector<HTMLButtonElement>('[data-testid="rule-check-clear-btn"]')!;
     clearBtn.click();
     await flushUi();
     clearBtn.click();
@@ -1080,7 +1039,7 @@ describe('RuleCheckPanel', () => {
         setObjectsVisible: vi.fn(),
         setObjectsSelected,
         setObjectsXRayed,
-        getAABB: vi.fn(() => null),
+        getAABB: vi.fn(() => [0, 0, 0, 1, 1, 1]),
       },
       cameraFlight: { flyTo: vi.fn() },
     };
@@ -1095,19 +1054,10 @@ describe('RuleCheckPanel', () => {
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
     await flushUi();
 
-    host.querySelectorAll<HTMLElement>('[data-testid="rule-check-violation-row"]')[0]!.click();
-    await flushUi();
-
+    await click('category-LAY-189');
     const isolateBtn = host.querySelector<HTMLButtonElement>('[data-testid="rule-check-detail-isolate"]')!;
-    const xrayBox = host.querySelector<HTMLInputElement>('[data-testid="rule-check-overlay-xray"]')!;
-    const clearOverlayBtn = host.querySelector<HTMLButtonElement>('[data-testid="rule-check-clear-overlay-btn"]')!;
-    isolateBtn.click();
-    await flushUi();
-
     expect(isolateBtn.disabled).toBe(true);
-    expect(xrayBox.disabled).toBe(true);
-    expect(clearOverlayBtn.disabled).toBe(false);
-    // Re-entrant click while applying must be ignored
+    expect((element('back') as HTMLButtonElement).disabled).toBe(false);
     isolateBtn.click();
     await flushUi();
     expect(spatialQueryStub.ensureRefnosLoaded).toHaveBeenCalledTimes(1);
@@ -1116,22 +1066,22 @@ describe('RuleCheckPanel', () => {
     await flushUi();
 
     expect(isolateBtn.disabled).toBe(false);
-    expect(xrayBox.disabled).toBe(false);
+    await click('detail-isolate');
     expect(setObjectsSelected).not.toHaveBeenCalled();
     expect(selectionStub.setSelectedRefno).not.toHaveBeenCalled();
     expect(overlay.overlayState.xrayOthers).toBe(false);
     expect(setObjectsXRayed).toHaveBeenCalledWith(['24381_500'], true);
 
-    // Collapsing/unmounting the panel preserves the active 3D overlay
+    // Closing the panel releases detail-owned scene changes.
     app.unmount();
     app = null;
     await flushUi();
-    expect(overlay.overlayState.activeMode).toBe('isolate');
-    expect(resetObjectColor).not.toHaveBeenCalled();
-    expect(setObjectsXRayed).not.toHaveBeenCalledWith(['24381_500'], false);
+    expect(overlay.overlayState.activeMode).toBeNull();
+    expect(resetObjectColor).toHaveBeenCalled();
+    expect(setObjectsXRayed).toHaveBeenCalledWith(['24381_500'], false);
   });
 
-  it('cancelling an in-flight isolate via off button does not select or fly the camera', async () => {
+  it('ignores a late scene load after returning to categories', async () => {
     const loadGate = deferred<{ ok: string[]; fail: string[] }>();
     spatialQueryStub.ensureRefnosLoaded.mockImplementation(() => loadGate.promise);
 
@@ -1161,16 +1111,8 @@ describe('RuleCheckPanel', () => {
 
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
     await flushUi();
-    host.querySelectorAll<HTMLElement>('[data-testid="rule-check-violation-row"]')[0]!.click();
-    await flushUi();
-
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-detail-isolate"]')!.click();
-    await flushUi();
-
-    const clearBtn = host.querySelector<HTMLButtonElement>('[data-testid="rule-check-clear-overlay-btn"]')!;
-    expect(clearBtn.disabled).toBe(false);
-    clearBtn.click();
-    await flushUi();
+    await click('category-LAY-189');
+    await click('back');
 
     loadGate.resolve({ ok: ['24381_10', '24381_20'], fail: [] });
     await flushUi();
@@ -1257,7 +1199,7 @@ describe('RuleCheckPanel', () => {
     expect(setObjectColor).toHaveBeenCalledTimes(1);
   });
 
-  it('re-applies active all/firezone overlay when toggling xrayOthers checkbox', async () => {
+  it('retains the existing overlay API for independent callers and toggles transparency without repainting', async () => {
     const setObjectColor = vi.fn();
     const setObjectsXRayed = vi.fn();
     viewerContextStub.viewerRef.value = {
@@ -1284,41 +1226,24 @@ describe('RuleCheckPanel', () => {
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
     await flushUi();
 
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-firezone-overlay-btn"]')!.click();
-    await flushUi();
+    const overlay = useRuleCheckOverlay();
+    const hits = useRuleCheck().allViolations.value;
+    await overlay.applyOverlay(hits, { mode: 'firezone', xrayOthers: true });
     expect(setObjectsXRayed).toHaveBeenCalledWith(['24381_10', '24381_20', '24381_30'], true);
-
-    // Filtering results must NOT make xray toggle re-plan or drop firezone overlay
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-result-filter-semi_auto"]')!.click();
-    await flushUi();
-
+    await setField('[data-testid="rule-check-result-search"]', 'missing');
     setObjectsXRayed.mockClear();
     setObjectColor.mockClear();
-    const overlay = useRuleCheckOverlay();
-    const xrayBox = host.querySelector<HTMLInputElement>('[data-testid="rule-check-overlay-xray"]')!;
-    expect(xrayBox).not.toBeNull();
-    expect(xrayBox.checked).toBe(true);
-    xrayBox.click();
-    await flushUi();
-    expect(xrayBox.checked).toBe(false);
+    overlay.setXrayOthers(false);
     expect(overlay.overlayState.activeMode).toBe('firezone');
     expect(setObjectColor).not.toHaveBeenCalled();
     expect(setObjectsXRayed).toHaveBeenCalledWith(['24381_10', '24381_20', '24381_30'], false);
-    expect(setObjectsXRayed).not.toHaveBeenCalledWith(['24381_10', '24381_20', '24381_30'], true);
-
-    // Restore filter and test 'all' overlay X-ray toggle
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-result-filter-semi_auto"]')!.click();
-    await flushUi();
-    setObjectsXRayed.mockClear();
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-all-overlay-btn"]')!.click();
-    await flushUi();
-    xrayBox.click();
-    await flushUi();
-    expect(xrayBox.checked).toBe(true);
+    await overlay.applyOverlay(hits, { mode: 'all' });
+    overlay.setXrayOthers(true);
     expect(setObjectsXRayed).toHaveBeenCalledWith(['24381_30'], true);
+    overlay.clearOverlay();
   });
 
-  it('keeps source totals and precision intact and records folded rows in the view snapshot', async () => {
+  it('reports source totals and precision while exporting just the filtered rule', async () => {
     runSpatialRuleCheckMock.mockResolvedValueOnce({
       tree_state: 'ready',
       precise: true,
@@ -1384,12 +1309,11 @@ describe('RuleCheckPanel', () => {
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
     await flushUi();
 
-    expect(host.querySelector('[data-testid="rule-check-results-tab"]')?.textContent).toContain('2');
-    expect(host.querySelector('[data-testid="rule-check-result-filter-violation"]')?.textContent).toContain('1');
-    expect(host.querySelector('[data-testid="rule-check-truncated-notice"]')?.textContent).toContain('layout-022 共 2 项');
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-result-filter-violation"]')!.click();
-    await flushUi();
-    expect(host.querySelector('[data-testid="rule-check-result-filtered-count"]')?.textContent?.trim()).toBe('1/1');
+    expect(element('results-tab').textContent).toContain('4');
+    expect(categories()).toHaveLength(2);
+    expect(element('truncated-notice').textContent).toContain('2');
+    await setField('[data-testid="rule-check-result-search"]', 'layout-022');
+    expect(categories()).toHaveLength(1);
 
     const blobs: Blob[] = [];
     const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj) => {
@@ -1400,38 +1324,31 @@ describe('RuleCheckPanel', () => {
     const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
 
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-export-json-btn"]')!.click();
-    const foldedJson = JSON.parse(await blobs[0]!.text());
-    expect(foldedJson.summary.rulesRun).toBe(2);
-    expect(foldedJson.summary.totalReported).toBe(4);
-    expect(foldedJson.summary.violations).toBe(2);
-    expect(foldedJson.summary.precise.aabbFindings).toBe(4);
-    expect(foldedJson.summary.precise.kept).toBe(2);
-    expect(foldedJson.results).toHaveLength(2);
-    expect(foldedJson.snapshot).toMatchObject({
+    const filteredView = JSON.parse(await blobs[0]!.text());
+    expect(filteredView.summary.rulesRun).toBe(2);
+    expect(filteredView.summary.totalReported).toBe(4);
+    expect(filteredView.summary.violations).toBe(2);
+    expect(filteredView.summary.precise.aabbFindings).toBe(4);
+    expect(filteredView.summary.precise.kept).toBe(2);
+    expect(filteredView.results).toHaveLength(1);
+    expect(filteredView.snapshot).toMatchObject({
       totalCount: 4, retainedCount: 2, exportedCount: 1, truncated: true, detailsComplete: false,
-      foldedRuleKeys: ['spatial:layout-023'], filters: { severity: 'violation' },
+      foldedRuleKeys: [], filters: { severity: 'all', keyword: 'layout-022' },
     });
-    expect(foldedJson.violations).toHaveLength(1);
+    expect(filteredView.violations).toHaveLength(1);
 
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-filter-toggle"]')!.click();
-    await flushUi();
-    host.querySelector<HTMLInputElement>('[data-testid="rule-check-fold-exact"]')!.click();
-    await flushUi();
-
-    expect(host.querySelector('[data-testid="rule-check-results-tab"]')?.textContent).toContain('4');
-    expect(host.querySelector('[data-testid="rule-check-result-filter-violation"]')?.textContent).toContain('2');
-    expect(host.querySelector('[data-testid="rule-check-truncated-notice"]')?.textContent).toContain('2 条规则共 2 项未列出');
-    expect(host.querySelector('[data-testid="rule-check-result-filtered-count"]')?.textContent?.trim()).toBe('2/2');
+    await setField('[data-testid="rule-check-result-search"]', '');
+    expect(categories()).toHaveLength(2);
 
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-export-json-btn"]')!.click();
-    const unfoldedJson = JSON.parse(await blobs[1]!.text());
-    expect(unfoldedJson.summary.rulesRun).toBe(2);
-    expect(unfoldedJson.summary.totalReported).toBe(4);
-    expect(unfoldedJson.summary.violations).toBe(2);
-    expect(unfoldedJson.summary.precise.aabbFindings).toBe(4);
-    expect(unfoldedJson.summary.precise.kept).toBe(2);
-    expect(unfoldedJson.results).toHaveLength(2);
-    expect(unfoldedJson.violations).toHaveLength(2);
+    const fullView = JSON.parse(await blobs[1]!.text());
+    expect(fullView.summary.rulesRun).toBe(2);
+    expect(fullView.summary.totalReported).toBe(4);
+    expect(fullView.summary.violations).toBe(2);
+    expect(fullView.summary.precise.aabbFindings).toBe(4);
+    expect(fullView.summary.precise.kept).toBe(2);
+    expect(fullView.results).toHaveLength(2);
+    expect(fullView.violations).toHaveLength(2);
 
     createSpy.mockRestore();
     revokeSpy.mockRestore();
@@ -1496,7 +1413,7 @@ describe('RuleCheckPanel', () => {
     const treeWarning = host.querySelector('[data-testid="rule-check-tree-state-warning"]')?.textContent ?? '';
     expect(treeWarning).toContain('空间净距索引构建中，结果可能不完整');
     expect(treeWarning).not.toContain('building');
-    expect(host.querySelector('[data-testid="rule-check-overview"]')?.textContent).toContain('24381/46775');
+    expect(element('warnings-list').closest('details')?.textContent).toContain('24381/46775');
 
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-catalog-tab"]')!.click();
     await flushUi();
@@ -1551,11 +1468,9 @@ describe('RuleCheckPanel', () => {
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
     await flushUi();
     expect(host.querySelector('[data-testid="rule-check-tree-state-warning"]')).toBeNull();
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-view-non-violation-rules"]')!.click();
-    await flushUi();
-    const nonViolationBlock = host.querySelector('[data-testid="rule-check-non-violation-rules"]')?.textContent ?? '';
-    expect(nonViolationBlock).toContain('ELEC-282 · 历史覆盖未知');
-    expect(nonViolationBlock).toContain('LAY-189 · 历史覆盖未知');
+    await click('legacy');
+    expect(categories()).toHaveLength(2);
+    for (const id of ['ELEC-282', 'LAY-189']) expect(element('category-' + id).textContent).toContain('覆盖未知');
   });
 
   it('keeps top select-all scoped to visible catalog rows, reflects runnable count + excluded hint, shows keyword in summary, and reports run count in overview (P1-2)', async () => {
@@ -1641,7 +1556,7 @@ describe('RuleCheckPanel', () => {
 
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
     await flushUi();
-    expect(host.querySelectorAll('[data-testid="rule-check-violation-row"]')).toHaveLength(2);
+    expect(host.querySelectorAll('[data-category]')).toHaveLength(2);
 
     // Switch to BRAN without refno and trigger run -> must keep prior row, keep settings open, and focus BRAN input
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-settings-summary"]')!.click();
@@ -1655,7 +1570,7 @@ describe('RuleCheckPanel', () => {
 
     expect(host.querySelector('[data-testid="rule-check-run-error"]')?.textContent).toContain('管道编号');
     expect(host.querySelector('[data-testid="rule-check-settings"]')).not.toBeNull();
-    expect(host.querySelectorAll('[data-testid="rule-check-violation-row"]')).toHaveLength(2);
+    expect(host.querySelectorAll('[data-category]')).toHaveLength(2);
     const branInput = host.querySelector<HTMLInputElement>('[data-testid="rule-check-bran-input"]');
     expect(branInput).not.toBeNull();
     expect(document.activeElement).toBe(branInput);
@@ -1813,18 +1728,25 @@ describe('RuleCheckPanel', () => {
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-run-btn"]')!.click();
     await flushUi();
 
-    const rows = Array.from(host.querySelectorAll('[data-testid="rule-check-violation-row"]'));
-    expect(rows).toHaveLength(5);
-    expect(rows[0]!.textContent).toContain('实测 0.4 %');
-    expect(rows[0]!.textContent).toContain('/ 阈值 1.0 %');
-    expect(rows[1]!.textContent).toContain('实测 90.0 °');
-    expect(rows[1]!.textContent).toContain('/ 阈值 85.0 °');
-    expect(rows[1]!.textContent).toContain('超 5.0');
-    expect(rows[2]!.textContent).toContain('实测 1.0 个');
-    expect(rows[2]!.textContent).toContain('/ 阈值 2.0 个');
-    expect(rows[3]!.textContent).toContain('实测 2.0 项');
-    // Sentinel 0/0 metric on layout-020 suppresses misleading `0.0 mm`
-    expect(rows[4]!.textContent).not.toContain('0.0 mm');
+    expect(categories()).toHaveLength(5);
+    const evidence = async (id: string) => {
+      await click('category-' + id);
+      const text = element('evidence').textContent;
+      await click('back');
+      return text;
+    };
+    const ratio = await evidence('inst-024');
+    expect(ratio).toContain('实测 0.4 %');
+    expect(ratio).toContain('阈值 1.0 %');
+    const angle = await evidence('layout-029');
+    expect(angle).toContain('实测 90.0 °');
+    expect(angle).toContain('阈值 85.0 °');
+    expect(angle).toContain('超 5.0');
+    const count = await evidence('elec-031');
+    expect(count).toContain('实测 1.0 个');
+    expect(count).toContain('阈值 2.0 个');
+    expect(await evidence('elec-042')).toContain('实测 2.0 项');
+    expect(await evidence('layout-020')).not.toContain('0.0 mm');
 
     const blobs: Blob[] = [];
     const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj) => {
@@ -1879,12 +1801,9 @@ describe('RuleCheckPanel', () => {
     await flushUi();
 
     expect(host.querySelector('[data-testid="rule-check-all-passed"]')).toBeNull();
-    expect(host.querySelector('[data-testid="rule-check-incomplete-summary"]')?.textContent).toContain('本次校验未全部完成');
-
-    // View non-violation rules, then run a cancelled zero-violation run -> resetResultView restores onlyViolationsFilter
-    host.querySelector<HTMLButtonElement>('[data-testid="rule-check-incomplete-summary"] button')!.click();
-    await flushUi();
-    expect(host.querySelector('[data-testid="rule-check-non-violation-rules"]')).not.toBeNull();
+    expect(element('incomplete-summary').textContent).toContain('引擎未完成');
+    await click('incomplete-summary');
+    expect(categories()).toHaveLength(1);
 
     const pendingAttrs = deferred<{ tree_state: string; rules_run: number; elapsed_ms: number; warnings: string[]; results: never[] }>();
     runSpatialRuleCheckMock.mockResolvedValueOnce({
@@ -1918,6 +1837,6 @@ describe('RuleCheckPanel', () => {
     host.querySelector<HTMLButtonElement>('[data-testid="rule-check-cancel-btn"]')!.click();
     await flushUi();
     expect(host.querySelector('[data-testid="rule-check-all-passed"]')).toBeNull();
-    expect(host.querySelector('[data-testid="rule-check-incomplete-summary"]')?.textContent).toContain('本次校验未全部完成');
+    expect(element('incomplete-summary').textContent).toContain('校验已取消');
   });
 });

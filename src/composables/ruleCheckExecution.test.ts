@@ -14,7 +14,7 @@ const row = {
   requirement: '≥100 mm', unit: 'mm', effective_requirement: '≥150 mm', coverage, retained_count: 0,
   verdict: 'passed' as const, violation_total: 0, truncated: false, violations: [], source_items: 20, target_items: 1,
 };
-const summary = { total_findings: 0, rules_run: 1, rule_results: [row], details_complete: true, verdict: 'passed' };
+const summary = { geometry_coverage_version: 1, total_findings: 0, rules_run: 1, rule_results: [row], details_complete: true, verdict: 'passed' };
 const meta = { rule_pack_revision: 7, rule_pack_checksum: 'v7', readiness_status: 'passed', summary, warnings: [] };
 const run = {
   ...identity, ...params, ...meta, run_id: 'rc-test', elapsed_ms: 2, created_at: '2026-12-17T00:00:00Z',
@@ -37,6 +37,42 @@ function prepare() {
 
 describe('rule-check run and coverage contracts', () => {
   beforeEach(() => resetRuleCheckStore());
+
+  it('does not trust a completed legacy batch, but keeps its evidence available', async () => {
+    const store = prepare();
+    const fetchImpl = async (url: RequestInfo | URL) => String(url).includes('findings')
+      ? json({ run_id: run.run_id, offset: 0, total: 0, items: [] })
+      : json({ ...run, summary: { ...summary, geometry_coverage_version: undefined } });
+    expect(await store.runFormal(run.run_id, options(fetchImpl))).toBe(true);
+    expect(store.state.detailsLoaded).toBe(true);
+    expect(store.coverageSummary.value.automaticPassed).toBe(false);
+    expect(ruleVerdict(store.state.results[0]!)).toBe('unknown');
+  });
+
+  it('gaps take priority over non-applicability, while confirmed findings stay visible', async () => {
+    const store = prepare();
+    const incomplete = { ...row, verdict: 'not_applicable', coverage: {
+      ...coverage, applicable: 2, unchecked: 1, reasons: { missing_room_panels: 1 },
+    } };
+    await store.runChecks(options(async () => json({ ...meta, spatial: { tree_state: 'Ready', results: [row, incomplete] } })));
+    expect(store.coverageSummary.value.automaticPassed).toBe(false);
+    expect(coverageText(store.state.results[1]!)).toContain('房间面板缺失');
+    expect(ruleVerdict({ ...store.state.results[1]!, violationTotal: 1 })).toBe('violated');
+  });
+
+  it('shows the expanded room scope with incomplete room names and retained violations', async () => {
+    const store = prepare();
+    store.state.activeEngine = 'attrs';
+    const fire = { ...row, engine: 'attrs' as const, id: 'elec-042', rule_id: 'elec-042',
+      verdict: 'violated', violation_total: 1, checked_items: 1, coverage: { ...coverage, unit: 'room',
+        selected_items: 2, applicable: 2, unchecked: 1, unchecked_rooms: ['R2'], reasons: { missing_room_panels: 1 } } };
+    store.state.catalog = [fire];
+    await store.runChecks(options(async () => json({ ...meta, attrs: { results: [fire], rules_run: 1 } })));
+    const result = store.state.results[0]!;
+    expect(ruleVerdict(result)).toBe('violated');
+    expect(store.coverageSummary.value.incompleteRun).toBe(true);
+    for (const part of ['选中桥架 2 件', '实查 1 间', '未查房间 R2', '房间面板缺失']) expect(coverageText(result)).toContain(part);
+  });
 
   it('pins the requested scope and uses the rule pack and actual measurements', async () => {
     const store = prepare();
@@ -131,14 +167,14 @@ describe('rule-check run and coverage contracts', () => {
       return json({ run_id: run.run_id, total: 502, items, offset, limit: 200 });
     };
     expect(await store.runChecks(options(fetchImpl))).toBe(true);
-    expect(offsets).toEqual([0]);
-    expect(store.allViolations.value).toHaveLength(200);
+    expect(offsets).toEqual([]);
+    expect(store.allViolations.value).toHaveLength(0);
     expect(store.summaryStats.value.totalReported).toBe(501);
     expect(store.summaryStats.value.warnings).toBe(501);
     expect(store.summaryStats.value.violations).toBe(0);
     await store.loadDetailPage(200);
     await store.loadDetailPage(400);
-    expect(offsets).toEqual([0, 200, 400]);
+    expect(offsets).toEqual([200, 400]);
     expect(store.allViolations.value).toHaveLength(101);
     expect(store.allViolations.value[100]?.key).toBe('rc-test:500');
     expect(store.coverageSummary.value.pending).toHaveLength(1);
@@ -174,7 +210,8 @@ describe('rule-check run and coverage contracts', () => {
     expect(await submitting).toBe(true);
     expect(store.resultStatus.value).toBe('completed');
     expect(store.coverageSummary.value.allPassed).toBe(true);
-    expect(fetchImpl).toHaveBeenCalledTimes(4);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(fetchImpl.mock.calls.some(([url]) => String(url).includes('/findings'))).toBe(false);
     expect(ruleVerdict(store.state.results[0]!)).toBe('passed');
   });
 

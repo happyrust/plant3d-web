@@ -21,7 +21,7 @@ import {
 } from '@/api/ruleCheckApi';
 import {
   getRuleCheckRun, listRuleCheckRuns, normalizeStoredBatches, startRuleCheckRun, tryQuickRuleRun,
-  type CheckRunRecord, type RuleCheckRequest, type RuleRunStatus,
+  type CheckRunRecord, type FindingScope, type RuleCheckRequest, type RuleRunStatus,
 } from '@/api/ruleCheckRuns';
 import { batchHasGap, hasCoverageGap, ruleVerdict } from '@/utils/ruleCheckVerdict';
 
@@ -318,7 +318,7 @@ export function useRuleCheck() {
       rulesRun: state.results.length,
       checkedRules: state.results.length - uncheckedRules,
       uncheckedRules,
-      totalReported,
+      totalReported: state.formalRun?.summary.total_findings ?? totalReported,
       warnings,
       violations,
       reminders,
@@ -745,6 +745,12 @@ export function useRuleCheck() {
     }
   }
 
+  function readRulePage(run: CheckRunRecord, offset: number, filter: FindingScope,
+    expected: number | undefined, signal: AbortSignal) {
+    if (run !== state.formalRun) throw new Error('批次已切换');
+    return readStoredPage(run, offset, { ...pageOptions, signal }, filter, expected);
+  }
+
   async function loadDetailPage(offset: number, pendingOnly = false) {
     const run = state.formalRun;
     if (!run || offset < 0 || !['completed', 'degraded'].includes(run.status)) return;
@@ -826,7 +832,14 @@ export function useRuleCheck() {
       state.lastRunAt = Date.parse(run.finished_at ?? run.created_at);
       if (run.status === 'completed' || run.status === 'degraded') {
         pageOptions = { ...requestOptions, signal: undefined };
-        await loadDetailPage(0);
+        if (run.summary.rule_results?.length) {
+          state.batches = normalizeStoredBatches(run, [], state.catalog);
+          state.results = state.batches.flatMap((batch) => batch.results);
+          state.detailsLoaded = true;
+        } else {
+          // Only pre-summary archives require an explicitly page-scoped fallback.
+          await loadDetailPage(0);
+        }
         if (controller.signal.aborted || !state.detailsLoaded) return false;
       }
       return true;
@@ -849,6 +862,7 @@ export function useRuleCheck() {
     resultStatus,
     loadHistory,
     loadDetailPage,
+    readRulePage,
     runFormal,
     effectiveRunPlan,
     engineCounts,

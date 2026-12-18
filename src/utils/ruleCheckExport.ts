@@ -46,7 +46,8 @@ export type RuleViewSnapshot = {
   mode: 'quick' | 'formal' | null;
   runId?: string;
   page?: { offset: number; count: number; total: number; pendingOnly: boolean };
-  omissionReason?: 'preview_limit' | 'current_page' | 'incomplete_run' | 'view_filter';
+  categoryStatus?: string;
+  omissionReason?: 'summary_only' | 'preview_limit' | 'current_page' | 'incomplete_run' | 'view_filter';
   status: RuleRunStatus;
   request: RuleCheckRequest | null;
   engineRuns: RuleCheckEngineRun[];
@@ -60,6 +61,8 @@ export type RuleViewSnapshot = {
   truncated: boolean;
   detailsComplete: boolean;
   coverageComplete: boolean;
+  geometryCoverageVersion?: number;
+  coverageNotes?: string[];
   rulePackRevision?: number;
   rulePackChecksum?: string;
   error?: string | null;
@@ -128,15 +131,31 @@ function formatAccuracy(accuracy?: UnifiedRuleViolation['accuracy']): string {
 }
 
 /** 构造带 UTF-8 BOM 的 RFC 4180 CSV 字符串（确保中文在 Excel 直接打开不乱码）。 */
-export function buildRuleCheckCsv(violations: UnifiedRuleViolation[], snapshot?: RuleViewSnapshot): string {
+export function buildRuleCheckCsv(
+  violations: UnifiedRuleViolation[],
+  snapshot?: RuleViewSnapshot,
+  summaryRows?: UnifiedRuleResult[],
+): string {
+  if (snapshot && summaryRows?.length) {
+    const rows = [
+      ['引擎', '规则ID', '专业', '规则标题', '检出总数', '待复核', '结论', '批次', '省略原因', '筛选条件', '分类状态', '覆盖说明'],
+      ...summaryRows.map((rule, i) => [
+        ENGINE_ZH_LABEL[rule.engine], rule.id, rule.discipline, rule.title, rule.violationTotal,
+        rule.coverage?.pending ?? rule.pendingReviews?.length ?? 0, ruleVerdict(rule), snapshot.runId, snapshot.omissionReason,
+        JSON.stringify(snapshot.filters), snapshot.categoryStatus, snapshot.coverageNotes?.[i],
+      ]),
+    ];
+    return '\uFEFF' + rows.map(row => row.map(escapeCsvCell).join(',')).join('\r\n') + '\r\n';
+  }
   const extraColumns = snapshot
-    ? ['模式', '批次', '状态', '总数', '保留数', '导出数', '待复核数', '已截断', '覆盖完整', '明细完整', '规则包版本', '运行范围', '筛选条件', '折叠规则', '引擎状态', '当前页', '省略原因']
+    ? ['模式', '批次', '状态', '总数', '保留数', '导出数', '待复核数', '已截断', '覆盖完整', '明细完整', '规则包版本', '运行范围', '筛选条件', '折叠规则', '引擎状态', '当前页', '省略原因', '几何覆盖版本', '覆盖说明']
     : [];
   const extraValues = snapshot
     ? [snapshot.mode, snapshot.runId, snapshot.status, snapshot.totalCount, snapshot.retainedCount,
       snapshot.exportedCount, snapshot.pendingCount, snapshot.truncated, snapshot.coverageComplete, snapshot.detailsComplete,
       snapshot.rulePackRevision, JSON.stringify(snapshot.request), JSON.stringify(snapshot.filters),
-      snapshot.foldedRuleKeys.join('|'), JSON.stringify(snapshot.engineRuns), JSON.stringify(snapshot.page), snapshot.omissionReason]
+      snapshot.foldedRuleKeys.join('|'), JSON.stringify(snapshot.engineRuns), JSON.stringify(snapshot.page), snapshot.omissionReason,
+      snapshot.geometryCoverageVersion, snapshot.coverageNotes?.join(' | ')]
     : [];
   const lines: string[] = [[...CSV_HEADERS, ...extraColumns].map(escapeCsvCell).join(',')];
   if (snapshot && violations.length === 0) {
@@ -188,6 +207,7 @@ export function buildRuleCheckJson(payload: RuleCheckExportPayload): string {
     batches: payload.batches.map((b) => ({
       engine: b.engine,
       legacy: b.legacy,
+      geometryCoverageVersion: b.geometryCoverageVersion,
       rulePackRevision: b.rulePackRevision,
       rulePackChecksum: b.rulePackChecksum,
       readinessStatus: b.readinessStatus,
