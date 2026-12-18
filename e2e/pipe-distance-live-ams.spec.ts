@@ -357,7 +357,7 @@ test('AMS-02 框选整管去重，点选直段核对名义间隔和中心距', a
   expect(mm('derived-gap')).toBeCloseTo(184.494, 2);
   expect(mm('center-distance')).toBeCloseTo(205.794, 2);
   const common = page.getByTestId('pipe-row-common');
-  await common.locator('summary').click();
+  await common.locator(':scope > summary').click();
   await expect(common).toContainText('中心跨度 205.8 mm');
   await expect(common).toContainText('名义外宽 227.1 mm');
   await expect(common).toContainText('最小名义间隔 184.5 mm');
@@ -371,7 +371,7 @@ test('AMS-02 框选整管去重，点选直段核对名义间隔和中心距', a
   await levels.locator('summary').click();
   await common.getByRole('button', { name: '定位最小名义间隔' }).click();
   await capture(page, '06-section');
-  await common.locator('summary').click();
+  await common.locator(':scope > summary').click();
   await rows(page).first().getByText('测量依据').click();
   await expect(rows(page).first().locator('details p')).toContainText('205.8 mm');
   await locate(page, 0, 206, 184);
