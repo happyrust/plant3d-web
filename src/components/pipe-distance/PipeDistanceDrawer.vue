@@ -21,7 +21,7 @@ import type { Vec3 } from '@/types/vec3';
 
 import { pipeClearanceLeavesText } from '@/clearance/adapters/pipeDistanceRecords';
 import { PIPE_ROW_NOMINAL_CONTACT_TOLERANCE_MM, pipeRowPairKey, pipeRowValueText } from '@/clearance/adapters/pipeRowRecords';
-import { isFormalPipeRowGroup, type PipeRowGroup, type PipeRowCommonSection } from '@/clearance/domain/pipeRowGeometry';
+import { isFormalPipeRowGroup, pipeSectionLevels, type PipeRowGroup, type PipeRowMember } from '@/clearance/domain/pipeRowGeometry';
 import { pipeRowGapEstimated, type PipeRowSideOd } from '@/clearance/domain/pipeRowTypes';
 import { useClearanceStore } from '@/clearance/stores/useClearanceStore';
 import { clampedNumberInput, positiveMmInput } from '@/components/pipe-distance/numberInput';
@@ -819,6 +819,17 @@ function nominalGap(mm: number | null, estimated: boolean) {
   return prefix + (mm < 0 ? '名义重叠 ' : '') + Math.abs(mm).toFixed(1) + ' mm';
 }
 
+function sectionLevelText(member: PipeRowMember) {
+  const level = pipeSectionLevels(member.run, member.centerMm);
+  return [
+    `中心 Z ${level.centerMm.toFixed(1)}`,
+    level.odMm !== null ? `目录外径 ${level.odMm.toFixed(1)}` : '无可靠直管外径',
+    level.bottomMm !== null && level.topMm !== null
+      ? `管底 Z ${level.bottomMm.toFixed(1)} · 管顶 Z ${level.topMm.toFixed(1)}`
+      : '该处无法确定管底与管顶',
+  ].join(' · ');
+}
+
 function locateMinGap(group: PipeRowGroup) {
   const section = group.commonSection;
   if (!section || section.minGapMm === null) return;
@@ -1242,6 +1253,13 @@ function onResultRowHover(id: string | null) {
                 {{ pair.source.branRefno }} ↔ {{ pair.target.branRefno }} · 中心距 {{ pair.centerDistanceMm.toFixed(1) }} mm
                 · 名义间隔 {{ nominalGap(pair.signedGapMm, group.commonSection.estimated) }}
               </p>
+              <details class="m-inline-fold" data-testid="pipe-section-levels">
+                <summary>直管截面标高（设计坐标，mm）</summary>
+                <p v-for="member in group.commonSection.members" :key="member.anchorRefno" class="pipe-detail">
+                  {{ member.branRefno }} · {{ sectionLevelText(member) }}
+                </p>
+                <p class="m-help">管底与管顶取各管轴线法截面的下缘和上缘，不计保温和管件。</p>
+              </details>
               <button v-if="group.commonSection.minGapMm !== null" type="button" @click="locateMinGap(group)">
                 定位最小名义间隔
               </button>

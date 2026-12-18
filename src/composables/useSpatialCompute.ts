@@ -11,6 +11,7 @@ import { genModelV1SpatialNearestClearance, genModelV1SurfaceClearance } from '@
 import {
   BRAN_ACCURACY,
   BRAN_COORDINATE_SPACE,
+  branPositionText,
   isApproximateBranClearance,
   isConfirmedIntersection,
   surfaceMethod,
@@ -49,6 +50,7 @@ export type SpatialComputeResultRow = {
   distanceMm: number | null;
   /** 量距方式与定位说明。相交状态由 intersects 和 confirmedIntersection 单独显示。 */
   label: string;
+  positionText?: string;
   targetGroup?: string;
   sourceSegmentRefno?: string | null;
   sourceSegmentOrder?: number | null;
@@ -410,6 +412,7 @@ function toBranResultRow(
     intersects: candidate.intersects === true,
     confirmedIntersection,
     approximate,
+    positionText: branPositionText(candidate, provenance),
     parallel: !!candidate.parallel,
     warnings: provenance?.warnings,
     exceedsRadius,

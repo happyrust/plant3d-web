@@ -361,6 +361,14 @@ test('AMS-02 框选整管去重，点选直段核对名义间隔和中心距', a
   await expect(common).toContainText('中心跨度 205.8 mm');
   await expect(common).toContainText('名义外宽 227.1 mm');
   await expect(common).toContainText('最小名义间隔 184.5 mm');
+  const levels = common.getByTestId('pipe-section-levels');
+  await levels.locator('summary').click();
+  await expect(levels).toContainText('中心 Z 24237.9');
+  await expect(levels).toContainText('目录外径 21.3');
+  await expect(levels).toContainText('管底 Z 24227.3');
+  await expect(levels).toContainText('管顶 Z 24248.6');
+  await capture(page, '06-levels');
+  await levels.locator('summary').click();
   await common.getByRole('button', { name: '定位最小名义间隔' }).click();
   await capture(page, '06-section');
   await common.locator('summary').click();

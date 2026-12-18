@@ -477,6 +477,29 @@ function usableOd(member: { odMm: number | null; odEvidence: OutsideDiameterEvid
   return member.odEvidence === 'catalogue' || isEstimatedOdEvidence(member.odEvidence) ? member.odMm : null;
 }
 
+/** 取真实直管的轴线法截面。斜管上下缘的 Z 偏移为 r·|轴向量的水平投影|。 */
+export function pipeSectionLevels(run: BranStraightRun, center: Vec3Mm) {
+  const unresolved = { centerMm: center.z, topMm: null, bottomMm: null, odMm: null };
+  const od = run.outsideDiameterMm;
+  if (!od || !Number.isFinite(od) || od <= 0 || run.odEvidence !== 'catalogue') return unresolved;
+  for (const segment of run.segments) {
+    if (!segment.implicit || segment.noun !== 'TUBI' || segment.outside_diameter_mm !== od
+      || segment.diameter_evidence?.source !== 'catalogue' || segment.diameter_evidence.catalogue_od_mm !== od) continue;
+    const axis = sub(segment.end, segment.start);
+    const unit = normalize(axis);
+    if (!unit) continue;
+    const offset = sub(center, segment.start);
+    const along = dot(offset, unit);
+    if (!(along > AXIAL_EPS_MM && along < length(axis) - AXIAL_EPS_MM)
+      || length(cross(offset, unit)) > AXIAL_EPS_MM) continue;
+    const horizontal = Math.hypot(unit.x, unit.y);
+    if (horizontal < SUPPORT_NORMAL_MIN_PROJECTION) return { ...unresolved, odMm: od };
+    const delta = horizontal * od / 2;
+    return { centerMm: center.z, topMm: center.z + delta, bottomMm: center.z - delta, odMm: od };
+  }
+  return unresolved;
+}
+
 function adjacentSpacing(source: PipeRowMember, target: PipeRowMember) {
   const centerDistanceMm = length(sub(target.centerMm, source.centerMm));
   const a = usableOd(source);

@@ -7,6 +7,7 @@ import {
   detectPipeRows,
   isFormalPipeRowGroup,
   runAnchorRefno,
+  pipeSectionLevels,
 } from '@/clearance/domain/pipeRowGeometry';
 import {
   buildStraightRuns,
@@ -500,5 +501,29 @@ describe('同截面连排读数', () => {
     expect(summary.estimated).toBe(true);
     expect(summary.spanMm).toBeCloseTo(350);
     expect(summary.minGapMm).toBeCloseTo(Math.hypot(100, 50) - 150);
+  });
+});
+
+describe('管段截面标高', () => {
+  it('用轴线法截面在 Z 方向的真实投影换算管顶和管底标高', () => {
+    const run = fakeRun('a', '1~2', { x: 0, y: 0, z: 0 }, { x: 4000, y: 0, z: 3000 }, 100);
+    run.run.segments[0]!.diameter_evidence = catalogueEvidence(100);
+    const level = pipeSectionLevels(run.run, { x: 2000, y: 0, z: 1500 });
+    expect(level).toMatchObject({ centerMm: 1500, topMm: 1540, bottomMm: 1460, odMm: 100 });
+  });
+
+  it('无目录外径、中心落在管件上、近竖管和偏离实轴均不给施工上下缘', () => {
+    const run = fakeRun('a', '1~2', { x: 0, y: 0, z: 0 }, { x: 4000, y: 0, z: 0 }, 100);
+    run.run.segments[0]!.diameter_evidence = catalogueEvidence(100);
+    const middle = { x: 2000, y: 0, z: 0 };
+    for (const odEvidence of ['missing', 'legacy-member', 'bore-estimate', 'unverified'] as const) {
+      expect(pipeSectionLevels({ ...run.run, odEvidence }, middle).bottomMm).toBeNull();
+    }
+    expect(pipeSectionLevels(run.run, { ...middle, y: 20 }).topMm).toBeNull();
+    const vertical = fakeRun('v', 'v~t', { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1200 }, 100);
+    vertical.run.segments[0]!.diameter_evidence = catalogueEvidence(100);
+    expect(pipeSectionLevels(vertical.run, { x: 0, y: 0, z: 600 }).bottomMm).toBeNull();
+    const valve = fakeRun('a', 'VALV', { x: 0, y: 0, z: 0 }, { x: 4000, y: 0, z: 0 }, 100);
+    expect(pipeSectionLevels(valve.run, middle).topMm).toBeNull();
   });
 });
