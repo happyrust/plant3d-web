@@ -432,6 +432,8 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
     expect(query.get('target_kind')).toBe('any');
     expect(store.currentScenarioState.value.resultRows[0]).toMatchObject({ candidateKey: 'WALL:24381_1', distanceMm: 600, drawn: true });
     expect(store.currentScenarioState.value.resultRows[0]?.label).toContain('实体外表面净距');
+    expect(store.currentScenarioState.value.resultRows[0]?.positionText).toContain('墙面最近点');
+    expect(store.currentScenarioState.value.resultRows[0]?.positionText).toContain('Y 600.0');
     expect(store.currentScenarioState.value.annotationCandidates[0]).toMatchObject({
       provenance: { method: 'surface-to-surface', accuracyClass: 'exact-surface' },
       candidate: { annotation: { label_mm: 600, start_point: { x: 100, y: 0, z: 0 }, end_point: { x: 100, y: 600, z: 0 } } },
@@ -477,6 +479,7 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
     expect(floorQuery.get('vertical')).toBe('true');
     expect(store.currentScenarioState.value.error).toBe('');
     expect(store.currentScenarioState.value.candidateProvenance['FLOOR:24381_40']?.method).toBe('surface-to-surface');
+    expect(store.currentScenarioState.value.resultRows.find(row => row.noun === 'FLOOR')?.positionText).toBeUndefined();
 
     // 墙候选的精算不带 vertical
     await store.refineBranCandidate('WALL:24381_1');
@@ -505,6 +508,8 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
     expect(state.error).toBe('');
     expect(state.resultRows[0]).toMatchObject({ approximate, warnings: expect.arrayContaining(['本条后端提示']) });
     expect(state.resultRows[0]?.label).toContain(label);
+    if (approximate) expect(state.resultRows[0]?.positionText).toBeUndefined();
+    else expect(state.resultRows[0]?.positionText).toContain('板底 Z 600.0');
     expect(store.refinableKeys('drawn')).toEqual(approximate ? [key] : []);
     const saved = store.captureSnapshot();
     store.prepareSnapshotRestore(saved)();
@@ -512,6 +517,7 @@ describe('useSpatialCompute BRAN nearest clearance', () => {
       status: 'stale', witness, accuracyClass, warnings: expect.arrayContaining(['本条后端提示']),
     });
     expect(state.resultRows[0]?.label).toContain(label);
+    expect(state.resultRows[0]?.positionText).toBeUndefined();
     expect(store.refinableKeys('drawn')).toEqual([key]);
     if (approximate) {
       expect(state.resultRows[0]?.label).not.toContain('网格精算');

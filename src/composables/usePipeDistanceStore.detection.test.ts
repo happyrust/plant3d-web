@@ -168,6 +168,14 @@ describe('usePipeDistanceStore · 净距检测', () => {
     expect(ids()).toHaveLength(2);
     store.setResultMinDistance(null);
     expect(ids()).toHaveLength(3);
+    store.onlyActiveAnnotation.value = true;
+    store.setActiveResult(store.visibleResults.value[0]!.id);
+    expect(ids()).toHaveLength(2);
+    store.setResultMinDistance(250);
+    expect(ids()).toHaveLength(1);
+    store.setResultMinDistance(null);
+    store.onlyActiveAnnotation.value = false;
+    expect(ids()).toHaveLength(3);
     store.pipeRowBothMetrics.value = false;
     store.detectionMode.value = 'all-pairs';
   });
@@ -410,6 +418,32 @@ describe('usePipeDistanceStore · 净距检测', () => {
     expect(await store.detectNearbyBrans('24381_1001')).toBe(false);
     expect(store.detectError.value).toContain('分页没有进展');
     expect(store.pipeResults.value).toEqual(unchanged);
+  });
+
+  it('交叉角只跟随当次有效精算，反复量距不会沿用旧管段', async () => {
+    const store = usePipeDistanceStore();
+    const sourceRefno = '24381_1001', targetRefno = '24381_1002';
+    const a = centerlineResponse(sourceRefno, 0, 100);
+    const b = centerlineResponse(targetRefno, 0, 100);
+    b.segments[0]!.start = { x: 2500, y: -2500, z: 420 };
+    b.segments[0]!.end = { x: 2500, y: 2500, z: 420 };
+    v1ApiMocks.genModelV1SpatialCenterline.mockImplementation(async (refno: string) => refno === sourceRefno ? a : b);
+    const surface = surfaceClearanceResponse();
+    v1ApiMocks.genModelV1SurfaceClearance.mockResolvedValue({
+      ...surface, model: { source_sesno: 7, target_sesno: 7 },
+      result: {
+        ...surface.result, source_leaf_refno: sourceRefno, target_leaf_refno: targetRefno,
+        source_point: { x: 2500, y: 0, z: 50 }, target_point: { x: 2500, y: 0, z: 370 },
+      },
+    });
+    expect(await store.autoDetectBrans([sourceRefno, targetRefno])).toBe(true);
+    const first = store.pipeResults.value[0]!;
+    expect(store.crossingFor(first)?.angleDeg).toBeCloseTo(90);
+    expect(first.snapshot?.distanceM).toBeCloseTo(0.32);
+    b.source_version.sesno++;
+    expect(await store.autoDetectBrans([sourceRefno, targetRefno])).toBe(true);
+    expect(store.crossingFor(store.pipeResults.value[0]!)).toBeUndefined();
+    expect(store.pipeResults.value[0]!.snapshot?.distanceM).toBeCloseTo(0.32);
   });
 
   it('restores records as stale and isolates contexts including late requests', async () => {

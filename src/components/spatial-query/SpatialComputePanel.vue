@@ -276,6 +276,11 @@
         <span v-if="row.candidateKey && computeState.failedKeys.includes(row.candidateKey)" class="m-error">精算失败，保留上次结果</span>
         <span class="m-subtle">{{ row.label }}</span>
       </div>
+      <details v-if="row.positionText && !conditionsChanged && !isBranTargetMissing(row.refno)"
+        class="m-inline-fold" data-testid="bran-verified-position">
+        <summary>精算落点（设计坐标，mm）</summary>
+        <p class="m-help" style="white-space: pre-line">{{ row.positionText }}</p>
+      </details>
       <div class="m-actions">
         <button v-if="row.candidateKey && !row.parallel"
           type="button"
