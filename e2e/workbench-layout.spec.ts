@@ -492,6 +492,217 @@ async function openInspection(page: Page, panel: string) {
   await page.locator('[data-command="panel.' + panel + '"]:visible').first().click();
 }
 
+test('搜索管道后属性和添加所选使用同一条管道的唯一分支', async ({ page }) => {
+  await page.route('**/api/v1/tree/children*', async (route) => {
+    const url = new URL(route.request().url());
+    const id = url.searchParams.get('refno')?.replace('/', '_');
+    const children = id === zone.refno
+      ? pipes.map(pipe => ({ ...pipe, children_count: 1 }))
+      : pipes.flatMap((pipe, i) => pipe.refno === id ? [node(16 + i, 'BRAN', pipe.name + '/B1', 0, pipe.refno)] : []);
+    if (!children.length) return route.fallback();
+    await route.fulfill({ json: { source: 'direct', parent: id, view: 'resolved', nodes: children } });
+  });
+  await page.route('**/api/v1/tree/ancestors*', async route => {
+    const id = new URL(route.request().url()).searchParams.get('refno')?.replace('/', '_');
+    if (id !== '8000_16' && id !== '8000_17') return route.fallback();
+    await route.fulfill({ json: { source: 'direct', refnos: [id, id.replace('_1', '_'), zone.refno, site.refno] } });
+  });
+  await page.route('**/api/v1/element/attributes*', async route => {
+    const refno = String(route.request().postDataJSON().refno).replace('/', '_');
+    const name = pipes[refno.endsWith('7') ? 1 : 0]!.name;
+    const noun = refno.startsWith('8000_1') ? 'BRAN' : 'PIPE';
+    const values = { NAME: noun === 'PIPE' ? name : name + '/B1', NOUN: noun, BORE: refno === '8000_7' ? '250 mm' : '150 mm' };
+    await route.fulfill({ json: { source: 'direct', refno: refno.replace('_', '/'), noun, dbnum: 8000, complete: true,
+      attributes: Object.entries(values).map(([key, value]) => ({
+        name: key, value_type: 'TEXT', display: value, value, is_unset: false, editable: false, is_uda: false,
+      })) } });
+  });
+  await page.getByRole('button', { name: '展开 站点 AREA-100' }).click();
+  await page.getByRole('button', { name: '展开 区域 100-PIPING' }).click();
+  await page.locator('[data-tree-index][data-refno="8000_6"]').click();
+  const inspector = page.getByTestId('properties-panel');
+  await expect(inspector).toContainText('150 mm');
+  const search = page.getByTestId('model-tree-name-input');
+  const results = page.getByTestId('model-tree-search-results');
+  await search.fill('101');
+  await results.getByRole('button').filter({ hasText: '101-B' }).press('Enter');
+  await expect(page.locator('[data-tree-index][data-selected="true"]')).toHaveAttribute('data-refno', '8000_7');
+  await expect(inspector).toContainText('250 mm');
+  await openInspection(page, 'initiateReview');
+  const form = page.locator('[data-panel="initiateReview"]');
+  await form.getByRole('button', { name: '添加所选' }).click();
+  await expect(form).toContainText('8000_17');
+  await expect(form).not.toContainText('8000_16');
+  await page.locator('.dv-tab').filter({ hasText: '属性' }).first().click();
+  await search.fill('101');
+  await results.getByRole('button').filter({ hasText: '101-A' }).click();
+  await expect(inspector).toContainText('150 mm');
+});
+
+test('搜索的旧路径加载结束后不会覆盖后点的构件', async ({ page }) => {
+  await page.getByRole('button', { name: '展开 站点 AREA-100' }).click();
+  await page.getByRole('button', { name: '展开 区域 100-PIPING' }).click();
+  const matchB = (url: URL) => url.pathname.endsWith('/tree/ancestors') &&
+    url.searchParams.get('refno')?.replace('/', '_') === '8000_7';
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route(matchB, async route => {
+    await gate;
+    await route.fulfill({ json: offlineResponse(new URL(route.request().url())) });
+  });
+  const requested = page.waitForRequest(req => matchB(new URL(req.url())));
+  const responded = page.waitForResponse(res => matchB(new URL(res.url())));
+  try {
+    await page.getByTestId('model-tree-name-input').fill('101');
+    await page.getByTestId('model-tree-search-results').getByRole('button').filter({ hasText: '101-B' }).press('Enter');
+    await requested;
+    await page.locator('[data-tree-index][data-refno="8000_6"]').click();
+  } finally {
+    release();
+  }
+  await responded;
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(page.locator('[data-tree-index][data-selected="true"]')).toHaveAttribute('data-refno', '8000_6');
+  await expect(page.getByTestId('properties-panel')).toContainText('8000_6');
+});
+
+test('默认入口在连接期间显示状态并可重新连接', async ({ page }) => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/v1/health*', async route => {
+    await gate;
+    await route.fulfill({ json: { status: 'ok', project: 'AvevaMarineSample', tree_state: 'ready' } });
+  }, { times: 1 });
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  try {
+    const pending = page.getByTestId('project-bootstrap-loading');
+    await expect(pending.getByRole('status')).toContainText('正在连接模型服务');
+    await expect(pending.getByRole('button', { name: '重新连接' })).toBeEnabled();
+  } finally {
+    release();
+  }
+  await expect(page.getByTestId('project-bootstrap-loading')).toBeHidden();
+  await expect(page.getByTestId('model-tree-tabs')).toBeVisible();
+});
+
+test('模型树支持键选与上下文菜单，收起侧栏不保留隐藏焦点', async ({ page }) => {
+  const tree = page.getByRole('tree', { name: '设计层级' });
+  const rows = tree.getByRole('treeitem');
+  await rows.first().focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(rows.nth(1)).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(rows.nth(2)).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await expect(rows.nth(2)).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(rows.nth(3)).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await expect(rows.nth(3)).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('properties-panel')).toContainText('8000_6');
+  await page.keyboard.press('Shift+F10');
+  const menu = page.locator('[data-model-tree-context-menu]');
+  await expect(menu.locator('button').first()).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(rows.nth(3)).toBeFocused();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expectSides(page, false, false);
+  for (let i = 0; i < 12; i++) {
+    await page.keyboard.press('Tab');
+    expect(await page.evaluate(() => document.activeElement?.closest('.dv-groupview')?.clientWidth)).not.toBe(0);
+  }
+});
+
+test('校审向导允许在目标输入框输入，退出后焦点回到入口', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const guide = page.getByRole('button', { name: '三维校审导航' });
+  await guide.click();
+  const next = page.getByRole('button', { name: '下一步', exact: true });
+  await page.locator('[data-ribbon-tab="review"]').click();
+  await next.click();
+  await expect(page.locator('.onboarding-tooltip')).toContainText('2 /');
+  await next.click();
+  await expect(page.locator('.onboarding-tooltip')).toContainText('PMS');
+  const input = page.getByLabel('数据包名称');
+  await input.click();
+  await page.keyboard.type('PIPE-A');
+  await expect(input).toHaveValue('PIPE-A');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.onboarding-root')).toBeHidden();
+  await expect(guide).toBeFocused();
+});
+
+test('流转历史限制焦点并在退出时恢复，隐藏提交入口不参与导航', async ({ page }) => {
+  await openInspection(page, 'initiateReview');
+  await expect(page.getByTestId('initiate-submit-trigger')).toHaveCount(0);
+  await openInspection(page, 'resubmissionTasks');
+  const trigger = page.getByRole('button', { name: '流转历史' });
+  await trigger.press('Enter');
+  const dialog = page.getByRole('dialog', { name: '供水管线校核' });
+  await expect(dialog).toBeVisible();
+  for (const key of ['Shift+Tab', 'Tab', 'Tab', 'Shift+Tab']) {
+    await page.keyboard.press(key);
+    await expect(dialog.locator(':focus')).toHaveCount(1);
+  }
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+});
+
+test.describe('触摸工作台', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+  test('收起两侧后，测量按钮不会被隐藏的树拦截', async ({ page }) => {
+    await page.getByTitle('左侧面板', { exact: true }).tap();
+    await page.getByRole('button', { name: '展开 站点 AREA-100' }).tap();
+    await page.getByRole('button', { name: '展开 区域 100-PIPING' }).tap();
+    await page.getByText('管道 100-P-101-A', { exact: true }).tap();
+    const right = page.getByTitle('右侧面板', { exact: true });
+    await right.tap();
+    await expect(page.getByTestId('properties-panel')).toContainText('150 mm');
+    await right.tap();
+    await expectSides(page, false, false);
+    await page.getByRole('group', { name: '三维工具' }).getByRole('button', { name: '测量', exact: true }).tap();
+    await page.getByTestId('left-measure-menu').getByRole('button', { name: '距离', exact: true }).tap();
+    await expect(page.getByTestId('measurement-overlay-settings-trigger')).toBeVisible();
+  });
+
+  test('从帮助进入校审向导会打开紧凑菜单', async ({ page }) => {
+    await page.getByRole('button', { name: '主菜单' }).tap();
+    await page.locator('[data-ribbon-tab="help"]').tap();
+    await page.getByRole('button', { name: '校审导航', exact: true }).tap();
+    await expect(page.locator('[data-ribbon-tab="review"]')).toBeInViewport();
+    await page.locator('[data-ribbon-tab="review"]').tap();
+    await page.getByRole('button', { name: '下一步' }).tap();
+    await expect(page.locator('.onboarding-tooltip')).toContainText('2 /');
+    await page.getByRole('button', { name: '下一步' }).tap();
+    await page.getByLabel('数据包名称').tap();
+    await expect(page.getByLabel('数据包名称')).toBeFocused();
+  });
+});
+
+test('RVM 独立页短窗口可展开节点，子节点失败可重试，窄屏可看结果', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 540 });
+  await page.route('**/api/v1/tree/children*', route => route.fulfill({ status: 503, json: {} }), { times: 1 });
+  await page.goto('/?page=rvm-check');
+  const siteButton = page.getByRole('button', { name: /展开.*AREA-100/ });
+  await siteButton.click();
+  await expect(page.getByRole('button', { name: /SITE.*AREA-100/ })).toBeVisible();
+  await page.getByRole('button', { name: '重试' }).click();
+  await page.getByRole('button', { name: /展开.*100-PIPING/ }).click();
+  await expect(page.getByRole('button', { name: /PIPE.*101-B/ })).toBeVisible();
+  await expect(page.locator('.rvm-tree button:empty')).toHaveCount(0);
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 568 });
+    const result = page.getByRole('region', { name: '核对结果' });
+    await result.scrollIntoViewIfNeeded();
+    await expect(result).toBeInViewport({ ratio: 0.95 });
+    expect(await result.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+});
+
 async function expectNoHorizontalScroll(panel: Locator) {
   await expect(panel).toBeVisible();
   await expect.poll(() => panel.evaluate((root) => [root, ...root.querySelectorAll('*')]
@@ -531,11 +742,21 @@ test('规范校验在宽窄栏间保留引擎与专业，键盘勾选后仅复�
   await expect(rows).toHaveAttribute('aria-checked', 'true');
   await page.getByTestId('rule-check-catalog-search').clear();
   await page.getByTestId('rule-check-precise-input').check();
-  const request = page.waitForRequest((req) => new URL(req.url()).pathname.endsWith('/rule-check/run'));
+  await page.route('**/rule-check/quick-run', route => {
+    const request = route.request();
+    const { rules, precise } = request.postDataJSON();
+    const url = new URL(request.url());
+    url.searchParams.set('rules', rules.join(','));
+    url.searchParams.set('precise', precise ? '1' : '0');
+    return route.fulfill({ json: {
+      spatial: ruleCheckResponse(url),
+      summary: { verdict: 'violated', details_complete: true, total_findings: 2, rules_run: rules.length },
+      warnings: [], readiness_status: 'passed',
+    } });
+  });
+  const request = page.waitForRequest(req => new URL(req.url()).pathname.endsWith('/rule-check/quick-run'));
   await page.getByTestId('rule-check-run-btn').click();
-  const params = new URL((await request).url()).searchParams;
-  expect(params.get('rules')).toBe('W-02');
-  expect(params.get('precise')).toBe('1');
+  expect((await request).postDataJSON()).toMatchObject({ engines: ['spatial'], rules: ['W-02'], precise: true });
   await expect(page.getByTestId('rule-check-precise-summary')).toContainText('精确复核');
   const violations = page.getByTestId('rule-check-violation-row');
   await expect(violations).toHaveCount(2);

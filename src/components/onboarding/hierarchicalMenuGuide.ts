@@ -64,6 +64,10 @@ function buildOpenHierarchicalTabStep(tabId: string, commandId: string): GuideSt
   return {
     id: `hierarchical-open-${tabId}-before-${commandId.replace(/[^a-zA-Z0-9._-]/g, '_')}`,
     targetSelector: `button[data-ribbon-tab="${tabId}"]`,
+    onBeforeShow: () => {
+      const trigger = document.querySelector<HTMLElement>('.compact-menu-trigger');
+      if (trigger?.getClientRects().length && trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
+    },
     title: `展开「${label}」菜单`,
     description: `请先点击顶部「${label}」展开下拉菜单，下一步将在子菜单中选择具体按钮。`,
     placement: 'bottom',

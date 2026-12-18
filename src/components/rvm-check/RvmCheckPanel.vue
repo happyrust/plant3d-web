@@ -145,7 +145,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 flex-col text-foreground" data-testid="rvm-check-panel">
+  <div class="check-panel flex h-full min-h-0 flex-col overflow-auto text-foreground" data-testid="rvm-check-panel">
     <div class="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1.5 text-xs">
       <span v-if="loggedIn" class="inline-flex items-center gap-1.5 font-medium text-emerald-700" data-testid="rvm-check-login-state">
         <span class="h-1.5 w-1.5 rounded-full bg-emerald-500" />
@@ -201,8 +201,8 @@ onMounted(() => {
     </div>
     <p v-if="queueNotice" class="border-b border-border px-3 py-1 text-[11px] text-amber-700">{{ queueNotice }}</p>
     <p v-if="historyError" class="border-b border-border px-3 py-1 text-[11px] text-red-700">{{ historyError }}</p>
-    <div class="grid min-h-0 flex-1 grid-cols-[240px_minmax(0,1fr)]">
-      <aside class="flex min-h-0 flex-col border-r border-border bg-muted/30">
+    <div class="check-columns grid flex-1">
+      <aside aria-label="核对队列" class="flex min-h-0 min-w-0 flex-col overflow-auto border-r border-border bg-muted/30">
         <div class="flex items-center gap-3 border-b border-border px-3 text-[11px]" role="tablist">
           <button type="button" role="tab"
             class="-mb-px border-b-2 py-1.5"
@@ -225,7 +225,7 @@ onMounted(() => {
         <template v-if="leftTab === 'incremental'">
           <p v-if="incrementalError" class="px-3 py-1 text-[11px] text-amber-700">任务表暂时读不到，下面是上一次的快照：{{ incrementalError }}</p>
           <p v-if="!incrementalLoaded" class="px-3 py-2 text-[11px] text-muted-foreground">正在读 /api/v1/tasks…</p>
-          <p v-else-if="pendingByTask.length === 0" class="px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
+          <p v-else-if="pendingByTask.length === 0" class="px-3 py-2 text-sm leading-relaxed text-[var(--workbench-muted)]">
             最近的增量重算过的根都已校验过。
           </p>
           <ul v-else class="min-h-0 flex-1 overflow-auto pb-1 text-xs" data-testid="rvm-check-incremental">
@@ -275,8 +275,9 @@ onMounted(() => {
             按最近 160 个数据批次推导，更早的不在这里。整库从头生成的一轮只列结论落后于它的根，没核对过的根请用「全部 SITE 依次核对」。核对按当前会话整根重新生成后与 E3D 导出比对。
           </p>
         </template>
-        <p v-else-if="queue.length === 0" class="px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
-          在模型树里右键一个节点选「核对 RVM」，或点上面的「全部 SITE 依次核对」。核对过的节点在树上会带一个状态图标，点图标看结果。
+        <p v-else-if="queue.length === 0" class="px-3 py-2 text-sm leading-relaxed text-[var(--workbench-muted)]">
+          {{ locatable ? '在模型树里右键选择「核对 RVM」。' : '在模型树里选择节点，点击「核对这个节点」。' }}
+          也可以点击「全部 SITE 依次核对」。
         </p>
         <ul v-else-if="leftTab === 'queue'" class="min-h-0 flex-1 overflow-auto pb-1 text-xs" data-testid="rvm-check-queue">
           <li v-for="item in queue" :key="`${item.refno}-${item.taskId ?? 'pending'}`" class="relative">
@@ -301,7 +302,7 @@ onMounted(() => {
           </li>
         </ul>
       </aside>
-      <main class="flex min-h-0 flex-col gap-2 overflow-auto p-3">
+      <section aria-label="核对结果" class="min-h-0 min-w-0 overflow-auto p-3">
         <p v-if="viewError" class="text-xs text-red-700">{{ viewError }}</p>
         <template v-if="viewedRun">
           <RvmCheckResult v-if="report"
@@ -317,8 +318,25 @@ onMounted(() => {
             <p class="text-xs text-sky-800">正在{{ stageLabel(viewedRun.stage) }}…</p>
           </template>
         </template>
-        <p v-else-if="!viewError" class="text-xs text-muted-foreground">点左边的条目或树上的状态图标看结果。</p>
-      </main>
+        <p v-else-if="!viewError" class="text-xs text-muted-foreground">选择队列条目或模型树中已核对的节点查看结果。</p>
+      </section>
     </div>
   </div>
 </template>
+
+<style scoped>
+.check-panel { container-type: inline-size; }
+.check-columns {
+  grid-template-columns: 240px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 10rem;
+}
+@container (max-width: 540px) {
+  .check-columns {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(8rem, 40%) minmax(10rem, 1fr);
+    min-height: 20rem;
+  }
+  .check-columns > aside { border-right: 0; border-bottom: 1px solid var(--workbench-line); }
+}
+</style>

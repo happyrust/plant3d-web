@@ -51,6 +51,7 @@ describe('ModelTreeRow 行尾：加载中点击停止', () => {
       expect(eye().getAttribute('data-loading')).toBeNull();
       expect(eye().getAttribute('title')).toBe('显示模型');
       expect(eye().getAttribute('aria-label')).toBe('显示模型');
+      expect(eye().getAttribute('aria-description')).toBe('站点 7999-SITE');
       expect(stopIcon()).toBeNull();
       const buttons = host.querySelectorAll('button');
       expect(buttons[buttons.length - 1]).toBe(eye());
@@ -67,6 +68,7 @@ describe('ModelTreeRow 行尾：加载中点击停止', () => {
     try {
       expect(eye().getAttribute('title')).toBe('隐藏模型');
       expect(eye().getAttribute('aria-label')).toBe('隐藏模型');
+      expect(eye().getAttribute('aria-description')).toBe('站点 7999-SITE');
     } finally {
       unmount();
     }

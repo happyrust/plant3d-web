@@ -49,10 +49,12 @@ export function buildDesignerGuide(ctx: GuideContext): GuideDefinition {
   steps.push(
     {
       id: 'initiate-review-panel',
-      targetSelector: '[data-panel="initiateReview"]',
+      targetSelector: '[data-panel="initiateReview"] [aria-label="数据包名称"]',
       targetPanelId: 'initiateReview',
       title: '填写编校审信息',
-      description: '在这里填写编校审包名称、说明，并指定校核员与审核员，让流程准确流转。',
+      description: isActiveWorkflow
+        ? '填写数据包名称和编校审说明，再选择校对人和审核·批准人。'
+        : '填写数据包名称和编校审说明。保存后由 PMS 指定负责人并送审。',
       placement: 'left',
       actionHint: '请在右侧面板中找到「发起编校审」标签页，或通过菜单「校审 → 发起编校审」打开。',
       onBeforeShow: () => ensurePanelAndActivate('initiateReview'),
@@ -62,9 +64,9 @@ export function buildDesignerGuide(ctx: GuideContext): GuideDefinition {
       targetSelector: '[data-guide="add-component-btn"]',
       targetPanelId: 'initiateReview',
       title: '选择送审构件',
-      description: '可直接输入或粘贴构件名称、参考号，也可先在三维模型中选中构件，再点击「添加当前选中」，把它们纳入本次编校审范围。',
+      description: '可直接输入或粘贴构件名称、参考号，也可先在三维模型中选中构件，再点击「添加所选」，把它们纳入本次编校审范围。',
       placement: 'left',
-      actionHint: '请先打开「发起编校审」面板，在构件明细区域输入构件名称/参考号，或按以下步骤操作：1. 在三维视图中点击选中构件 → 2. 点击「添加当前选中」。',
+      actionHint: '请先打开「发起编校审」面板，在构件明细区域输入构件名称/参考号，或按以下步骤操作：1. 在三维视图中点击选中构件 → 2. 点击「添加所选」。',
       onBeforeShow: () => ensurePanelAndActivate('initiateReview'),
     },
     {
@@ -82,10 +84,12 @@ export function buildDesignerGuide(ctx: GuideContext): GuideDefinition {
       id: 'submit-review',
       targetSelector: '[data-guide="submit-btn"]',
       targetPanelId: 'initiateReview',
-      title: '提交编校审单',
-      description: '确认构件、附件与角色信息无误后，点击主按钮提交，任务将进入后续校审流程。',
+      title: isActiveWorkflow ? '提交编校审单' : '保存编校审单',
+      description: isActiveWorkflow
+        ? '核对构件、附件与负责人后，点击「提交编校审单」。'
+        : '核对构件和附件，点击「保存编校审单」，然后在 PMS 中送审。',
       placement: 'top',
-      actionHint: '请在「发起编校审」面板底部找到「保存编校审单数据」按钮。需要先填写数据包名称并添加构件。',
+      actionHint: '先填写数据包名称并添加构件，再到面板底部确认。',
       onBeforeShow: () => ensurePanelAndActivate('initiateReview'),
     },
   );

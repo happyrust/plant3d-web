@@ -761,9 +761,6 @@ const submitSuccessTitle = computed(() => (
 const submitSuccessDetails = computed(() => (
   externalWorkflowMode.value ? '已保存，由 PMS 送审。' : '已提交校审。'
 ));
-const submitButtonAriaLabel = computed(() => (
-  externalWorkflowMode.value ? '验证并保存编校审单' : '验证并提交编校审单'
-));
 const selectedChecker = computed(() => {
   return reviewerOptions.value.find((user) => user.id === resolvedAssignees.value.checkerId) ?? null;
 });
@@ -990,7 +987,7 @@ function closePanel() {
 <template>
   <div class="inspection-pane flex h-full flex-col overflow-y-auto" data-testid="designer-landing-workspace" data-panel="initiateReview">
     <header class="inspection-head sticky top-0 z-30">
-      <h3 class="mr-auto" data-testid="initiate-review-panel-title">{{ panelTitle }}</h3>
+      <h2 class="mr-auto" data-testid="initiate-review-panel-title">{{ panelTitle }}</h2>
       <button type="button" class="inspection-action"
         title="查看发起编校审操作指南" aria-label="操作指南"
         @click="onboarding.startContextualGuide('initiateReview')">
@@ -1096,7 +1093,7 @@ function closePanel() {
 
       <div class="space-y-1.5 border-b pb-2">
         <div class="flex flex-wrap items-center justify-between gap-1">
-          <h4 class="font-semibold">构件明细</h4>
+          <h3 class="text-sm font-semibold">构件明细</h3>
           <button type="button" class="inspection-action" data-guide="add-component-btn"
             :disabled="!selectionStore.selectedRefno || addingComponent"
             :title="selectionStore.selectedRefno ? '添加所选构件' : '请先选择构件'"
@@ -1299,10 +1296,6 @@ function closePanel() {
           {{ submitButtonLabel }}
         </template>
       </Button>
-
-      <button type="button" class="sr-only" data-testid="initiate-submit-trigger" @click="handleSubmit">
-        {{ submitButtonAriaLabel }}
-      </button>
 
       <div v-if="notification.type === 'error'"
         class="rounded-sm border border-red-200 bg-red-50 px-3 py-3 text-sm text-red-800">

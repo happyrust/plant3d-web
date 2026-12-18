@@ -219,7 +219,7 @@ describe('InitiateReviewPanel 二次保存文案（外部流程 + 已保存单�
     userStoreMock.createReviewTask.mockRejectedValue(new Error(backendMessage));
 
     await mountPanel();
-    (document.querySelector('[data-testid="initiate-submit-trigger"]') as HTMLButtonElement).click();
+    (document.querySelector('[data-guide="submit-btn"]') as HTMLButtonElement).click();
     await flushUi();
 
     expect(userStoreMock.createReviewTask).toHaveBeenCalledTimes(1);

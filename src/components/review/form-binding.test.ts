@@ -238,7 +238,7 @@ describe('InitiateReviewPanel form binding', () => {
     expect((host.querySelector('[data-testid="initiate-approver-value"]') as HTMLElement | null)?.textContent).toContain('李审核员');
     expect((host.querySelector('[data-testid="initiate-due-date-value"]') as HTMLElement | null)?.textContent).toContain('2026-03-20');
 
-    click('[data-testid="initiate-submit-trigger"]');
+    click('[data-guide="submit-btn"]');
     await flushAsyncWork();
 
     expect(createTaskMock).toHaveBeenCalledWith(expect.objectContaining({
@@ -299,10 +299,11 @@ describe('InitiateReviewPanel form binding', () => {
     packageInput!.value = '外部流程编校审包';
     packageInput!.dispatchEvent(new Event('input', { bubbles: true }));
 
-    const submitTrigger = host.querySelector('[data-testid="initiate-submit-trigger"]') as HTMLButtonElement | null;
-    expect(submitTrigger).not.toBeNull();
-    expect(submitTrigger?.textContent).toContain('验证并保存编校审单');
-    submitTrigger?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await nextTick();
+    const submitTrigger = host.querySelector('[data-guide="submit-btn"]') as HTMLButtonElement | null;
+    expect(submitTrigger?.disabled).toBe(false);
+    expect(submitTrigger?.textContent).toContain('保存编校审单');
+    submitTrigger?.click();
     await flushAsyncWork();
 
     expect(createTaskMock).toHaveBeenCalledWith(expect.objectContaining({
@@ -392,7 +393,7 @@ describe('InitiateReviewPanel form binding', () => {
 
     await nextTick();
 
-    click('[data-testid="initiate-submit-trigger"]');
+    click('[data-guide="submit-btn"]');
     await flushAsyncWork();
 
     expect(createTaskMock).toHaveBeenCalledTimes(1);
@@ -440,7 +441,7 @@ describe('InitiateReviewPanel form binding', () => {
 
     await nextTick();
 
-    click('[data-testid="initiate-submit-trigger"]');
+    click('[data-guide="submit-btn"]');
     await flushAsyncWork();
 
     expect(host.querySelector('[data-testid="designer-landing-workspace"]')).not.toBeNull();
@@ -482,9 +483,10 @@ describe('InitiateReviewPanel form binding', () => {
     packageInput!.value = '外部流程编校审包';
     packageInput!.dispatchEvent(new Event('input', { bubbles: true }));
 
-    const submitTrigger = host.querySelector('[data-testid="initiate-submit-trigger"]') as HTMLButtonElement | null;
-    expect(submitTrigger).not.toBeNull();
-    submitTrigger?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await nextTick();
+    const submitTrigger = host.querySelector('[data-guide="submit-btn"]') as HTMLButtonElement | null;
+    expect(submitTrigger?.disabled).toBe(false);
+    submitTrigger?.click();
     await flushAsyncWork();
 
     expect(createTaskMock).not.toHaveBeenCalled();
@@ -543,7 +545,7 @@ describe('InitiateReviewPanel form binding', () => {
 
     await nextTick();
 
-    click('[data-testid="initiate-submit-trigger"]');
+    click('[data-guide="submit-btn"]');
     await nextTick();
     await nextTick();
 

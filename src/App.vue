@@ -45,10 +45,14 @@ const onboarding = useOnboardingGuide();
 // 又把它卸掉、预选完项目再挂第二次——第一份实例的异步启动链还在跑，会把 postMessage 桥泄漏成两份。
 const embedBootstrapPending = ref(Boolean(urlParams.get('user_token')?.trim()));
 // 工程还没落定（`useModelProjects` 首屏解析中）：旧的「概览 / 项目卡片」首页随 legacy 工作台 2026-09-20 退役，
-// 这一刻只留空白占位，工程一落定就挂 DockLayout。
+// 工程一落定就挂 DockLayout。
 const projectPending = computed(() =>
   !currentProject.value && !embedBootstrapPending.value && !hasRequestedOutputProject,
 );
+
+function reloadPage() {
+  window.location.reload();
+}
 
 function isCurrentProjectMatched(projectId: string): boolean {
   return currentProject.value?.id === projectId || currentProject.value?.path === projectId;
@@ -116,8 +120,12 @@ onMounted(() => {
       <RoomInfoDialog />
       <RvmCheckLoginDialog />
     
-      <div v-if="projectPending" class="h-screen w-full" data-testid="project-bootstrap-loading" />
-      <div v-else-if="embedBootstrapPending" class="h-screen w-full" data-testid="embed-bootstrap-loading" />
+      <div v-if="projectPending || embedBootstrapPending"
+        class="grid h-screen w-full place-content-center gap-3 text-center text-sm text-[var(--workbench-ink)]"
+        :data-testid="projectPending ? 'project-bootstrap-loading' : 'embed-bootstrap-loading'">
+        <p role="status">{{ embedBootstrapPending ? '正在验证身份并打开工程…' : '正在连接模型服务…' }}</p>
+        <button type="button" class="text-[var(--workbench-blue)] underline" @click="reloadPage">重新连接</button>
+      </div>
     
       <template v-else>
         <v-app-bar class="ribbon-app-bar" :height="0" :extension-height="extensionHeight">
@@ -152,6 +160,7 @@ onMounted(() => {
         <!-- 首帧工具栏还未向 Vuetify 注册高度。提前预留同一高度，防止画布拾取后再缩小。 -->
         <v-main class="workbench-main flex-1 min-h-0 d-flex flex-row"
           :style="{ flex: '1 1 auto', paddingTop: extensionHeight + 'px' }">
+          <h1 class="sr-only">{{ projectLabel }} 三维工作台</h1>
           <!-- min-w-0：窗口变窄时这一列要能跟着变窄。没有它，这一列被停靠布局上一次排好的宽度撑着缩不动，
                右边超出窗口的那一截（停靠布局的右侧，和状态栏最右端的「取最新」）被切掉、看不见也点不到 -->
           <div class="flex-1 min-h-0 min-w-0 flex flex-col">

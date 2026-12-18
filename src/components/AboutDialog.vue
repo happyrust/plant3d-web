@@ -1,7 +1,9 @@
 <template>
   <v-dialog v-model="dialog" max-width="500">
     <template #activator="{ props }">
-      <v-btn v-bind="props" icon="mdi-information-outline" size="small" variant="text" title="关于" aria-label="关于" />
+      <v-btn v-bind="props" icon size="small" variant="text" title="关于" aria-label="关于">
+        <Info :size="17" aria-hidden="true" />
+      </v-btn>
     </template>
     <v-card>
       <v-card-title>关于</v-card-title>
@@ -29,6 +31,8 @@
 
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch } from 'vue';
+
+import { Info } from 'lucide-vue-next';
 
 import { genModelV1Health } from '@/api/genModelV1Api';
 import { onCommand } from '@/ribbon/commandBus';
@@ -73,7 +77,6 @@ onMounted(() => {
       dialog.value = true;
     }
   });
-  void refreshVersionInfo();
 });
 
 onUnmounted(() => {

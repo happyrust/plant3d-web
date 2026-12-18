@@ -19,9 +19,14 @@ function findTargetElement(): HTMLElement | null {
   const step = guide.currentStep.value;
   if (!step) return null;
   const primary = document.querySelector<HTMLElement>(step.targetSelector);
-  if (primary) return primary;
+  if (primary?.getClientRects().length && !primary.closest('[inert]')) return primary;
+  if (step.targetSelector.includes('data-ribbon-tab')) {
+    const compact = document.querySelector<HTMLElement>('.compact-menu-trigger');
+    if (compact?.getClientRects().length) return compact;
+  }
   if (step.fallbackSelector) {
-    return document.querySelector<HTMLElement>(step.fallbackSelector);
+    const fallback = document.querySelector<HTMLElement>(step.fallbackSelector);
+    if (fallback?.getClientRects().length && !fallback.closest('[inert]')) return fallback;
   }
   return null;
 }
@@ -87,6 +92,12 @@ function positionTooltip(targetRect: DOMRect) {
       break;
   }
 
+  if (left < 8 || left + tipRect.width > window.innerWidth - 8) {
+    left = targetRect.left + (targetRect.width - tipRect.width) / 2;
+    const below = window.innerHeight - targetRect.bottom;
+    top = below >= tipRect.height + gap || below > targetRect.top
+      ? targetRect.bottom + gap : targetRect.top - tipRect.height - gap;
+  }
   left = Math.max(8, Math.min(left, window.innerWidth - tipRect.width - 8));
   top = Math.max(8, Math.min(top, window.innerHeight - tipRect.height - 8));
 
@@ -106,19 +117,82 @@ const highlightClipPath = computed(() => {
   const y2 = r.top + r.height;
   const radius = 6;
 
-  return `path('M 0 0 L ${vw} 0 L ${vw} ${vh} L 0 ${vh} Z M ${x1 + radius} ${y1} L ${x2 - radius} ${y1} Q ${x2} ${y1} ${x2} ${y1 + radius} L ${x2} ${y2 - radius} Q ${x2} ${y2} ${x2 - radius} ${y2} L ${x1 + radius} ${y2} Q ${x1} ${y2} ${x1} ${y2 - radius} L ${x1} ${y1 + radius} Q ${x1} ${y1} ${x1 + radius} ${y1} Z')`;
+  return `path(evenodd, 'M 0 0 L ${vw} 0 L ${vw} ${vh} L 0 ${vh} Z M ${x1 + radius} ${y1} L ${x2 - radius} ${y1} Q ${x2} ${y1} ${x2} ${y1 + radius} L ${x2} ${y2 - radius} Q ${x2} ${y2} ${x2 - radius} ${y2} L ${x1 + radius} ${y2} Q ${x1} ${y2} ${x1} ${y2 - radius} L ${x1} ${y1 + radius} Q ${x1} ${y1} ${x1 + radius} ${y1} Z')`;
 });
 
 let resizeObserver: ResizeObserver | null = null;
 
+let opener: HTMLElement | null = null;
+let timer: number | undefined;
+let waitingForTarget: MutationObserver | undefined;
+
+watch(() => guide.active.value, (active) => {
+  if (active) {
+    opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    window.addEventListener('keydown', guideKeys, true);
+  } else {
+    window.removeEventListener('keydown', guideKeys, true);
+    const trigger = opener;
+    void nextTick(() => {
+      if (trigger?.isConnected && trigger.getClientRects().length) trigger.focus();
+      else document.querySelector<HTMLElement>('.compact-menu-trigger')?.focus();
+    });
+    opener = null;
+  }
+});
+
 watch(
   () => guide.currentStep.value?.id,
-  async () => {
+  async (id) => {
+    window.clearTimeout(timer);
+    waitingForTarget?.disconnect();
     tooltipVisible.value = false;
+    if (!id) return;
     await nextTick();
-    setTimeout(updatePositions, 100);
+    timer = window.setTimeout(() => {
+      if (guide.currentStep.value?.id !== id) return;
+      const alignTarget = () => {
+        const el = findTargetElement();
+        if (!el) return false;
+        waitingForTarget?.disconnect();
+        el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        updatePositions();
+        return true;
+      };
+      if (!alignTarget()) {
+        // 按需打开面板时，组件可能在向导提示出现之后才挂载。
+        updatePositions();
+        waitingForTarget = new MutationObserver(alignTarget);
+        waitingForTarget.observe(document.body, { childList: true, subtree: true });
+      }
+      tooltipRef.value?.focus({ preventScroll: true });
+    }, 120);
   },
 );
+
+function guideKeys(ev: KeyboardEvent) {
+  if (ev.isComposing) return;
+  if (ev.key === 'Escape') {
+    ev.preventDefault();
+    ev.stopPropagation();
+    guide.dismissGuide();
+  } else if (ev.key === 'Tab') {
+    const target = findTargetElement();
+    const tip = tooltipRef.value;
+    if (!tip) return;
+    const selector = 'button, input, select, textarea, a[href], summary, [tabindex]';
+    const controls = [
+      ...(target ? [target, ...target.querySelectorAll<HTMLElement>(selector)] : []),
+      ...tip.querySelectorAll<HTMLElement>(selector),
+    ].filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length && !el.closest('[inert]'));
+    const current = controls.findIndex(el => el === document.activeElement);
+    ev.preventDefault();
+    ev.stopPropagation();
+    const index = current < 0 ? (ev.shiftKey ? controls.length - 1 : 0)
+      : (current + (ev.shiftKey ? -1 : 1) + controls.length) % controls.length;
+    controls[index]?.focus();
+  }
+}
 
 onMounted(() => {
   window.addEventListener('resize', updatePositions);
@@ -128,22 +202,13 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  window.clearTimeout(timer);
+  waitingForTarget?.disconnect();
+  window.removeEventListener('keydown', guideKeys, true);
   window.removeEventListener('resize', updatePositions);
   window.removeEventListener('scroll', updatePositions, true);
   resizeObserver?.disconnect();
 });
-
-function handleOverlayClick(e: MouseEvent) {
-  const el = findTargetElement();
-  if (!el) return;
-  const rect = el.getBoundingClientRect();
-  const x = e.clientX;
-  const y = e.clientY;
-  if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
-    el.click();
-    setTimeout(updatePositions, 300);
-  }
-}
 </script>
 
 <template>
@@ -152,8 +217,7 @@ function handleOverlayClick(e: MouseEvent) {
       <div v-if="guide.active.value" class="onboarding-root">
         <!-- 遮罩层（带高亮镂空） -->
         <div class="onboarding-mask"
-          :style="{ clipPath: highlightClipPath }"
-          @click="handleOverlayClick" />
+          :style="{ clipPath: highlightClipPath }" />
 
         <!-- 高亮边框 -->
         <div v-if="highlightRect.width > 0"
@@ -167,7 +231,7 @@ function handleOverlayClick(e: MouseEvent) {
 
         <!-- 提示气泡 -->
         <div ref="tooltipRef"
-          class="onboarding-tooltip"
+          class="onboarding-tooltip" role="dialog" aria-labelledby="guide-title" tabindex="-1"
           :class="{ 'opacity-0': !tooltipVisible }"
           :style="{
             top: tooltipPos.top + 'px',
@@ -176,10 +240,10 @@ function handleOverlayClick(e: MouseEvent) {
           <!-- 标题栏 -->
           <div class="flex items-center gap-2 mb-2">
             <HelpCircle class="h-4 w-4 text-blue-500 shrink-0" />
-            <span class="text-sm font-semibold text-slate-800 flex-1">
+            <span id="guide-title" class="text-sm font-semibold text-slate-800 flex-1">
               {{ guide.currentStep.value?.title }}
             </span>
-            <button class="p-0.5 rounded hover:bg-slate-100 text-slate-400 hover:text-slate-600 transition-colors"
+            <button class="p-1.5 rounded hover:bg-slate-100 text-slate-600 hover:text-slate-600 transition-colors"
               title="关闭向导"
               @click="guide.dismissGuide()">
               <X class="h-3.5 w-3.5" />
@@ -210,7 +274,7 @@ function handleOverlayClick(e: MouseEvent) {
 
           <!-- 底部操作 -->
           <div class="flex items-center justify-between">
-            <span class="text-[10px] text-slate-400">
+            <span class="text-xs text-[var(--workbench-muted)]">
               {{ guide.currentStepIndex.value + 1 }} / {{ guide.totalSteps.value }}
             </span>
             <div class="flex items-center gap-1.5">
@@ -260,12 +324,14 @@ function handleOverlayClick(e: MouseEvent) {
   border-radius: 6px;
   box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.2);
   pointer-events: none;
-  transition: all 0.3s ease;
+  transition: top 0.2s ease-out, left 0.2s ease-out, width 0.2s ease-out, height 0.2s ease-out;
 }
 
 .onboarding-tooltip {
   position: fixed;
   width: 320px;
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
   max-width: calc(100vw - 32px);
   background: white;
   border: 1px solid #e2e8f0;
@@ -286,7 +352,7 @@ function handleOverlayClick(e: MouseEvent) {
   font-size: 12px;
   font-weight: 500;
   color: white;
-  background: #3b82f6;
+  background: var(--workbench-blue);
   border: none;
   border-radius: 6px;
   cursor: pointer;
@@ -316,8 +382,8 @@ function handleOverlayClick(e: MouseEvent) {
 
 .onboarding-btn-text {
   padding: 4px 8px;
-  font-size: 11px;
-  color: #94a3b8;
+  font-size: 12px;
+  color: var(--workbench-muted);
   background: none;
   border: none;
   cursor: pointer;
@@ -334,5 +400,10 @@ function handleOverlayClick(e: MouseEvent) {
 .onboarding-fade-enter-from,
 .onboarding-fade-leave-to {
   opacity: 0;
+}
+
+.onboarding-root :focus-visible { outline: 2px solid var(--workbench-blue); outline-offset: -2px; }
+@media (prefers-reduced-motion: reduce) {
+  .onboarding-root, .onboarding-root * { transition: none !important; }
 }
 </style>

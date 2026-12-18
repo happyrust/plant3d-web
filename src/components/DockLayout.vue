@@ -89,6 +89,7 @@ type DockviewGroupLike = {
 
 type DockviewPanelLike = {
   id: string;
+  readonly view?: { readonly content: { readonly element: HTMLElement } };
   api: {
     close: () => void;
     setActive: () => void;
@@ -109,6 +110,7 @@ type DockApi = {
   getGroup: (id: string) => DockviewGroupLike | undefined;
   toJSON: () => unknown;
   fromJSON: (data: unknown) => void;
+  readonly groups?: DockviewGroupLike[];
   onDidLayoutChange: (cb: () => void) => unknown;
   onDidAddGroup?: (cb: (group: DockviewGroupLike) => void) => unknown;
   onDidRemoveGroup?: (cb: (group: DockviewGroupLike) => void) => unknown;
@@ -576,7 +578,19 @@ function rememberSideZoneSizes() {
   });
 }
 
+function syncGroupFocus(group: DockviewGroupLike) {
+  const container = group.element?.closest<HTMLElement>('.dv-view') ?? group.element;
+  const hidden = !group.api.isVisible;
+  if (container && container.inert !== hidden) container.inert = hidden;
+  // Dockview 的常驻面板渲染在分组外。切换活动分组时它可能短暂恢复原尺寸。
+  for (const panel of group.panels) {
+    const overlay = panel.view?.content?.element?.closest<HTMLElement>('.dv-render-overlay');
+    if (overlay && overlay.inert !== hidden) overlay.inert = hidden;
+  }
+}
+
 function syncSideZonePresence() {
+  for (const group of api.value?.groups ?? []) syncGroupFocus(group);
   sideZones.forEach((zone) => {
     sideZonePresence[zone] = !!findSideZoneGroup(zone);
   });
@@ -668,7 +682,12 @@ function setSideVisibility(zone: SideZoneName, visible: boolean, manual = false)
   } else {
     autoHidden.add(group.id);
   }
+  if (!visible && (group.element?.contains(document.activeElement) ||
+    group.panels.some(panel => panel.view?.content?.element?.contains(document.activeElement)))) {
+    document.querySelector<HTMLElement>('.layout-toggle-btn--' + zone)?.focus({ preventScroll: true });
+  }
   group.api.setVisible(visible);
+  syncGroupFocus(group);
 }
 
 function resizeWorkspace() {

@@ -685,7 +685,7 @@ const severityOptions: { value: import('./annotationTableSorting').AnnotationTab
     @keydown="handleRowKeyNav">
     <!-- Toolbar -->
     <header class="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-2.5 py-1.5">
-      <div v-if="!hideStatusControls || !isCompact" class="min-w-0">
+      <div class="min-w-0" :class="{ 'sr-only': hideStatusControls && isCompact }">
         <h2 class="text-sm font-semibold text-slate-950" :title="subtitle || undefined">批注表格</h2>
         <p v-if="subtitle && !isCompact" class="text-[11px] text-slate-400 truncate" :title="subtitle">{{ subtitle }}</p>
       </div>
@@ -983,7 +983,7 @@ const severityOptions: { value: import('./annotationTableSorting').AnnotationTab
       <!-- Body · Compact: 纵向卡片列表 -->
       <div v-else role="list" class="min-h-32 flex-1 overflow-y-auto"
         data-testid="annotation-table-compact-list">
-        <article v-for="(item, localIdx) in pagedItems"
+        <div v-for="(item, localIdx) in pagedItems"
           :key="`${item.type}:${item.id}`"
           role="listitem"
           tabindex="0"
@@ -1110,7 +1110,7 @@ const severityOptions: { value: import('./annotationTableSorting').AnnotationTab
               :item="item"
               :on-review-action-completed="(result: unknown) => handleReviewActionCompleted(item, result)" />
           </div>
-        </article>
+        </div>
       </div>
 
       <!-- Footer · Pagination -->
