@@ -121,6 +121,8 @@ function state(record: ExternalDimensionRecord) {
   if (reason === 'pipe-far') return props.focus?.reason === 'outside' ? '画面外' : '放大查看';
   if (reason === 'pipe-other') return '切换支管';
   if (reason === 'pipe-single') return '切换查看';
+  if (reason === 'pipe-outside') return '视野外';
+  if (reason === 'short-line') return '视角收起';
   if (reason === 'pipe-density') return '空间不足';
   if (reason === 'pipe-detail') return '按需查看';
   if (reason === 'dense-tag') return '已收纳';
@@ -144,7 +146,7 @@ const folded = computed(() => {
   const counts = new Map<string, number>();
   for (const layout of props.layouts) {
     const reason = layout.derived.lodHidden;
-    if (!reason || !['dense-tag', 'pipe-density', 'pipe-detail', 'pipe-single'].includes(reason)
+    if (!reason || !['dense-tag', 'short-line', 'pipe-outside', 'pipe-density', 'pipe-detail', 'pipe-single'].includes(reason)
       || hidden.value.has(layout.dimensionId)) continue;
     const refno = owners.value.get(layout.dimensionId);
     if (refno && (!props.isolated || props.isolated === refno)) {

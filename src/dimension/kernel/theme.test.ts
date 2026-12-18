@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  resolveTagToneColor,
   resolveDimensionLineDash,
   resolveDimensionStyleRole,
   SOLVESPACE_DIMENSION_THEME,
@@ -193,4 +194,13 @@ describe('resolveDimensionLineDash', () => {
       warn.mockRestore();
     }
   });
+});
+
+it('keeps the white card text dark while its border and leader carry the highlight', () => {
+  const theme = SOLVESPACE_DIMENSION_THEME;
+  for (const role of ['hovered', 'selected'] as const) {
+    expect(resolveTagToneColor(theme, role, 'tag-text')).toBe('#0f172a');
+    expect(resolveTagToneColor(theme, role, 'tag-border')).toBe(theme.colors[role]);
+    expect(resolveTagToneColor(theme, role, 'tag-leader')).toBe(theme.colors[role]);
+  }
 });

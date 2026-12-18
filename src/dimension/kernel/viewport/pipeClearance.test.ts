@@ -886,3 +886,46 @@ describe('pipe overview', () => {
     expect(foldedIds(run(inputs).layouts)).toContain(id);
   });
 });
+
+it('keeps a selected slope clear of its own arrow and restores its short shaft', () => {
+  const input: ExplicitLayoutInput = {
+    ...note('slope'), pipe3d: 'slope', formattedLabel: 'slope -2.1%',
+    lines: [{ from: [-0.1, 0, 0], to: [0.1, 0, 0], part: 'dimension' }],
+    arrowLines: [{ from: [0.1, 0, 0], to: [0, 0.03, 0] }, { from: [0.1, 0, 0], to: [0, -0.03, 0] }],
+  };
+  const layout = layoutViewport([input], ctx, new Map([['slope', 'selected']])).layouts[0]!;
+  expect(lines(layout).some(l => l.part === 'dimension')).toBe(true);
+  const glyph = layout.primitives.find(p => p.kind === 'glyph-run')!;
+  expect(glyph.text).toBe('slope -2.1%');
+  for (const stroke of lines(layout)) expect(intervalInQuad(stroke, glyphQuad(glyph, ctx.font), 4)).toBeNull();
+});
+
+it('places a slope beside its shaft with an external leader in a shallow viewport', () => {
+  const original = createTestProjector();
+  const narrow = {
+    ...ctx,
+    projector: {
+      ...original, heightCssPx: 34,
+      project: (p: Vec3) => ({ ...original.project(p), y: 17 - p[1] * 100 }),
+      unproject: ({ x, y, depth }: { x: number; y: number; depth: number }): Vec3 =>
+        [(x - 200) / 100, (17 - y) / 100, depth],
+    },
+  };
+  const slope: ExplicitLayoutInput = {
+    ...note('slope'), pipe3d: 'slope', formattedLabel: 'slope -2.1%',
+    lines: [{ from: [-0.1, 0, 0], to: [0.1, 0, 0], part: 'dimension' }],
+    arrowLines: [{ from: [0.1, 0, 0], to: [0, 0.04, 0] }, { from: [0.1, 0, 0], to: [0, -0.04, 0] }],
+  };
+  const batch = layoutViewport([slope], narrow, new Map([['slope', 'selected']]));
+  const result = batch.layouts[0]!;
+  const b = result.labelBounds;
+  expect(lines(result).map(line => line.part)).toContain('leader');
+  expect(lines(result).filter(line => line.part === 'arrow')).toHaveLength(2);
+  expect(lines(result).some(line => line.part === 'dimension')).toBe(true);
+  expect(b.y).toBeGreaterThanOrEqual(0);
+  expect(b.y + b.height).toBeLessThanOrEqual(34);
+  const glyph = result.primitives.find(p => p.kind === 'glyph-run')!;
+  for (const line of lines(result)) expect(intervalInQuad(line, glyphQuad(glyph, ctx.font), 4)).toBeNull();
+  expect(batch.hitIndex.hitTest([b.x + b.width / 2, b.y + b.height / 2], 0)?.dimensionId).toBe('slope');
+  expect(reprojectLayouts([result], narrow).layouts[0]!.primitives).toEqual(result.primitives);
+});

@@ -64,6 +64,7 @@ export type ViewportLayoutOptions = Readonly<{
   /** Defaults to `engineering`: no occlusion probing at all. */
   displayMode?: DimensionDisplayMode;
   pipePriority?: readonly string[];
+  pipeProjections?: ReadonlyMap<string, import('../geometry/pipeProjection').PipeProjection>;
 }>;
 
 export function layoutViewport(
@@ -144,7 +145,7 @@ export function layoutViewport(
     : visible;
   // Reserve the measured rows before choosing billboard positions and leader routes.
   const arranged = priority.length
-    ? focusedPipeRows(inputs, priority, decluttered, baseContext, viewport, !!selected, options.obstacles)
+    ? focusedPipeRows(inputs, priority, decluttered, baseContext, viewport, !!selected, options.obstacles, options.pipeProjections)
     : decluttered;
   // Angle groups also need the fixed controls when no tags were requested.
   const obstacles = !tags.length && hasPipes && options.obstacles?.overlays

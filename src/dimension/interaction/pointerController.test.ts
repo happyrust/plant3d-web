@@ -613,3 +613,16 @@ describe('DimensionPointerController', () => {
     expect(statuses).toEqual([null, 'pick-first', 'pick-second', 'place', 'pick-second', 'pick-first', null]);
   });
 });
+
+it('clears a hovered reading on leave and allows the same ID to be hovered again', () => {
+  const viewport = { hitTest: vi.fn(() => ({ dimensionId: 'card', part: 'label' as const, distancePx: 0 })),
+    setHover: vi.fn(), setSelection: vi.fn(), setPreview: vi.fn() };
+  const pointer = new DimensionPointerController({
+    canvas: createCanvas(), viewport, applyCommand: () => ({ ok: true as const }),
+  });
+  pointer.pointerMove(event(70, 95));
+  pointer.clearHover();
+  pointer.pointerMove(event(70, 95));
+  pointer.pointerCancel();
+  expect(viewport.setHover.mock.calls).toEqual([['card'], [null], ['card'], [null]]);
+});
