@@ -1,5 +1,5 @@
 import { intervalInQuad } from '../geometry/inkQuad';
-import { sceneVertex } from '../geometry/sceneGeometry';
+import { makeSceneLine, projectSceneVertex, sceneVertex, sceneVertexAtScreen } from '../geometry/sceneGeometry';
 import { expandRect, rectsOverlap } from '../geometry/screenGeometry';
 
 import { convexQuadsOverlap, declutterAlternates, shiftGlyphsInLayout } from './declutterPolicy';
@@ -18,14 +18,16 @@ type Row = readonly [LayoutResult, ...LayoutResult[]];
 const MAX_NEIGHBOURS = 2;
 const MAX_CHOICES_PER_NEIGHBOUR = 10;
 
-function slopeOffsets({ width, height }: ScreenRect): Vec2[] {
+function* slopeOffsets({ width, height }: ScreenRect): Iterable<Vec2> {
+  yield [0, -height];
+  yield [0, height];
   const shifts: Vec2[] = [];
   for (const step of [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 5.5, 6]) {
-    for (const y of [step * height, -step * height]) {
-      for (const x of [0, -0.25, 0.25, -0.5, 0.5, -1, 1]) shifts.push([x * width, y]);
+    for (const y of [-step * height, step * height]) {
+      for (const x of [0, -0.25, 0.25, -0.5, 0.5, -1, 1]) if (step !== 1 || x) shifts.push([x * width, y]);
     }
   }
-  return shifts.sort((a, b) => Math.hypot(...a) - Math.hypot(...b));
+  yield* shifts.sort((a, b) => Math.hypot(...a) - Math.hypot(...b));
 }
 
 /** Once the slope text leaves the shaft, reinstate the original, untrimmed shaft. */
@@ -84,7 +86,7 @@ export function avoidPipeStrokes(
   ctx: Context, viewport: ScreenRect, targets: readonly Vec2[],
 ): readonly LayoutResult[] {
   const {
-    layouts, byId, pad, current, fixed, register, replace, conflicts, crossesLabel, labelsTouch,
+    layouts, byId, pad, current, fixed, register, replace, conflicts, crossesLabel, labelsTouch, blockedLeader,
   } = pipeObstacles(inputs, visible, ctx, viewport);
   const companions = new Map<string, number[]>();
   const dimensions: number[] = [];
@@ -255,12 +257,19 @@ export function avoidPipeStrokes(
     current.delete(slope);
     const ignore = new Set<LayoutResult>();
     const blocked = conflicts(slope, ignore);
-    if (blocked.size && rectsOverlap(slope.labelBounds, viewport)) {
+    // The index excludes this owner. Test its own arrow and the uncut shaft explicitly.
+    const restored = restoreShaft(input, slope, ctx);
+    const margin = Math.max(pad, strokePadding(ctx) + 4);
+    const obscuresShaft = (candidate: LayoutResult) => {
+      const labels = labelsOf(candidate, ctx);
+      return candidate.primitives.some(p => p.kind === 'line'
+        && labels.some(label => intervalInQuad(p, label.quad, margin)));
+    };
+    if ((blocked.size || obscuresShaft(restored)) && rectsOverlap(slope.labelBounds, viewport)) {
       let fallback: LayoutResult | undefined;
       const original = crossesLabel(slope, ignore, 0);
       // Only the caption changes between candidates. Project the full shaft once,
       // keeping its original visible pieces when restoring it would hit another value.
-      const restored = restoreShaft(input, slope, ctx);
       const preserve = [...crossesLabel(restored, ignore)].some(id => !original.has(id));
       const base = preserve ? slope : restored;
       let limit = Infinity;
@@ -268,10 +277,8 @@ export function avoidPipeStrokes(
         const distance = Math.hypot(...shift);
         if (distance > limit) break;
         const candidate = shiftGlyphsInLayout(base, ...shift);
-        if (!onScreen(candidate.labelBounds, viewport) || conflicts(candidate, ignore, 'cut').size) continue;
-        const labels = labelsOf(candidate, ctx);
-        if (candidate.primitives.some(p => p.kind === 'line'
-          && labels.some(label => intervalInQuad(p, label.quad, pad)))) continue;
+        if (!onScreen(candidate.labelBounds, viewport) || obscuresShaft(candidate)
+          || conflicts(candidate, ignore, 'cut').size) continue;
         // Keep the note next to its own arrow. Prefer a stroke-free position
         // within half a row of the nearest position needing an interior cut.
         if (!fallback) {
@@ -281,6 +288,39 @@ export function avoidPipeStrokes(
         if (!preserve && conflicts(candidate, ignore, 'move').size) continue;
         layouts[i] = candidate;
         break;
+      }
+      // In a shallow view every vertical shift may clip the caption. Attach
+      // a horizontal callout to the tail, leaving the measured direction intact.
+      if (layouts[i] === slope && !fallback && !preserve) {
+        const shaft = restored.scenePrimitives.find(p => p.kind === 'scene-line' && p.part === 'dimension');
+        if (shaft?.kind === 'scene-line') {
+          const from = projectSceneVertex(shaft.from, ctx.projector);
+          const tip = projectSceneVertex(shaft.to, ctx.projector);
+          const side = from[0] <= tip[0] ? -1 : 1;
+          const box = restored.labelBounds;
+          const cy = Math.max(box.height / 2, Math.min(viewport.height - box.height / 2, from[1]));
+          for (const dy of [0, -1, 1, -2, 2]) {
+            for (const dir of [side, -side]) {
+              const y = cy + dy * box.height;
+              const x = from[0] + dir * (box.width / 2 + 32);
+              const shifted = shiftGlyphsInLayout(restored, x - box.x - box.width / 2, y - box.y - box.height / 2);
+              if (!onScreen(shifted.labelBounds, viewport) || conflicts(shifted, ignore, 'move').size) continue;
+              const to: Vec2 = [x - dir * (box.width / 2 + margin), y];
+              if (blockedLeader({ from, to }, ignore)) continue;
+              // Do not double back through the arrowhead on the opposite side.
+              if (dir !== side && dy === 0) continue;
+              const leader = makeSceneLine(shaft.from,
+                sceneVertexAtScreen(shaft.from.anchor, to, ctx.projector), 'leader', shaft.styleRole);
+              const candidate = projectLayoutSnapshot({
+                ...shifted, scenePrimitives: [...shifted.scenePrimitives, leader],
+              }, ctx);
+              if (obscuresShaft(candidate)) continue;
+              fallback = candidate;
+              break;
+            }
+            if (fallback) break;
+          }
+        }
       }
       if (layouts[i] === slope) layouts[i] = fallback ?? withConflicts(slope, blocked);
     }
