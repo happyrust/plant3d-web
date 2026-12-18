@@ -881,31 +881,31 @@ export class DimensionViewport {
       }, Math.ceil(decision.retryIn));
     }
     if (decision && !decision.state.selected && this.focus.has(this.selectionId)) this.setSelection(null);
-    const visible = decision ? inputs.filter(item => !decision.hidden.has(item.id)).map(item =>
-      decision.reveal.has(item.id) && 'lines' in item ? { ...item, lod: undefined, canGroup: false } : item) : inputs;
     const projector = this.projector;
-    const layout = (entries: typeof visible) => layoutViewport(entries, {
-      projector,
-      font: this.input.font,
-      theme: this.theme,
-      format: this.format,
-    }, interactions, {
-      pipePriority: decision?.priority,
-      pipeProjections: decision?.projections,
-      obstacles: this.input.obstacles,
-      occlusion: this.input.occlusion,
-      displayMode: this.displayMode,
-    });
-    let batch = layout(visible);
-    // Optional engineering groups may fill spare space, never the last length slot.
-    // Retry once as a length-only frame, keeping explicit filters and selection intact.
-    if (decision?.state.mode === 'branch' && decision.reveal.size && decision.projections.size
-      && !batch.layouts.some(row => row.primitives.length && decision.projections.has(row.dimensionId))) {
-      const retained = visible.filter(item => !decision.reveal.has(item.id));
-      const retry = layout(retained);
-      if (retry.layouts.some(row => row.primitives.length && decision.projections.has(row.dimensionId))) {
+    const layout = () => {
+      const visible = decision ? inputs.filter(item => !decision.hidden.has(item.id)).map(item =>
+        decision.reveal.has(item.id) && 'lines' in item ? { ...item, lod: undefined, canGroup: false } : item) : inputs;
+      return layoutViewport(visible, {
+        projector,
+        font: this.input.font,
+        theme: this.theme,
+        format: this.format,
+      }, interactions, {
+        pipePriority: decision?.priority,
+        pipeProjections: decision?.projections,
+        obstacles: this.input.obstacles,
+        occlusion: this.input.occlusion,
+        displayMode: this.displayMode,
+      });
+    };
+    let batch = layout();
+    if (decision && !decision.state.selected && decision.reveal.size) {
+      const conflict = batch.layouts.some(l => l.derived.pipeConflicts?.length);
+      const lostLength = batch.layouts.some(l => l.derived.lodHidden === 'pipe-density'
+        && decision.priority.includes(l.dimensionId) && !decision.reveal.has(l.dimensionId));
+      if (conflict || lostLength) {
         for (const id of decision.reveal) decision.hidden.set(id, 'pipe-density');
-        batch = retry;
+        batch = layout();
       }
     }
     const layoutCompletedAt = performance.now();

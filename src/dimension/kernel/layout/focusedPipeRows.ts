@@ -257,8 +257,9 @@ export function focusedPipeRows(
 
   const output = [...layouts];
   let space: Space = { labels: [...(obstacles?.overlays?.() ?? [])], strokes: [] };
+  const pendingRows = new Set(rows.map(row => row.id));
   for (const item of layouts) {
-    if (rows.some(row => row.id === item.dimensionId)) continue;
+    if (pendingRows.has(item.dimensionId)) continue;
     if (item.labelBounds.width) space.labels.push(item.labelBounds);
     space.strokes.push(...strokesOf(item));
   }

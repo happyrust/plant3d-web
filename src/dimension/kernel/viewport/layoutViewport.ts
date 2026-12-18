@@ -143,18 +143,17 @@ export function layoutViewport(
       return [[x, y] as const];
     }))
     : visible;
-  // Reserve the length rows before positioning engineering detail cards.
-  // A late tag may use spare space but must not displace the main reading.
-  const measured = priority.length
+  // Reserve the measured rows before choosing billboard positions and leader routes.
+  const arranged = priority.length
     ? focusedPipeRows(inputs, priority, decluttered, baseContext, viewport, !!selected, options.obstacles, options.pipeProjections)
     : decluttered;
   // Angle groups also need the fixed controls when no tags were requested.
   const obstacles = !tags.length && hasPipes && options.obstacles?.overlays
     ? { overlays: options.obstacles.overlays().filter(o => o.width > 0 && o.height > 0) }
-    : collectTagObstacles(measured, tags, baseContext.projector, options.obstacles);
+    : collectTagObstacles(arranged, tags, baseContext.projector, options.obstacles);
   const placed = resolveLabelCollisions(
     placeTagBillboards(
-      measured,
+      arranged,
       tags,
       obstacles,
       baseContext.theme.tag,
