@@ -1206,6 +1206,7 @@ let dimensionSystem: DimensionSystem | null = null;
 let offDimensionReviewBinding: (() => void) | null = null;
 let offDimensionSelectionBinding: (() => void) | null = null;
 let offPipeFocusBinding: (() => void) | null = null;
+const pipeFocusHint = ref('');
 let offDimensionHoverBinding: (() => void) | null = null;
 let offLocalDimensionAutosave: (() => void) | null = null;
 /**
@@ -1253,6 +1254,26 @@ function updateDimensionHoverTooltip(dimensionId: string | null): void {
     ? lastDimensionPointerCss!.y
     : Math.min(Math.max(12, labelBounds!.y - 6), Math.max(12, rect!.height - 64));
   if (external) {
+    if (layout.derived.tag && rect && hasVisibleBounds) {
+      // A reference card already contains the full value. Keep the inspector
+      // out of its body, or omit it when neither side has room.
+      const { x, y, width, height } = labelBounds;
+      const right = x + width + 12;
+      const left = x - 292;
+      const beside = right + 280 <= rect.width ? right : left >= 0 ? left : null;
+      const below = y + height + 12;
+      const above = y - 86;
+      const other = below + 74 <= rect.height ? below : above >= 0 ? above : null;
+      if (beside === null && other === null) {
+        dimensionHoverTooltip.value = null;
+        return;
+      }
+      dimensionHoverTooltip.value = {
+        x: beside ?? anchorX, y: beside === null ? other! : Math.min(y, Math.max(0, rect.height - 74)),
+        label: external.sourceLabel, valueText, followPointer: false,
+      };
+      return;
+    }
     dimensionHoverTooltip.value = {
       x: anchorX,
       y: anchorY,
@@ -1295,9 +1316,9 @@ function onDimensionHoverPointerMove(ev: PointerEvent): void {
 
 function onDimensionHoverPointerLeave(): void {
   pointerInsideDimensionCanvas = false;
-  if (dimensionHoverTooltip.value?.followPointer) {
-    dimensionHoverTooltip.value = null;
-  }
+  lastDimensionPointerCss = null;
+  dimensionSystem?.pointer.clearHover();
+  dimensionHoverTooltip.value = null;
 }
 let localDimensionAutosaveTimer: ReturnType<typeof setTimeout> | null = null;
 let localDimensionAutosaveRunning = false;
@@ -3471,6 +3492,12 @@ async function initializeDimensionViewport(): Promise<void> {
   });
   let tintedScene: DtxCompatViewer['scene'] | undefined;
   let tintKey = '';
+  let lastPipe: string | null = null;
+  let hintTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearPipeHint = () => {
+    clearTimeout(hintTimer);
+    pipeFocusHint.value = '';
+  };
   const stopFocus = result.system.viewport.subscribeLayouts(() => {
     const scene = compatViewerRef.value?.scene;
     const focus = result.system.viewport.getPipeFocus();
@@ -3485,6 +3512,8 @@ async function initializeDimensionViewport(): Promise<void> {
     tintKey = key;
     tintedScene = scene;
     if (!scene || !subject) {
+      lastPipe = null;
+      clearPipeHint();
       scene?.setPipeFocus(null);
       return;
     }
@@ -3498,10 +3527,20 @@ async function initializeDimensionViewport(): Promise<void> {
         other.add(node);
       }
     }
-    scene.setPipeFocus(subject, [...other], nodes, [...members]);
+    const highlighted = scene.setPipeFocus(subject, [...other], nodes, [...members]);
+    if ((lastPipe && lastPipe !== subject) || (!highlighted && lastPipe !== subject)) {
+      clearPipeHint();
+      pipeFocusHint.value = subject;
+      hintTimer = setTimeout(clearPipeHint, 1800);
+    }
+    lastPipe = subject;
   });
-  const stopRegistry = result.system.externalRegistry.subscribe(() => { tintKey = ''; });
+  const stopRegistry = result.system.externalRegistry.subscribe(() => {
+    tintKey = '';
+    result.system.pointer.clearHover();
+  });
   offPipeFocusBinding = () => {
+    clearPipeHint();
     stopFocus();
     stopRegistry();
     tintedScene?.setPipeFocus(null);
@@ -6278,6 +6317,8 @@ onMounted(async () => {
   attachToolsInput();
   canvas.addEventListener('pointermove', onDimensionHoverPointerMove, true);
   canvas.addEventListener('pointerleave', onDimensionHoverPointerLeave, true);
+  canvas.addEventListener('pointercancel', onDimensionHoverPointerLeave, true);
+  window.addEventListener('blur', onDimensionHoverPointerLeave);
   window.addEventListener('popstate', handleMbdLocationChange);
   await initializeDimensionViewport();
   requestRender();
@@ -6307,6 +6348,8 @@ onUnmounted(() => {
   dimensionHoverTooltip.value = null;
   mainCanvas.value?.removeEventListener('pointermove', onDimensionHoverPointerMove, true);
   mainCanvas.value?.removeEventListener('pointerleave', onDimensionHoverPointerLeave, true);
+  mainCanvas.value?.removeEventListener('pointercancel', onDimensionHoverPointerLeave, true);
+  window.removeEventListener('blur', onDimensionHoverPointerLeave);
   offViewerRightClickMenu?.();
   offViewerRightClickMenu = null;
   closeMeasurementContextMenu();
@@ -6987,6 +7030,11 @@ onUnmounted(() => {
         </div>
       </div>
 
+      <div v-if="pipeFocusHint && modelUnitCompareState?.viewMode !== 'split'"
+        class="pointer-events-none absolute left-3 top-3 rounded bg-slate-900/90 px-3 py-1 text-xs text-white"
+        style="z-index: 944" role="status" data-testid="pipe-focus-hint">
+        当前支管 {{ pipeFocusHint }}
+      </div>
       <div v-if="dimensionHoverTooltip && modelUnitCompareState?.viewMode !== 'split'"
         class="pointer-events-none absolute max-w-[26rem] rounded-md border border-border bg-background/95 px-2.5 py-1.5 text-xs text-foreground shadow-md backdrop-blur"
         :style="{ left: `${dimensionHoverTooltip.x}px`, top: `${dimensionHoverTooltip.y}px`, zIndex: 945 }"

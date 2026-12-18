@@ -218,7 +218,12 @@ export class DimensionPointerController {
     return CONSUMED;
   }
 
+  clearHover(): void {
+    if (!this.disposed) this.setHover(null);
+  }
+
   pointerCancel(): PointerDispatchResult {
+    this.clearHover();
     if (this.disposed || !this.activeSession) return NOT_CONSUMED;
     this.activeSession.cancel();
     this.activeSession = null;
