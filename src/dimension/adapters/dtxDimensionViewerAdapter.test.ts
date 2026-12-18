@@ -25,6 +25,42 @@ function baseInput(container: Element | null) {
 }
 
 describe('createDtxDimensionViewerAdapter', () => {
+  it('正视经旋转平移的角弧，并选择更靠近观察点的一侧', () => {
+    const camera = new PerspectiveCamera();
+    const transform = new Matrix4().makeRotationZ(Math.PI / 2)
+      .scale(new Vector3(0.001, 0.001, 0.001)).setPosition(5, 7, 3);
+    const back = vi.fn(() => true);
+    const focusWorldAnglePlane = vi.fn<(center: Vector3, direction: Vector3, radius: number) => typeof back>(() => back);
+    const adapter = createDtxDimensionViewerAdapter({
+      ...baseInput(null), getCamera: () => camera, getMillimetresToScene: () => transform, focusWorldAnglePlane,
+    });
+    const arc = { center: [1, 2, 3], normal: [1, 0, 0], radiusM: 0.07,
+      startAngle: 0, endAngle: Math.PI / 2, part: 'dimension' } as const;
+    camera.position.set(4, 5, 7);
+    const restore = adapter.focusAnglePlane!(arc);
+    expect(focusWorldAnglePlane).toHaveBeenCalledOnce();
+    const [center, normal, radius] = focusWorldAnglePlane.mock.calls[0]!;
+    expect(center.distanceTo(new Vector3(3, 8, 6))).toBeLessThan(1e-9);
+    expect(normal.distanceTo(new Vector3(0, -1, 0))).toBeLessThan(1e-9);
+    expect(radius).toBeCloseTo(0.07);
+    expect(restore?.()).toBe(true);
+    camera.position.set(4, 9, 7);
+    const stale = adapter.focusAnglePlane!({ ...arc, endAngle: 1e-7 });
+    const second = focusWorldAnglePlane.mock.calls[1]!;
+    expect(second[1].distanceTo(new Vector3(0, 1, 0))).toBeLessThan(1e-9);
+    transform.setPosition(0, 0, 0);
+    expect(stale?.()).toBe(false);
+    expect(back).toHaveBeenCalledOnce();
+    expect(adapter.focusAnglePlane!({ ...arc, radiusM: 0 })).toBeNull();
+    expect(adapter.focusAnglePlane!({ ...arc, normal: [0, 0, 0] })).toBeNull();
+    expect(adapter.focusAnglePlane!({ ...arc, endAngle: 0 })).toBeNull();
+    expect(adapter.focusAnglePlane!({ ...arc, startAngle: undefined })).toBeNull();
+    expect(adapter.focusAnglePlane!({ ...arc, endAngle: Number.NaN })).toBeNull();
+    transform.makeScale(0, 1, 1);
+    expect(adapter.focusAnglePlane!(arc)).toBeNull();
+    expect(focusWorldAnglePlane).toHaveBeenCalledTimes(2);
+  });
+
   it('focuses the selected design box in scene space after scaling, rotation and recentering', () => {
     const focusWorldBounds = vi.fn();
     const transform = new Matrix4().makeRotationZ(Math.PI / 2)

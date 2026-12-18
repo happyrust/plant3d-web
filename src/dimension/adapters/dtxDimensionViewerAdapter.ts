@@ -1,8 +1,9 @@
-import { Box3, Matrix4, Vector3, type Camera } from 'three';
+import { Box3, Matrix3, Matrix4, Vector3, type Camera } from 'three';
 
 import type { DimensionViewerAdapter } from '../facade/createDimensionSystem';
 import type {
   DesignBox,
+  ExplicitArcInput,
   LayoutObstacle,
   OcclusionProbeHints,
   ScreenRect,
@@ -144,6 +145,9 @@ export function createDtxDimensionViewerAdapter(input: Readonly<{
   requestRender: () => void;
   focusWorldBounds?: (box: Box3) => void;
   focusPipeWorldBounds?: (box: Box3, unitsPerMetre: number) => void;
+  focusWorldAnglePlane?: (
+    center: Vector3, eyeDirection: Vector3, radius: number, unitsPerMetre: number,
+  ) => (() => boolean) | null;
   getDpr?: () => number;
   /** Loaded model objects; omitted = billboard tags do not know about component boxes. */
   getDtxLayer?: () => DtxObjectBoundsSource | null | undefined;
@@ -226,6 +230,24 @@ export function createDtxDimensionViewerAdapter(input: Readonly<{
       };
     },
     requestRender: input.requestRender,
+    ...(input.focusWorldAnglePlane ? {
+      focusAnglePlane: (arc: ExplicitArcInput) => {
+        const camera = input.getCamera();
+        const transform = getDesignToWorld();
+        if (!camera || !transform.determinant()
+          || arc.startAngle === undefined || arc.endAngle === undefined
+          || !Number.isFinite(arc.endAngle - arc.startAngle) || arc.startAngle === arc.endAngle) return null;
+        const center = new Vector3(...arc.center).applyMatrix4(transform);
+        const normal = new Vector3(...arc.normal).applyNormalMatrix(new Matrix3().getNormalMatrix(transform));
+        const units = transform.getMaxScaleOnAxis();
+        const radius = arc.radiusM * units;
+        if (!(radius > 0) || !(normal.lengthSq() > 0) || !Number.isFinite(radius + center.length())) return null;
+        if (camera.position.clone().sub(center).dot(normal) < 0) normal.negate();
+        const restore = input.focusWorldAnglePlane?.(center, normal, radius, units);
+        if (!restore) return null;
+        return () => camera === input.getCamera() && transform.equals(getDesignToWorld()) && restore();
+      },
+    } : {}),
     ...(input.focusPipeWorldBounds ? {
       focusPipeBounds: ({ min, max }: DesignBox) => {
         const transform = getDesignToWorld();
