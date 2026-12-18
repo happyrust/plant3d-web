@@ -1,10 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { PerspectiveCamera, OrthographicCamera, Matrix4 } from 'three';
+
 import { DEFAULT_DIMENSION_FORMAT } from '../kernel/format';
+import { segmentLengthInsideRect, segmentsCross } from '../kernel/geometry/obstacleGeometry';
 import { createTestFont, createTestProjector } from '../kernel/testUtils';
 import { SOLVESPACE_DIMENSION_THEME } from '../kernel/theme';
 
 import { DimensionViewport } from './dimensionViewport';
+import { ThreeViewportProjector } from './threeViewportProjector';
 
 import type { ExternalDimensionRecord } from '../adapters/normalizeExternalDimensions';
 import type { ExplicitLayoutInput } from '../kernel/types';
@@ -287,6 +291,7 @@ describe('近景标注排版', () => {
     expect(ids()).toEqual(['wide']);
     const row = viewport.getLayouts()[0]!;
     expect(row.scenePrimitives[0]).toMatchObject({ from: { anchor: spec.from }, to: { anchor: spec.to } });
+    expect(row.primitives.filter(p => p.kind === 'marker' && p.part === 'pipe-endpoint')).toHaveLength(2);
     const b = row.labelBounds;
     expect(b.y).toBeGreaterThanOrEqual(0);
     expect(b.y + b.height).toBeLessThanOrEqual(400);
@@ -342,4 +347,189 @@ describe('近景标注排版', () => {
     flush();
     expect(ids()).toEqual(['tip']);
   });
+});
+
+describe('AMS 管道判读回归', () => {
+  const small = (id: string, x: number, width: number, y = 0) => record(id, 'p', y, {
+    formattedLabel: '6.55',
+    dimension3d: { from: [x, y, 0], to: [x + width, y, 0], direction: [0, 1, 0], surfaceM: 0.02, row: 0 },
+  });
+
+  it('所有测点跨度都小于 20 CSS 像素时，只给中心一条可选的单引线', () => {
+    const { viewport, ids, flush, zoom } = setup([small('far', 0.5, 0.08), small('near', 0, 0.03)]);
+    expect(ids()).toEqual(['near']);
+    const [far, near] = viewport.getLayouts();
+    expect(far!.derived.lodHidden).toBe('short-line');
+    expect(far!.hitRegions).toHaveLength(0);
+    expect(near!.primitives.filter(s => s.kind === 'line' && s.part === 'leader')).toHaveLength(1);
+    expect(near!.primitives.filter(s => s.kind === 'line' && s.part === 'extension')).toHaveLength(0);
+    const b = near!.labelBounds;
+    expect(viewport.hitTest([b.x + b.width / 2, b.y + b.height / 2], 0)?.dimensionId).toBe('near');
+    viewport.activateDimension('far');
+    flush();
+    expect(ids()).toEqual(['far']);
+    viewport.leavePipeSegment();
+    flush();
+    zoom(260);
+    expect(ids()).toEqual(['far']);
+    zoom(32);
+    expect(ids()).toEqual([]);
+  });
+
+  it('完全轴视时保留真实测量值，测点重合也不伪造两支箭头', () => {
+    const spec = { from: [0, 0, -0.4], to: [0, 0, 0.4], direction: [0, 1, 0], surfaceM: 0.02, row: 0 } as const;
+    const { viewport, ids } = setup([record('axis', 'a', 0, { dimension3d: spec, formattedLabel: '800' })]);
+    expect(ids()).toEqual(['axis']);
+    const layout = viewport.getLayouts()[0]!;
+    expect(layout.derived.formattedLabel).toBe('800');
+    expect(layout.scenePrimitives.filter(s => s.kind === 'scene-triangle')).toHaveLength(1);
+    const glyph = layout.primitives.find(s => s.kind === 'glyph-run');
+    expect(glyph?.text).toBe('800');
+    expect(glyph?.rotationRad ?? 0).toBe(0);
+  });
+
+  it('裁剪穿过近远平面的长管，双端出屏保留整段标记和来源读数', () => {
+    const spec = { from: [0, -9, -2], to: [0, 9, 2], direction: [1, 0, 0], surfaceM: 0.03, row: 0 } as const;
+    const { viewport, ids } = setup([record('tall', 'a', 0, { dimension3d: spec, formattedLabel: '18439.09' })]);
+    expect(ids()).toEqual(['tall']);
+    const row = viewport.getLayouts()[0]!;
+    expect(row.derived.formattedLabel).toBe('18439.09');
+    expect(row.primitives.filter(s => s.kind === 'glyph-run').map(s => s.text)).toEqual(['18439.09', '整段']);
+    expect(row.scenePrimitives.some(s => s.kind === 'scene-triangle')).toBe(false);
+    expect(row.labelBounds.y + row.labelBounds.height / 2).toBeCloseTo(200);
+  });
+
+  it('优先保证无遮挡的主尺寸，交叉且不能错层时收起低优先级尺寸', () => {
+    const { viewport } = setup([small('a', -1, 2), record('b', 'p', 0, {
+      dimension3d: { from: [0, -1, 0], to: [0, 1, 0], direction: [1, 0, 0], surfaceM: 0.05, row: 0 },
+    })]);
+    const lines = viewport.getLayouts().map(l => l.primitives.filter(p => p.kind === 'line'));
+    expect(lines[0]!.length).toBeGreaterThan(0);
+    expect(lines[0]!.some(a => a.part !== 'arrow' && lines[1]!.some(b => b.part !== 'arrow' && segmentsCross(a, b)))).toBe(false);
+  });
+});
+
+it.each([1, 2])('三维投影裁剪相机背后的端点，DPR %s 下同一段仍能定位', dpr => {
+  const spec = { from: [0, 0, 2], to: [0.5, 0, -3], direction: [0, 1, 0], surfaceM: 0.03, row: 0 } as const;
+  const { viewport, ids, flush } = setup([record('crossing', 'pipe', 0, { dimension3d: spec })]);
+  for (const camera of [new PerspectiveCamera(30, 1, 0.01, 50), new OrthographicCamera(-1, 1, 1, -1, 0.01, 50)]) {
+    viewport.setProjector(new ThreeViewportProjector({
+      camera, widthCssPx: 400, heightCssPx: 400, designToWorld: new Matrix4(), dpr,
+    }));
+    viewport.flushProjection();
+    flush();
+    expect(ids()).toEqual(['crossing']);
+    const layout = viewport.getLayouts()[0]!;
+    expect(layout.scenePrimitives.filter(s => s.kind === 'scene-triangle')).toHaveLength(1);
+    const b = layout.labelBounds;
+    expect(viewport.hitTest([b.x + b.width / 2, b.y + b.height / 2], 0)?.dimensionId).toBe('crossing');
+  }
+});
+
+it('收起短段不修改手动显隐，转回侧视后恢复可见链，并且视野外没有可点选的图元', () => {
+  const a = record('main', 'b');
+  const b = record('second', 'b', 0.5);
+  const c = record('third', 'b', -0.5);
+  const { registry, ids, viewport, flush, zoom } = setup([a, b, c], 150);
+  registry.setHidden('third', true);
+  flush();
+  const p = createTestProjector(150);
+  viewport.setProjector({ ...p, project: ([x, y, z]) => p.project([x / 100, y, z]) });
+  viewport.flushProjection();
+  flush();
+  expect(ids()).toEqual(['main']);
+  expect(viewport.getLayouts().find(l => l.dimensionId === 'second')?.derived.lodHidden).toBe('short-line');
+  zoom(150);
+  expect(ids()).toEqual(['main', 'second']);
+  expect(registry.snapshot.hiddenIds.has('third')).toBe(true);
+  viewport.setProjector({ ...p, project: ([x, y, z]) => p.project([x + 20, y, z]) });
+  viewport.flushProjection();
+  flush();
+  expect(ids()).toEqual([]);
+  expect(viewport.getLayouts().every(l => l.derived.lodHidden === 'pipe-outside'
+    && l.hitRegions.length === 0 && !l.scenePrimitives.length)).toBe(true);
+});
+
+it('一条完整且够长的主尺寸优先于中心短段，收纳项仍可逐项选中', () => {
+  const tiny = record('tiny', 'p', 0, {
+    formattedLabel: '6.55',
+    dimension3d: { from: [0, 0, 0], to: [0.00655, 0, 0], direction: [0, 1, 0], surfaceM: 0.02, row: 0 },
+  });
+  const { ids, viewport, flush } = setup([tiny, record('long', 'p', 0.6)]);
+  expect(ids()).toEqual(['long']);
+  viewport.activateDimension('tiny');
+  flush();
+  expect(ids()).toEqual(['tiny']);
+  expect(viewport.getLayouts()[0]?.derived.formattedLabel).toBe('6.55');
+  expect(viewport.getLayouts()[0]?.primitives.filter(g => g.kind === 'line' && g.part === 'leader')).toHaveLength(1);
+  viewport.leavePipeSegment();
+  flush();
+  expect(ids()).toEqual(['long']);
+});
+
+describe('管道自动排版和工程明细共存', () => {
+  const length = (id: string, y: number, filtered = false) => ({
+    ...record(id, 'pipe', y, {
+      formattedLabel: '6.55',
+      dimension3d: { from: [0, y, 0], to: [0.00655, y, 0], direction: [0, 1, 0], surfaceM: 0.01, row: 0 },
+    }), pipeFiltered: filtered,
+  });
+  const elbow: ExternalDimensionRecord = {
+    ...record('elbow', 'pipe', 0, {
+      pipe3d: 'tag', dimension3d: undefined, formattedLabel: '45°',
+      tag: { style: 'card', target: [0, 0, 0], lines: [{ text: '45°' }] },
+    }),
+    pipeInfo: { kind: '弯头' },
+  };
+
+  it('全部为极短尺寸时优先留一条引线，仍可主动查看弯头并退出', () => {
+    const { ids, viewport, flush } = setup([elbow, length('short', 0)], 300);
+    expect(ids()).toEqual(['short']);
+    viewport.activateDimension('elbow');
+    flush();
+    expect(ids()).toEqual(['elbow']);
+    viewport.leavePipeSegment();
+    flush();
+    expect(ids()).toEqual(['short']);
+  });
+
+  it('显式选择多条极短尺寸时，各自有独立的引线和命中区域', () => {
+    const { ids, viewport } = setup([length('a', 0, true), length('b', 0.6, true)], 200);
+    expect(ids()).toEqual(['a', 'b']);
+    for (const l of viewport.getLayouts()) {
+      expect(l.primitives.some(p => p.kind === 'line' && p.part === 'leader')).toBe(true);
+      const b = l.labelBounds;
+      expect(viewport.hitTest([b.x + b.width / 2, b.y + b.height / 2], 0)?.dimensionId).toBe(l.dimensionId);
+    }
+  });
+
+  it('给近景标牌留出独立的空间，主尺寸和标牌都可定位', () => {
+    const { ids, viewport } = setup([record('main', 'pipe'), elbow], 200);
+    expect(ids()).toContain('main');
+    expect(ids()).toContain('elbow');
+    const [main, card] = viewport.getLayouts();
+    const b = card!.labelBounds;
+    for (const p of main!.primitives) {
+      if (p.kind === 'line') expect(segmentLengthInsideRect(p, b)).toBe(0);
+    }
+    expect(viewport.hitTest([b.x + b.width / 2, b.y + b.height / 2], 0)?.dimensionId).toBe('elbow');
+  });
+});
+
+it('近景细节遮挡最后一条主尺寸时，自动让出位置并保留手动查看入口', () => {
+  const detail: ExternalDimensionRecord = {
+    ...record('slope-in-view', 'p', 0, {
+      pipe3d: 'slope', dimension3d: undefined, formattedLabel: 'slope 1%',
+      lines: [{ from: [-0.1, 0, 0], to: [0.1, 0, 0], part: 'dimension' }],
+    }),
+    pipeInfo: { kind: '坡度' },
+  };
+  const { viewport, ids, flush } = setup([record('main', 'p'), detail], 210);
+  expect(ids()).toContain('main');
+  viewport.activateDimension('slope-in-view');
+  flush();
+  expect(ids()).toEqual(['slope-in-view']);
+  viewport.leavePipeSegment();
+  flush();
+  expect(ids()).toContain('main');
 });

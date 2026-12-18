@@ -98,7 +98,13 @@ export function placePipeCaptions(
     // A value several rows away from its arc needs a leader to disambiguate it.
     const detached = (m: LayoutResult) => !onScreen(m.labelBounds, viewport)
       || Math.hypot(...(m.derived.declutter?.shiftPx ?? [0, 0])) > 6 * glyph.capHeightPx;
-    const needsLeader = group.length > 1 && group.some(detached);
+    const apart = (m: LayoutResult) => {
+      const a = first.labelBounds, b = m.labelBounds;
+      return Math.hypot(Math.max(0, a.x - b.x - b.width, b.x - a.x - a.width),
+        Math.max(0, a.y - b.y - b.height, b.y - a.y - a.height)) > 2 * glyph.capHeightPx;
+    };
+    const needsLeader = group.length > 1 && (group.some(detached)
+      || (glyph.styleRole === 'selected' && group.some(apart)));
     if (!space && needsLeader) {
       const compact = compactAngle(group, ctx, viewport, grid, ignore, obstacles.overlays);
       if (compact) return commit(compact);

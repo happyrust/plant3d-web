@@ -418,10 +418,8 @@ export function resolveDimensionColor(
 }
 
 /**
- * Colour of a tag stroke / fill: the fill is always the tag body colour, an
- * interaction role (hovered / selected) keeps its highlight on every stroke,
- * and otherwise the tag palette decides. Shared by the scene painter and the
- * SVG export so both draw the same tag.
+ * Keep text readable against the card fill. Highlight its frame and leader
+ * using the same palette in the scene painter and SVG.
  */
 export function resolveTagToneColor(
   theme: DimensionTheme,
@@ -429,12 +427,11 @@ export function resolveTagToneColor(
   tone: SceneTone,
 ): string {
   if (tone === 'tag-fill') return theme.tag.fillColor;
+  if (tone === 'tag-text') return theme.tag.textColor;
   if (styleRole === 'hovered' || styleRole === 'selected') {
     return theme.colors[styleRole];
   }
   switch (tone) {
-    case 'tag-text':
-      return theme.tag.textColor;
     case 'tag-muted-text':
       return theme.tag.mutedTextColor;
     case 'tag-border':

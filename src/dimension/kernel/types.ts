@@ -406,6 +406,7 @@ export type ExplicitLodHiddenReason =
   | 'pipe-single'
   | 'pipe-density'
   | 'pipe-detail'
+  | 'pipe-outside'
   | 'dense-tag'
   | 'short-line'
   | 'overlap';

@@ -883,17 +883,31 @@ export class DimensionViewport {
     if (decision && !decision.state.selected && this.focus.has(this.selectionId)) this.setSelection(null);
     const visible = decision ? inputs.filter(item => !decision.hidden.has(item.id)).map(item =>
       decision.reveal.has(item.id) && 'lines' in item ? { ...item, lod: undefined, canGroup: false } : item) : inputs;
-    const batch = layoutViewport(visible, {
-      projector: this.projector,
+    const projector = this.projector;
+    const layout = (entries: typeof visible) => layoutViewport(entries, {
+      projector,
       font: this.input.font,
       theme: this.theme,
       format: this.format,
     }, interactions, {
       pipePriority: decision?.priority,
+      pipeProjections: decision?.projections,
       obstacles: this.input.obstacles,
       occlusion: this.input.occlusion,
       displayMode: this.displayMode,
     });
+    let batch = layout(visible);
+    // Optional engineering groups may fill spare space, never the last length slot.
+    // Retry once as a length-only frame, keeping explicit filters and selection intact.
+    if (decision?.state.mode === 'branch' && decision.reveal.size && decision.projections.size
+      && !batch.layouts.some(row => row.primitives.length && decision.projections.has(row.dimensionId))) {
+      const retained = visible.filter(item => !decision.reveal.has(item.id));
+      const retry = layout(retained);
+      if (retry.layouts.some(row => row.primitives.length && decision.projections.has(row.dimensionId))) {
+        for (const id of decision.reveal) decision.hidden.set(id, 'pipe-density');
+        batch = retry;
+      }
+    }
     const layoutCompletedAt = performance.now();
     this.lastLayoutProjector = this.projector;
     this.pendingStyleIds.clear();

@@ -109,7 +109,9 @@ describe('三维管道聚焦着色', () => {
     expect(layer.getObjectColor(c)).toEqual(orange);
     scene.setPipeFocus('1_9', ids);
     expect(layer.getObject(a)?.hasColorOverride).toBe(false);
-    scene.setPipeFocus('1_1', ids, []);
+    expect(scene.setPipeFocus('1_1', ids, ['1_1'])).toBe(true);
+    expect(layer.getObjectColor(a)?.getHexString()).toBe('007076');
+    expect(scene.setPipeFocus('1_1', ids, [])).toBe(false);
     expect(layer.getObject(a)?.hasColorOverride).toBe(false);
   });
 });

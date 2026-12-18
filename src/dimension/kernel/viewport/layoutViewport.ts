@@ -64,6 +64,7 @@ export type ViewportLayoutOptions = Readonly<{
   /** Defaults to `engineering`: no occlusion probing at all. */
   displayMode?: DimensionDisplayMode;
   pipePriority?: readonly string[];
+  pipeProjections?: ReadonlyMap<string, import('../geometry/pipeProjection').PipeProjection>;
 }>;
 
 export function layoutViewport(
@@ -142,13 +143,18 @@ export function layoutViewport(
       return [[x, y] as const];
     }))
     : visible;
+  // Reserve the length rows before positioning engineering detail cards.
+  // A late tag may use spare space but must not displace the main reading.
+  const measured = priority.length
+    ? focusedPipeRows(inputs, priority, decluttered, baseContext, viewport, !!selected, options.obstacles, options.pipeProjections)
+    : decluttered;
   // Angle groups also need the fixed controls when no tags were requested.
   const obstacles = !tags.length && hasPipes && options.obstacles?.overlays
     ? { overlays: options.obstacles.overlays().filter(o => o.width > 0 && o.height > 0) }
-    : collectTagObstacles(decluttered, tags, baseContext.projector, options.obstacles);
+    : collectTagObstacles(measured, tags, baseContext.projector, options.obstacles);
   const placed = resolveLabelCollisions(
     placeTagBillboards(
-      decluttered,
+      measured,
       tags,
       obstacles,
       baseContext.theme.tag,
@@ -160,10 +166,7 @@ export function layoutViewport(
   const refined = hasPipes
     ? placePipeCaptions(inputs, placed, tags, baseContext, viewport, obstacles)
     : placed;
-  const auto = priority.length
-    ? focusedPipeRows(inputs, priority, refined, baseContext, viewport, !!selected, options.obstacles)
-    : refined;
-  const cleared = hasPipes ? clearPipeText(inputs, auto, baseContext, viewport) : auto;
+  const cleared = hasPipes ? clearPipeText(inputs, refined, baseContext, viewport) : refined;
   // Inspection (S4): once every record has its final geometry, ask the host
   // which of them sit behind model geometry; the painter fades those.
   const layouts = options.displayMode === 'inspection' && options.occlusion
