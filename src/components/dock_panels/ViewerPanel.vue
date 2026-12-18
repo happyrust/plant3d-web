@@ -1305,6 +1305,44 @@ let dimensionMountDisposed = false;
 let dimensionInitializationVersion = 0;
 const dimensionViewerAdapter = createDtxDimensionViewerAdapter({
   getCamera: () => dtxViewerRef.value?.camera,
+  focusWorldAnglePlane: (center, eyeDirection, radius, unitsPerMetre) => {
+    const viewer = dtxViewerRef.value;
+    const canvas = mainCanvas.value;
+    if (!viewer || !canvas || isModelUnitSplitCompareReady()) return null;
+    const { camera, controls } = viewer;
+    const height = canvas.clientHeight;
+    const shortestSide = Math.min(canvas.clientWidth, height);
+    if (!shortestSide) return null;
+    const focal = height / (2 * Math.tan(camera.getEffectiveFOV() * Math.PI / 360));
+    // Keep the arc centred, with space for the legs and both direction notes.
+    const distance = Math.min(
+      focal * unitsPerMetre / (PIPE_DISPLAY_POLICY.enter * 1.12),
+      Math.max(0.1 * unitsPerMetre, radius * focal / (0.24 * shortestSide)),
+    );
+    if (!Number.isFinite(distance) || distance <= 0) return null;
+    const previousEye = camera.position.clone();
+    const previousTarget = controls.target.clone();
+    const aim = (position: Vector3, target: Vector3) => {
+      supersedeCameraIntents();
+      const damping = controls.enableDamping;
+      controls.enableDamping = false;
+      try {
+        controls.update();
+        viewer.flyTo(position, target, { duration: 0 });
+      } finally {
+        controls.enableDamping = damping;
+      }
+      viewer.syncDynamicNearPlane(sceneBaseNearM);
+      camera.far = Math.max(camera.far, position.distanceTo(target) + radius);
+      camera.updateProjectionMatrix();
+    };
+    aim(center.clone().addScaledVector(eyeDirection, distance), center);
+    return () => {
+      if (dtxViewerRef.value !== viewer || isModelUnitSplitCompareReady()) return false;
+      aim(previousEye, previousTarget);
+      return true;
+    };
+  },
   focusPipeWorldBounds: (box, unitsPerMetre) => {
     const viewer = dtxViewerRef.value;
     if (!viewer) return;
@@ -2824,7 +2862,7 @@ function attachPicking() {
     if (moved) return;
     // pointerdown 被尺寸 overlay 捕获阶段消费（点中了尺寸图形）：本次点击不做场景拾取——
     // 否则 up 落在尺寸/空白上，GPU 拾取未命中，会把尺寸绑定刚选中的目标构件又清掉。
-    if (!down) return;
+    if (!down || dimensionSystem?.pointer.ownsClick(e)) return;
     // 分屏只认左键单击（down 为 null 已在上面拦掉）
     if (splitReady && e.button !== 0) return;
 
@@ -3438,6 +3476,9 @@ async function initializeDimensionViewport(): Promise<void> {
   // 测量草稿进行中落点优先：暂停尺寸的悬停/左键选中（E3D 心智）。
   result.system.pointer.setInteractionGate(
     () => !xeokitMeasurementToolsRef.value?.currentMeasurement.value,
+  );
+  result.system.pointer.setCameraDragGate(
+    () => (!store.toolMode.value || store.toolMode.value === 'none') && !isModelUnitSplitCompareReady(),
   );
   // 反向选择绑定：场景中点选尺寸图形 → 选中对应 xeokit 测量记录；
   // BRAN 净距标注（external，不挂测量记录）点中 = 拾取目标构件，跟点模型本体同一套选中路径。
@@ -4564,7 +4605,8 @@ onMounted(async () => {
     {
       enabled: true,
       longPressDelay: 300,
-      allowLongPress: () => !store.toolMode.value || store.toolMode.value === 'none',
+      allowLongPress: () => (!store.toolMode.value || store.toolMode.value === 'none')
+        && !dimensionSystem?.pointer.hasPendingClick,
       resolveSelectedBounds: (target) => {
         const compat = compatViewerRef.value;
         if (!compat) return null;
