@@ -881,19 +881,31 @@ export class DimensionViewport {
       }, Math.ceil(decision.retryIn));
     }
     if (decision && !decision.state.selected && this.focus.has(this.selectionId)) this.setSelection(null);
-    const visible = decision ? inputs.filter(item => !decision.hidden.has(item.id)).map(item =>
-      decision.reveal.has(item.id) && 'lines' in item ? { ...item, lod: undefined, canGroup: false } : item) : inputs;
-    const batch = layoutViewport(visible, {
-      projector: this.projector,
-      font: this.input.font,
-      theme: this.theme,
-      format: this.format,
-    }, interactions, {
-      pipePriority: decision?.priority,
-      obstacles: this.input.obstacles,
-      occlusion: this.input.occlusion,
-      displayMode: this.displayMode,
-    });
+    const layout = () => {
+      const visible = decision ? inputs.filter(item => !decision.hidden.has(item.id)).map(item =>
+        decision.reveal.has(item.id) && 'lines' in item ? { ...item, lod: undefined, canGroup: false } : item) : inputs;
+      return layoutViewport(visible, {
+        projector: this.projector,
+        font: this.input.font,
+        theme: this.theme,
+        format: this.format,
+      }, interactions, {
+        pipePriority: decision?.priority,
+        obstacles: this.input.obstacles,
+        occlusion: this.input.occlusion,
+        displayMode: this.displayMode,
+      });
+    };
+    let batch = layout();
+    if (decision && !decision.state.selected && decision.reveal.size) {
+      const conflict = batch.layouts.some(l => l.derived.pipeConflicts?.length);
+      const lostLength = batch.layouts.some(l => l.derived.lodHidden === 'pipe-density'
+        && decision.priority.includes(l.dimensionId) && !decision.reveal.has(l.dimensionId));
+      if (conflict || lostLength) {
+        for (const id of decision.reveal) decision.hidden.set(id, 'pipe-density');
+        batch = layout();
+      }
+    }
     const layoutCompletedAt = performance.now();
     this.lastLayoutProjector = this.projector;
     this.pendingStyleIds.clear();

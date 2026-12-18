@@ -250,6 +250,30 @@ describe('管道视距与聚焦', () => {
 });
 
 describe('近景标注排版', () => {
+  it('已摆好的同级读数为后续长度保留净空', () => {
+    const pipe = record('main', 'p');
+    const { viewport, registry, flush } = setup([pipe], 160);
+    const frame = viewport.getDisplayFrame()!;
+    const b = frame.layouts[0]!.labelBounds;
+    const at = frame.projector.unproject({ x: b.x + b.width / 2, y: b.y + b.height / 2, depth: 0 });
+    const label = { ...record('value', 'p', 0, {
+      pipe3d: 'slope', dimension3d: undefined, labelAnchor: at,
+      lines: [], formattedLabel: '89.71°',
+    }), pipeFiltered: true };
+    registry.replaceSource('mbd', [{ ...pipe, pipeFiltered: true }, label]);
+    flush();
+    const [length, caption] = viewport.getLayouts();
+    expect(length!.primitives.length).toBeGreaterThan(0);
+    expect(caption!.primitives.length).toBeGreaterThan(0);
+    const a = length!.labelBounds, c = caption!.labelBounds;
+    expect(a.x + a.width <= c.x || c.x + c.width <= a.x
+      || a.y + a.height <= c.y || c.y + c.height <= a.y).toBe(true);
+    for (const item of [length!, caption!]) {
+      const r = item.labelBounds;
+      expect(viewport.hitTest([r.x + r.width / 2, r.y + r.height / 2], 1)?.dimensionId).toBe(item.dimensionId);
+    }
+  });
+
   it('连续短段对齐同侧，过滤拥挤标注，选中项目能再次取消', () => {
     const rows = Array.from({ length: 9 }, (_, i) => {
       const x = (i - 4.5) * 0.4;
