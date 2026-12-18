@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { branchPorts, portDimension } from './branchPort';
+import { branchPorts, portDimension, valveDimension, valveDirections } from './branchPort';
 
 import type { ElementPtsetResponse } from '@/api/genModelV1Api';
 
@@ -56,6 +56,39 @@ describe('支口目录点核验', () => {
       if (broken === 3) m.points.push(m.points[2]!);
       if (broken === 4) m.points[2]!.dir = [1, 0, 0];
       expect(branchPorts('1_1', version, d)).toEqual({ ports: [], skipped: 1 });
+    }
+  });
+});
+
+describe('阀门目录方向', () => {
+  it('把旋转后的 P3 单位方向、交点、定位目标分开，平移不改变方向', () => {
+    const data = sample();
+    data.members![0]!.noun = 'VALV';
+    data.members![0]!.points[2]!.bore = null;
+    const result = valveDirections('1_1', version, data);
+    expect(result.skipped).toBe(0);
+    expect(result.directions[0]).toMatchObject({
+      component: '1_2', origin: [100, 200, 300], direction: [-1, 0, 0], p3: [80, 200, 300],
+    });
+    expect(valveDimension(result.directions[0]!).layout).toMatchObject({ tag: { target: [0.08, 0.2, 0.3] } });
+  });
+
+  it('带通径、缺失、离轴、反向和变换损坏不推算，三通不算阀门', () => {
+    expect(valveDirections('1_1', version, sample()).directions).toEqual([]);
+    for (const kind of ['bore', 'absent', 'missing', 'skew', 'reverse', 'duplicate', 'transform', 'parallel']) {
+      const data = sample();
+      const member = data.members![0]!;
+      member.noun = 'VALV';
+      const p3 = member.points[2]!;
+      if (kind !== 'bore') p3.bore = null;
+      if (kind === 'absent') Reflect.deleteProperty(p3, 'bore');
+      if (kind === 'missing') member.points.pop();
+      if (kind === 'skew') p3.pt[2] = 4;
+      if (kind === 'reverse') p3.dir[1] = -1;
+      if (kind === 'duplicate') member.points.push(p3);
+      if (kind === 'transform') member.world_transform[0] = NaN;
+      if (kind === 'parallel') member.points[1]!.dir = [-1, 0, 0];
+      expect(valveDirections('1_1', version, data)).toEqual({ directions: [], skipped: 1 });
     }
   });
 });
