@@ -3,7 +3,7 @@ import {
   convexHull, rectPolygonOverlapArea, segmentLengthInsideRect, segmentsCross, type ScreenSegment,
 } from '../geometry/obstacleGeometry';
 import { MIN_PIPE_SPAN_PX, projectPipeSegment, type PipeProjection } from '../geometry/pipeProjection';
-import { makeFilledSceneArrow, makeSceneLine, sceneGlyph, sceneVertexAtScreen } from '../geometry/sceneGeometry';
+import { makeFilledSceneArrow, makeSceneLine, projectSceneVertex, sceneGlyph, sceneVertexAtScreen } from '../geometry/sceneGeometry';
 import { rectsOverlap } from '../geometry/screenGeometry';
 import { add2, dot2, scale2, sub2 } from '../vec';
 
@@ -21,6 +21,17 @@ type Reading = PipeProjection & {
   axis: Vec2; radius: number; rank: number;
 };
 type Space = { labels: ScreenRect[]; strokes: ScreenSegment[] };
+
+// Shared witness lines can meet a baseline at the measured end. Only reject
+// a crossing that is interior to both strokes, not a joint in a chain.
+function crossesInside(a: ScreenSegment, b: ScreenSegment): boolean {
+  if (!segmentsCross(a, b)) return false;
+  const u = sub2(a.to, a.from), v = sub2(b.to, b.from), d = sub2(b.from, a.from);
+  const det = u[0] * v[1] - u[1] * v[0];
+  const t = (d[0] * v[1] - d[1] * v[0]) / det;
+  const z = (d[0] * u[1] - d[1] * u[0]) / det;
+  return Math.min(t, 1 - t) * length(u) > 3 && Math.min(z, 1 - z) * length(v) > 3;
+}
 type Proposal = { layout: LayoutResult; score: number; space: Space };
 
 const length = (v: Vec2) => Math.hypot(v[0], v[1]);
@@ -87,6 +98,9 @@ function groupRows(rows: Reading[]) {
     for (const row of group) {
       for (const other of pending) {
         if (Math.abs(dot2(first.axis, other.axis)) < 0.985) continue;
+        if (row.chainId && other.chainId && row.chainId !== other.chainId) continue;
+        if (row.chainId && row.chainId === other.chainId && row.chainSeq != null && other.chainSeq != null
+          && Math.abs(row.chainSeq - other.chainSeq) > 1) continue;
         const adjacent = [row.spec.from, row.spec.to].some(point =>
           [other.spec.from, other.spec.to].some(p => Math.hypot(p[0] - point[0], p[1] - point[1], p[2] - point[2]) < 1e-4));
         if (!adjacent) continue;
@@ -94,7 +108,8 @@ function groupRows(rows: Reading[]) {
         pending.delete(other);
       }
     }
-    groups.push(group.sort((a, b) => a.rank - b.rank));
+    groups.push(group.sort((a, b) => a.rank === 0 || b.rank === 0 ? a.rank - b.rank
+      : (a.chainSeq ?? a.rank) - (b.chainSeq ?? b.rank) || a.rank - b.rank));
   }
   return groups;
 }
@@ -142,12 +157,26 @@ function propose(
       continue;
     }
     const point = sceneVertexAtScreen(at, tip, ctx.projector);
+    if (role === 'pipe-selected') {
+      base.push({
+        kind: 'scene-marker', at: sceneVertexAtScreen(at, original, ctx.projector),
+        shape: 'circle', radiusPx: 4, part: 'pipe-endpoint', styleRole: role,
+      });
+    }
     const inset = Math.min(r.radius + 3, Math.max(0, dot2(sub2(tip, original), normal) - 24));
     base.push(makeSceneLine(sceneVertexAtScreen(at, offset(original, normal, inset), ctx.projector),
       sceneVertexAtScreen(at, offset(tip, normal, 6), ctx.projector), 'extension', role));
     base.push(makeFilledSceneArrow(point, scale2(along, direction * (outside ? -1 : 1)), arrow, 15, role));
     if (outside) base.push(makeSceneLine(point,
       sceneVertexAtScreen(at, offset(tip, along, -direction * (arrow + 8)), ctx.projector), 'dimension', role));
+  }
+  // Reject an obstructed baseline once, before trying every text position.
+  for (const item of base) {
+    if (!space.strokes.length && !space.labels.length) break;
+    if (item.kind !== 'scene-line') continue;
+    const line = { from: projectSceneVertex(item.from, ctx.projector), to: projectSceneVertex(item.to, ctx.projector) };
+    if (space.strokes.some(other => crossesInside(line, other))
+      || space.labels.some(box => segmentLengthInsideRect(line, box))) return;
   }
   // Under perspective the midpoint of the projected endpoints may be well
   // outside the viewport even when the measured pipe fills the screen.
@@ -184,6 +213,7 @@ function propose(
     if (leader) {
       const delta = sub2(at, leader);
       const tail = offset(at, delta, -Math.min(0.9, (height + 6) / length(delta)));
+      if (space.strokes.some(line => crossesInside({ from: leader, to: tail }, line))) continue;
       scene.push(makeSceneLine(sceneVertexAtScreen(anchor, leader, ctx.projector),
         sceneVertexAtScreen(anchor, tail, ctx.projector), 'leader', role));
     }
@@ -200,12 +230,11 @@ function propose(
     const occupied = labelsOf(layout, ctx);
     if (!occupied.length || occupied.some(label => strokes.some(line => touches(line, label, 2)))) continue;
     const covered = bodies.reduce((area, polygon) => area + rectPolygonOverlapArea(box, polygon), 0);
-    const crosses = strokes.reduce((sum, line) => sum + space.strokes.filter(s => segmentsCross(line, s)).length, 0);
-    const score = index * 5 + 30 * crosses + 100 * covered / (box.width * box.height);
+    const score = index * 5 + 100 * covered / (box.width * box.height);
     if (!best || score < best.score) best = { layout, score, space: {
       labels: [...space.labels, box], strokes: [...space.strokes, ...strokes],
     } };
-    if (!score) break;
+    if (!score || (best && best.score <= (index + 1) * 5)) break;
   }
   return best;
 }
@@ -256,30 +285,31 @@ export function focusedPipeRows(
         const items: LayoutResult[] = [];
         for (const r of group) {
           const candidate = propose(r, axis, normal, level, height, role, ctx, viewport, slot, bodies);
-          if (!candidate) continue;
+          if (!candidate) {
+            if (r.rank === 0) break;
+            continue;
+          }
           items.push(candidate.layout);
           score += candidate.score;
           slot = candidate.space;
         }
-        if (!best || items.length > best.items.length || (items.length === best.items.length && score < best.score)) {
+        if (items.length && (!best || items.length > best.items.length || (items.length === best.items.length && score < best.score))) {
           best = { items, score, space: slot };
         }
       }
-      if (best?.items.length === group.length && best.score === 0) break;
+      if (best?.items.length === group.length && best.score <= extra * 0.25 + 8) break;
     }
     // Large pipe surfaces can fill the viewport at close range. Only if the
     // outside row has no fit, draw a shorter extension over the model.
     if (!best?.items.length && !output.some(item => priority.includes(item.dimensionId) && item.primitives.length)) {
-      for (const r of group) {
-        for (const side of [1, -1]) {
-          const normal: Vec2 = [axis[1] * side, -axis[0] * side];
-          const level = Math.max(dot2(r.a, normal), dot2(r.b, normal)) + 48;
-          const candidate = propose(r, axis, normal, level, height, role, ctx, viewport, space, bodies);
-          if (candidate && (!best?.items.length || candidate.score < best.score)) {
-            best = { items: [candidate.layout], score: candidate.score, space: candidate.space };
-          }
+      const r = first;
+      for (const side of [1, -1]) {
+        const normal: Vec2 = [axis[1] * side, -axis[0] * side];
+        const level = Math.max(dot2(r.a, normal), dot2(r.b, normal)) + 48;
+        const candidate = propose(r, axis, normal, level, height, role, ctx, viewport, space, bodies);
+        if (candidate && (!best?.items.length || candidate.score < best.score)) {
+          best = { items: [candidate.layout], score: candidate.score, space: candidate.space };
         }
-        if (best?.items.length) break;
       }
     }
     if (!best?.items.length && first.rank === 0) {

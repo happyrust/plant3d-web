@@ -18,14 +18,16 @@ type Row = readonly [LayoutResult, ...LayoutResult[]];
 const MAX_NEIGHBOURS = 2;
 const MAX_CHOICES_PER_NEIGHBOUR = 10;
 
-function slopeOffsets({ width, height }: ScreenRect): Vec2[] {
+function* slopeOffsets({ width, height }: ScreenRect): Iterable<Vec2> {
+  yield [0, -height];
+  yield [0, height];
   const shifts: Vec2[] = [];
   for (const step of [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 5.5, 6]) {
     for (const y of [-step * height, step * height]) {
-      for (const x of [0, -0.25, 0.25, -0.5, 0.5, -1, 1]) shifts.push([x * width, y]);
+      for (const x of [0, -0.25, 0.25, -0.5, 0.5, -1, 1]) if (step !== 1 || x) shifts.push([x * width, y]);
     }
   }
-  return shifts.sort((a, b) => Math.hypot(...a) - Math.hypot(...b));
+  yield* shifts.sort((a, b) => Math.hypot(...a) - Math.hypot(...b));
 }
 
 /** Once the slope text leaves the shaft, reinstate the original, untrimmed shaft. */

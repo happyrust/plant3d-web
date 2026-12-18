@@ -9,6 +9,7 @@ export const MIN_PIPE_SPAN_PX = 20;
 
 export type PipeProjection = {
   a: Vec2; b: Vec2; start: Vec3; end: Vec3;
+  chainId?: string; chainSeq?: number;
   at: Vec3; span: number; cutStart: boolean; cutEnd: boolean;
 };
 

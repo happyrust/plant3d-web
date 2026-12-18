@@ -219,7 +219,7 @@ export class PipeFocus {
     for (const row of this.rows.values()) {
       const reason = outside.has(row.id) && (!current || current.subject === row.mbdSubjectRefno)
         ? 'pipe-outside' : !current ? 'pipe-far' : current.subject !== row.mbdSubjectRefno ? 'pipe-other'
-        : single ? 'pipe-single' : row.layout.tag ? 'dense-tag' : secondary(row) ? 'secondary-far' : 'pipe-detail';
+          : single ? 'pipe-single' : row.layout.tag ? 'dense-tag' : secondary(row) ? 'secondary-far' : 'pipe-detail';
       hidden.set(row.id, reason);
     }
     const priority: string[] = [];
@@ -246,7 +246,7 @@ export class PipeFocus {
           continue;
         }
         priority.push(row.id);
-        if (projection) projections.set(row.id, projection);
+        if (projection) projections.set(row.id, { ...projection, chainId: row.chainId, chainSeq: row.chainSeq });
         hidden.delete(row.id);
       }
       for (const row of this.groups.get(current.subject)!) {

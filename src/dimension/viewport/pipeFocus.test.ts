@@ -1,5 +1,6 @@
-import { PerspectiveCamera, OrthographicCamera, Matrix4 } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { PerspectiveCamera, OrthographicCamera, Matrix4 } from 'three';
 
 import { DEFAULT_DIMENSION_FORMAT } from '../kernel/format';
 import { segmentsCross } from '../kernel/geometry/obstacleGeometry';
@@ -211,6 +212,7 @@ describe('近景标注排版', () => {
     expect(ids()).toEqual(['wide']);
     const row = viewport.getLayouts()[0]!;
     expect(row.scenePrimitives[0]).toMatchObject({ from: { anchor: spec.from }, to: { anchor: spec.to } });
+    expect(row.primitives.filter(p => p.kind === 'marker' && p.part === 'pipe-endpoint')).toHaveLength(2);
     const b = row.labelBounds;
     expect(b.y).toBeGreaterThanOrEqual(0);
     expect(b.y + b.height).toBeLessThanOrEqual(400);
