@@ -132,6 +132,48 @@ describe('管道视距与聚焦', () => {
     expect(ids()).toEqual(['a']);
   });
 
+  it('显式筛选不依赖主长度，近景显示所有匹配组，退出单项恢复筛选', () => {
+    const items = Array.from({ length: 8 }, (_, i) => ({
+      ...record('a' + i, 'p', i * 0.3 - 1, {
+        dimension3d: undefined, pipe3d: 'slope', textHeightM: 0.002,
+        lod: { tier: 'detail' as const }, formattedLabel: i + '%',
+        lines: [{ from: [-0.4, i * 0.3 - 1, 0], to: [0.4, i * 0.3 - 1, 0], part: 'dimension' }],
+      }), pipeFiltered: true,
+    }));
+    const { viewport, ids, flush, zoom, registry } = setup(items, 120);
+    expect(ids()).toEqual(items.map(item => item.id));
+    viewport.activateDimension('a2');
+    flush();
+    expect(ids()).toEqual(['a2']);
+    viewport.leavePipeSegment();
+    flush();
+    expect(ids()).toHaveLength(8);
+    registry.setHidden('a4', true);
+    flush();
+    expect(ids()).not.toContain('a4');
+    zoom(55);
+    expect(ids()).toEqual([]);
+    zoom(125);
+    expect(ids()).toHaveLength(7);
+  });
+
+  it('保留穿越画布的筛选辅助线，区分画外、过远与手动隐藏', () => {
+    const item = { ...record('flow', 'p', 0, {
+      pipe3d: undefined, dimension3d: undefined, formattedLabel: '', labelAnchor: [8, 0, 0],
+      lines: [{ from: [-5, 0, 0], to: [5, 0, 0], part: 'dimension' }],
+    }), pipeFiltered: true, pipeAuxiliary: true };
+    const { viewport, ids, registry, flush, zoom } = setup([item], 120);
+    expect(ids()).toEqual(['flow']);
+    zoom(50);
+    expect(viewport.getPipeFocus()?.reason).toBe('distance');
+    registry.replaceSource('mbd', [record('off', 'p', 20)]);
+    zoom(120);
+    expect(viewport.getPipeFocus()?.reason).toBe('outside');
+    registry.setHidden('off', true);
+    flush();
+    expect(ids()).toEqual([]);
+  });
+
   it('仅保留辅助线的管道包在远景仍不可见', () => {
     const auxiliary = { ...record('aid', 'p', 0, {
       pipe3d: undefined, dimension3d: undefined, formattedLabel: '',
