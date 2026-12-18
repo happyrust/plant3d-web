@@ -1376,6 +1376,7 @@ function act(
         :records="externalRecords" :subjects="pipeSubjects" :isolated="isolatedPipe" :focus="pipeFocus"
         :hidden-ids="hiddenExternalIds"
         :selected-id="selectedId" :layouts="viewportLayouts" @back="viewerContext.dimensionSystem.value?.viewport.leavePipeSegment()"
+        @fit="viewerContext.dimensionSystem.value?.focusVisiblePipes()"
         @locate="locateExternal" @isolate="isolatePipe" />
       <!--
         已生效的 BRAN 逐枚列出：单值时就只有一枚，与旧版「输入框里一个值」的观感接近；
@@ -1657,6 +1658,10 @@ function act(
           </button>
         </span>
       </div>
+      <p v-if="mbdKindFilter && !mbdRecordCount && mbdDiagnostics.sources.some(s => s.empty === false && !s.loadError && !s.deleted && !s.deduplicatedInto && !s.skipped.length)"
+        role="status">
+        当前筛选没有匹配的标注，请更换类别或恢复全部。
+      </p>
       <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1">
         <label v-for="kind in MBD_KINDS"
           :key="kind"
