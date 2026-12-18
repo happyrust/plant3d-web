@@ -5,7 +5,7 @@ import BranchPorts from './BranchPorts.vue';
 
 const api = vi.hoisted(() => ({ load: vi.fn(), replace: vi.fn(), select: vi.fn(), focus: vi.fn(), current: vi.fn() }));
 const version = { dbnum: 7, sesno: 4, databases: [{ dbnum: 7, sesno: 4, db_type: 'DESI' }] };
-const source = () => ({ sources: [{ refno: '1_1', sourceVersion: version, supportAxisVerified: false,
+const source = () => ({ sources: [{ refno: '1_1', sourceVersion: version, designMillimetres: false,
   isolines: [{ index: 0, members: ['1_2', '1_3'], od_mm: 20, cheight_mm: 1 }] }] });
 const snapshot = shallowRef(source());
 const system = shallowRef({
@@ -118,7 +118,7 @@ describe('临时支口定位', () => {
     expect(host.textContent).toContain('坐标系未核实');
     expect(api.load).not.toHaveBeenCalled();
     const next = source();
-    next.sources[0]!.supportAxisVerified = true;
+    next.sources[0]!.designMillimetres = true;
     snapshot.value = next;
     await nextTick();
     let complete!: (data: typeof payload) => void;

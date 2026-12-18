@@ -586,11 +586,9 @@ export function createMbdExternalSync(
             layoutMode: payload.meta.layout_mode ?? null,
             sourceVersion: payload.meta.source_version ?? null,
             isolines: payload.meta.isolines ?? [],
-            ...(pipe && payload.meta.isolines?.length ? {
-              supportAxisVerified: payload.meta.geometry_space === 'source_mm'
-                && payload.meta.source_to_design?.length === 16
-                && payload.meta.source_to_design.every((v, i) => v === (i === 15 ? 1 : i % 5 === 0 ? 0.001 : 0)),
-            } : {}),
+            designMillimetres: payload.meta.geometry_space === 'source_mm'
+              && payload.meta.source_to_design?.length === 16
+              && payload.meta.source_to_design.every((v, i) => v === (i === 15 ? 1 : i % 5 === 0 ? 0.001 : 0)),
             coverage: payload.meta.coverage ?? null,
             annotationType: payload.annotation_type ?? null,
             subject: payload.subject ?? null,

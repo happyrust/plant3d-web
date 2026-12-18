@@ -42,7 +42,7 @@ async function load(mode: 'ports' | 'valves' | 'supports') {
   const version = source.value?.sourceVersion;
   const system = dimensionSystem.value;
   if (!version || !system) return;
-  if (mode === 'supports' && !source.value?.supportAxisVerified) {
+  if (mode === 'supports' && !source.value?.designMillimetres) {
     status.value = '直段与目录点的坐标系未核实，无法计算支吊点中心距。';
     return;
   }
