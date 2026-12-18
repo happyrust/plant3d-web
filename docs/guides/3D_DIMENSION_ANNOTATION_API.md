@@ -49,7 +49,7 @@
 }
 ```
 
-`overlayCanvas` 必须与 `inputCanvas` 的 CSS 尺寸和位置完全一致。不要给覆盖层开启指针事件；尺寸系统会在 `inputCanvas` 的捕获阶段自动注册四个指针监听器。
+`overlayCanvas` 必须与 `inputCanvas` 的 CSS 尺寸和位置完全一致。不要给覆盖层开启指针事件；尺寸系统会在 `inputCanvas` 的捕获阶段自动注册指针监听器。
 
 ### 创建 DTX 尺寸系统
 
@@ -398,12 +398,14 @@ const candidate = {
 - `pointermove`
 - `pointerup`
 - `pointercancel`
+- `pointerleave`
 
-有活动编辑会话或命中尺寸时，系统会调用 `preventDefault()` 和 `stopImmediatePropagation()`；未消费时事件继续交给查看器旋转、选择等逻辑。因此：
+尺寸层消费事件时调用 `preventDefault()` 和 `stopImmediatePropagation()`。宿主无需再次转发指针事件。
 
-- 不需要把原生指针事件再手工转发给 `system.pointer`。
-- 宿主自己的捕获阶段监听器若注册得更早，仍可能先收到事件。
-- 尺寸命中会优先于后续注册的普通模型拾取逻辑。
+- 右键平移、中键缩放，创建尺寸时也能操作相机，不会拾点或提交。
+- 导航态下，在只读标注上按住左键可旋转相机。指针移动始终不超过 3 CSS 像素时，抬起才选中该标注。再次单击管道尺寸会返回支管。
+- 在可编辑的标签、尺寸线、角弧和引线上按下左键可立即开始拖动。工具模式及分屏对比保留原有的按下选中行为。
+- 接入相机拖动时，用 `pointer.setCameraDragGate` 指定可旋转的场景。相机要收到完整的按下和抬起事件。宿主在 `pointerup` 处理里检查 `pointer.ownsClick(event)`，避免点选穿透到模型。长按设置旋转中心时跳过 `pointer.hasPendingClick` 的手势。
 
 ## 创建和管理用户尺寸
 
@@ -1165,6 +1167,10 @@ type CreateDimensionSystemResult =
 | --- | --- |
 | `start(session)` | 启动编辑会话并取消旧会话 |
 | `setEditSessionFactory(factory)` | 为命中的现有尺寸创建编辑会话 |
+| `setInteractionGate(gate)` | 控制悬停和选中，保留活动编辑会话 |
+| `setCameraDragGate(gate)` | 允许在只读尺寸上拖动相机 |
+| `ownsClick(event)` | 当前抬起事件是否已用于选中尺寸 |
+| `hasPendingClick` | 是否有待判定的只读尺寸单击 |
 | `setCommitResultHandler(handler)` | 统一处理提交失败或异常 |
 | `pointerMove/Down/Up()` | 原生事件入口；facade 已自动绑定 |
 | `pointerCancel()` | 取消活动会话 |

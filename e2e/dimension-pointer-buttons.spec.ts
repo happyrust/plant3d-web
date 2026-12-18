@@ -1,18 +1,4 @@
-/**
- * 尺寸图形不拦相机（#205）。两组：尺寸只认主键、不拦别人的拖动；只读标注上按住左键拖是转视角、原地抬起才是选中。
- *
- * 尺寸层在画布上用捕获阶段接指针事件，接下来的就 `stopImmediatePropagation()`，相机收不到。它原先判断接不接时
- * 不看是哪个键、有没有键按着：右键、中键按在标注上相机动不了，用户尺寸的标签会被右键、中键拖走，创建过程中
- * 右键、中键单击算一次拾点，相机旋转经过标注时那几步移动被吃掉。
- *
- * 场景是 primitives demo，不依赖后端：一条用户线性尺寸（拾两点再放置），外加一条同一对点、摆在另一侧的只读外部尺寸。
- * 量法是真实的 `page.mouse` 输入加相机位姿，不比截图。
- *
- * 创建中左键按住再拖相机不动，由 `dtx-view-focus.spec.ts` 守着，不在这里。
- *
- * 第二组的来由：只读标注拖不动，尺寸层却在按下时就把事件拿走，按住拖什么都不发生。标注一密，画布上大半是标签卡片，
- * 相机没地方起拖。现在导航态下这一下留给相机，抬起时没挪过才算单击；工具模式下照旧。
- */
+/** 在 primitives 场景创建同一对端点的可编辑与只读尺寸，验证真实鼠标手势和相机位姿。 */
 import { expect, test, type Page } from '@playwright/test';
 
 import { DEMO_URL, waitForDemoReady } from './helpers/cloudOutlineScene';
@@ -86,7 +72,7 @@ const selectedDimension = (page: Page): Promise<string | null> => page.evaluate(
 
 /** 场景里选中的构件 */
 const selectedObjects = (page: Page): Promise<string[]> => page.evaluate(
-  () => [...((window as any).__xeokitViewer?.scene?.selectedObjectIds ?? [])],
+  () => [...(window as any).__xeokitViewer.__dtxSelection.getSelected()],
 );
 
 /** 长按记下的旋转中心；没有记是 null */

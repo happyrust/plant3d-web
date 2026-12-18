@@ -25,6 +25,7 @@ export function createDimensionViewerBindings(input: Readonly<{
     pointerMove: PointerHandler;
     pointerUp: PointerHandler;
     pointerCancel: () => PointerDispatchResult;
+    cancelPendingClick?: () => void;
     dispose?: () => void;
   }>;
   getCamera: () => Camera | null;
@@ -61,6 +62,9 @@ export function createDimensionViewerBindings(input: Readonly<{
     consume(input.pointer.pointerCancel(), event);
   };
 
+  const onPointerLeave = (): void => input.pointer.cancelPendingClick?.();
+
+  input.mainCanvas.addEventListener('pointerleave', onPointerLeave, true);
   input.mainCanvas.addEventListener('pointerdown', onPointerDown, true);
   input.mainCanvas.addEventListener('pointermove', onPointerMove, true);
   input.mainCanvas.addEventListener('pointerup', onPointerUp, true);
@@ -93,6 +97,7 @@ export function createDimensionViewerBindings(input: Readonly<{
     },
     dispose(): void {
       if (disposed) return;
+      input.mainCanvas.removeEventListener('pointerleave', onPointerLeave, true);
       input.mainCanvas.removeEventListener('pointerdown', onPointerDown, true);
       input.mainCanvas.removeEventListener('pointermove', onPointerMove, true);
       input.mainCanvas.removeEventListener('pointerup', onPointerUp, true);
