@@ -49,9 +49,18 @@ async function setPose(page: Page, pose: Pose): Promise<void> {
   await page.evaluate((to) => {
     const w = window as any;
     const viewer = w.__dtxViewer;
-    viewer.camera.position.fromArray(to.pos);
-    viewer.controls.target.fromArray(to.target);
-    viewer.controls.update();
+    // 还原相机前先清空上一轮拖动留下的阻尼，避免它混入下一次手势。
+    const controls = viewer.controls;
+    const damping = controls.enableDamping;
+    controls.enableDamping = false;
+    try {
+      controls.update();
+      viewer.camera.position.fromArray(to.pos);
+      controls.target.fromArray(to.target);
+      controls.update();
+    } finally {
+      controls.enableDamping = damping;
+    }
     w.__viewerContext.dimensionSystem.value.notifyViewerChanged();
   }, pose);
   await page.waitForTimeout(700);
@@ -228,7 +237,13 @@ async function openSceneWithDimensions(page: Page): Promise<Scene> {
     }]);
     return record.id as string;
   }, READ_ONLY_ID);
-  await page.waitForTimeout(600);
+  // 等两个尺寸同时进入已发布帧，避免解码或绘制慢时读到旧帧。
+  await page.waitForFunction(([user, external]) => {
+    const system = (window as any).__viewerContext.dimensionSystem.value;
+    const layouts = system.viewport.getLayouts();
+    return [user, external].every(id =>
+      layouts.some((l: any) => l.dimensionId === id && l.labelBounds?.width > 0));
+  }, [userId, READ_ONLY_ID]);
 
   const userLabel = await labelCentre(page, userId);
   const readOnlyLabel = await labelCentre(page, READ_ONLY_ID);
