@@ -881,11 +881,12 @@ export class DimensionViewport {
       }, Math.ceil(decision.retryIn));
     }
     if (decision && !decision.state.selected && this.focus.has(this.selectionId)) this.setSelection(null);
+    const projector = this.projector;
     const layout = () => {
       const visible = decision ? inputs.filter(item => !decision.hidden.has(item.id)).map(item =>
         decision.reveal.has(item.id) && 'lines' in item ? { ...item, lod: undefined, canGroup: false } : item) : inputs;
       return layoutViewport(visible, {
-        projector: this.projector,
+        projector,
         font: this.input.font,
         theme: this.theme,
         format: this.format,
