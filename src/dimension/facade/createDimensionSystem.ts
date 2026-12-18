@@ -1,4 +1,5 @@
 import { GridAnnotationSource } from '../adapters/gridAnnotations';
+import { inspectionPlaneForChain } from '../adapters/mbdInspection';
 import { externalDimensionBounds } from '../adapters/normalizeExternalDimensions';
 import { refreshDocumentAnchors } from '../domain/anchors';
 import { createEmptyDimensionDocument } from '../domain/document';
@@ -60,6 +61,7 @@ export type DimensionViewerAdapter = Readonly<{
   /** 用设计坐标包围盒定位，只改变查看器相机。 */
   focusBounds?(bounds: DesignBox): void;
   focusPipeBounds?(bounds: DesignBox): void;
+  focusAnnotationPlane?(plane: import('../adapters/mbdInspection').InspectionPlane): (() => boolean) | null;
   focusAnglePlane?(arc: ExplicitArcInput): (() => boolean) | null;
   /**
    * Model component boxes (Design Space corners, any orientation) that
@@ -127,6 +129,8 @@ export type DimensionSystem = Readonly<{
   focusExternalDimension(id: string): boolean;
   /** 正视当前 MBD 安装角，返回仅对这条记录有效的一次性视角恢复操作。 */
   focusSelectedAnglePlane(): (() => boolean) | null;
+  focusAnnotationPlane?(id: string): (() => boolean) | null;
+  focusMbdSubject?(subject: string): boolean;
   focusVisiblePipes(): boolean;
   refreshAnchors(now?: number): Promise<DimensionAnchorRefreshReport>;
   dispose(): void;
@@ -374,10 +378,46 @@ export async function createDimensionSystem(
       focusExternalDimension(id): boolean {
         const record = externalRegistry.visibleRecord(id);
         if (!record) return false;
+        const tag = record.mbdInspection;
+        if (tag?.roomPoint || tag?.coordinateGroup) {
+          const group = externalRegistry.snapshot.visibleRecords.filter(r =>
+            r.source === 'mbd' && r.mbdSubjectRefno === record.mbdSubjectRefno &&
+            ((tag.roomPoint && tag.roomPoint === r.mbdInspection?.roomPoint)
+            || (tag.coordinateGroup && tag.coordinateGroup === r.mbdInspection?.coordinateGroup)));
+          return focusRecords(group, 'measurement');
+        }
         const group = record.pipeInfo?.group;
         const related = group ? externalRegistry.snapshot.visibleRecords.filter(r =>
           r.mbdSubjectRefno === record.mbdSubjectRefno && r.pipeInfo?.group === group) : [record];
         return focusRecords(related, 'measurement');
+      },
+      focusMbdSubject(subject) {
+        return focusRecords(externalRegistry.snapshot.visibleRecords.filter(r =>
+          r.source === 'mbd' && r.mbdSubjectRefno === subject));
+      },
+      focusAnnotationPlane(id) {
+        if (disposed) return null;
+        const record = externalRegistry.visibleRecord(id);
+        if (record?.source !== 'mbd' || !record.mbdInspection || !('lines' in record.layout)) return null;
+        const shape = record.mbdInspection.kind === 'angle_dim'
+          ? record.layout.arcs?.[0] : record.mbdInspection.plane;
+        if (!shape) return null;
+        const chain = record.chainId ? externalRegistry.snapshot.visibleRecords.flatMap(other =>
+          other.mbdSubjectRefno === record.mbdSubjectRefno && other.chainId === record.chainId
+          && other.mbdInspection?.plane ? [other.mbdInspection.plane] : []) : [];
+        const restore = input.viewer.focusAnnotationPlane?.(inspectionPlaneForChain(shape, chain));
+        if (!restore) return null;
+        bindings.syncProjector();
+        input.viewer.requestRender();
+        let pending = true;
+        return () => {
+          if (!pending || disposed) return false;
+          pending = false;
+          if (externalRegistry.visibleRecord(id) !== record || !restore()) return false;
+          bindings.syncProjector();
+          input.viewer.requestRender();
+          return true;
+        };
       },
       focusSelectedAnglePlane() {
         if (disposed) return null;

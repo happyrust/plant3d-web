@@ -36,7 +36,7 @@ import {
   type LineKindVisibility,
   type ModelLineKind,
 } from '@/api/genModelV1Api';
-import { fetchMbdV2ObjectData, fetchMbdV2ObjectsData } from '@/api/mbdV2Api';
+import { fetchMbdV2ObjectData, fetchMbdV2ObjectsData, previewMbdObject } from '@/api/mbdV2Api';
 import {
   reviewRecordCreate,
   reviewRecordGetByTaskId,
@@ -165,6 +165,7 @@ import {
   useXeokitMeasurementTools,
 } from '@/composables/useXeokitMeasurementTools';
 import { createDimensionFrameRecorder } from '@/debug/dimensionFrameStats';
+import { activePersonalSession, createPersonalSession, personalCanvas } from '@/dimension';
 import { pipeInformationToExternalDimensions } from '@/dimension';
 import {
   PIPE_DISPLAY_POLICY,
@@ -3252,7 +3253,21 @@ const modelTargets = useMbdModelTargets({
   },
 }, window.location.search);
 
+const personalMbd = createPersonalSession(async (id, input, signal) => {
+  const response = await previewMbdObject(id, input, signal);
+  if (!response.ok) throw new Error(response.error);
+  if (response.diagnostics.length) throw new Error('预览包不完整，已保留原标注。');
+  return response.data;
+});
+activePersonalSession.value = personalMbd;
+watch(mainCanvas, canvas => { personalCanvas.value = canvas ?? null; }, { immediate: true });
+const personalScope = () => ({
+  project: getOutputProjectFromUrl() || new URLSearchParams(window.location.search).get('project_id') || '',
+  user: userStore.currentUser.value?.id ?? '',
+});
 const mbdExternalSync = createMbdExternalSync({
+  personal: personalMbd,
+  scope: personalScope,
   getModelRefnos: () => modelMbdRefnos(window.location.search),
   discoverPipes: modelTargets.discoverPipes,
   fetchPipeData: fetchMbdV2ObjectData,
@@ -3260,6 +3275,21 @@ const mbdExternalSync = createMbdExternalSync({
   diagnostics: mbdDiagnosticsStore,
   getSearch: () => window.location.search,
   emitToast,
+});
+
+function refreshPersonalScope() {
+  personalMbd.detach(true);
+  if (dimensionSystem && !dimensionMountDisposed) void syncMbdExternalDimensions(dimensionSystem);
+}
+watch(() => userStore.currentUser.value?.id, refreshPersonalScope, { flush: 'sync' });
+const stopMbdProject = onCurrentProjectPathChange(refreshPersonalScope);
+onUnmounted(() => {
+  stopMbdProject();
+  personalMbd.detach();
+  if (activePersonalSession.value === personalMbd) {
+    activePersonalSession.value = null;
+    personalCanvas.value = null;
+  }
 });
 
 function syncMbdExternalDimensions(

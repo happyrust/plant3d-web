@@ -1,5 +1,6 @@
 import { Box3, Matrix3, Matrix4, Vector3, type Camera } from 'three';
 
+import type { InspectionPlane } from './mbdInspection';
 import type { DimensionViewerAdapter } from '../facade/createDimensionSystem';
 import type {
   DesignBox,
@@ -216,6 +217,20 @@ export function createDtxDimensionViewerAdapter(input: Readonly<{
     }
     return rects;
   };
+  const focusPlane = (plane: InspectionPlane) => {
+    const camera = input.getCamera();
+    const transform = getDesignToWorld();
+    if (!camera || !transform.determinant()) return null;
+    const center = new Vector3(...plane.center).applyMatrix4(transform);
+    const normal = new Vector3(...plane.normal).applyNormalMatrix(new Matrix3().getNormalMatrix(transform));
+    const units = transform.getMaxScaleOnAxis();
+    const radius = plane.radiusM * units;
+    if (!(radius > 0) || !(normal.lengthSq() > 0) || !Number.isFinite(radius + center.length())) return null;
+    if (camera.position.clone().sub(center).dot(normal) < 0) normal.negate();
+    const restore = input.focusWorldAnglePlane?.(center, normal, radius, units);
+    if (!restore) return null;
+    return () => camera === input.getCamera() && transform.equals(getDesignToWorld()) && restore();
+  };
   return {
     getCamera: () => input.getCamera() ?? null,
     getDesignToWorld,
@@ -231,21 +246,11 @@ export function createDtxDimensionViewerAdapter(input: Readonly<{
     },
     requestRender: input.requestRender,
     ...(input.focusWorldAnglePlane ? {
+      focusAnnotationPlane: focusPlane,
       focusAnglePlane: (arc: ExplicitArcInput) => {
-        const camera = input.getCamera();
-        const transform = getDesignToWorld();
-        if (!camera || !transform.determinant()
-          || arc.startAngle === undefined || arc.endAngle === undefined
+        if (arc.startAngle === undefined || arc.endAngle === undefined
           || !Number.isFinite(arc.endAngle - arc.startAngle) || arc.startAngle === arc.endAngle) return null;
-        const center = new Vector3(...arc.center).applyMatrix4(transform);
-        const normal = new Vector3(...arc.normal).applyNormalMatrix(new Matrix3().getNormalMatrix(transform));
-        const units = transform.getMaxScaleOnAxis();
-        const radius = arc.radiusM * units;
-        if (!(radius > 0) || !(normal.lengthSq() > 0) || !Number.isFinite(radius + center.length())) return null;
-        if (camera.position.clone().sub(center).dot(normal) < 0) normal.negate();
-        const restore = input.focusWorldAnglePlane?.(center, normal, radius, units);
-        if (!restore) return null;
-        return () => camera === input.getCamera() && transform.equals(getDesignToWorld()) && restore();
+        return focusPlane(arc);
       },
     } : {}),
     ...(input.focusPipeWorldBounds ? {

@@ -7,6 +7,8 @@ import type {
 import type { MbdV2FetchOptions } from '@/api/mbdV2Api';
 import type {
   DimensionSystem,
+  MbdPersonalSession,
+  PersonalScope,
   ExternalDimensionRecord,
   MbdV2Issue,
   MbdV2ParseResult,
@@ -43,6 +45,8 @@ export type MbdExternalSyncDeps = Readonly<{
     options?: MbdV2FetchOptions,
   ): Promise<Readonly<{ results: readonly MbdV2ParseResult[]; fallbackNote?: string }>>;
   diagnostics: MbdDiagnosticsStore;
+  personal?: MbdPersonalSession;
+  scope?(): PersonalScope;
   /** 通常为 () => window.location.search。 */
   getSearch(): string;
   /** 已按当前模型显隐解析的自动标注对象。 */
@@ -141,6 +145,7 @@ class MbdAtomicRejectionError extends Error {
  */
 type MbdSourceLoadOutcome = MbdDiagnosticsSourceSnapshot & Readonly<{
   records: readonly ExternalDimensionRecord[];
+  raw?: MbdV2PipeData;
   /**
    * 只有显式归属对象参与跨输入去重，旧包按各自的输入号隔离。
    */
@@ -177,8 +182,8 @@ function isMbdLodDisabled(raw: string | null): boolean {
 
 function withoutLod(record: ExternalDimensionRecord): ExternalDimensionRecord {
   const layout = record.layout;
-  if (!('lines' in layout) || (!layout.lod && !layout.canGroup)) return record;
-  const { lod: _lod, canGroup: _group, ...rest } = layout;
+  if (!('lines' in layout) || (!layout.lod && !layout.canGroup && !layout.floorLabel && !layout.supportChain)) return record;
+  const { lod: _lod, canGroup: _group, floorLabel: _floor, supportChain: _chain, ...rest } = layout;
   return { ...record, layout: rest };
 }
 
@@ -267,6 +272,10 @@ function qualifyGroups(
   if (!('lines' in layout)) return layout;
   return {
     ...layout,
+    ...(layout.flatPipe ? { flatPipe: { ...layout.flatPipe, key: qualify(layout.flatPipe.key) } } : {}),
+    ...(layout.supportChain ? { supportChain: { ...layout.supportChain, key: qualify(layout.supportChain.key) } } : {}),
+    ...(layout.floorLabel && 'point' in layout.floorLabel
+      ? { floorLabel: { ...layout.floorLabel, point: qualify(layout.floorLabel.point) } } : {}),
     ...(layout.declutter !== undefined
       && (layout.declutter.group !== undefined || layout.declutter.parentId !== undefined)
       ? {
@@ -424,6 +433,7 @@ export function createMbdExternalSync(
 
       if (requestedRefnos.length === 0) {
         if (cancelled()) return;
+        deps.personal?.detach();
         target.replaceExternalSource('mbd', []);
         lastSource = null;
         deps.diagnostics.clear();
@@ -481,6 +491,7 @@ export function createMbdExternalSync(
         refno: string,
         parsed: MbdV2ParseResult,
         previousCached: Readonly<{ optionsSignature: string; outcome: MbdSourceLoadOutcome }> | undefined,
+        preview = false,
       ): MbdSourceLoadOutcome => {
         try {
           if (!parsed.ok) {
@@ -528,11 +539,13 @@ export function createMbdExternalSync(
           }
           const primitiveById = new Map(payload.primitives.map(primitive => [primitive.id, primitive]));
           const pipe = isPipePackage(payload.annotation_type) && !presentation3dDisabled;
-          const info = pipe ? pipeAnnotations(payload.primitives) : undefined;
+          const flatPipe = presentation3dDisabled && !lodDisabled && !kindFilter
+            && (payload.annotation_type === 'em4_pipe' || payload.annotation_type === 'em9_pipe');
+          const info = pipe || flatPipe ? pipeAnnotations(payload.primitives) : undefined;
           const filtered = kindFilter
             ? mapped.records.filter(record => {
               if (!kindFilter.has(primitiveById.get(record.id)?.kind ?? '')) return false;
-              const parentId = presentation3dDisabled ? undefined : mbdCompanionParentId(record);
+              const parentId = presentation3dDisabled ? record.adjustmentParent : mbdCompanionParentId(record);
               const parentKind = parentId && primitiveById.get(parentId)?.kind;
               return !parentKind || kindFilter.has(parentKind);
             })
@@ -542,7 +555,18 @@ export function createMbdExternalSync(
               || (payload.annotation_type !== undefined && filtered.every(r => r.category === 'annotation')));
           const stripped = filtered.map(record => {
             const item = lodDisabled ? withoutLod(record) : record;
-            if (presentation3dDisabled) return withoutPresentation3d(item);
+            if (presentation3dDisabled) {
+              const flat = withoutPresentation3d(item);
+              const primitive = primitiveById.get(item.id);
+              if (!flatPipe || !primitive || !('lines' in flat.layout) || !('lines' in item.layout)) return flat;
+              const hint = item.layout.declutter;
+              const key = item.adjustmentParent ?? hint?.parentId ?? hint?.group
+                ?? info?.get(item.id)?.group ?? item.id;
+              const rank = primitive.kind === 'linear_dim' ? (primitive.sub_kind === 'main' ? 5 : 3)
+                : primitive.kind === 'angle_dim' || primitive.kind === 'slope_mark' ? 4
+                  : primitive.function === '焊点' ? 2 : 1;
+              return { ...flat, layout: { ...flat.layout, flatPipe: { key, rank } } };
+            }
             if (!pipe) return item;
             const pipeInfo = info?.get(record.id);
             if (lodDisabled) return { ...item, pipeUnrestricted: true, ...(pipeInfo ? { pipeInfo } : {}) };
@@ -569,6 +593,9 @@ export function createMbdExternalSync(
               ...record,
               mbdSubjectRefno: qualifyPrefix,
               id: qualify(record.id),
+              ...(record.adjustmentParent ? { adjustmentParent: qualify(record.adjustmentParent) } : {}),
+              ...(record.mbdInspection?.roomPoint
+                ? { mbdInspection: { ...record.mbdInspection, roomPoint: qualify(record.mbdInspection.roomPoint) } } : {}),
               sourceLabel: `MBD: ${qualify(record.id)}`,
               ...(record.chainId !== undefined ? { chainId: qualify(record.chainId) } : {}),
               layout: qualifyGroups({ ...record.layout, id: qualify(record.id) }, qualify),
@@ -577,6 +604,7 @@ export function createMbdExternalSync(
           const empty = payload.primitives.length === 0 && channelSkipped.length === 0;
           const okOutcome: MbdSourceLoadOutcome = {
             refno,
+            ...(deps.personal && !preview ? { raw: payload } : {}),
             ...(declaredSubjectKey ? { subjectKey: declaredSubjectKey } : {}),
             records,
             empty,
@@ -633,10 +661,10 @@ export function createMbdExternalSync(
                 : []),
             ],
           };
-          cachedOutcomes.set(refno, { optionsSignature, outcome: okOutcome });
+          if (!preview) cachedOutcomes.set(refno, { optionsSignature, outcome: okOutcome });
           return okOutcome;
         } catch (error) {
-          cachedOutcomes.delete(refno);
+          if (!preview) cachedOutcomes.delete(refno);
           const rejection = error instanceof MbdAtomicRejectionError ? error : null;
           return {
             refno,
@@ -775,7 +803,7 @@ export function createMbdExternalSync(
 
       const allRecords = results.flatMap(result => result.records);
       const sources: MbdDiagnosticsSourceSnapshot[] = results.map(
-        ({ records: _records, subjectKey: _subjectKey, ...source }) => source,
+        ({ records: _records, subjectKey: _subjectKey, raw: _raw, ...source }) => source,
       );
       const { packages, failed, empty, accepted } = mbdPackages(sources);
 
@@ -822,6 +850,34 @@ export function createMbdExternalSync(
         ...(loadError !== null ? { loadError } : {}),
       });
 
+      if (deps.personal && !commitError) {
+        const present = results.map(r => r.records);
+        const shown = sources.slice();
+        const subjects = results.flatMap((r, i) => {
+          if (!r.raw || r.deduplicatedInto || r.loadError || r.skipped.length || r.deleted) return [];
+          const raw = r.raw;
+          return [{ raw, apply: (data: MbdV2PipeData) => {
+            if (cancelled()) throw new Error('模型已切换，请等待重新加载。');
+            const rendered = data === raw ? r : processParsedOutcome(r.refno,
+              { ok: true, data, diagnostics: [] }, undefined, true);
+            if (rendered.loadError || rendered.skipped.length) throw new Error(rendered.loadError ?? '预览缺少图元');
+            const next = present.slice();
+            next[i] = rendered.records;
+            target.replaceExternalSource('mbd', next.flat());
+            present[i] = rendered.records;
+            const { records: _records, subjectKey: _subject, raw: _raw, ...source } = rendered;
+            shown[i] = source;
+            const updated = shown.slice();
+            const visible = mbdPackages(updated).packages;
+            deps.diagnostics.set({ ...deps.diagnostics.snapshot.value, sources: updated,
+              issues: visible.flatMap(s => s.issues), notes: visible.flatMap(s => s.notes) });
+          } }];
+        });
+        deps.personal.bind(subjects, deps.scope?.() ?? { project: '', user: '' });
+      } else {
+        deps.personal?.detach();
+      }
+
       for (const source of sources) {
         if (source.loadError !== null) toastFailure(source.refno, source.loadError);
         else failureToasts.delete(source.refno);
@@ -865,6 +921,7 @@ export function createMbdExternalSync(
       }
     },
     invalidate() {
+      deps.personal?.detach();
       syncVersion += 1;
       activeAbortController?.abort();
       activeAbortController = null;

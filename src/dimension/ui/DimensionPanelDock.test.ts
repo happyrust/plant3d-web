@@ -675,7 +675,7 @@ describe('DimensionPanelDock', () => {
   });
 
   /**
-   * `meta.coverage` 唯一决定「本分支标注不完整」警示条（#144）：声明齐了管道应有的 8 种
+   * `meta.coverage` 唯一决定「当前对象标注不完整」警示条（#144）：声明齐了管道应有的 8 种
    * 就不报，缺哪种列哪种；不带覆盖声明的包（`coverage: null`）不报；多包逐包归因。
    */
   it('reads the incomplete-annotation banner from meta.coverage per source', async () => {
