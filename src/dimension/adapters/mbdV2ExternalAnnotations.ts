@@ -14,6 +14,7 @@ import {
 } from '../kernel/vec';
 
 import { mbdFunctionLodTier } from './mbdFunctionLod';
+import { inspectMbdPrimitive } from './mbdInspection';
 import { isPipePackage } from './mbdV2Contract';
 
 import type { MbdLodTier } from './mbdFunctionLod';
@@ -1100,8 +1101,13 @@ function pairCompanionAidTexts(
       }
     }
     if (primitive.function === '调整焊附加长度' || primitive.id.includes(':adjustweld:')) {
+      if (primitive.id.endsWith(':plus') && dimIds.has(primitive.id.slice(0, -5))) {
+        hostByAidId.set(primitive.id, primitive.id.slice(0, -5));
+        continue;
+      }
       const sameIsoline = linearDims.filter(dim => dim.isoline_idx === primitive.isoline_idx);
-      const pool = sameIsoline.length > 0 ? sameIsoline : linearDims;
+      // 显式直段没有主尺寸时，不借另一条直段的尺寸承担附加长度。
+      const pool = primitive.isoline_idx !== undefined || sameIsoline.length > 0 ? sameIsoline : linearDims;
       let best: MbdV2LinearDim | null = null;
       let bestDist = Number.POSITIVE_INFINITY;
       for (const dim of pool) {
@@ -1301,7 +1307,10 @@ export function mbdV2ToExternalRecords(
     const textHeightM = primitiveTextHeightM(primitive, data, transform) ?? groupHeightM;
     switch (primitive.kind) {
       case 'linear_dim':
-        record = mapLinearDim(primitive, transformPoint, presentation3d, groupHeightM, options);
+        // 支架的线位已由出图平面确定。管道外移会把短板厚的读数推到视口外。
+        record = mapLinearDim(primitive, transformPoint,
+          data.annotation_type?.endsWith('_supp') && primitive.isoline_idx === undefined
+            ? null : presentation3d, groupHeightM, options);
         break;
       case 'angle_dim':
         record = mapAngleDim(primitive, transform);
@@ -1445,13 +1454,29 @@ export function mbdV2ToExternalRecords(
               : layout.dimension3d ? 'dimension'
                 : layout.tag ? 'tag' : undefined
         : undefined;
-      records.push(!pipe3d && textHeightM === undefined && !retiered && mbdFunction === undefined
+      const inspection = !pipePackage && data.annotation_type
+        ? inspectMbdPrimitive(data.annotation_type, primitive, transform.point) : undefined;
+      const roomPoint = inspection?.roomPoint;
+      const floorLabel: ExplicitLayoutInput['floorLabel'] = data.annotation_type !== 'arch' ? undefined
+        : roomPoint && mbdFunction === '房间号' ? { kind: 'room', point: roomPoint }
+          : roomPoint && mbdFunction === '建筑标高' ? { kind: 'level', point: roomPoint }
+            : mbdFunction === '名称' ? { kind: 'wall' } : mbdFunction === '门' ? { kind: 'door' } : undefined;
+      const chain = inspection?.type.endsWith('_supp') && primitive.kind === 'linear_dim'
+        ? { key: primitive.chain_id ?? primitive.id, priority: mbdFunction === '二级尺寸' ? 0 : 1 } : undefined;
+      const adjustmentParent = primitive.kind === 'aid_text'
+        && (primitive.function === '调整焊附加长度' || primitive.id.includes(':adjustweld:'))
+        ? companionHostById.get(primitive.id) : undefined;
+      records.push(!adjustmentParent && !inspection && !pipe3d && textHeightM === undefined && !retiered && mbdFunction === undefined
         ? record
         : {
           ...record,
           ...(mbdFunction !== undefined ? { mbdFunction } : {}),
+          ...(inspection ? { mbdInspection: inspection } : {}),
+          ...(adjustmentParent ? { adjustmentParent } : {}),
           layout: {
             ...layout,
+            ...(floorLabel ? { floorLabel } : {}),
+            ...(chain ? { supportChain: chain } : {}),
             ...(pipe3d ? { pipe3d } : {}),
             ...(pipe3d ? { pipeSubject: data.subject?.refno || data.branch_refno } : {}),
             ...(pipe3d === 'dimension' && attaOnly ? { pipeAttaOnly: true } : {}),

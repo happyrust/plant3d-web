@@ -421,8 +421,8 @@ function fitProjector(frontend, inputs) {
 }
 
 function withoutLod(input) {
-  if (!input || typeof input !== 'object' || !('lod' in input)) return input;
-  const { lod: _lod, ...rest } = input;
+  if (!input || typeof input !== 'object') return input;
+  const { lod: _lod, canGroup: _group, floorLabel: _floor, supportChain: _support, ...rest } = input;
   return rest;
 }
 

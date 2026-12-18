@@ -166,7 +166,7 @@ afterEach(() => {
  * 票 134（#103）：标注包回 200 却一个图元都没有（空包）时，原因只写在缺省收起的诊断里，求解器的说明还全是英文
  * （建筑空楼板那句末尾带着 PML 的方法名与行号）。空包的提示条当时说「原因见尺寸面板的诊断」，用户打开面板还得自己找、自己读英文
  * （这一块做成之后，提示条改成了「原因见尺寸面板」）。
- * 要做成：面板在「BRAN 尺寸标注（MBD）」那一块的标题下直接写一两行中文的「为什么没有标注」，不用展开诊断区；
+ * 要做成：面板在「对象尺寸标注（MBD）」那一块的标题下直接写一两行中文的「为什么没有标注」，不用展开诊断区；
  * 原文与 PML 行号留在诊断区里给开发看，别的诊断不动。
  */
 describe('DimensionPanelDock：空包时在标题下写为什么没有标注', () => {
@@ -178,10 +178,10 @@ describe('DimensionPanelDock：空包时在标题下写为什么没有标注', (
 
     const box = reasons(host);
     expect(box).not.toBeNull();
-    // 在「BRAN 尺寸标注（MBD）」那一块里面、标题行的后面。
+    // 在「对象尺寸标注（MBD）」那一块里面、标题行的后面。
     const titleBlock = host.querySelector('[data-testid="mbd-refno"]')!;
     expect(titleBlock.contains(box)).toBe(true);
-    const title = [...titleBlock.querySelectorAll('span')].find(node => squeeze(node.textContent) === 'BRAN 尺寸标注（MBD）')!;
+    const title = [...titleBlock.querySelectorAll('span')].find(node => squeeze(node.textContent) === '对象尺寸标注（MBD）')!;
     expect(title.compareDocumentPosition(box!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // 一出现就读给读屏用户，不抢话。
     expect(box!.getAttribute('role')).toBe('status');

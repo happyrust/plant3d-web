@@ -37,6 +37,8 @@ import {
   mbdFunctionOf,
   toggleGroupHidden,
 } from './mbdFunctionGroups';
+import MbdObjectInspection from './MbdObjectInspection.vue';
+import MbdPersonalPanel from './MbdPersonalPanel.vue';
 import MbdPipePanel from './MbdPipePanel.vue';
 import PipeInformationPanel from './PipeInformationPanel.vue';
 
@@ -102,6 +104,7 @@ const isolatedPipe = ref<string | null>(null);
 const pipeSubjects = shallowRef<ReadonlySet<string>>(new Set());
 const hiddenByParentIds = shallowRef<ReadonlySet<string>>(new Set());
 const selectedId = ref<string | null>(null);
+const inspectionSubject = ref('');
 const selectedAngle = computed(() => {
   const id = selectedId.value;
   if (!id || hiddenExternalIds.value.includes(id)) return null;
@@ -554,7 +557,7 @@ const diagnosticsVisible = computed(() =>
   || mbdPackageSummary.value.deleted.length > 0
   || mbdDiagnostics.value.layoutMode !== null);
 /**
- * 「本分支标注不完整」的逐包判断（#144）：只读标注包自己的覆盖声明（`meta.coverage`），
+ * 「当前对象标注不完整」的逐包判断（#144）：只读标注包自己的覆盖声明（`meta.coverage`），
  * 期望集按标注类型取（`expectedKindsFor`，#103 M7）；不带覆盖声明的包不报不完整，其它
  * 类型暂不判。装载失败的包另有失败提示，不在这里重复。
  */
@@ -1334,6 +1337,9 @@ function act(
       :session="sessionStatus"
       @export-svg="exportSvg" />
     <div class="max-h-[45%] shrink-0 overflow-auto"><PipeInformationPanel /></div>
+    <MbdObjectInspection v-model:subject-id="inspectionSubject" :layouts="viewportLayouts" :records="externalRecords" :parent-hidden="hiddenByParentIds"
+      :sources="mbdDiagnostics.sources" :hidden-ids="hiddenExternalIds" :selected-id="selectedId" @locate="locateExternal" />
+    <MbdPersonalPanel v-model:subject-id="inspectionSubject" :selected-id="selectedId" />
     <div v-if="recoveryPreview"
       class="m-2 rounded border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
       <div class="font-semibold">发现未保存的尺寸修改</div>
@@ -1355,7 +1361,7 @@ function act(
     <div class="m-2 rounded border border-slate-200 bg-slate-50 p-2 text-xs text-slate-700"
       data-testid="mbd-refno">
       <div class="flex flex-wrap items-center gap-2">
-        <span class="font-semibold">BRAN 尺寸标注（MBD）</span>
+        <span class="font-semibold">对象尺寸标注（MBD）</span>
         <span v-if="sourceVersionBadge"
           class="rounded border border-slate-300 bg-white px-1.5 py-0.5"
           data-testid="mbd-source-version"
@@ -1518,11 +1524,11 @@ function act(
     <div class="m-2 rounded border border-slate-200 bg-slate-50 p-2 text-xs text-slate-700"
       data-testid="show-refno">
       <div class="flex flex-wrap items-center gap-2">
-        <span class="font-semibold">BRAN 模型（几何）</span>
+        <span class="font-semibold">对象模型（几何）</span>
         <input v-model="showRefnoDraft"
           class="min-w-0 flex-1 rounded border border-slate-300 bg-white px-1.5 py-0.5"
           data-testid="show-refno-draft"
-          aria-label="追加要显示模型的 BRAN 号"
+          aria-label="追加要标注的对象编号"
           placeholder="例：24383/91813，回车追加"
           @keydown.enter="applyShowRefno()" />
         <button type="button"
@@ -1540,7 +1546,7 @@ function act(
         </button>
       </div>
       <div class="mt-1 text-slate-500">
-        自动标注直装模型和模型树中已显示的管线、支管。
+        跟随已显示的设备、支架、墙板、管线和支管。
         <button v-if="hasModelTargets" type="button" class="text-blue-600 underline"
           data-testid="mbd-follow-model" @click="followShowRefnos">
           跟随模型自动标注
@@ -1569,7 +1575,7 @@ function act(
     <div v-if="incompleteSources.length > 0"
       class="m-2 rounded border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900"
       data-testid="mbd-incomplete-annotation">
-      <div class="font-semibold">本分支标注不完整</div>
+      <div class="font-semibold">当前对象标注不完整</div>
       <div v-for="source in incompleteSources"
         :key="source.refno"
         class="mt-1"
@@ -1665,7 +1671,7 @@ function act(
         <span v-else data-testid="mbd-partial-banner">当前没有需要跳过的图元。</span>
       </div>
       <div v-else class="mt-1 opacity-70">
-        关闭时沿用原子拒绝（ADR 0046）：只要有一条图元无法映射，本分支不显示任何标注。
+        关闭时沿用原子拒绝（ADR 0046）：只要有一条图元无法映射，当前对象不显示任何标注。
       </div>
     </div>
     <div v-if="mbdDiagnostics.channel"

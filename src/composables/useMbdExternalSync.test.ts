@@ -349,6 +349,57 @@ describe('createMbdExternalSync', () => {
     }));
   });
 
+  it('关闭分级显示也撤销楼板局部收纳，保留房间的核对身份', async () => {
+    const payload = contractPayload({
+      annotation_type: 'arch', subject: { noun: 'FLOOR', refno: 'fixture' },
+      primitives: [{ kind: 'label', id: 'fixture:room:0:0', text: 'R101',
+        position: [0, 0, 0], function: '房间号' }],
+    });
+    for (const disabled of [false, true]) {
+      const h = createHarness({search: '?mbd_refno=A' + (disabled ? '&mbd_lod=0' : ''),
+        fetchPipeData: async () => ({ok:true as const, data:payload, diagnostics:[]})});
+      await h.sync.sync(h.target);
+      const record = h.target.replaceExternalSource.mock.calls[0]![1][0];
+      expect(record.mbdInspection.roomPoint).toBe('fixture:room:0:0');
+      expect(record.layout.floorLabel).toEqual(disabled ? undefined : {kind:'room',point:'fixture:room:0:0'});
+    }
+  });
+
+  it('三维和平贴都保留调整焊的主尺寸，禁止跨越直段挂靠', async () => {
+    const base = contractPayload();
+    const dim = base.primitives[0]!;
+    if (dim.kind !== 'linear_dim') throw Error('需要长度尺寸');
+    const payload = contractPayload({annotation_type:'em4_pipe', primitives:[
+      {...dim, isoline_idx:0},
+      {kind:'aid_text',id:'pipe:isoline:0:adjustweld:1_1',function:'调整焊附加长度',text:' +50',isoline_idx:0,position:[0.5,0.1,0]},
+      {kind:'aid_text',id:'pipe:isoline:1:adjustweld:1_2',function:'调整焊附加长度',text:' +30',isoline_idx:1,position:[0.5,0.1,0]},
+    ]});
+    for (const flat of [true,false]) {
+      const h=createHarness({search:'?mbd_refno=A'+(flat?'&mbd_3d=0':''),
+        fetchPipeData:async()=>({ok:true as const,data:payload,diagnostics:[]})});
+      await h.sync.sync(h.target);
+      const records=h.target.replaceExternalSource.mock.calls[0]![1];
+      expect(records[1].adjustmentParent).toBe(records[0].id);
+      expect(records[2].adjustmentParent).toBeUndefined();
+    }
+  });
+
+  it('平贴管道关联焊点和编号，关闭分级或切回三维时取消平贴收纳', async () => {
+    const payload = contractPayload({ annotation_type:'em9_pipe', primitives: [
+      { kind:'label', id:'a:isoline:0:weld:number:9_1', function:'焊点', text:'M1', position:[0,0,0] },
+      { kind:'weld_mark', id:'a:isoline:0:weld:mark:9_1', function:'焊点', weld_type:'field', position:[0,0,0] },
+    ] as MbdV2PipeData['primitives'] });
+    for (const flag of ['&mbd_3d=0','&mbd_lod=0&mbd_3d=0','']) {
+      const h=createHarness({search:'?mbd_refno=A'+flag,
+        fetchPipeData:async()=>({ok:true as const,data:payload,diagnostics:[]})});
+      await h.sync.sync(h.target);
+      const items=h.target.replaceExternalSource.mock.calls[0]![1];
+      expect(items).toHaveLength(2);
+      expect(items[0].layout.flatPipe?.key).toBe(flag==='&mbd_3d=0'?'a:isoline:0:weld:9_1':undefined);
+      expect(items[0].layout.flatPipe).toEqual(items[1].layout.flatPipe);
+    }
+  });
+
   it('mbd_lod=0 strips the level-of-detail hints and says so in diagnostics', async () => {
     const withLod = createHarness({ search: '?mbd_refno=A' });
     await withLod.sync.sync(withLod.target);

@@ -32,6 +32,7 @@ export class ExternalDimensionRegistry {
   private byId = new Map<string, ExternalDimensionRecord>();
   private pipeSubjects = new Set<string>();
   private isolatedPipe: string | null = null;
+  private inspection: ReadonlySet<string> | null = null;
   private parentIds = new Map<string, string>();
   private readonly listeners = new Set<ExternalDimensionRegistryListener>();
 
@@ -47,7 +48,7 @@ export class ExternalDimensionRegistry {
     }
     return {
       records,
-      visibleRecords: records.filter(record => !hiddenIds.has(record.id) && !this.outsidePipe(record)),
+      visibleRecords: records.filter(record => !hiddenIds.has(record.id) && !this.outsideInspectionOrPipe(record)),
       isolatedPipe: this.isolatedPipe,
       pipeSubjects: this.pipeSubjects,
       hiddenIds,
@@ -113,6 +114,9 @@ export class ExternalDimensionRegistry {
         this.explicitlyHidden.delete(id);
       }
     }
+    if (this.inspection && [...this.inspection].some(id => byId.get(id) !== this.byId.get(id))) {
+      this.inspection = null;
+    }
     this.pipeSubjects = subjects;
     if (this.isolatedPipe && !subjects.has(this.isolatedPipe)) this.isolatedPipe = null;
     this.byId = byId;
@@ -121,10 +125,29 @@ export class ExternalDimensionRegistry {
     this.publish();
   }
 
-  /** 同一管包内无 pipe3d 标记的辅助几何也随支管隔离。 */
-  private outsidePipe(record: ExternalDimensionRecord): boolean {
+  private outsideInspectionOrPipe(record: ExternalDimensionRecord): boolean {
+    if (this.inspection && record.source === 'mbd' && !this.inspection.has(record.id)) return true;
     return this.isolatedPipe !== null && record.source === 'mbd' && !!record.mbdSubjectRefno
       && record.mbdSubjectRefno !== this.isolatedPipe && this.pipeSubjects.has(record.mbdSubjectRefno);
+  }
+
+  /** 临时核对只限制 MBD 的可见集。保留逐条隐藏及管道隔离选择。 */
+  isolateInspection(ids: readonly string[] | null): boolean {
+    if (!ids && !this.inspection) return true;
+    if (ids) {
+      const subject = this.byId.get(ids[0] ?? '')?.mbdSubjectRefno;
+      if (!subject || !ids.some(id => !this.isHidden(id)) || ids.some(id => {
+        const record = this.byId.get(id);
+        return !record?.mbdInspection || record.source !== 'mbd' || record.mbdSubjectRefno !== subject;
+      })) return false;
+    }
+    this.inspection = ids ? new Set(ids) : null;
+    this.publish();
+    return true;
+  }
+
+  isInspecting(): boolean {
+    return this.inspection !== null;
   }
 
   isolatePipe(refno: string | null): void {
@@ -135,7 +158,7 @@ export class ExternalDimensionRegistry {
 
   visibleRecord(id: string): ExternalDimensionRecord | undefined {
     const record = this.byId.get(id);
-    return record && !this.isHidden(id) && !this.outsidePipe(record) ? record : undefined;
+    return record && !this.isHidden(id) && !this.outsideInspectionOrPipe(record) ? record : undefined;
   }
 
   setHidden(dimensionId: string, hidden: boolean): void {
@@ -154,7 +177,10 @@ export class ExternalDimensionRegistry {
       else this.explicitlyHidden.delete(dimensionId);
       changed = true;
     }
-    if (changed) this.publish();
+    if (changed) {
+      if (this.inspection && [...this.inspection].every(id => this.isHidden(id))) this.inspection = null;
+      this.publish();
+    }
   }
 
   isHidden(dimensionId: string): boolean {

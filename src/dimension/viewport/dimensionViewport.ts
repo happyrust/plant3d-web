@@ -1,5 +1,6 @@
 import { Scene } from 'three';
 
+import { inspectionLayouts } from '../adapters/mbdInspection';
 import { normalizeExternalDimension } from '../adapters/normalizeExternalDimensions';
 import { normalizeUserDimension } from '../adapters/normalizeUserDimensions';
 import { emptyLayout } from '../kernel/layout/linear';
@@ -342,7 +343,8 @@ export class DimensionViewport {
       if (previous && previous !== this.focus.subject(this.selectionId)) this.setSelection(null);
       this.cancelSwitch();
       if (!visibleRecords.length && !this.normalizedExternal.length) return;
-      this.normalizedExternal = visibleRecords.map(normalizeExternalDimension);
+      this.normalizedExternal = (this.externalRegistry.isInspecting()
+        ? inspectionLayouts(visibleRecords) : visibleRecords).map(normalizeExternalDimension);
       this.invalidate('external');
     });
   }
@@ -527,7 +529,9 @@ export class DimensionViewport {
     // Pipe selection can reveal a short reading, direction notes or a
     // folded tag. Both transitions change geometry and the hit index.
     const needsLayout = this.focus.has(id) || this.focus.has(this.selectionId) || [id, this.selectionId].some(key => {
-      const layout = key && this.externalRegistry.visibleRecord(key)?.layout;
+      const record = key ? this.externalRegistry.visibleRecord(key) : undefined;
+      if (record?.mbdInspection || (record && 'flatPipe' in record.layout && record.layout.flatPipe)) return true;
+      const layout = record?.layout;
       return layout && 'pipe3d' in layout && (layout.pipe3d === 'dimension' || layout.pipe3d === 'angle'
         || layout.pipe3d && (layout.canGroup || layout.lod));
     });
@@ -881,11 +885,23 @@ export class DimensionViewport {
       }, Math.ceil(decision.retryIn));
     }
     if (decision && !decision.state.selected && this.focus.has(this.selectionId)) this.setSelection(null);
+    const selected = this.selectionId && this.externalRegistry.visibleRecord(this.selectionId);
+    const review = selected && selected.mbdInspection;
+    const flat = selected && 'flatPipe' in selected.layout && selected.layout.flatPipe;
     const projector = this.projector;
     const layout = () => {
       const visible = decision ? inputs.filter(item => !decision.hidden.has(item.id)).map(item =>
         decision.reveal.has(item.id) && 'lines' in item ? { ...item, lod: undefined, canGroup: false } : item) : inputs;
-      return layoutViewport(visible, {
+      const revealed = review || flat ? visible.map(item => {
+        if (!('lines' in item)) return item;
+        if (flat && item.flatPipe?.key === flat.key) return { ...item, lod: undefined };
+        if (!review) return item;
+        const room = item.floorLabel;
+        const sameChain = selected && selected.chainId && item.supportChain?.key === selected.chainId;
+        if (item.id !== this.selectionId && !sameChain && !(review.roomPoint && room && 'point' in room && room.point === review.roomPoint)) return item;
+        return { ...item, lod: undefined, canGroup: false };
+      }) : visible;
+      return layoutViewport(revealed, {
         projector,
         font: this.input.font,
         theme: this.theme,

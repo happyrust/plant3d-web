@@ -41,13 +41,24 @@ function mount(search = '', fetch = async (_id: string, _signal: AbortSignal): P
 }
 
 describe('跟随已显示的模型', () => {
-  it('只跟随已装支管，保留直装顺序，模型树显隐与面板使用同一清单', () => {
+  it('跟随已显示的九类主体，不递归枚举容器及附属件', () => {
+    const host = mount();
+    const types = ['EQUI', 'SUPPO', 'STRU', 'REST', 'STWALL', 'GWALL', 'WALL', 'FLOOR', 'BRAN'];
+    types.forEach((type,i) => host.add('2_' + i, type));
+    host.add('2_9','SITE');
+    host.add('2_10','PANE');
+    host.states.set('2_4', 'unchecked');
+    expect(host.active.value).toBe('2_0,2_1,2_2,2_3,2_5,2_6,2_7,2_8');
+    expect(host.branches).not.toHaveBeenCalled();
+  });
+
+  it('跟随已装支管，保留直装顺序，模型树显隐与面板使用同一清单', () => {
     const url = '?show_refno=3/1,2_2';
     const host = mount(url);
     host.add('3_1', 'BRAN');
     host.add('3_3', 'BRAN');
     host.add('3_4', 'BRAN', [], false);
-    for (const kind of ['SITE', 'ZONE', 'EQUI', 'VALV']) host.add(kind, kind);
+    for (const kind of ['SITE', 'ZONE', 'NOZZ', 'VALV']) host.add(kind, kind);
     expect(host.active.value).toBe('3_1,2_2,3_3');
     expect(activeMbdRefnos(url)).toEqual(['3_1', '2_2', '3_3']);
     host.states.set('3_1', 'unchecked');

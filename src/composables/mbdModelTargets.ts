@@ -25,6 +25,8 @@ type ModelRoots = {
   targets: readonly string[];
 };
 
+const automaticSubjects = new Set(['BRAN', 'PIPE', 'EQUI', 'SUPPO', ':SUPP', 'STRU', 'REST', 'STWALL', 'GWALL', 'WALL', 'FLOOR']);
+
 // 查看器与停靠面板分别挂载，面板关闭不应改变查看器的标注来源。
 const scene = shallowRef<{ readonly value: ModelRoots }>();
 
@@ -79,7 +81,7 @@ export function useMbdModelTargets(deps: SceneInputs, initialSearch: string) {
     for (const id of normalizeMbdRefnos([...direct.value, ...loaded.keys()])) {
       const node = tree?.nodesById.value[id];
       const type = node?.type.trim().toUpperCase();
-      if (!wanted.has(id) && type !== 'BRAN' && type !== 'PIPE') continue;
+      if (!wanted.has(id) && (!type || !automaticSubjects.has(type))) continue;
       if (tree?.getCheckState(id) === 'unchecked') continue;
       const pipe = type === 'PIPE' || (!type && discovered.value.has(id));
       if (!pipe) {
