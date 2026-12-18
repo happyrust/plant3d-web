@@ -33,3 +33,6 @@ export * from './services/externalDimensionRegistry';
 export * from './services/localDimensionDocumentRepository';
 export * from './services/replayPendingCommands';
 export * from './services/reviewDimensionRepository';
+
+export * from './services/mbdPersonalSession';
+export * from './services/mbdPersonal';

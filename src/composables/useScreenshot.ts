@@ -68,7 +68,7 @@ function buildUploadOptions(opts: CaptureOptions): ReviewAttachmentUploadOptions
 }
 
 export function useScreenshot() {
-  const { viewerRef } = useViewerContext();
+  const { viewerRef, dimensionSystem } = useViewerContext();
   const isCapturing = ref(false);
   const uploadProgress = ref(0);
 
@@ -122,6 +122,14 @@ export function useScreenshot() {
       } else {
         dtxViewer.renderer.render(dtxViewer.scene, dtxViewer.camera);
       }
+      // The direct render above bypasses the viewer's post-processing overlay pass.
+      const viewport = dimensionSystem?.value?.viewport;
+      if (viewport?.renderOverlay) {
+        viewport.renderOverlay(
+          dtxViewer.renderer as Parameters<typeof viewport.renderOverlay>[0],
+          dtxViewer.camera as Parameters<typeof viewport.renderOverlay>[1],
+        );
+      }
       dtxViewer.gizmo?.render();
       return;
     }
@@ -144,7 +152,7 @@ export function useScreenshot() {
   }
 
   /**
-   * 取用于截图的画布。尺寸标注已绘入主 WebGL scene，直接读取主画布。
+   * 取用于截图的画布。主画布在场景和尺寸层都完成绘制后读取。
    */
   function getCaptureCanvas(): HTMLCanvasElement | null {
     return getCanvas();

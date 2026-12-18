@@ -50,7 +50,10 @@ export type ExternalDimensionRecord = Readonly<{
   isolineIndex?: number;
   /** 标注包归属键，旧包回退到输入对象。单包保留原始图元 ID，换源时仍需区分归属。 */
   mbdSubjectRefno?: string;
+  mbdInspection?: import('./mbdInspection').MbdInspection;
   pipeNodes?: readonly string[];
+  /** 调整焊附加长度的所属尺寸，平贴时仍需跟随手动显隐。 */
+  adjustmentParent?: string;
   pipeInfo?: import('./pipeAnnotation').PipeInfo;
   pipeUnrestricted?: boolean;
   /** A kind filter can leave only aid lines from a 3D pipe package. */
@@ -84,6 +87,9 @@ export function mbdCompanionParentId(record: ExternalDimensionRecord): string | 
   if (record.source !== 'mbd' || record.category !== 'annotation' || !('lines' in record.layout)) {
     return undefined;
   }
+  if (record.adjustmentParent) return record.adjustmentParent;
+  if (record.mbdInspection?.type.endsWith('_supp') && record.mbdFunction === '调整焊附加长度'
+      && record.id.endsWith(':plus')) return record.id.slice(0, -5);
   const hint = record.layout.declutter;
   return hint?.parentId ?? (hint?.movable ? hint.group : undefined);
 }

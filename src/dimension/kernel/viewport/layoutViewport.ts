@@ -1,7 +1,9 @@
 import { resolveLabelCollisions } from '../collision/resolveLabelCollisions';
 import { HIT_INDEX_CELL_PX, buildHitIndex, type HitIndex } from '../hit/hitIndex';
+import { arrangeFloorLabels, floorOverview } from '../layout/architecturalLabels';
 import { clearPipeText } from '../layout/clearPipeText';
 import { declutterOverlaps } from '../layout/declutterPolicy';
+import { arrangeFlatPipeLabels } from '../layout/flatPipeLabels';
 import { focusedPipeRows } from '../layout/focusedPipeRows';
 import { layoutDimension } from '../layout/layoutDimension';
 import { emptyLayout } from '../layout/linear';
@@ -11,6 +13,7 @@ import { avoidPipeStrokes } from '../layout/pipeClearance';
 import { arrangePipeDimensions } from '../layout/pipeDimensions';
 import { planPipeOverview } from '../layout/pipeOverview';
 import { projectLayoutSnapshot } from '../layout/shared/projectLayoutSnapshot';
+import { arrangeSupportChains } from '../layout/supportChains';
 import {
   collectTagObstacles,
   isTagBillboardPlan,
@@ -85,9 +88,15 @@ export function layoutViewport(
     ? selected.declutter?.group : undefined;
   const priority = options.pipePriority?.filter(id => !inputs.some(i =>
     'declutter' in i && i.declutter?.parentId === id)) ?? [];
+  const pickedId = interactionById.size ? inputs.find(input => interactionById.get(input.id) === 'selected')?.id : undefined;
+  const overview = floorOverview(inputs, baseContext.projector, pickedId);
   const raw = new Array<LayoutResult>(inputs.length);
   const requests: PlannedTag[] = [];
   for (const [index, input] of inputs.entries()) {
+    if (overview?.has(input.id) && 'lines' in input) {
+      raw[index] = emptyLayout(input.id, input.labelPinned, input.formattedLabel, 'dense-tag');
+      continue;
+    }
     if (priority.includes(input.id) && 'dimension3d' in input && input.dimension3d) {
       raw[index] = emptyLayout(input.id, input.labelPinned, input.formattedLabel);
       continue;
@@ -166,8 +175,11 @@ export function layoutViewport(
   const cleared = hasPipes ? clearPipeText(inputs, auto, baseContext, viewport) : auto;
   // Inspection (S4): once every record has its final geometry, ask the host
   // which of them sit behind model geometry; the painter fades those.
+  const flat = arrangeFlatPipeLabels(inputs, cleared, viewport, pickedId);
+  const supports = arrangeSupportChains(inputs, flat, viewport, pickedId);
+  const floor = arrangeFloorLabels(inputs, supports, baseContext.projector, pickedId);
   const layouts = options.displayMode === 'inspection' && options.occlusion
-    ? markOcclusion(cleared, baseContext.projector, options.occlusion, baseContext.theme)
-    : cleared;
+    ? markOcclusion(floor, baseContext.projector, options.occlusion, baseContext.theme)
+    : floor;
   return { layouts, hitIndex: buildHitIndex(layouts, HIT_INDEX_CELL_PX, viewport) };
 }

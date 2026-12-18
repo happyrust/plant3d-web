@@ -688,6 +688,10 @@ export type ExplicitTagInput = Readonly<{
 }>;
 
 export type ExplicitLayoutInput = Readonly<{
+  /** 分级显示开启时，原位管道读数与随附图元的共同身份。 */
+  flatPipe?: Readonly<{ key: string; rank: number }>;
+  floorLabel?: import('./layout/architecturalLabels').FloorLabel;
+  supportChain?: { key: string; priority: number };
   /** 三维管道归属键，与标牌所指的管件编号相互独立。 */
   pipeSubject?: string;
   /** 来源包只有支架定位尺寸。手动隐藏主尺寸不会改变这个标志。 */

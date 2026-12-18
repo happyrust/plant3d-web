@@ -1,4 +1,4 @@
-import type { MbdV2Issue, MbdV2ParseResult } from '@/dimension';
+import type { MbdV2Issue, MbdV2ParseResult, MbdV2SourceVersion, MbdV2Vec3 } from '@/dimension';
 
 import {
   lookupMbdRuleWording,
@@ -393,9 +393,10 @@ async function readMbdJson(
 async function fetchMbdV2Guarded(
   path: string,
   options: MbdV2FetchOptions,
+  init: RequestInit = {},
 ): Promise<MbdV2GuardedOutcome> {
   for (let attempt = 0; attempt <= MBD_SOURCE_CHANGED_MAX_RETRIES; attempt += 1) {
-    const raw = await readMbdJson(path, {}, MBD_RESPONSE_MAX_BYTES, options);
+    const raw = await readMbdJson(path, init, MBD_RESPONSE_MAX_BYTES, options);
     if (raw.kind === 'http_error') {
       if (attempt < MBD_SOURCE_CHANGED_MAX_RETRIES
         && isSourceChangedHttpError(raw.status, raw.bodyText)) {
@@ -545,6 +546,26 @@ export async function fetchMbdV2ObjectData(
       meta: { ...meta, notes: [...meta.notes, MBD_OBJECT_ROUTE_FALLBACK_NOTE] },
     },
   };
+}
+
+export type MbdPreviewInput = Readonly<{
+  source_version: MbdV2SourceVersion;
+  params?: Readonly<Record<string, number | boolean | string>>;
+  base_point_design_m?: MbdV2Vec3;
+  wall_refnos?: readonly string[];
+  floor_refno?: string;
+}>;
+
+export async function previewMbdObject(
+  refno: string, input: MbdPreviewInput, signal?: AbortSignal,
+): Promise<MbdV2ParseResult> {
+  const result = await fetchMbdV2Guarded(mbdV2Path('object', refno) + '/preview', { signal }, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+  });
+  if (result.kind === 'http_error' && result.status === 409) {
+    return { ok: false, error: '模型版本已变化，请重新加载标注后再调整。' };
+  }
+  return toParseResult(result);
 }
 
 export const MBD_BATCH_ROUTE_FALLBACK_NOTE =
