@@ -165,7 +165,23 @@ export type PipeRowPair = Readonly<{
   section: PipeRowSectionGeom;
 }>;
 
+export type PipeRowCommonSection = Readonly<{
+  sectionT: number;
+  members: readonly PipeRowMember[];
+  adjacent: readonly Readonly<{
+    source: PipeRowMember;
+    target: PipeRowMember;
+    centerDistanceMm: number;
+    signedGapMm: number | null;
+  }>[];
+  spanMm: number;
+  nominalWidthMm: number | null;
+  minGapMm: number | null;
+  estimated: boolean;
+}>;
+
 export type PipeRowGroup = Readonly<{
+  commonSection: PipeRowCommonSection | null;
   /** `row:<排序锚点串>@<区段>:<模式>`——同一确认的同一排恒定，供分组开关引用 */
   key: string;
   alignMode: PipeRowAlignMode;
@@ -459,6 +475,38 @@ export function formatAxialMm(t: number): string {
 /** 测量中用的外径：`catalogue` 可用；`bore-estimate` / `legacy-member` 可用但标估算；其余不可证 → null。 */
 function usableOd(member: { odMm: number | null; odEvidence: OutsideDiameterEvidence }): number | null {
   return member.odEvidence === 'catalogue' || isEstimatedOdEvidence(member.odEvidence) ? member.odMm : null;
+}
+
+function adjacentSpacing(source: PipeRowMember, target: PipeRowMember) {
+  const centerDistanceMm = length(sub(target.centerMm, source.centerMm));
+  const a = usableOd(source);
+  const b = usableOd(target);
+  return {
+    source, target, centerDistanceMm,
+    signedGapMm: a === null || b === null ? null : centerDistanceMm - (a + b) / 2,
+  };
+}
+
+function commonSectionAt(sectionT: number, members: PipeRowMember[]): PipeRowCommonSection {
+  members.sort((a, b) => a.rowCoordMm - b.rowCoordMm || a.anchorRefno.localeCompare(b.anchorRefno));
+  const adjacent = members.slice(1).map((target, i) => adjacentSpacing(members[i]!, target));
+  // 管底对齐时，沿排向的跨度与首尾两根管的空间中心距不同。
+  const spanMm = members.at(-1)!.rowCoordMm - members[0]!.rowCoordMm;
+  let min = Infinity;
+  let max = -Infinity;
+  const complete = members.every(member => {
+    const od = usableOd(member);
+    if (od === null) return false;
+    min = Math.min(min, member.rowCoordMm - od / 2);
+    max = Math.max(max, member.rowCoordMm + od / 2);
+    return true;
+  });
+  return {
+    sectionT, members, adjacent, spanMm,
+    nominalWidthMm: complete ? max - min : null,
+    minGapMm: complete ? adjacent.reduce((gap, pair) => Math.min(gap, pair.signedGapMm!), Infinity) : null,
+    estimated: members.some(member => isEstimatedOdEvidence(member.odEvidence)),
+  };
 }
 
 function pairKeyOf(a: string, b: string): string {
@@ -778,15 +826,10 @@ export function detectPipeRows(
         const [source, target]: [PipeRowMember, PipeRowMember] = midDelta > 0 || (midDelta === 0 && span.a.localeCompare(span.b) <= 0)
           ? [atA, atB]
           : [atB, atA];
-        const centerDistanceMm = length(sub(target.centerMm, source.centerMm));
-        const odA = usableOd(source);
-        const odB = usableOd(target);
+        const spacing = adjacentSpacing(source, target);
         return {
-          source,
-          target,
+          ...spacing,
           pairKey: pairKeyOf(source.anchorRefno, target.anchorRefno),
-          centerDistanceMm,
-          signedGapMm: odA !== null && odB !== null ? centerDistanceMm - (odA + odB) / 2 : null,
           gapEstimated: isEstimatedOdEvidence(source.odEvidence) || isEstimatedOdEvidence(target.odEvidence),
           rowKey,
           section: {
@@ -802,7 +845,23 @@ export function detectPipeRows(
 
       const sectionT = (row.t0 + row.t1) / 2;
       const centers = members.map(member => memberAt(inputsByAnchor.get(member.anchorRefno)!, repDir, sectionT));
+      // 只在全员同时归入该排的连续区段内取截面，不外推首尾管或拼接各对的中点。
+      let common: { start: number; end: number } | undefined;
+      let block: { start: number; end: number } | undefined;
+      for (const instance of row.instances) {
+        if (instance.members.length !== members.length) {
+          block = undefined;
+          continue;
+        }
+        const { t0, t1 } = instance.interval;
+        if (block && t0 - block.end <= AXIAL_EPS_MM) block.end = t1;
+        else block = { start: t0, end: t1 };
+        if (!common || block.end - block.start > common.end - common.start) common = block;
+      }
+      const t = common && (common.start + common.end) / 2;
       groups.push({
+        commonSection: t === undefined || row.incomplete ? null
+          : commonSectionAt(t, members.map(m => memberAtT(m.anchorRefno, t, dir2))),
         key: rowKey,
         alignMode,
         direction,
