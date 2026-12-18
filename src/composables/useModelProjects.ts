@@ -101,23 +101,14 @@ if (initialRequestedProject) {
 let loadProjectsInFlight: Promise<void> | null = null;
 
 export function useModelProjects() {
-  /** 每个 composable 调用独立，避免单测串扰；与当前实例上的 applyProject 闭包绑定 */
-  let lastAppliedProjectPath: string | null = null;
-
   function applyProject(project: ModelProject, emitChangeEvent: boolean): void {
-    const pathChanged = lastAppliedProjectPath !== project.path;
-    lastAppliedProjectPath = project.path;
-
     currentProject.value = project;
     setCurrentProjectPath(project.path);
     syncProjectUrl(project);
     recordRecentProject(project);
 
-    // 与 useToolStore 的持久化作用域对齐：模块首屏导入时可能尚未 setCurrentProjectPath，
-    // 或 history.replaceState 不会触发 popstate，需在此处强制按当前项目重载对应 key 的数据。
-    if (pathChanged && typeof window !== 'undefined') {
-      refreshToolStorePersistedScope({ force: true });
-    }
+    // replaceState 不触发 popstate。同一项目的健康检查可能晚于用户首次拾点。
+    refreshToolStorePersistedScope();
 
     if (emitChangeEvent && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('modelProjectChanged', {

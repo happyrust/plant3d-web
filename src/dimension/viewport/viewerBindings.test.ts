@@ -55,12 +55,14 @@ describe('createDimensionViewerBindings', () => {
       requestRender: true as const,
     }));
     const onView = vi.fn();
+    const cancelPendingClick = vi.fn();
     const bindings = createDimensionViewerBindings({
       enabled: true,
       mainCanvas: canvas,
       viewport: { setProjector, setDesignToWorld },
       pointer: {
         pointerDown,
+        cancelPendingClick,
         pointerMove: vi.fn(() => ({ consumed: false as const })),
         pointerUp: vi.fn(() => ({ consumed: false as const })),
         pointerCancel: vi.fn(() => ({ consumed: false as const })),
@@ -96,6 +98,8 @@ describe('createDimensionViewerBindings', () => {
       preventDefault,
     } as unknown as Event);
     expect(pointerDown).toHaveBeenCalledTimes(1);
+    listeners.get('pointerleave')?.(new Event('pointerleave'));
+    expect(cancelPendingClick).toHaveBeenCalledTimes(1);
     expect(stopImmediatePropagation).toHaveBeenCalledTimes(1);
     expect(preventDefault).toHaveBeenCalledTimes(1);
   });
@@ -122,7 +126,7 @@ describe('createDimensionViewerBindings', () => {
     bindings?.dispose();
     bindings?.dispose();
 
-    expect(canvas.removeEventListener).toHaveBeenCalledTimes(4);
+    expect(canvas.removeEventListener).toHaveBeenCalledTimes(5);
     expect(dispose).toHaveBeenCalledTimes(1);
   });
 });

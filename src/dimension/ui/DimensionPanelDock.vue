@@ -101,6 +101,28 @@ const isolatedPipe = ref<string | null>(null);
 const pipeSubjects = shallowRef<ReadonlySet<string>>(new Set());
 const hiddenByParentIds = shallowRef<ReadonlySet<string>>(new Set());
 const selectedId = ref<string | null>(null);
+const selectedAngle = computed(() => {
+  const id = selectedId.value;
+  if (!id || hiddenExternalIds.value.includes(id)) return null;
+  const record = externalRecords.value.find(item => item.id === id);
+  if (record?.source !== 'mbd' || !('lines' in record.layout) || record.layout.pipe3d !== 'angle') return null;
+  if (isolatedPipe.value && record.mbdSubjectRefno !== isolatedPipe.value) return null;
+  return record.layout.arcs?.length ? record : null;
+});
+const restoreAngleView = shallowRef<(() => boolean) | null>(null);
+watch([selectedAngle, () => viewerContext.dimensionSystem.value], () => { restoreAngleView.value = null; });
+
+function toggleAnglePlane(): void {
+  if (restoreAngleView.value) {
+    const restored = restoreAngleView.value();
+    restoreAngleView.value = null;
+    if (!restored) emitToast({ level: 'warning', message: '原视角已失效，请重新定位角度' });
+    return;
+  }
+  restoreAngleView.value = viewerContext.dimensionSystem.value?.focusSelectedAnglePlane() ?? null;
+  if (!restoreAngleView.value) emitToast({ level: 'warning', message: '当前视口无法正对该角度平面' });
+}
+
 /** 最近一次完整布局（`viewport.subscribeLayouts`），用来读 `derived.lodHidden` 这类逐帧结果。 */
 const viewportLayouts = shallowRef<readonly LayoutResult[]>(
   viewerContext.dimensionSystem.value?.viewport.getLayouts() ?? [],
@@ -1137,6 +1159,7 @@ watch(() => mbdDiagnostics.value.sourceId, () => {
 });
 
 function locateExternal(record: ExternalDimensionRecord): void {
+  restoreAngleView.value = null;
   select(record);
   if (!viewerContext.dimensionSystem.value?.focusExternalDimension(record.id)) {
     emitToast({ level: 'warning', message: '当前视口无法定位该标注' });
@@ -1372,10 +1395,17 @@ function act(
           隐藏
         </button>
       </div>
+      <button v-if="selectedAngle" type="button" data-testid="mbd-angle-plane"
+        class="mt-2 rounded border border-sky-700 bg-white px-2 py-1 text-sky-800 hover:bg-sky-50"
+        @click="toggleAnglePlane">
+        {{ restoreAngleView ? '返回原视角' : '正对角度平面' }}
+      </button>
       <MbdPipePanel v-if="pipeSubjects.size"
         :records="externalRecords" :subjects="pipeSubjects" :isolated="isolatedPipe" :focus="pipeFocus"
         :hidden-ids="hiddenExternalIds"
         :selected-id="selectedId" :layouts="viewportLayouts" @back="viewerContext.dimensionSystem.value?.viewport.leavePipeSegment()"
+        @preview="item => viewerContext.dimensionSystem.value?.viewport.setHover(item?.id ?? null)"
+        @fit="viewerContext.dimensionSystem.value?.focusVisiblePipes()"
         @locate="locateExternal" @isolate="isolatePipe" />
       <!--
         已生效的 BRAN 逐枚列出：单值时就只有一枚，与旧版「输入框里一个值」的观感接近；
@@ -1657,6 +1687,10 @@ function act(
           </button>
         </span>
       </div>
+      <p v-if="mbdKindFilter && !mbdRecordCount && mbdDiagnostics.sources.some(s => s.empty === false && !s.loadError && !s.deleted && !s.deduplicatedInto && !s.skipped.length)"
+        role="status">
+        当前筛选没有匹配的标注，请更换类别或恢复全部。
+      </p>
       <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1">
         <label v-for="kind in MBD_KINDS"
           :key="kind"

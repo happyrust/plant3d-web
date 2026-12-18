@@ -1741,7 +1741,7 @@ describe('RuleCheckPanel', () => {
     const angle = await evidence('layout-029');
     expect(angle).toContain('实测 90.0 °');
     expect(angle).toContain('阈值 85.0 °');
-    expect(angle).toContain('超 5.0');
+    expect(angle).toContain('超 5.0 °');
     const count = await evidence('elec-031');
     expect(count).toContain('实测 1.0 个');
     expect(count).toContain('阈值 2.0 个');

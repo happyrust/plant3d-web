@@ -108,13 +108,14 @@ test.describe('AvevaMarineSample 真机联调端到端验收 (#207)', () => {
     expect(liveRun.precise ?? false).toBe(false);
     await expect(page.getByTestId('rule-check-precise-summary')).toHaveCount(0);
     await expect(page.getByTestId('rule-check-accuracy-badge')).toHaveCount(0);
-    expect(await page.getByTestId('rule-check-violation-row').count()).toBeGreaterThan(0);
+    await expect(page.locator('[data-category]').first()).toBeVisible();
+    await expect(page.getByTestId('rule-check-location')).toHaveCount(0);
 
     await saveScreenshotIfConfigured(page, '01-live-ams-default-spatial.png');
     expect(pageErrors).toEqual([]);
   });
 
-  test('勾选精确复核跑真机空间净距：结果行带「精算」标记，概览与分组头统计精确对齐', async ({ page }) => {
+  test('精确复核对齐汇总、分类诊断与单项精算证据', async ({ page }) => {
     test.setTimeout(180_000);
     const pageErrors = await openLiveRuleCheckWorkbench(page);
 
@@ -133,6 +134,7 @@ test.describe('AvevaMarineSample 真机联调端到端验收 (#207)', () => {
     const liveRun = (await spatialResp.json()).spatial as SpatialRuleCheckResponse;
     const normalized = normalizeSpatialResponse(liveRun, { precise: true, scope: [AMS_HVAC_SITE_SCOPE] });
 
+    await page.getByTestId('rule-check-warnings-toggle').click();
     await expect(page.getByTestId('rule-check-precise-summary')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('rule-check-progress')).toHaveCount(0, { timeout: 30_000 });
 
@@ -162,32 +164,32 @@ test.describe('AvevaMarineSample 真机联调端到端验收 (#207)', () => {
       expect(summaryText).toContain(`合并 ${stats.dedupMerged}`);
     }
 
-    // 结果行必须出现「精算」徽标
-    const accuracyBadges = await page.getByTestId('rule-check-accuracy-badge').allTextContents();
-    expect(accuracyBadges.length).toBeGreaterThan(0);
-    expect(accuracyBadges.some((b) => b.trim() === '精算')).toBe(true);
-
-    // 切到「按规则分组」视图，核对组头精算剔除统计与后端逐规则返回精确一致
-    await page.getByTestId('rule-check-group-toggle-btn').click();
-    await expect(page.getByTestId('rule-check-violation-group').first()).toBeVisible();
-
-    const groupPreciseLabels = await page.getByTestId('rule-check-group-precise').allTextContents();
-    expect(groupPreciseLabels.length).toBeGreaterThan(0);
-
-    for (const ruleRes of liveRun.results) {
-      const p = ruleRes.precise;
-      if (!p?.refinable) continue;
-      const merged = p.dedup_merged ?? 0;
-      const kept = p.kept ?? ruleRes.violation_total;
-      expect(p.aabb_findings).toBeGreaterThanOrEqual(p.cleared + merged + kept);
-      if (ruleRes.violation_total > 0 && !ruleRes.relation?.is_secondary) {
-        expect(
-          groupPreciseLabels.some(
-            (t) => t.includes(`估算 ${p.aabb_findings}`) && t.includes(`精算剔除 ${p.cleared}`) && t.includes(`保留 ${kept}`),
-          ),
-        ).toBe(true);
-      }
+    // 分类页保留所有有检出的规则，含等价关系中的次要规则。
+    await expect(page.getByTestId('rule-check-accuracy-badge')).toHaveCount(0);
+    for (const rule of refinable) {
+      const p = rule.precise!;
+      expect(p.aabbFindings).toBeGreaterThanOrEqual(p.cleared + p.dedupMerged + p.kept);
+      if (rule.violationTotal === 0) continue;
+      const category = page.getByTestId('rule-check-category-' + rule.id);
+      await expect(category).toBeVisible();
+      await category.click();
+      const stats = page.getByTestId('rule-check-group-precise');
+      await expect(stats).toContainText('估算 ' + p.aabbFindings);
+      await expect(stats).toContainText('精算剔除 ' + p.cleared);
+      await expect(stats).toContainText('保留 ' + p.kept);
+      await page.getByTestId('rule-check-back').click();
     }
+    const exactRule = normalized.results.find(r => r.violations.some(v => v.accuracy === 'exact'));
+    expect(exactRule).toBeDefined();
+    await page.getByTestId('rule-check-category-' + exactRule!.id).click();
+    const exact = exactRule!.violations.findIndex(v => v.accuracy === 'exact');
+    if (exact > 0) {
+      await page.getByTestId('rule-check-position').click();
+      await page.getByLabel('问题序号').fill(String(exact + 1));
+      await page.getByLabel('问题序号').press('Enter');
+    }
+    await expect(page.getByTestId('rule-check-accuracy-badge')).toHaveText('网格精算');
+    if (exactRule!.violations[exact]?.witness) await expect(page.getByTestId('rule-check-witness')).toBeVisible();
 
     await saveScreenshotIfConfigured(page, '02-live-ams-precise-grouped.png');
     expect(pageErrors).toEqual([]);
@@ -209,6 +211,7 @@ test.describe('AvevaMarineSample 真机联调端到端验收 (#207)', () => {
     const branResp = await branRespPromise;
     const branRun = (await branResp.json()).bran as BranRunAllResponse;
 
+    await page.getByTestId('rule-check-warnings-toggle').click();
     await expect(page.getByTestId('rule-check-bran-all-summary')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('rule-check-progress')).toHaveCount(0, { timeout: 30_000 });
 
@@ -233,15 +236,11 @@ test.describe('AvevaMarineSample 真机联调端到端验收 (#207)', () => {
       expect(branSummaryText).toContain(`缺依赖库 ${branRun.brans_missing_db} 根`);
     }
 
-    // 验证违规行和详情都展示所在管道分支编号
-    const rows = page.getByTestId('rule-check-violation-row');
-    expect(await rows.count()).toBeGreaterThan(0);
-    const firstRowText = (await rows.first().textContent()) ?? '';
-    expect(firstRowText).toMatch(/管道分支\s+\d+[/_]\d+/);
-
-    // 点开首条违规详情，确认「所在 BRAN」与「说明」完整呈现
-    await rows.first().click();
-    await expect(page.getByTestId('rule-check-violation-details')).toContainText('管道分支 ');
+    const category = page.locator('[data-category]').first();
+    await expect(category).toBeVisible();
+    await expect(category).not.toContainText('管道分支 ');
+    await category.click();
+    await expect(page.getByTestId('rule-check-location')).toContainText(/管道分支\s+\d+[/_]\d+/);
 
     await saveScreenshotIfConfigured(page, '03-live-ams-bran-run-all.png');
     expect(pageErrors).toEqual([]);
@@ -269,11 +268,13 @@ test.describe('AvevaMarineSample 真机联调端到端验收 (#207)', () => {
 
     const totalRoomViolations = roomsRun.results.reduce((sum, r) => sum + r.violation_total, 0);
     if (totalRoomViolations === 0) {
+      await page.getByTestId('rule-check-warnings-toggle').click();
       await expect(page.getByTestId('rule-check-room-diagnostics')).toBeVisible({ timeout: 15_000 });
     } else {
-      expect(await page.getByTestId('rule-check-violation-row').count()).toBeGreaterThan(0);
+      await expect(page.locator('[data-category]')).toHaveCount(roomsRun.results.filter(r => r.violation_total > 0).length);
     }
 
+    await page.getByTestId('rule-check-export-toggle').click();
     const [jsonDownload] = await Promise.all([
       page.waitForEvent('download'),
       page.getByTestId('rule-check-export-json-btn').click(),
@@ -310,7 +311,8 @@ test.describe('AvevaMarineSample 真机联调端到端验收 (#207)', () => {
     expect(attrsRun.rules_run).toBe(21);
     const attrTotal = attrsRun.results.reduce((sum, r) => sum + r.violation_total, 0);
     expect(attrTotal).toBeGreaterThan(0);
-    expect(await page.getByTestId('rule-check-violation-row').count()).toBeGreaterThan(0);
+    await expect(page.locator('[data-category]')).toHaveCount(attrsRun.results.filter(r => r.violation_total > 0).length);
+    await page.getByTestId('rule-check-export-toggle').click();
 
     const [jsonDownload] = await Promise.all([
       page.waitForEvent('download'),
@@ -339,18 +341,26 @@ test.describe('AvevaMarineSample 真机联调端到端验收 (#207)', () => {
     ]);
     expect(submitted.status()).toBe(202);
     const { run_id: id } = await submitted.json();
-    const pager = page.getByTestId('rule-check-pager');
-    await expect(pager).toContainText('1–200 /', { timeout: 60_000 });
+    const category = page.getByTestId('rule-check-category-layout-001');
+    await expect(category).toBeVisible({ timeout: 90_000 });
     await expect(page.getByTestId('rule-check-formal-batch')).toContainText(id);
-    await page.getByTestId('rule-check-focus-btn').first().click();
+    const position = page.getByTestId('rule-check-position');
+    await category.click();
+    await expect(position).toContainText('1 /');
+    await expect(page.getByTestId('rule-check-finding')).toHaveAttribute('data-violation-key', id + ':0');
     await expect.poll(() => page.evaluate(async () => {
       // @ts-expect-error browser-side Vite import
       const viewer = (await import('/src/composables/useViewerContext.ts')).useViewerContext().viewerRef.value;
       return viewer?.scene?.getLoadedRefnos?.().length ?? 0;
     }), { timeout: 45_000 }).toBeGreaterThan(0);
     await saveScreenshotIfConfigured(page, '06-formal-focus.png');
-    await pager.getByText('下一页').click();
-    await expect(pager).toContainText('201–400 /');
+    await position.click();
+    await page.getByLabel('问题序号').fill('201');
+    await page.getByLabel('问题序号').press('Enter');
+    await expect(position).toContainText('201 /');
+    await expect(page.getByTestId('rule-check-finding')).toHaveAttribute('data-violation-key', id + ':200');
+    await page.getByTestId('rule-check-back').click();
+    await page.getByTestId('rule-check-export-toggle').click();
     const file = async (format: string) => {
       const [download] = await Promise.all([
         page.waitForEvent('download', { timeout: 30_000 }),
@@ -370,7 +380,11 @@ test.describe('AvevaMarineSample 真机联调端到端验收 (#207)', () => {
     expect(csv).toContain(report.findings.at(-1).fingerprint);
     await page.getByTestId('rule-check-history-tab').click();
     await page.getByTestId('rule-check-history-' + id).click();
-    await expect(pager).toContainText('1–200 /');
+    await expect(category).toBeVisible();
+    await expect(page.getByTestId('rule-check-detail')).toHaveCount(0);
+    await category.click();
+    await expect(position).toContainText('1 /');
+    await expect(page.getByTestId('rule-check-finding')).toHaveAttribute('data-violation-key', id + ':0');
     expect(errors).toEqual([]);
   });
 });

@@ -196,7 +196,7 @@ export class DtxCompatScene {
   /** Only tint resolved, loaded pipe objects. A review or later user override always wins. */
   setPipeFocus(
     subject: string | null, siblings: readonly string[] = [], nodes?: readonly string[], members: readonly string[] = [],
-  ): void {
+  ): boolean {
     const layer = this._dtxLayer;
     const targets = new Set<string>();
     if (subject) {
@@ -207,7 +207,7 @@ export class DtxCompatScene {
         for (const ref of members) for (const id of this._getDtxObjectIds(ref)) targets.add(id);
       }
     }
-    const active = new Color('#008e96');
+    const active = new Color(nodes ? '#007076' : '#008e96');
     const muted = new Color('#c6d1db');
     const desired = new Map<string, Color>();
     if (targets.size) {
@@ -235,6 +235,10 @@ export class DtxCompatScene {
       changed = true;
     }
     if (changed) this._onDirty?.();
+    for (const id of targets) {
+      if (this.pipeTints.get(id)?.color.equals(active)) return true;
+    }
+    return false;
   }
 
   getLoadedRefnos(): string[] {

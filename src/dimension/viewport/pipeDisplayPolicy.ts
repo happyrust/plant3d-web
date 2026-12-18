@@ -1,6 +1,5 @@
 import { mbdCompanionParentId } from '../adapters/normalizeExternalDimensions';
-import { intervalInQuad } from '../kernel/geometry/inkQuad';
-import { rectCorners } from '../kernel/layout/shared/screen';
+import { MIN_PIPE_SPAN_PX, projectPipeSegment, type PipeProjection } from '../kernel/geometry/pipeProjection';
 import { lerp3 } from '../kernel/vec';
 
 import type { ExternalDimensionRecord } from '../adapters/normalizeExternalDimensions';
@@ -19,15 +18,18 @@ export type PipeFocusState = Readonly<{
   source: 'auto' | 'isolated' | 'picked';
   scale: number;
   changes: number;
+  reason?: 'outside' | 'distance';
 }>;
 export type PipeVisibilityDecision = {
   state: PipeFocusState;
   hidden: Map<string, ExplicitLodHiddenReason>;
   priority: string[];
+  reveal: Set<string>;
+  projections: Map<string, PipeProjection>;
   retryIn?: number;
 };
 type Row = ExternalDimensionRecord & { layout: ExplicitLayoutInput; mbdSubjectRefno: string };
-type Candidate = { row: Row; score: number; scale: number; span: number; at: Vec3 };
+type Candidate = { row: Row; score: number; distance: number; scale: number; span: number; at: Vec3; projection?: PipeProjection };
 type Branch = { subject: string; rows: Candidate[]; score: number; scale: number };
 
 function anchor(input: ExplicitLayoutInput): Vec3 {
@@ -47,18 +49,32 @@ function nearest(a: Vec2, b: Vec2, point: Vec2) {
 }
 
 function project(row: Row, p: ViewportProjector): Candidate | undefined {
-  const d = row.layout.dimension3d;
-  const at = anchor(row.layout);
-  const a = p.project(d?.from ?? at), b = d ? p.project(d.to) : a;
-  if (![a, b].every(v => Number.isFinite(v.x + v.y) && v.depth >= -1 && v.depth <= 1)) return;
+  const d = row.layout.dimension3d ?? (!row.layout.tag && !row.layout.arcs?.length
+    ? row.layout.lines[0] : undefined);
+  const projection = d && projectPipeSegment(d, p);
+  if (d && !projection) return;
+  const at = projection?.at ?? anchor(row.layout);
   const width = p.widthCssPx, height = p.heightCssPx;
-  const from: Vec2 = [a.x, a.y], to: Vec2 = [b.x, b.y];
-  const clipped = intervalInQuad({ from, to }, rectCorners({ x: 0, y: 0, width, height }), 0);
-  if (!clipped) return;
-  const span = Math.hypot(a.x - b.x, a.y - b.y) * (clipped[1] - clipped[0]);
+  let from: Vec2, to: Vec2;
+  if (projection) {
+    from = projection.a;
+    to = projection.b;
+  } else {
+    const a = p.project(at);
+    if (!(a.x >= 0 && a.x <= width && a.y >= 0 && a.y <= height && Math.abs(a.depth) <= 1)) return;
+    from = to = [a.x, a.y];
+  }
+  const span = projection?.span ?? 0;
   const distance = nearest(from, to, [width / 2, height / 2]);
   const score = distance - Math.min(span, width / 3) * 0.15;
-  return { row, score, at, span, scale: scaleAt(p, at) };
+  return { row, score, distance, at, span, projection, scale: scaleAt(p, at) };
+}
+
+function detailReading(row: Row) {
+  const info = row.pipeInfo;
+  if (!info || info.auxiliary) return false;
+  return row.layout.pipe3d === 'angle' || row.layout.pipe3d === 'slope'
+    || ['焊口号', '弯头', '弯管', '标高'].includes(info.kind);
 }
 
 function secondary(row: Row) {
@@ -71,6 +87,7 @@ const byScore = (a: Candidate, b: Candidate) => a.score - b.score || a.row.id.lo
 export class PipeFocus {
   private groups = new Map<string, Row[]>();
   private rows = new Map<string, Row>();
+  private related = new Map<string, Row[]>();
   private isolated: string | null = null;
   private previous: string | null = null;
   private picked: string | null = null;
@@ -80,6 +97,7 @@ export class PipeFocus {
 
   update({ visibleRecords, isolatedPipe, pipeSubjects }: ExternalDimensionRegistrySnapshot) {
     this.groups.clear();
+    this.related.clear();
     this.rows.clear();
     for (const r of visibleRecords) {
       if (r.source !== 'mbd' || !r.mbdSubjectRefno || !pipeSubjects.has(r.mbdSubjectRefno)
@@ -89,11 +107,21 @@ export class PipeFocus {
       group.push(row);
       this.groups.set(row.mbdSubjectRefno, group);
       this.rows.set(row.id, row);
+      const key = this.groupKey(row);
+      if (key) {
+        const related = this.related.get(key) ?? [];
+        related.push(row);
+        this.related.set(key, related);
+      }
     }
     if (this.isolated !== isolatedPipe || (this.picked && !this.groups.has(this.picked))) this.picked = null;
     this.isolated = isolatedPipe;
     if (!this.previous || !this.groups.has(this.previous)) this.reset();
     this.challenge = null;
+  }
+
+  private groupKey(row: Row) {
+    return row.pipeInfo?.group ? JSON.stringify([row.mbdSubjectRefno, row.pipeInfo.group]) : null;
   }
 
   private reset() {
@@ -111,10 +139,10 @@ export class PipeFocus {
     return !!this.probe && scaleAt(p, this.probe) < PIPE_DISPLAY_POLICY.exit;
   }
   needsFit(subject: string, p: ViewportProjector) {
-    const measurements = this.groups.get(subject)?.filter(r => r.layout.dimension3d || r.layout.tag?.pipeReference) ?? [];
+    const measurements = this.groups.get(subject)?.filter(r => r.pipeFiltered || r.layout.dimension3d || r.layout.tag?.pipeReference) ?? [];
     return measurements.length > 0 && !measurements.some(row => {
       const item = project(row, p);
-      return item && (row.layout.tag || item.span > 0);
+      return !!item;
     });
   }
 
@@ -129,10 +157,10 @@ export class PipeFocus {
       if (row.mbdSubjectRefno !== refno && !row.pipeNodes?.includes(refno)) continue;
       owners.add(row.mbdSubjectRefno);
       const d = row.layout.dimension3d;
-      if (!d || !project(row, projector)) continue;
-      const a = projector.project(d.from), b = projector.project(d.to);
-      const distance = nearest([a.x, a.y], [b.x, b.y], point);
-      if (distance <= 10 + d.surfaceM * scaleAt(projector, anchor(row.layout))) matches.push({ row, distance });
+      const run = d && projectPipeSegment(d, projector);
+      if (!d || !run) continue;
+      const distance = nearest(run.a, run.b, point);
+      if (distance <= 10 + d.surfaceM * scaleAt(projector, run.at)) matches.push({ row, distance });
     }
     matches.sort((a, b) => Number(secondary(a.row)) - Number(secondary(b.row)) || a.distance - b.distance);
     const [best, next] = matches;
@@ -146,20 +174,25 @@ export class PipeFocus {
     const selected = selectedId ? this.rows.get(this.parent(selectedId)) : undefined;
     const forced = this.isolated ?? selected?.mbdSubjectRefno ?? this.picked;
     const branches: Branch[] = [];
+    const outside = new Set<string>();
     const policy = PIPE_DISPLAY_POLICY;
+    let inFrame = false;
     for (const [subject, members] of this.groups) {
       if (this.isolated && subject !== this.isolated) continue;
       const rows: Candidate[] = [];
       for (const row of members) {
-        if (!row.layout.dimension3d && !row.layout.tag?.pipeReference && row !== selected) continue;
+        const detail = !row.pipeFiltered && !row.layout.dimension3d && !row.layout.tag?.pipeReference && row !== selected;
+        if (detail && !detailReading(row)) continue;
         const item = project(row, p);
-        if (!item || item.scale < (subject === this.previous ? policy.exit : policy.enter)) continue;
-        if (!item.span && row.layout.dimension3d && row !== selected) continue;
+        if (!item) { outside.add(row.id); continue; }
+        inFrame = true;
+        if (detail && item.scale < policy.detail) continue;
+        if (item.scale < (subject === this.previous ? policy.exit : policy.enter)) continue;
         rows.push(item);
       }
       rows.sort(byScore);
       const best = rows.find(x => x.row === selected)
-        ?? rows.find(x => !secondary(x.row)) ?? rows.find(x => x.scale >= policy.detail);
+        ?? rows.find(x => x.row.pipeFiltered || (!detailReading(x.row) && !secondary(x.row))) ?? rows.find(x => x.scale >= policy.detail);
       if (best) branches.push({ subject, rows, score: best.score, scale: best.scale });
     }
     branches.sort((a, b) => a.score - b.score || a.subject.localeCompare(b.subject));
@@ -205,41 +238,70 @@ export class PipeFocus {
     const state: PipeFocusState = {
       mode: !current ? 'far' : single ? 'segment' : 'branch',
       subject: current?.subject ?? null, selected: single?.row.id ?? null,
+      reason: current ? undefined : inFrame ? 'distance' : 'outside',
       source: this.isolated ? 'isolated' : explicit ? 'picked' : 'auto',
       scale: current?.scale ?? 0, changes: this.changes,
     };
     const hidden = new Map<string, ExplicitLodHiddenReason>();
     for (const row of this.rows.values()) {
-      const reason = !current ? 'pipe-far' : current.subject !== row.mbdSubjectRefno ? 'pipe-other'
-        : single ? 'pipe-single' : row.layout.tag ? 'dense-tag' : secondary(row) ? 'secondary-far' : 'pipe-detail';
+      const reason = outside.has(row.id) && (!current || current.subject === row.mbdSubjectRefno)
+        ? 'pipe-outside' : !current ? 'pipe-far' : current.subject !== row.mbdSubjectRefno ? 'pipe-other'
+          : single ? 'pipe-single' : row.layout.tag ? 'dense-tag' : secondary(row) ? 'secondary-far' : 'pipe-detail';
       hidden.set(row.id, reason);
     }
     const priority: string[] = [];
+    const reveal = new Set<string>();
+    const projections = new Map<string, PipeProjection>();
     if (current) {
-      const candidates = single ? [single] : current.rows.filter(c => !secondary(c.row) || c.scale >= policy.detail);
+      const candidates = single ? [single] : current.rows.filter(c => c.row.pipeFiltered || !secondary(c.row) || c.scale >= policy.detail);
+      const order = (row: Row) => row.pipeFiltered ? 0 : detailReading(row) ? 2 : Number(secondary(row));
       const first = candidates.find(c => !secondary(c.row));
-      candidates.sort((a, b) => Number(secondary(a.row)) - Number(secondary(b.row))
+      candidates.sort((a, b) => order(a.row) - order(b.row)
         || Number(!!first?.row.chainId && b.row.chainId === first.row.chainId)
           - Number(!!first?.row.chainId && a.row.chainId === first.row.chainId)
         || byScore(a, b));
-      const hasLongSpan = candidates.some(c => c.span >= 20);
-      for (const { row, span } of candidates) {
-        if (!single && row.layout.dimension3d && span < 20 && hasLongSpan) {
+      const hasLongSpan = candidates.some(c => c.row.layout.dimension3d && c.span >= MIN_PIPE_SPAN_PX);
+      const leaderOnly = !single && !hasLongSpan && candidates.some(c =>
+        !c.row.pipeFiltered && c.row.layout.dimension3d);
+      if (leaderOnly) {
+        candidates.sort((a, b) => order(a.row) - order(b.row)
+          || a.distance - b.distance || b.span - a.span || a.row.id.localeCompare(b.row.id));
+      }
+      let keptAutomaticLength = false;
+      for (const { row, span, projection } of candidates) {
+        if (leaderOnly && !row.pipeFiltered && !row.layout.dimension3d) continue;
+        if (!single && !row.pipeFiltered && row.layout.dimension3d && span < MIN_PIPE_SPAN_PX
+          && (hasLongSpan || keptAutomaticLength)) {
           hidden.set(row.id, 'short-line');
           continue;
         }
-        if (priority.length >= policy.maxReadings) {
+        if (!row.pipeFiltered && priority.length >= policy.maxReadings) {
           hidden.set(row.id, 'pipe-density');
           continue;
         }
         priority.push(row.id);
+        if (row.layout.dimension3d && projection) {
+          if (!row.pipeFiltered) keptAutomaticLength = true;
+          projections.set(row.id, { ...projection, chainId: row.chainId, chainSeq: row.chainSeq });
+        }
         hidden.delete(row.id);
+        const key = this.groupKey(row);
+        if (!row.pipeFiltered && detailReading(row)) reveal.add(row.id);
+        if ((single || detailReading(row)) && key) {
+          for (const member of this.related.get(key) ?? []) {
+            hidden.delete(member.id);
+            reveal.add(member.id);
+          }
+        }
       }
       for (const row of this.groups.get(current.subject)!) {
         const parent = mbdCompanionParentId(row);
-        if (parent && priority.includes(parent)) hidden.delete(row.id);
+        if (parent && priority.includes(parent)) {
+          hidden.delete(row.id);
+          if (reveal.has(parent)) reveal.add(row.id);
+        }
       }
     }
-    return { state, hidden, priority, retryIn };
+    return { state, hidden, priority, reveal, projections, retryIn };
   }
 }

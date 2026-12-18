@@ -7,6 +7,7 @@ import {
   detectPipeRows,
   isFormalPipeRowGroup,
   runAnchorRefno,
+  pipeSectionLevels,
 } from '@/clearance/domain/pipeRowGeometry';
 import {
   buildStraightRuns,
@@ -451,5 +452,78 @@ describe('buildStraightRuns：端点连接检查与诊断', () => {
     }, { maxJointGapMm: 1, onDiagnostic: d => diagnostics.push(`${d.kind}:${d.reason}`) });
     expect(runs).toHaveLength(1);
     expect(diagnostics).toContain('segment-skipped:too-short');
+  });
+});
+
+describe('同截面连排读数', () => {
+  it('按同一截面的中心计算跨度、最大外包宽和最小相邻名义间隔', () => {
+    const groups = detectPipeRows([
+      ...straightBran('a', 0, 40, 0, 3500, 100),
+      ...straightBran('b', 230, 40, 500, 2000, 160),
+      ...straightBran('c', 550, 40, 0, 3750, 110),
+    ], { alignMode: 'center' }).groups;
+    const row = groups.find(g => g.members.length === 3)!;
+    expect(row.commonSection).toMatchObject({
+      sectionT: 1250, spanMm: 550, nominalWidthMm: 655, minGapMm: 100, estimated: false,
+    });
+    expect(row.commonSection!.members.every(member => member.centerMm.x === 1250)).toBe(true);
+    expect(row.commonSection!.adjacent.map(pair => pair.signedGapMm).sort((a, b) => a! - b!)).toEqual([100, 185]);
+  });
+
+  it('跨不同区段的局部邻接不能拼成整排跨度', () => {
+    const { groups } = detectPipeRows([
+      ...straightBran('a', 0, 0, 0, 1700),
+      ...straightBran('b', 250, 0, 0, 3200),
+      ...straightBran('c', 500, 0, 0, 3200),
+      ...straightBran('d', 750, 0, 1900, 3200),
+    ], { alignMode: 'center' });
+    expect(groups).toHaveLength(1);
+    expect(groups[0]!.members).toHaveLength(4);
+    expect(groups[0]!.commonSection).toBeNull();
+  });
+
+  it('外径证据缺失时保留中心跨度，不用局部最小值代替全排名义最小值', () => {
+    const { groups } = detectPipeRows([
+      ...straightBran('a', 0, 0),
+      ...straightBran('b', 220, 0),
+      ...straightBranWithEvidence('c', 450, 0, 100, 'unverified'),
+    ], { alignMode: 'center' });
+    expect(groups[0]!.commonSection).toMatchObject({ spanMm: 450, minGapMm: null, nominalWidthMm: null });
+  });
+
+  it('保留管底对齐的斜向中心距和负间隔，估算外径给出估算标记', () => {
+    const { groups } = detectPipeRows([
+      ...straightBran('a', 0, 50, 0, 3000, 100),
+      ...straightBranWithEvidence('b', 100, 100, 200, 'bore-estimate'),
+      ...straightBran('c', 350, 50, 0, 3000, 100),
+    ], { alignMode: 'bottom' });
+    const summary = groups[0]!.commonSection!;
+    expect(summary.estimated).toBe(true);
+    expect(summary.spanMm).toBeCloseTo(350);
+    expect(summary.minGapMm).toBeCloseTo(Math.hypot(100, 50) - 150);
+  });
+});
+
+describe('管段截面标高', () => {
+  it('用轴线法截面在 Z 方向的真实投影换算管顶和管底标高', () => {
+    const run = fakeRun('a', '1~2', { x: 0, y: 0, z: 0 }, { x: 4000, y: 0, z: 3000 }, 100);
+    run.run.segments[0]!.diameter_evidence = catalogueEvidence(100);
+    const level = pipeSectionLevels(run.run, { x: 2000, y: 0, z: 1500 });
+    expect(level).toMatchObject({ centerMm: 1500, topMm: 1540, bottomMm: 1460, odMm: 100 });
+  });
+
+  it('无目录外径、中心落在管件上、近竖管和偏离实轴均不给施工上下缘', () => {
+    const run = fakeRun('a', '1~2', { x: 0, y: 0, z: 0 }, { x: 4000, y: 0, z: 0 }, 100);
+    run.run.segments[0]!.diameter_evidence = catalogueEvidence(100);
+    const middle = { x: 2000, y: 0, z: 0 };
+    for (const odEvidence of ['missing', 'legacy-member', 'bore-estimate', 'unverified'] as const) {
+      expect(pipeSectionLevels({ ...run.run, odEvidence }, middle).bottomMm).toBeNull();
+    }
+    expect(pipeSectionLevels(run.run, { ...middle, y: 20 }).topMm).toBeNull();
+    const vertical = fakeRun('v', 'v~t', { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1200 }, 100);
+    vertical.run.segments[0]!.diameter_evidence = catalogueEvidence(100);
+    expect(pipeSectionLevels(vertical.run, { x: 0, y: 0, z: 600 }).bottomMm).toBeNull();
+    const valve = fakeRun('a', 'VALV', { x: 0, y: 0, z: 0 }, { x: 4000, y: 0, z: 0 }, 100);
+    expect(pipeSectionLevels(valve.run, middle).topMm).toBeNull();
   });
 });

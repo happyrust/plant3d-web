@@ -276,6 +276,13 @@ describe('useXeokitMeasurementTools', () => {
       requestRender: null,
     });
 
+    for (const button of [1, 2]) {
+      const pointer = { button, clientX: 100, clientY: 100 };
+      tools.onCanvasPointerDown(canvas, new PointerEvent('pointerdown', pointer));
+      tools.onCanvasPointerUp(canvas, new PointerEvent('pointerup', pointer));
+      expect(store.currentXeokitDistanceDraft.value).toBeNull();
+    }
+
     tools.onCanvasPointerUp(canvas, new PointerEvent('pointerup', {
       clientX: 100,
       clientY: 100,

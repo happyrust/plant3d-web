@@ -14,7 +14,7 @@ import type {
 } from '@/dimension';
 import type { ToastPayload } from '@/ribbon/toastBus';
 
-import { isPipePackage, mbdCompanionParentId, mbdV2ToExternalRecords } from '@/dimension';
+import { isPipePackage, mbdCompanionParentId, mbdV2ToExternalRecords, pipeAnnotations } from '@/dimension';
 import { followsMbdModel, parseMbdRefnos } from '@/utils/mbdRefnoParam';
 import { toRefnoKey } from '@/utils/refnoKey';
 
@@ -528,6 +528,7 @@ export function createMbdExternalSync(
           }
           const primitiveById = new Map(payload.primitives.map(primitive => [primitive.id, primitive]));
           const pipe = isPipePackage(payload.annotation_type) && !presentation3dDisabled;
+          const info = pipe ? pipeAnnotations(payload.primitives) : undefined;
           const filtered = kindFilter
             ? mapped.records.filter(record => {
               if (!kindFilter.has(primitiveById.get(record.id)?.kind ?? '')) return false;
@@ -543,13 +544,19 @@ export function createMbdExternalSync(
             const item = lodDisabled ? withoutLod(record) : record;
             if (presentation3dDisabled) return withoutPresentation3d(item);
             if (!pipe) return item;
-            if (lodDisabled) return { ...item, pipeUnrestricted: true };
-            if (auxiliaryOnly) return { ...item, pipeAuxiliary: true };
+            const pipeInfo = info?.get(record.id);
+            if (lodDisabled) return { ...item, pipeUnrestricted: true, ...(pipeInfo ? { pipeInfo } : {}) };
+            const scoped = {
+              ...item,
+              ...(pipeInfo ? { pipeInfo } : {}),
+              ...(auxiliaryOnly ? { pipeAuxiliary: true } : {}),
+              ...(kindFilter ? { pipeFiltered: true } : {}),
+            };
             const source = primitiveById.get(record.id);
-            if (!source) return item;
+            if (!source) return scoped;
             const nodes = new Set([...(source.node_refnos ?? []), source.object_refno]
               .map(node => toRefnoKey(node)).filter(Boolean));
-            return nodes.size ? { ...item, pipeNodes: [...nodes] } : item;
+            return nodes.size ? { ...scoped, pipeNodes: [...nodes] } : scoped;
           });
           // 只有通用端点明确声明了 `payload.subject.refno` 时才按归属对象跨输入去重；
           // 未声明 `subject` 的老管道包 / 合成夹具按输入 `refno` 各自隔离，避免被占位 `branch_refno` 误并。

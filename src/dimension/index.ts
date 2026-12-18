@@ -3,6 +3,7 @@ export * from './adapters/branExternalDimensions';
 export * from './adapters/mbdRuleWordings';
 export * from './adapters/mbdV2Contract';
 export * from './adapters/mbdV2ExternalAnnotations';
+export { pipeAnnotations } from './adapters/pipeAnnotation';
 export * from './adapters/pipeInformation';
 export * from './adapters/dtxDimensionAnchorResolver';
 export * from './adapters/dtxDimensionViewerAdapter';

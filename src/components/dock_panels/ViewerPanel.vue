@@ -230,7 +230,7 @@ import {
   buildMeasurementComponentsText,
   buildMeasurementValueText,
 } from '@/utils/xeokitMeasurementFormat';
-import { beginCameraIntent, isCameraIntentCurrent, supersedeCameraIntents } from '@/viewer/camera/cameraIntent';
+import { beginCameraIntent, currentCameraIntent, isCameraIntentCurrent, supersedeCameraIntents } from '@/viewer/camera/cameraIntent';
 import { computeSceneClipPlanes, resolveDynamicCameraNear } from '@/viewer/camera/clipPlanes';
 import { flyToScope } from '@/viewer/camera/focusScope';
 import {
@@ -1206,6 +1206,7 @@ let dimensionSystem: DimensionSystem | null = null;
 let offDimensionReviewBinding: (() => void) | null = null;
 let offDimensionSelectionBinding: (() => void) | null = null;
 let offPipeFocusBinding: (() => void) | null = null;
+const pipeFocusHint = ref('');
 let offDimensionHoverBinding: (() => void) | null = null;
 let offLocalDimensionAutosave: (() => void) | null = null;
 /**
@@ -1253,6 +1254,26 @@ function updateDimensionHoverTooltip(dimensionId: string | null): void {
     ? lastDimensionPointerCss!.y
     : Math.min(Math.max(12, labelBounds!.y - 6), Math.max(12, rect!.height - 64));
   if (external) {
+    if (layout.derived.tag && rect && hasVisibleBounds) {
+      // A reference card already contains the full value. Keep the inspector
+      // out of its body, or omit it when neither side has room.
+      const { x, y, width, height } = labelBounds;
+      const right = x + width + 12;
+      const left = x - 292;
+      const beside = right + 280 <= rect.width ? right : left >= 0 ? left : null;
+      const below = y + height + 12;
+      const above = y - 86;
+      const other = below + 74 <= rect.height ? below : above >= 0 ? above : null;
+      if (beside === null && other === null) {
+        dimensionHoverTooltip.value = null;
+        return;
+      }
+      dimensionHoverTooltip.value = {
+        x: beside ?? anchorX, y: beside === null ? other! : Math.min(y, Math.max(0, rect.height - 74)),
+        label: external.sourceLabel, valueText, followPointer: false,
+      };
+      return;
+    }
     dimensionHoverTooltip.value = {
       x: anchorX,
       y: anchorY,
@@ -1295,9 +1316,9 @@ function onDimensionHoverPointerMove(ev: PointerEvent): void {
 
 function onDimensionHoverPointerLeave(): void {
   pointerInsideDimensionCanvas = false;
-  if (dimensionHoverTooltip.value?.followPointer) {
-    dimensionHoverTooltip.value = null;
-  }
+  lastDimensionPointerCss = null;
+  dimensionSystem?.pointer.clearHover();
+  dimensionHoverTooltip.value = null;
 }
 let localDimensionAutosaveTimer: ReturnType<typeof setTimeout> | null = null;
 let localDimensionAutosaveRunning = false;
@@ -1305,6 +1326,44 @@ let dimensionMountDisposed = false;
 let dimensionInitializationVersion = 0;
 const dimensionViewerAdapter = createDtxDimensionViewerAdapter({
   getCamera: () => dtxViewerRef.value?.camera,
+  focusWorldAnglePlane: (center, eyeDirection, radius, unitsPerMetre) => {
+    const viewer = dtxViewerRef.value;
+    const canvas = mainCanvas.value;
+    if (!viewer || !canvas || isModelUnitSplitCompareReady()) return null;
+    const { camera, controls } = viewer;
+    const height = canvas.clientHeight;
+    const shortestSide = Math.min(canvas.clientWidth, height);
+    if (!shortestSide) return null;
+    const focal = height / (2 * Math.tan(camera.getEffectiveFOV() * Math.PI / 360));
+    // Keep the arc centred, with space for the legs and both direction notes.
+    const distance = Math.min(
+      focal * unitsPerMetre / (PIPE_DISPLAY_POLICY.enter * 1.12),
+      Math.max(0.1 * unitsPerMetre, radius * focal / (0.24 * shortestSide)),
+    );
+    if (!Number.isFinite(distance) || distance <= 0) return null;
+    const previousEye = camera.position.clone();
+    const previousTarget = controls.target.clone();
+    const aim = (position: Vector3, target: Vector3) => {
+      supersedeCameraIntents();
+      const damping = controls.enableDamping;
+      controls.enableDamping = false;
+      try {
+        controls.update();
+        viewer.flyTo(position, target, { duration: 0 });
+      } finally {
+        controls.enableDamping = damping;
+      }
+      viewer.syncDynamicNearPlane(sceneBaseNearM);
+      camera.far = Math.max(camera.far, position.distanceTo(target) + radius);
+      camera.updateProjectionMatrix();
+    };
+    aim(center.clone().addScaledVector(eyeDirection, distance), center);
+    return () => {
+      if (dtxViewerRef.value !== viewer || isModelUnitSplitCompareReady()) return false;
+      aim(previousEye, previousTarget);
+      return true;
+    };
+  },
   focusPipeWorldBounds: (box, unitsPerMetre) => {
     const viewer = dtxViewerRef.value;
     if (!viewer) return;
@@ -2824,7 +2883,7 @@ function attachPicking() {
     if (moved) return;
     // pointerdown 被尺寸 overlay 捕获阶段消费（点中了尺寸图形）：本次点击不做场景拾取——
     // 否则 up 落在尺寸/空白上，GPU 拾取未命中，会把尺寸绑定刚选中的目标构件又清掉。
-    if (!down) return;
+    if (!down || dimensionSystem?.pointer.ownsClick(e)) return;
     // 分屏只认左键单击（down 为 null 已在上面拦掉）
     if (splitReady && e.button !== 0) return;
 
@@ -3439,6 +3498,9 @@ async function initializeDimensionViewport(): Promise<void> {
   result.system.pointer.setInteractionGate(
     () => !xeokitMeasurementToolsRef.value?.currentMeasurement.value,
   );
+  result.system.pointer.setCameraDragGate(
+    () => (!store.toolMode.value || store.toolMode.value === 'none') && !isModelUnitSplitCompareReady(),
+  );
   // 反向选择绑定：场景中点选尺寸图形 → 选中对应 xeokit 测量记录；
   // BRAN 净距标注（external，不挂测量记录）点中 = 拾取目标构件，跟点模型本体同一套选中路径。
   offDimensionSelectionBinding = result.system.viewport.subscribeSelection((id) => {
@@ -3471,12 +3533,22 @@ async function initializeDimensionViewport(): Promise<void> {
   });
   let tintedScene: DtxCompatViewer['scene'] | undefined;
   let tintKey = '';
-  const stopFocus = result.system.viewport.subscribeLayouts(() => {
+  let lastPipe: string | null = null;
+  let hintTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearPipeHint = () => {
+    clearTimeout(hintTimer);
+    pipeFocusHint.value = '';
+  };
+  const syncPipeFocus = () => {
     const scene = compatViewerRef.value?.scene;
     const focus = result.system.viewport.getPipeFocus();
-    const subject = focus?.subject ?? null;
-    const selected = focus?.selected;
     const registry = result.system.externalRegistry;
+    const hovered = result.system.viewport.getHover();
+    const row = hovered ? registry.visibleRecord(hovered) : undefined;
+    const preview = row?.source === 'mbd' && row.pipeNodes?.length && row.mbdSubjectRefno
+      && registry.snapshot.pipeSubjects.has(row.mbdSubjectRefno) ? row : undefined;
+    const subject = preview?.mbdSubjectRefno ?? focus?.subject ?? null;
+    const selected = preview?.id ?? focus?.selected;
     const nodes = selected ? registry.visibleRecord(selected)?.pipeNodes ?? [] : undefined;
     const layer = dtxLayerRef.value;
     const key = [subject, selected, layer?.objectCount, layer?.visibilityRevision, nodes?.join(',')].join('|');
@@ -3485,6 +3557,8 @@ async function initializeDimensionViewport(): Promise<void> {
     tintKey = key;
     tintedScene = scene;
     if (!scene || !subject) {
+      lastPipe = null;
+      clearPipeHint();
       scene?.setPipeFocus(null);
       return;
     }
@@ -3498,11 +3572,24 @@ async function initializeDimensionViewport(): Promise<void> {
         other.add(node);
       }
     }
-    scene.setPipeFocus(subject, [...other], nodes, [...members]);
+    const highlighted = scene.setPipeFocus(subject, [...other], nodes, [...members]);
+    if ((lastPipe && lastPipe !== subject) || (!highlighted && lastPipe !== subject)) {
+      clearPipeHint();
+      pipeFocusHint.value = subject;
+      hintTimer = setTimeout(clearPipeHint, 1800);
+    }
+    lastPipe = subject;
+  };
+  const stopFocus = result.system.viewport.subscribeLayouts(syncPipeFocus);
+  const stopPipePreview = result.system.viewport.subscribeHover(syncPipeFocus);
+  const stopRegistry = result.system.externalRegistry.subscribe(() => {
+    tintKey = '';
+    result.system.pointer.clearHover();
   });
-  const stopRegistry = result.system.externalRegistry.subscribe(() => { tintKey = ''; });
   offPipeFocusBinding = () => {
+    clearPipeHint();
     stopFocus();
+    stopPipePreview();
     stopRegistry();
     tintedScene?.setPipeFocus(null);
   };
@@ -4557,7 +4644,8 @@ onMounted(async () => {
     {
       enabled: true,
       longPressDelay: 300,
-      allowLongPress: () => !store.toolMode.value || store.toolMode.value === 'none',
+      allowLongPress: () => (!store.toolMode.value || store.toolMode.value === 'none')
+        && !dimensionSystem?.pointer.hasPendingClick,
       resolveSelectedBounds: (target) => {
         const compat = compatViewerRef.value;
         if (!compat) return null;
@@ -5107,6 +5195,7 @@ onMounted(async () => {
     // `popstate` 也会因 `mbd_refno` 等别的参数触发；`show_refno` 没变就不动几何。
     if (requestKey === lastShowRefnoKey) return;
     lastShowRefnoKey = requestKey;
+    const cameraStamp = currentCameraIntent();
     const initialRound = !showRefnoInitialRoundDone;
     showRefnoInitialRoundDone = true;
     // 调试入口（2026-09-12 MBD 长度尺寸显示优化 QW3）：`show_refno_select=0` 只加载该 BRAN、
@@ -5210,7 +5299,9 @@ onMounted(async () => {
             const segs = lineLayer.setRootLines(lineDbno, rootTag, dbGroups);
             totalSegs += segs;
             if (segs > 0) {
-              (compat as any).__dtxAfterLinesLoaded?.(lineDbno, { autoFit });
+              (compat as any).__dtxAfterLinesLoaded?.(lineDbno, {
+                autoFit: autoFit && isCameraIntentCurrent(cameraStamp),
+              });
             }
           }
           return totalSegs;
@@ -5392,7 +5483,7 @@ onMounted(async () => {
 
       requestRender();
       // 所有组装完再 fit 一次，避免每组各 fit 一次把镜头来回甩。
-      if (fitDtxViewerToFocusBox(dtxViewer, dtxLayer, 0)) {
+      if (isCameraIntentCurrent(cameraStamp) && fitDtxViewerToFocusBox(dtxViewer, dtxLayer, 0)) {
         requestRender();
       }
 
@@ -6278,6 +6369,8 @@ onMounted(async () => {
   attachToolsInput();
   canvas.addEventListener('pointermove', onDimensionHoverPointerMove, true);
   canvas.addEventListener('pointerleave', onDimensionHoverPointerLeave, true);
+  canvas.addEventListener('pointercancel', onDimensionHoverPointerLeave, true);
+  window.addEventListener('blur', onDimensionHoverPointerLeave);
   window.addEventListener('popstate', handleMbdLocationChange);
   await initializeDimensionViewport();
   requestRender();
@@ -6307,6 +6400,8 @@ onUnmounted(() => {
   dimensionHoverTooltip.value = null;
   mainCanvas.value?.removeEventListener('pointermove', onDimensionHoverPointerMove, true);
   mainCanvas.value?.removeEventListener('pointerleave', onDimensionHoverPointerLeave, true);
+  mainCanvas.value?.removeEventListener('pointercancel', onDimensionHoverPointerLeave, true);
+  window.removeEventListener('blur', onDimensionHoverPointerLeave);
   offViewerRightClickMenu?.();
   offViewerRightClickMenu = null;
   closeMeasurementContextMenu();
@@ -6987,6 +7082,11 @@ onUnmounted(() => {
         </div>
       </div>
 
+      <div v-if="pipeFocusHint && modelUnitCompareState?.viewMode !== 'split'"
+        class="pointer-events-none absolute left-3 top-3 rounded bg-slate-900/90 px-3 py-1 text-xs text-white"
+        style="z-index: 944" role="status" data-testid="pipe-focus-hint">
+        当前支管 {{ pipeFocusHint }}
+      </div>
       <div v-if="dimensionHoverTooltip && modelUnitCompareState?.viewMode !== 'split'"
         class="pointer-events-none absolute max-w-[26rem] rounded-md border border-border bg-background/95 px-2.5 py-1.5 text-xs text-foreground shadow-md backdrop-blur"
         :style="{ left: `${dimensionHoverTooltip.x}px`, top: `${dimensionHoverTooltip.y}px`, zIndex: 945 }"

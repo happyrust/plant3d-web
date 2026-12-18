@@ -20,6 +20,7 @@ import type { LffFont } from '../kernel/glyph/lffParser';
 import type { DimensionTheme } from '../kernel/theme';
 import type {
   DesignBox,
+  ExplicitArcInput,
   LayoutObstacle,
   LayoutObstacleSource,
   OcclusionProbeHints,
@@ -59,6 +60,7 @@ export type DimensionViewerAdapter = Readonly<{
   /** 用设计坐标包围盒定位，只改变查看器相机。 */
   focusBounds?(bounds: DesignBox): void;
   focusPipeBounds?(bounds: DesignBox): void;
+  focusAnglePlane?(arc: ExplicitArcInput): (() => boolean) | null;
   /**
    * Model component boxes (Design Space corners, any orientation) that
    * intersect `region`, for billboard tags to keep clear of. Optional: a host
@@ -123,6 +125,8 @@ export type DimensionSystem = Readonly<{
   ): void;
   exportSvg(exportedAt?: number): string;
   focusExternalDimension(id: string): boolean;
+  /** 正视当前 MBD 安装角，返回仅对这条记录有效的一次性视角恢复操作。 */
+  focusSelectedAnglePlane(): (() => boolean) | null;
   focusVisiblePipes(): boolean;
   refreshAnchors(now?: number): Promise<DimensionAnchorRefreshReport>;
   dispose(): void;
@@ -369,7 +373,32 @@ export async function createDimensionSystem(
       },
       focusExternalDimension(id): boolean {
         const record = externalRegistry.visibleRecord(id);
-        return !!record && focusRecords([record], 'measurement');
+        if (!record) return false;
+        const group = record.pipeInfo?.group;
+        const related = group ? externalRegistry.snapshot.visibleRecords.filter(r =>
+          r.mbdSubjectRefno === record.mbdSubjectRefno && r.pipeInfo?.group === group) : [record];
+        return focusRecords(related, 'measurement');
+      },
+      focusSelectedAnglePlane() {
+        if (disposed) return null;
+        const id = viewport.getSelection();
+        const record = id ? externalRegistry.visibleRecord(id) : undefined;
+        if (record?.source !== 'mbd' || !('lines' in record.layout) || record.layout.pipe3d !== 'angle') return null;
+        const arc = record.layout.arcs?.[0];
+        const restore = arc && input.viewer.focusAnglePlane?.(arc);
+        if (!restore) return null;
+        bindings.syncProjector();
+        input.viewer.requestRender();
+        let pending = true;
+        return () => {
+          if (!pending || disposed) return false;
+          pending = false;
+          if (viewport.getSelection() !== record.id || externalRegistry.visibleRecord(record.id) !== record) return false;
+          if (!restore()) return false;
+          bindings.syncProjector();
+          input.viewer.requestRender();
+          return true;
+        };
       },
       focusVisiblePipes(): boolean {
         const { visibleRecords, pipeSubjects, isolatedPipe } = externalRegistry.snapshot;

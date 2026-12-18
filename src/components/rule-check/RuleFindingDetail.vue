@@ -46,7 +46,7 @@ async function toggleIndex() {
   root.value?.querySelector('[aria-current="true"]')?.scrollIntoView?.({ block: 'nearest' });
 }
 function keydown(event: KeyboardEvent) {
-  if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
   if (event.key === 'Escape') {
     if (showIndex.value) void toggleIndex();
     else emit('back');
@@ -100,6 +100,10 @@ function keydown(event: KeyboardEvent) {
       <details v-if="current" :key="current.key + '-diagnostics'">
         <summary>技术诊断</summary>
         <p>{{ coverageText(group.row) }}</p>
+        <p v-if="group.row.precise?.refinable" data-testid="rule-check-group-precise">
+          估算 {{ group.row.precise.aabbFindings }} <span v-if="!group.row.coverageUnknown && group.row.verdict && group.row.precise.exact >= group.row.precise.cleared">· 精算剔除 {{ group.row.precise.cleared }}</span>
+          · 合并 {{ group.row.precise.dedupMerged }} · 保留 {{ group.row.precise.kept }}
+        </p>
         <p>引擎 {{ group.row.engine }}</p>
         <p v-if="runId">批次 {{ runId }}</p>
         <p v-if="current.seq != null">原始序号 {{ current.seq }}</p>

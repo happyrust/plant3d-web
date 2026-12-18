@@ -43,6 +43,10 @@ export type DimensionEditSessionFactory = (
 type PointerLikeEvent = Readonly<{
   clientX: number;
   clientY: number;
+  pointerId?: number;
+  button?: number;
+  buttons?: number;
+  isPrimary?: boolean;
 }>;
 
 type KeyboardLikeEvent = Readonly<{
@@ -59,6 +63,14 @@ type DimensionPointerViewport = Readonly<{
   setPreview(input: null): void;
 }>;
 
+type PendingClick = Pick<PointerLikeEvent, 'pointerId' | 'clientX' | 'clientY'> & { dimensionId: string };
+
+function movedBeyondClickSlop(start: PendingClick, event: PointerLikeEvent): boolean {
+  const dx = start.clientX - event.clientX;
+  const dy = start.clientY - event.clientY;
+  return dx * dx + dy * dy > 9;
+}
+
 const NOT_CONSUMED: PointerDispatchResult = { consumed: false };
 const CONSUMED: PointerDispatchResult = {
   consumed: true,
@@ -73,6 +85,9 @@ export class DimensionPointerController {
     | ((outcome: DimensionCommitOutcome) => void)
     | null = null;
   private interactionGate: (() => boolean) | null = null;
+  private cameraDragGate: (() => boolean) | null = null;
+  private pendingClick: PendingClick | null = null;
+  private ownedClick: PointerLikeEvent | null = null;
   private hoverId: string | null = null;
   private disposed = false;
   private readonly statusListeners = new Set<(status: DimensionSessionStatus | null) => void>();
@@ -91,6 +106,7 @@ export class DimensionPointerController {
 
   start(session: DimensionEditSession): void {
     if (this.disposed) return;
+    this.pendingClick = null;
     this.activeSession?.cancel();
     this.activeSession = session;
     this.lastCommitResult = null;
@@ -134,6 +150,18 @@ export class DimensionPointerController {
     if (gate && !gate()) this.setHover(null);
   }
 
+  setCameraDragGate(gate: (() => boolean) | null): void {
+    this.cameraDragGate = gate;
+  }
+
+  get hasPendingClick(): boolean {
+    return this.pendingClick !== null;
+  }
+
+  ownsClick(event: PointerLikeEvent): boolean {
+    return this.ownedClick === event;
+  }
+
   setCommitResultHandler(
     handler: ((outcome: DimensionCommitOutcome) => void) | null,
   ): void {
@@ -141,7 +169,11 @@ export class DimensionPointerController {
   }
 
   pointerMove(event: PointerLikeEvent): PointerDispatchResult {
-    if (this.disposed) return NOT_CONSUMED;
+    if (this.disposed || event.isPrimary === false) return NOT_CONSUMED;
+    const buttons = event.buttons ?? 0;
+    if (this.pendingClick && this.pendingClick.pointerId === event.pointerId
+      && (buttons !== 1 || movedBeyondClickSlop(this.pendingClick, event))) this.pendingClick = null;
+    if (buttons && (!this.activeSession || !(buttons & 1))) return NOT_CONSUMED;
     const screen = this.toScreen(event);
     if (this.activeSession) {
       this.activeSession.pointerMove(screen);
@@ -163,6 +195,9 @@ export class DimensionPointerController {
 
   pointerDown(event: PointerLikeEvent): PointerDispatchResult {
     if (this.disposed) return NOT_CONSUMED;
+    this.ownedClick = null;
+    this.pendingClick = null;
+    if (event.isPrimary === false || (event.button ?? 0) !== 0) return NOT_CONSUMED;
     const screen = this.toScreen(event);
     if (this.activeSession) {
       this.activeSession.pointerDown(screen);
@@ -179,15 +214,35 @@ export class DimensionPointerController {
       this.input.hitTolerancePx ?? 6,
     );
     if (!hit) return NOT_CONSUMED;
-    if (this.input.viewport.activateDimension) this.input.viewport.activateDimension(hit.dimensionId);
-    else this.input.viewport.setSelection(hit.dimensionId);
     const editSession = this.editSessionFactory?.(hit, screen) ?? null;
+    if (!editSession && this.cameraDragGate?.()) {
+      const { clientX, clientY, pointerId } = event;
+      this.pendingClick = { dimensionId: hit.dimensionId, clientX, clientY, pointerId };
+      return NOT_CONSUMED;
+    }
+    this.activate(hit.dimensionId);
     if (editSession) this.start(editSession);
     return CONSUMED;
   }
 
+  private activate(id: string): void {
+    if (this.input.viewport.activateDimension) this.input.viewport.activateDimension(id);
+    else this.input.viewport.setSelection(id);
+  }
+
   pointerUp(event: PointerLikeEvent): PointerDispatchResult {
-    if (this.disposed || !this.activeSession) return NOT_CONSUMED;
+    if (this.disposed || event.isPrimary === false || (event.button ?? 0) !== 0) return NOT_CONSUMED;
+    if (!this.activeSession) {
+      const click = this.pendingClick;
+      if (!click || click.pointerId !== event.pointerId) return NOT_CONSUMED;
+      this.pendingClick = null;
+      if (!movedBeyondClickSlop(click, event) && this.cameraDragGate?.() && this.interactionGate?.() !== false) {
+        this.ownedClick = event;
+        this.activate(click.dimensionId);
+      }
+      // 相机已收到按下事件，需要对应的抬起事件结束手势。
+      return NOT_CONSUMED;
+    }
     const screen = this.toScreen(event);
     if (this.activeSession.phase !== 'ready') {
       this.activeSession.pointerMove(screen);
@@ -218,7 +273,17 @@ export class DimensionPointerController {
     return CONSUMED;
   }
 
+  clearHover(): void {
+    if (!this.disposed) this.setHover(null);
+  }
+
+  cancelPendingClick(): void {
+    this.pendingClick = null;
+  }
+
   pointerCancel(): PointerDispatchResult {
+    this.cancelPendingClick();
+    this.clearHover();
     if (this.disposed || !this.activeSession) return NOT_CONSUMED;
     this.activeSession.cancel();
     this.activeSession = null;
@@ -230,6 +295,7 @@ export class DimensionPointerController {
   keyDown(event: KeyboardLikeEvent): PointerDispatchResult {
     if (event.key === 'Backspace') return this.backActiveSession();
     if (event.key !== 'Escape') return NOT_CONSUMED;
+    this.cancelPendingClick();
     if (!this.disposed && !this.activeSession && (!this.interactionGate || this.interactionGate())
       && this.input.viewport.leavePipeSegment?.()) return CONSUMED;
     return this.pointerCancel();
@@ -286,6 +352,8 @@ export class DimensionPointerController {
 
   dispose(): void {
     if (this.disposed) return;
+    this.cancelPendingClick();
+    this.ownedClick = null;
     this.activeSession?.cancel();
     this.activeSession = null;
     this.input.viewport.setPreview(null);

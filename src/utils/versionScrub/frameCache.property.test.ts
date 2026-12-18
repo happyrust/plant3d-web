@@ -310,7 +310,8 @@ describe('frameCache 属性测试', () => {
                   expect(r.effects).toEqual([]);
                 }
                 state = r.state;
-                checkStep(r.effects, expected, protect, true);
+                // 共享源缺失时不写入也不裁剪，撤销保护后的超限由下一次写入或 trim 回收。
+                checkStep(r.effects, expected, protect, prev.frames.has(from));
                 break;
               }
               case 'touch': {
@@ -354,7 +355,16 @@ describe('frameCache 属性测试', () => {
           expect(freeCount.size).toBe(created.size);
         },
       ),
-      { numRuns: 100 },
+      {
+        numRuns: 100,
+        examples: [[[
+          { kind: 'protect', keyIdxs: [10] },
+          { kind: 'put', keyIdx: 10, geometryKey: null, snap: undefined },
+          { kind: 'protect', keyIdxs: [] },
+          { kind: 'putShared', keyIdx: 0, fromIdx: 0, snap: undefined },
+          { kind: 'put', keyIdx: 0, geometryKey: null, snap: undefined },
+        ], 0]],
+      },
     );
   });
 });

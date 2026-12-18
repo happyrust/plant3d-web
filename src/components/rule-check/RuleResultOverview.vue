@@ -114,6 +114,7 @@ function clear() {
 onBeforeUnmount(() => clearTimeout(timer));
 watch([status, discipline, severity, keyword], () => { if (scroll.value) scroll.value.scrollTop = 0; });
 function move(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
   if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
   const items = Array.from(scroll.value?.querySelectorAll<HTMLButtonElement>('[data-category]') ?? []);
   if (!items.length) return;
@@ -195,12 +196,12 @@ function exportView(format: 'json' | 'csv') {
             <input v-model="keyword" data-testid="rule-check-result-search" aria-label="搜索问题分类" placeholder="搜索规则名称或编号" />
             <button v-if="keyword" type="button" aria-label="清除关键词" @click="keyword = ''"><X class="icon" /></button>
           </label>
-          <button type="button" class="filter row" data-testid="rule-check-filter-toggle" :aria-expanded="filters"
+          <button type="button" class="filter row" data-testid="rule-check-filter-toggle" aria-label="筛选结果" :aria-expanded="filters"
             :class="activeFilters ? 'selected' : ''" @click="filters = !filters">
             <Filter class="icon" />筛选
           </button>
         </div>
-        <div v-if="filters" class="filters">
+        <div v-if="filters" class="filters" data-testid="rule-check-filter-tray">
           <select v-model="discipline" aria-label="按专业筛选">
             <option value="all">全部专业</option><option v-for="d in disciplines" :key="d" :value="d">{{ d }}</option>
           </select>
@@ -224,7 +225,7 @@ function exportView(format: 'json' | 'csv') {
           <span class="number">{{ count(item) }}</span><ChevronRight class="icon chevron" />
         </button>
       </div>
-      <div v-else-if="activeFilters || keyword" class="empty">没有匹配的规则<br /><button type="button" class="link" @click="clearFilters">清除筛选</button></div>
+      <div v-else-if="activeFilters || keyword" class="empty">没有匹配的规则<br /><button type="button" class="link" @click="clearFilters">清除结果筛选</button></div>
       <div v-else-if="coverageSummary.automaticPassed" class="empty positive" data-testid="rule-check-all-passed">
         <CheckCircle2 />{{ coverageSummary.allPassed ? summaryStats.rulesRun + ' 条规则全部通过' : '自动规则检查通过' }}
         <button type="button" class="link" @click="selectStatus('passed')">查看通过的规则</button>
@@ -265,11 +266,11 @@ function exportView(format: 'json' | 'csv') {
         <p v-if="precision" data-testid="rule-check-precise-summary">
           {{ precision.status === 'failed' ? '精确复核未生效' : precision.status === 'partial' ? '精确复核（部分精算）' : '精确复核' }}
           · 估算 {{ precision.aabbFindings }} · 已精算 {{ precision.exact }} 对 · 缺网格 {{ precision.unavailable }} 对
-          · 超限未算 {{ precision.capped }} 对 · 合并 {{ precision.dedupMerged }} · 保留 {{ precision.kept }}
+          · 超限未算 {{ precision.capped }} 对 <span v-if="!unknown && precision.exact >= precision.cleared">· 精算剔除 {{ precision.cleared }}</span> · 合并 {{ precision.dedupMerged }} · 保留 {{ precision.kept }}
         </p>
         <p v-if="branches" data-testid="rule-check-bran-all-summary">
-          范围内管道 {{ branches.bransChecked }} / {{ branches.bransTotal }} 根 · 不适用 {{ branches.bransSkipped }} 根
-          · 缺依赖库 {{ branches.bransMissingDb }} 根 · 失败 {{ branches.bransFailed }} 根
+          {{ branches.scopeApplied?.length || state.request?.scope?.length ? '范围内管道' : '全项目管道' }} · 已检 {{ branches.bransChecked }} / {{ branches.bransTotal }} 根 · 不适用 {{ branches.bransSkipped }} 根
+          · 缺依赖库 {{ branches.bransMissingDb }} 根 · 读取失败 {{ branches.bransFailed }} 根
         </p>
         <p v-if="room" data-testid="rule-check-room-diagnostics">
           房间语义 {{ room.electricalRoomsMatched }} 间命中 · 有边界 {{ room.roomsWithBounds }} / {{ room.roomsTotal }} 间

@@ -1,4 +1,6 @@
-import { Matrix3, Matrix4, Vector3, type Camera } from 'three';
+import { Matrix3, Matrix4, Vector3, Vector4, type Camera } from 'three';
+
+import { clipDepth } from '../kernel/geometry/pipeProjection';
 
 import type { ViewportProjector } from '../kernel/projector';
 import type { Vec3 } from '../kernel/types';
@@ -60,6 +62,13 @@ export class ThreeViewportProjector implements ViewportProjector {
     this.right = toDesignDirection(new Vector3(elements[0], elements[1], elements[2]));
     this.up = toDesignDirection(new Vector3(elements[4], elements[5], elements[6]));
     this.forward = toDesignDirection(camera.getWorldDirection(new Vector3()));
+  }
+
+  clipDepth(from: Vec3, to: Vec3): [number, number] | null {
+    const clip = (point: Vec3) => new Vector4(...point, 1)
+      .applyMatrix4(this.designToWorld).applyMatrix4(this.view).applyMatrix4(this.projection);
+    const a = clip(from), b = clip(to);
+    return clipDepth(a.z, b.z, a.w, b.w);
   }
 
   project(point: Vec3): Readonly<{ x: number; y: number; depth: number }> {

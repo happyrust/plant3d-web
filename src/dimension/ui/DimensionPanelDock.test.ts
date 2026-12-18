@@ -133,6 +133,75 @@ function draftInput(host: HTMLElement): HTMLInputElement {
 }
 
 describe('DimensionPanelDock', () => {
+  it('选中角度后可正视并返回，隐藏或更换记录后清除旧的返回入口', async () => {
+    const restore = vi.fn(() => true);
+    const focusSelectedAnglePlane = vi.fn(() => restore);
+    const system = { ...createSystem(), focusSelectedAnglePlane };
+    const angle: ExternalDimensionRecord = {
+      id: 'angle', source: 'mbd', role: 'external', sourceLabel: 'MBD', mbdSubjectRefno: '1_2',
+      layout: {
+        id: 'angle', role: 'external', labelPinned: true, formattedLabel: '45°', pipe3d: 'angle',
+        lines: [], arrowLines: [], labelAnchor: [0, 0, 0],
+        arcs: [{ center: [0, 0, 0], radiusM: 0.05, normal: [0, 0, 1],
+          startAngle: 0, endAngle: Math.PI / 4, part: 'dimension' }],
+      },
+    };
+    system.externalRegistry.replaceSource('mbd', [angle]);
+    mocks.dimensionSystem.value = system;
+    const host = mountPanel();
+    const button = () => host.querySelector<HTMLButtonElement>('[data-testid="mbd-angle-plane"]');
+    expect(button()).toBeNull();
+    host.querySelector<HTMLElement>('[data-dimension-id="angle"]')!.click();
+    await nextTick();
+    expect(button()?.textContent?.trim()).toBe('正对角度平面');
+    button()!.click();
+    await nextTick();
+    expect(button()?.textContent?.trim()).toBe('返回原视角');
+    button()!.click();
+    await nextTick();
+    expect(restore).toHaveBeenCalledOnce();
+    expect(button()?.textContent?.trim()).toBe('正对角度平面');
+    button()!.click();
+    await nextTick();
+    system.externalRegistry.replaceSource('mbd', [{ ...angle }]);
+    await nextTick();
+    expect(button()?.textContent?.trim()).toBe('正对角度平面');
+    system.externalRegistry.setHidden('angle', true);
+    await nextTick();
+    expect(button()).toBeNull();
+  });
+
+  it('按工程类别和构件号检索，分辨相同读数', async () => {
+    const system = createSystem();
+    const entries = ['1_101', '1_102'].map((node, i): ExternalDimensionRecord => ({
+      id: node, source: 'mbd', sourceLabel: node, role: 'external', mbdSubjectRefno: '1_9',
+      pipeNodes: [node], isolineIndex: i, pipeInfo: { kind: '绕轴转角' },
+      layout: { id: node, labelPinned: true, role: 'external', formattedLabel: '45°',
+        lines: [], labelAnchor: [0, 0, 0], arrowLines: [], pipe3d: 'angle' },
+    }));
+    system.externalRegistry.replaceSource('mbd', entries);
+    mocks.dimensionSystem.value = system;
+    const host = mountPanel();
+    const click = async (selector: string) => {
+      host.querySelector<HTMLButtonElement>(selector)!.click();
+      await nextTick();
+    };
+    await click('[data-testid="mbd-pipes-toggle"]');
+    await click('[data-pipe="1_9"] .summary');
+    const input = host.querySelector<HTMLInputElement>('[data-testid="mbd-pipes"] input')!;
+    const search = async (value: string) => {
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+      await nextTick();
+      return Array.from(host.querySelectorAll('[data-pipe-item]'), e => e.getAttribute('aria-label'));
+    };
+    const angles = await search('角度');
+    expect(angles).toHaveLength(2);
+    expect(new Set(angles).size).toBe(2);
+    expect(await search('1/102')).toEqual([expect.stringContaining('1_102')]);
+    expect(await search('45°')).toEqual(angles);
+  });
+
   it('finds a folded tag or a short reading, switches isolation and retains individual visibility', async () => {
     const system = createSystem();
     const record = (id: string, owner: string, text: string, tag = false): ExternalDimensionRecord => ({
