@@ -186,17 +186,17 @@ export function layoutGridAnnotations(
   return records;
 }
 
-/**
- * 绘制列表或视线变化时整批替换 `grid` 来源。清空绘制列表会把该来源的记录全部撤下。
- */
+/** 无变化的轴网不能让视口误判为外部数据更新，否则每个相机帧都会绕过布局节流。 */
 export class GridAnnotationSource {
-  private drawList: readonly GridDrawPrimitive[] = [];
+  private supported: ReturnType<typeof collectSupportedGrids> = [];
   private view: GridAnnotationView | null = null;
+  /** 上次发布出去的记录的序列化结果；空串表示该来源此刻没有记录。 */
+  private published = '';
 
   constructor(private readonly publish: (records: readonly ExternalDimensionRecord[]) => void) {}
 
   setDrawList(drawList: readonly GridDrawPrimitive[]): void {
-    this.drawList = drawList;
+    this.supported = collectSupportedGrids(drawList);
     this.rebuild();
   }
 
@@ -206,15 +206,17 @@ export class GridAnnotationSource {
   }
 
   clear(): void {
-    this.drawList = [];
+    this.supported = [];
     this.rebuild();
   }
 
   private rebuild(): void {
-    if (!this.view) {
-      this.publish([]);
-      return;
-    }
-    this.publish(layoutGridAnnotations(collectSupportedGrids(this.drawList), this.view));
+    const records = this.view && this.supported.length > 0
+      ? layoutGridAnnotations(this.supported, this.view)
+      : [];
+    const next = records.length > 0 ? JSON.stringify(records) : '';
+    if (next === this.published) return;
+    this.publish(records);
+    this.published = next;
   }
 }

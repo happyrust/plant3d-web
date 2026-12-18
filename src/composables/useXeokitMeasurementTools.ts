@@ -3994,6 +3994,7 @@ export function useXeokitMeasurementTools(options: {
   }
 
   function onCanvasPointerUp(canvas: HTMLCanvasElement, e: PointerEvent) {
+    if (e.button !== 0) return;
     if (suppressStoreMeasurements) return;
     if (!isActiveMode()) return;
     if (!ready.value) return;

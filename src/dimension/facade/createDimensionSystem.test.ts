@@ -537,12 +537,12 @@ describe('createDimensionSystem', () => {
     const harness = createHarness();
     const system = await createdSystem(harness);
 
-    expect(harness.inputCanvas.addEventListener).toHaveBeenCalledTimes(4);
+    expect(harness.inputCanvas.addEventListener).toHaveBeenCalledTimes(5);
     expect(system.viewport.overlayScene.children).toHaveLength(1);
     system.dispose();
     system.dispose();
 
-    expect(harness.inputCanvas.removeEventListener).toHaveBeenCalledTimes(4);
+    expect(harness.inputCanvas.removeEventListener).toHaveBeenCalledTimes(5);
     expect(system.viewport.overlayScene.children).toHaveLength(0);
     system.notifyViewerChanged();
     harness.flush();
@@ -808,5 +808,66 @@ describe('createDimensionSystem', () => {
     // A full layoutViewport + paint pass names itself, so a recorder can bucket by
     // kind instead of inferring a full-layout frame from `layoutMs > 0`.
     expect(breakdown.kind).toBe('layout');
+  });
+
+  it('leaves the external registry alone and keeps the layout throttle when only the camera moves (#197)', async () => {
+    const camera = new PerspectiveCamera(50, 1, 0.1, 100);
+    camera.position.set(0, 0, 10);
+    camera.updateMatrixWorld(true);
+    const onFrame = vi.fn();
+    const harness = createHarness({
+      viewer: createViewerAdapter({ getCamera: () => camera }),
+      onFrame,
+    });
+    const system = await createdSystem(harness);
+    const record: ExternalDimensionRecord = {
+      id: 'mbd-1',
+      source: 'mbd',
+      sourceLabel: 'MBD',
+      role: 'external',
+      layout: {
+        id: 'mbd-1',
+        role: 'external',
+        labelPinned: true,
+        formattedLabel: '100',
+        lines: [{ from: [-1, 0, 0], to: [1, 0, 0], part: 'dimension' }],
+        labelAnchor: [0, 0, 0],
+        arrowLines: [],
+      },
+    };
+
+    // 18 次视角变化相隔 30 ms，按 100 ms 重排间隔最多放行五次，另计一次最终刷新。
+    let clock = 1_000;
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    try {
+      system.replaceExternalSource('mbd', [record]);
+      system.notifyViewerChanged();
+      harness.flush();
+      expect(system.viewport.getLayouts().map(layout => layout.dimensionId)).toEqual(['mbd-1']);
+
+      const published = vi.fn();
+      const unsubscribe = system.externalRegistry.subscribe(published);
+      // subscribe() 会先把当前快照重放一次，不算数。
+      published.mockClear();
+      onFrame.mockClear();
+
+      for (let frame = 1; frame <= 18; frame += 1) {
+        clock += 30;
+        camera.position.set(0.02 * frame, 0, 10);
+        camera.updateMatrixWorld(true);
+        system.notifyViewerChanged();
+        harness.flush();
+      }
+      system.viewport.flushProjection();
+      harness.flush();
+      unsubscribe();
+      expect(published).not.toHaveBeenCalled();
+      const count = onFrame.mock.calls.filter(([, breakdown]) => breakdown.kind === 'layout').length;
+      expect(count).toBeGreaterThan(0);
+      expect(count).toBeLessThanOrEqual(6);
+    } finally {
+      nowSpy.mockRestore();
+      system.dispose();
+    }
   });
 });
