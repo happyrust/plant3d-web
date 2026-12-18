@@ -346,3 +346,44 @@ it.each([1, 2])('三维投影裁剪相机背后的端点，DPR %s 下同一段�
     expect(viewport.hitTest([b.x + b.width / 2, b.y + b.height / 2], 0)?.dimensionId).toBe('crossing');
   }
 });
+
+it('收起短段不修改手动显隐，转回侧视后恢复可见链，并且视野外没有可点选的图元', () => {
+  const a = record('main', 'b');
+  const b = record('second', 'b', 0.5);
+  const c = record('third', 'b', -0.5);
+  const { registry, ids, viewport, flush, zoom } = setup([a, b, c], 150);
+  registry.setHidden('third', true);
+  flush();
+  const p = createTestProjector(150);
+  viewport.setProjector({ ...p, project: ([x, y, z]) => p.project([x / 100, y, z]) });
+  viewport.flushProjection();
+  flush();
+  expect(ids()).toEqual(['main']);
+  expect(viewport.getLayouts().find(l => l.dimensionId === 'second')?.derived.lodHidden).toBe('short-line');
+  zoom(150);
+  expect(ids()).toEqual(['main', 'second']);
+  expect(registry.snapshot.hiddenIds.has('third')).toBe(true);
+  viewport.setProjector({ ...p, project: ([x, y, z]) => p.project([x + 20, y, z]) });
+  viewport.flushProjection();
+  flush();
+  expect(ids()).toEqual([]);
+  expect(viewport.getLayouts().every(l => l.derived.lodHidden === 'pipe-outside'
+    && l.hitRegions.length === 0 && !l.scenePrimitives.length)).toBe(true);
+});
+
+it('一条完整且够长的主尺寸优先于中心短段，收纳项仍可逐项选中', () => {
+  const tiny = record('tiny', 'p', 0, {
+    formattedLabel: '6.55',
+    dimension3d: { from: [0, 0, 0], to: [0.00655, 0, 0], direction: [0, 1, 0], surfaceM: 0.02, row: 0 },
+  });
+  const { ids, viewport, flush } = setup([tiny, record('long', 'p', 0.6)]);
+  expect(ids()).toEqual(['long']);
+  viewport.activateDimension('tiny');
+  flush();
+  expect(ids()).toEqual(['tiny']);
+  expect(viewport.getLayouts()[0]?.derived.formattedLabel).toBe('6.55');
+  expect(viewport.getLayouts()[0]?.primitives.filter(g => g.kind === 'line' && g.part === 'leader')).toHaveLength(1);
+  viewport.leavePipeSegment();
+  flush();
+  expect(ids()).toEqual(['long']);
+});
