@@ -95,6 +95,34 @@ describe('layoutResultsToSvg', () => {
     expect(svg).not.toContain('<text');
   });
 
+  it.each(['normal', 'external', 'external-reference', 'approximate'] as const)(
+    'defaults measurement lines and labels to pipe blue for %s while respecting text overrides',
+    (styleRole) => {
+      const bounds = { x: 10, y: 8, width: 3, height: 12 };
+      const layout: LayoutResult = {
+        dimensionId: 'measurement',
+        scenePrimitives: [],
+        primitives: [
+          { kind: 'line', from: [1, 2], to: [3, 4], part: 'dimension', styleRole },
+          { kind: 'glyph-run', text: 'A', origin: [10, 20], capHeightPx: 12, bounds, styleRole },
+        ],
+        hitRegions: [],
+        labelBounds: bounds,
+        labelPinned: false,
+        derived: { formattedLabel: 'A' },
+      };
+      const svg = layoutResultsToSvg([layout], FONT, SOLVESPACE_DIMENSION_THEME, METADATA);
+      expect(svg).toMatch(/<line [^>]*stroke="#125582"/);
+      expect(svg).toMatch(/<path [^>]*data-part="label"[^>]*stroke="#125582"/);
+      const custom = layoutResultsToSvg([layout], FONT, {
+        ...SOLVESPACE_DIMENSION_THEME,
+        textColors: { [styleRole]: '#314159' },
+      }, METADATA);
+      expect(custom).toMatch(/<line [^>]*stroke="#125582"/);
+      expect(custom).toMatch(/<path [^>]*data-part="label"[^>]*stroke="#314159"/);
+    },
+  );
+
   it('serializes paths, markers, and per-primitive dash styles', () => {
     const svg = layoutResultsToSvg(
       [{
@@ -193,9 +221,8 @@ describe('layoutResultsToSvg', () => {
     };
     const svg = layoutResultsToSvg([layout], FONT, SOLVESPACE_DIMENSION_THEME, METADATA);
 
-    const external = SOLVESPACE_DIMENSION_THEME.colors.external;
     expect(svg).toContain(
-      `<path d="M 10 10 L 20 15 L 20 5 Z" data-part="arrow" stroke="none" stroke-width="0" fill="${external}"`,
+      '<path d="M 10 10 L 20 15 L 20 5 Z" data-part="arrow" stroke="none" stroke-width="0" fill="#125582"',
     );
     expect(svg).not.toContain('data-part="arrow" stroke="#');
     expect(svg.match(/<line /g)).toHaveLength(1);
@@ -253,7 +280,7 @@ describe('layoutResultsToSvg', () => {
       `<path ${d} data-part="label-halo" data-text-plane="3d" stroke="${dimension3d.textHaloColor}" stroke-width="${dimension3d.textStrokeWidthPx + 2 * dimension3d.textHaloWidthPx}"`,
     );
     expect(svg).toContain(
-      `<path ${d} data-part="label" data-text-plane="3d" stroke="${SOLVESPACE_DIMENSION_THEME.textColors.external}" stroke-width="${dimension3d.textStrokeWidthPx}"`,
+      `<path ${d} data-part="label" data-text-plane="3d" stroke="#125582" stroke-width="${dimension3d.textStrokeWidthPx}"`,
     );
     // The halo is painted first, the glyph strokes on top; the view-plane
     // approximation (rotation) is not used.

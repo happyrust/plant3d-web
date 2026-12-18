@@ -85,7 +85,7 @@ function sourceLabelSuffix(item: BranNearestClearanceAnnotationCandidate): strin
   }
 }
 
-/** 根据候选状态与精度档位映射 3D 语义角色：过期走 invalid（琥珀虚线），估算走 approximate（点虚线），精确走 external（实线红）。 */
+/** 过期候选优先标为 invalid，其余候选按精度区分估算与精确尺寸。 */
 function resolveBranCandidateRole(
   item: BranNearestClearanceAnnotationCandidate,
   approximate: boolean,

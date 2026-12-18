@@ -277,14 +277,12 @@ export type DimensionTheme = Readonly<{
     tolerancePx: number;
   }>;
   colors: Readonly<Record<DimensionStyleRole, string>>;
-  /**
-   * Label text colors per role; roles not listed fall back to `colors`, so
-   * interaction highlights (hovered/selected) and semantic warnings
-   * (invalid/approximate) keep tinting text. Normal/external labels read
-   * better dark on the light viewport background than in dimension magenta.
-   */
+  /** Optional label overrides. Text inherits the role's line and arrow color by default. */
   textColors: Readonly<Partial<Record<DimensionStyleRole, string>>>;
 }>;
+
+const DIMENSION_BLUE = '#125582';
+const SELECTED_BLUE = '#2563eb';
 
 export const SOLVESPACE_DIMENSION_THEME: DimensionTheme = {
   textHeightPx: 13,
@@ -379,29 +377,17 @@ export const SOLVESPACE_DIMENSION_THEME: DimensionTheme = {
     tolerancePx: 2,
   },
   colors: {
-    normal: '#ff1aff',
-    pipe: '#125582',
-    'pipe-selected': '#075f69',
-    hovered: '#ffff00',
-    // Selected: green, the one hue still free once external dimensions turned
-    // red — apart from red / magenta / yellow / amber / pink and the blue pipe.
-    selected: '#16a34a',
+    normal: DIMENSION_BLUE,
+    external: DIMENSION_BLUE,
+    'external-reference': DIMENSION_BLUE,
+    approximate: DIMENSION_BLUE,
+    pipe: DIMENSION_BLUE,
+    hovered: '#0284c7',
+    selected: SELECTED_BLUE,
+    'pipe-selected': SELECTED_BLUE,
     invalid: '#f59e0b',
-    approximate: '#f472b6',
-    // External (MBD / measurement) dimension lines: drawing red (reference
-    // isometric style, 2026-09-12), deliberately apart from the user-dimension
-    // magenta, from the DTX selection highlight (0xff4fd8) and from the default
-    // blue pipe body, so a selected BRAN and its MBD dimensions stay
-    // distinguishable and the lines still read where they run over the pipe
-    // (QW2 first went deep orange #c2410c; deep cyan #0e7490 vanished against
-    // the pipe).
-    external: '#c81e1e',
-    'external-reference': '#c81e1e',
   },
-  textColors: {
-    normal: '#111827',
-    external: '#111827',
-  },
+  textColors: {},
 };
 
 /** 三维绘制和 SVG 按整条记录淡化，避免同一条标注内部交叠的笔画重复加深。 */
