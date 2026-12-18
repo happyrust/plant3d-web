@@ -1,10 +1,13 @@
+import { PerspectiveCamera, OrthographicCamera, Matrix4 } from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { DEFAULT_DIMENSION_FORMAT } from '../kernel/format';
+import { segmentsCross } from '../kernel/geometry/obstacleGeometry';
 import { createTestFont, createTestProjector } from '../kernel/testUtils';
 import { SOLVESPACE_DIMENSION_THEME } from '../kernel/theme';
 
 import { DimensionViewport } from './dimensionViewport';
+import { ThreeViewportProjector } from './threeViewportProjector';
 
 import type { ExternalDimensionRecord } from '../adapters/normalizeExternalDimensions';
 import type { ExplicitLayoutInput } from '../kernel/types';
@@ -263,4 +266,81 @@ describe('近景标注排版', () => {
     flush();
     expect(ids()).toEqual(['tip']);
   });
+});
+
+describe('AMS 管道判读回归', () => {
+  const small = (id: string, x: number, width: number, y = 0) => record(id, 'p', y, {
+    formattedLabel: '6.55',
+    dimension3d: { from: [x, y, 0], to: [x + width, y, 0], direction: [0, 1, 0], surfaceM: 0.02, row: 0 },
+  });
+
+  it('所有测点跨度都小于 20 CSS 像素时，只给中心一条可选的单引线', () => {
+    const { viewport, ids, flush, zoom } = setup([small('far', 0.5, 0.08), small('near', 0, 0.03)]);
+    expect(ids()).toEqual(['near']);
+    const [far, near] = viewport.getLayouts();
+    expect(far!.derived.lodHidden).toBe('short-line');
+    expect(far!.hitRegions).toHaveLength(0);
+    expect(near!.primitives.filter(s => s.kind === 'line' && s.part === 'leader')).toHaveLength(1);
+    expect(near!.primitives.filter(s => s.kind === 'line' && s.part === 'extension')).toHaveLength(0);
+    const b = near!.labelBounds;
+    expect(viewport.hitTest([b.x + b.width / 2, b.y + b.height / 2], 0)?.dimensionId).toBe('near');
+    viewport.activateDimension('far');
+    flush();
+    expect(ids()).toEqual(['far']);
+    viewport.leavePipeSegment();
+    flush();
+    zoom(260);
+    expect(ids()).toEqual(['far']);
+    zoom(32);
+    expect(ids()).toEqual([]);
+  });
+
+  it('完全轴视时保留真实测量值，测点重合也不伪造两支箭头', () => {
+    const spec = { from: [0, 0, -0.4], to: [0, 0, 0.4], direction: [0, 1, 0], surfaceM: 0.02, row: 0 } as const;
+    const { viewport, ids } = setup([record('axis', 'a', 0, { dimension3d: spec, formattedLabel: '800' })]);
+    expect(ids()).toEqual(['axis']);
+    const layout = viewport.getLayouts()[0]!;
+    expect(layout.derived.formattedLabel).toBe('800');
+    expect(layout.scenePrimitives.filter(s => s.kind === 'scene-triangle')).toHaveLength(1);
+    const glyph = layout.primitives.find(s => s.kind === 'glyph-run');
+    expect(glyph?.text).toBe('800');
+    expect(glyph?.rotationRad ?? 0).toBe(0);
+  });
+
+  it('裁剪穿过近远平面的长管，双端出屏保留整段标记和来源读数', () => {
+    const spec = { from: [0, -9, -2], to: [0, 9, 2], direction: [1, 0, 0], surfaceM: 0.03, row: 0 } as const;
+    const { viewport, ids } = setup([record('tall', 'a', 0, { dimension3d: spec, formattedLabel: '18439.09' })]);
+    expect(ids()).toEqual(['tall']);
+    const row = viewport.getLayouts()[0]!;
+    expect(row.derived.formattedLabel).toBe('18439.09');
+    expect(row.primitives.filter(s => s.kind === 'glyph-run').map(s => s.text)).toEqual(['18439.09', '整段']);
+    expect(row.scenePrimitives.some(s => s.kind === 'scene-triangle')).toBe(false);
+    expect(row.labelBounds.y + row.labelBounds.height / 2).toBeCloseTo(200);
+  });
+
+  it('优先保证无遮挡的主尺寸，交叉且不能错层时收起低优先级尺寸', () => {
+    const { viewport } = setup([small('a', -1, 2), record('b', 'p', 0, {
+      dimension3d: { from: [0, -1, 0], to: [0, 1, 0], direction: [1, 0, 0], surfaceM: 0.05, row: 0 },
+    })]);
+    const lines = viewport.getLayouts().map(l => l.primitives.filter(p => p.kind === 'line'));
+    expect(lines[0]!.length).toBeGreaterThan(0);
+    expect(lines[0]!.some(a => a.part !== 'arrow' && lines[1]!.some(b => b.part !== 'arrow' && segmentsCross(a, b)))).toBe(false);
+  });
+});
+
+it.each([1, 2])('三维投影裁剪相机背后的端点，DPR %s 下同一段仍能定位', dpr => {
+  const spec = { from: [0, 0, 2], to: [0.5, 0, -3], direction: [0, 1, 0], surfaceM: 0.03, row: 0 } as const;
+  const { viewport, ids, flush } = setup([record('crossing', 'pipe', 0, { dimension3d: spec })]);
+  for (const camera of [new PerspectiveCamera(30, 1, 0.01, 50), new OrthographicCamera(-1, 1, 1, -1, 0.01, 50)]) {
+    viewport.setProjector(new ThreeViewportProjector({
+      camera, widthCssPx: 400, heightCssPx: 400, designToWorld: new Matrix4(), dpr,
+    }));
+    viewport.flushProjection();
+    flush();
+    expect(ids()).toEqual(['crossing']);
+    const layout = viewport.getLayouts()[0]!;
+    expect(layout.scenePrimitives.filter(s => s.kind === 'scene-triangle')).toHaveLength(1);
+    const b = layout.labelBounds;
+    expect(viewport.hitTest([b.x + b.width / 2, b.y + b.height / 2], 0)?.dimensionId).toBe('crossing');
+  }
 });

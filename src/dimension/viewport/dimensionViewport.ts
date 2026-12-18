@@ -889,6 +889,7 @@ export class DimensionViewport {
       format: this.format,
     }, interactions, {
       pipePriority: decision?.priority,
+      pipeProjections: decision?.projections,
       obstacles: this.input.obstacles,
       occlusion: this.input.occlusion,
       displayMode: this.displayMode,

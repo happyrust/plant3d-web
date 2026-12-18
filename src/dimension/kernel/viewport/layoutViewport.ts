@@ -64,6 +64,7 @@ export type ViewportLayoutOptions = Readonly<{
   /** Defaults to `engineering`: no occlusion probing at all. */
   displayMode?: DimensionDisplayMode;
   pipePriority?: readonly string[];
+  pipeProjections?: ReadonlyMap<string, import('../geometry/pipeProjection').PipeProjection>;
 }>;
 
 export function layoutViewport(
@@ -161,7 +162,7 @@ export function layoutViewport(
     ? placePipeCaptions(inputs, placed, tags, baseContext, viewport, obstacles)
     : placed;
   const auto = priority.length
-    ? focusedPipeRows(inputs, priority, refined, baseContext, viewport, !!selected, options.obstacles)
+    ? focusedPipeRows(inputs, priority, refined, baseContext, viewport, !!selected, options.obstacles, options.pipeProjections)
     : refined;
   const cleared = hasPipes ? clearPipeText(inputs, auto, baseContext, viewport) : auto;
   // Inspection (S4): once every record has its final geometry, ask the host
