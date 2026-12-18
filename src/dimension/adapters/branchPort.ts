@@ -21,7 +21,7 @@ const finite = (v: readonly number[]) => Array.isArray(v) && v.length === 3 && v
 const tolerance = 1e-6;
 const vector = (v: Vec3) => new Vector3(...v);
 
-function placement(values: number[]) {
+export function checkedRigidPlacement(values: number[]) {
   if (!Array.isArray(values) || values.length !== 16 || !values.every(Number.isFinite)
     || values[3] !== 0 || values[7] !== 0 || values[11] !== 0 || values[15] !== 1) return;
   const matrix = new Matrix4().fromArray(values);
@@ -34,7 +34,7 @@ function placement(values: number[]) {
 function axes(item: ElementPtsetItem) {
   if (item.unit !== 'mm' || !item.catalogue?.point_set || !Array.isArray(item.points)
     || !Array.isArray(item.unresolved) || item.unresolved.some(p => [1, 2, 3].includes(p.number))) return;
-  const transform = placement(item.world_transform);
+  const transform = checkedRigidPlacement(item.world_transform);
   if (!transform) return;
   const points = [1, 2, 3].map(number => {
     const matches = item.points.filter(p => p?.number === number);
@@ -82,7 +82,7 @@ function resolvePort(branch: string, item: ElementPtsetItem): BranchPort | undef
   };
 }
 
-function checkedMembers(branch: string, version: MbdV2SourceVersion, data: ElementPtsetResponse) {
+export function checkedMembers(branch: string, version: MbdV2SourceVersion, data: ElementPtsetResponse) {
   const v = data?.source_version;
   if (!data || typeof data.refno !== 'string' || data.source !== 'e3d-model' || data.noun !== 'BRAN' || data.unit !== 'mm'
     || toRefnoKey(data.refno) !== branch || !v || !Number.isSafeInteger(v.sesno) || v.sesno < 0
