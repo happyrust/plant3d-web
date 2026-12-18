@@ -14,7 +14,7 @@ import type {
 } from '@/dimension';
 import type { ToastPayload } from '@/ribbon/toastBus';
 
-import { isPipePackage, mbdCompanionParentId, mbdV2ToExternalRecords } from '@/dimension';
+import { isPipePackage, mbdCompanionParentId, mbdV2ToExternalRecords, pipeAnnotations } from '@/dimension';
 import { followsMbdModel, parseMbdRefnos } from '@/utils/mbdRefnoParam';
 import { toRefnoKey } from '@/utils/refnoKey';
 
@@ -528,6 +528,7 @@ export function createMbdExternalSync(
           }
           const primitiveById = new Map(payload.primitives.map(primitive => [primitive.id, primitive]));
           const pipe = isPipePackage(payload.annotation_type) && !presentation3dDisabled;
+          const info = pipe ? pipeAnnotations(payload.primitives) : undefined;
           const filtered = kindFilter
             ? mapped.records.filter(record => {
               if (!kindFilter.has(primitiveById.get(record.id)?.kind ?? '')) return false;
@@ -543,9 +544,11 @@ export function createMbdExternalSync(
             const item = lodDisabled ? withoutLod(record) : record;
             if (presentation3dDisabled) return withoutPresentation3d(item);
             if (!pipe) return item;
-            if (lodDisabled) return { ...item, pipeUnrestricted: true };
+            const pipeInfo = info?.get(record.id);
+            if (lodDisabled) return { ...item, pipeUnrestricted: true, ...(pipeInfo ? { pipeInfo } : {}) };
             const scoped = {
               ...item,
+              ...(pipeInfo ? { pipeInfo } : {}),
               ...(auxiliaryOnly ? { pipeAuxiliary: true } : {}),
               ...(kindFilter ? { pipeFiltered: true } : {}),
             };

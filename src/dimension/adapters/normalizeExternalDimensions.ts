@@ -51,6 +51,7 @@ export type ExternalDimensionRecord = Readonly<{
   /** 标注包归属键，旧包回退到输入对象。单包保留原始图元 ID，换源时仍需区分归属。 */
   mbdSubjectRefno?: string;
   pipeNodes?: readonly string[];
+  pipeInfo?: import('./pipeAnnotation').PipeInfo;
   pipeUnrestricted?: boolean;
   /** A kind filter can leave only aid lines from a 3D pipe package. */
   pipeAuxiliary?: boolean;
