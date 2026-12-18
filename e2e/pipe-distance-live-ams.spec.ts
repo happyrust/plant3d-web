@@ -58,7 +58,10 @@ function dimensions(page: Page) {
   return page.evaluate(() => {
     const api = window as LiveWindow;
     const canvas = api.__dtxViewer.canvas.getBoundingClientRect();
-    return api.__viewerContext.dimensionSystem.value.viewport.getLayouts()
+    const { viewport } = api.__viewerContext.dimensionSystem.value;
+    // 管道自动标注也会随测量显示。只排除注册为 MBD 的图元，保留测量、净距和未注册的标签。
+    return viewport.getLayouts()
+      .filter(({ dimensionId }) => viewport.externalRegistry.visibleRecord(dimensionId)?.source !== 'mbd')
       .flatMap(({ labelBounds: box, primitives, derived }) => {
         const glyph = primitives.find(p => p.kind === 'glyph-run');
         if (!glyph || !box.width || !derived.formattedLabel) return [];
@@ -105,6 +108,11 @@ async function checkNearbyIsolation(page: Page, hits: ClearanceRecord[]) {
   // 这根直管距源管 769.3 mm，应淡化。500 mm 内的阀门、弯管等实际最近构件应保留实体。
   const outside = '24381_146105';
   const keep = new Set([branchA, ...hits.map(r => r.provenance.target.segmentRefno!)]);
+  // 周边列表先返回，命中的管道随后补装。等它们可见后再记录对照管加载前的场景。
+  await expect.poll(async () => {
+    const visible = new Set((await sceneState(page)).filter(o => o.visible).map(o => o.refno));
+    return [...keep].filter(refno => !visible.has(refno));
+  }).toEqual([]);
   const initialIds = new Set((await sceneState(page)).map(o => o.id));
   await searchAndShow(page, '24381/146105', outside, true);
   await expect.poll(async () => (await sceneState(page)).some(o => o.refno === outside && o.visible)).toBe(true);
