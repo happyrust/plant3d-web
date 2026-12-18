@@ -503,12 +503,12 @@ describe('createDimensionSystem', () => {
     const harness = createHarness();
     const system = await createdSystem(harness);
 
-    expect(harness.inputCanvas.addEventListener).toHaveBeenCalledTimes(4);
+    expect(harness.inputCanvas.addEventListener).toHaveBeenCalledTimes(5);
     expect(system.viewport.overlayScene.children).toHaveLength(1);
     system.dispose();
     system.dispose();
 
-    expect(harness.inputCanvas.removeEventListener).toHaveBeenCalledTimes(4);
+    expect(harness.inputCanvas.removeEventListener).toHaveBeenCalledTimes(5);
     expect(system.viewport.overlayScene.children).toHaveLength(0);
     system.notifyViewerChanged();
     harness.flush();
@@ -802,7 +802,7 @@ describe('createDimensionSystem', () => {
       },
     };
 
-    // 钉住时钟：下面的相机变化全部落在重排节流的间隔之内，放不放行全量布局不随机器快慢变。
+    // 18 次视角变化相隔 30 ms，按 100 ms 重排间隔最多放行五次，另计一次最终刷新。
     let clock = 1_000;
     const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => clock);
     try {
