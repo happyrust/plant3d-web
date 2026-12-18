@@ -3512,12 +3512,16 @@ async function initializeDimensionViewport(): Promise<void> {
   });
   let tintedScene: DtxCompatViewer['scene'] | undefined;
   let tintKey = '';
-  const stopFocus = result.system.viewport.subscribeLayouts(() => {
+  const syncPipeFocus = () => {
     const scene = compatViewerRef.value?.scene;
     const focus = result.system.viewport.getPipeFocus();
-    const subject = focus?.subject ?? null;
-    const selected = focus?.selected;
     const registry = result.system.externalRegistry;
+    const hovered = result.system.viewport.getHover();
+    const row = hovered ? registry.visibleRecord(hovered) : undefined;
+    const preview = row?.source === 'mbd' && row.pipeNodes?.length && row.mbdSubjectRefno
+      && registry.snapshot.pipeSubjects.has(row.mbdSubjectRefno) ? row : undefined;
+    const subject = preview?.mbdSubjectRefno ?? focus?.subject ?? null;
+    const selected = preview?.id ?? focus?.selected;
     const nodes = selected ? registry.visibleRecord(selected)?.pipeNodes ?? [] : undefined;
     const layer = dtxLayerRef.value;
     const key = [subject, selected, layer?.objectCount, layer?.visibilityRevision, nodes?.join(',')].join('|');
@@ -3540,10 +3544,13 @@ async function initializeDimensionViewport(): Promise<void> {
       }
     }
     scene.setPipeFocus(subject, [...other], nodes, [...members]);
-  });
+  };
+  const stopFocus = result.system.viewport.subscribeLayouts(syncPipeFocus);
+  const stopPipePreview = result.system.viewport.subscribeHover(syncPipeFocus);
   const stopRegistry = result.system.externalRegistry.subscribe(() => { tintKey = ''; });
   offPipeFocusBinding = () => {
     stopFocus();
+    stopPipePreview();
     stopRegistry();
     tintedScene?.setPipeFocus(null);
   };

@@ -1404,6 +1404,7 @@ function act(
         :records="externalRecords" :subjects="pipeSubjects" :isolated="isolatedPipe" :focus="pipeFocus"
         :hidden-ids="hiddenExternalIds"
         :selected-id="selectedId" :layouts="viewportLayouts" @back="viewerContext.dimensionSystem.value?.viewport.leavePipeSegment()"
+        @preview="item => viewerContext.dimensionSystem.value?.viewport.setHover(item?.id ?? null)"
         @fit="viewerContext.dimensionSystem.value?.focusVisiblePipes()"
         @locate="locateExternal" @isolate="isolatePipe" />
       <!--
