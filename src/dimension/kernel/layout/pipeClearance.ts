@@ -21,7 +21,7 @@ const MAX_CHOICES_PER_NEIGHBOUR = 10;
 function slopeOffsets({ width, height }: ScreenRect): Vec2[] {
   const shifts: Vec2[] = [];
   for (const step of [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 5.5, 6]) {
-    for (const y of [step * height, -step * height]) {
+    for (const y of [-step * height, step * height]) {
       for (const x of [0, -0.25, 0.25, -0.5, 0.5, -1, 1]) shifts.push([x * width, y]);
     }
   }
@@ -255,12 +255,19 @@ export function avoidPipeStrokes(
     current.delete(slope);
     const ignore = new Set<LayoutResult>();
     const blocked = conflicts(slope, ignore);
-    if (blocked.size && rectsOverlap(slope.labelBounds, viewport)) {
+    // The index excludes this owner. Test its own arrow and the uncut shaft explicitly.
+    const restored = restoreShaft(input, slope, ctx);
+    const margin = Math.max(pad, strokePadding(ctx) + 4);
+    const obscuresShaft = (candidate: LayoutResult) => {
+      const labels = labelsOf(candidate, ctx);
+      return candidate.primitives.some(p => p.kind === 'line'
+        && labels.some(label => intervalInQuad(p, label.quad, margin)));
+    };
+    if ((blocked.size || obscuresShaft(restored)) && rectsOverlap(slope.labelBounds, viewport)) {
       let fallback: LayoutResult | undefined;
       const original = crossesLabel(slope, ignore, 0);
       // Only the caption changes between candidates. Project the full shaft once,
       // keeping its original visible pieces when restoring it would hit another value.
-      const restored = restoreShaft(input, slope, ctx);
       const preserve = [...crossesLabel(restored, ignore)].some(id => !original.has(id));
       const base = preserve ? slope : restored;
       let limit = Infinity;
@@ -268,10 +275,8 @@ export function avoidPipeStrokes(
         const distance = Math.hypot(...shift);
         if (distance > limit) break;
         const candidate = shiftGlyphsInLayout(base, ...shift);
-        if (!onScreen(candidate.labelBounds, viewport) || conflicts(candidate, ignore, 'cut').size) continue;
-        const labels = labelsOf(candidate, ctx);
-        if (candidate.primitives.some(p => p.kind === 'line'
-          && labels.some(label => intervalInQuad(p, label.quad, pad)))) continue;
+        if (!onScreen(candidate.labelBounds, viewport) || obscuresShaft(candidate)
+          || conflicts(candidate, ignore, 'cut').size) continue;
         // Keep the note next to its own arrow. Prefer a stroke-free position
         // within half a row of the nearest position needing an interior cut.
         if (!fallback) {

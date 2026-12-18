@@ -886,3 +886,16 @@ describe('pipe overview', () => {
     expect(foldedIds(run(inputs).layouts)).toContain(id);
   });
 });
+
+it('keeps a selected slope clear of its own arrow and restores its short shaft', () => {
+  const input: ExplicitLayoutInput = {
+    ...note('slope'), pipe3d: 'slope', formattedLabel: 'slope -2.1%',
+    lines: [{ from: [-0.1, 0, 0], to: [0.1, 0, 0], part: 'dimension' }],
+    arrowLines: [{ from: [0.1, 0, 0], to: [0, 0.03, 0] }, { from: [0.1, 0, 0], to: [0, -0.03, 0] }],
+  };
+  const layout = layoutViewport([input], ctx, new Map([['slope', 'selected']])).layouts[0]!;
+  expect(lines(layout).some(l => l.part === 'dimension')).toBe(true);
+  const glyph = layout.primitives.find(p => p.kind === 'glyph-run')!;
+  expect(glyph.text).toBe('slope -2.1%');
+  for (const stroke of lines(layout)) expect(intervalInQuad(stroke, glyphQuad(glyph, ctx.font), 4)).toBeNull();
+});
