@@ -174,8 +174,9 @@ export function focusedPipeRows(
   const bodies = modelFootprints(rows, ctx, obstacles);
   const output = [...layouts];
   let space: Space = { labels: [...(obstacles?.overlays?.() ?? [])], strokes: [] };
+  const pendingRows = new Set(rows.map(row => row.id));
   for (const item of layouts) {
-    if (priority.includes(item.dimensionId)) continue;
+    if (pendingRows.has(item.dimensionId)) continue;
     if (item.labelBounds.width) space.labels.push(item.labelBounds);
     space.strokes.push(...strokesOf(item));
   }
