@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 
+import BranchPorts from './BranchPorts.vue';
+
 import type { ExternalDimensionRecord } from '../adapters/normalizeExternalDimensions';
 import type { LayoutResult } from '../kernel/types';
 
@@ -209,6 +211,8 @@ const folded = computed(() => {
               {{ isolated === pipe.refno ? '当前支管' : '只看这支' }}
             </button>
           </div>
+          <BranchPorts v-if="opened === pipe.refno && (!isolated || isolated === pipe.refno)"
+            :key="pipe.refno" :branch="pipe.refno" />
           <ul v-if="opened === pipe.refno" :aria-label="pipe.refno + ' 标注'">
             <li v-for="row in pipe.rows" :key="row.record.id">
               <button type="button" class="row" :data-pipe-item="row.record.id"
