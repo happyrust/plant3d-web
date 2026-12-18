@@ -395,6 +395,29 @@ describe('ThreeSceneDimensionPainter', () => {
     expect(framedLayers.slice(8)).toEqual(Array(8).fill(0));
   });
 
+  it.each(['normal', 'external', 'external-reference', 'approximate', 'pipe'])(
+    'paints %s lines, text, markers and arrows in pipe blue',
+    styleRole => {
+      const painter = new ThreeSceneDimensionPainter(new Group(), createTestFont());
+      painter.resize(800, 600);
+      const record = layout(styleRole, primitives.map(primitive => ({ ...primitive, styleRole })));
+      painter.paint([record], SOLVESPACE_DIMENSION_THEME);
+
+      const { lineVertexCount, triangleVertexCount } = painter.getStats();
+      for (const [name, count] of [
+        ['dimension-scene-lines', lineVertexCount],
+        ['dimension-scene-arrows', triangleVertexCount],
+      ] as const) {
+        const colors = snapshotAttributes(painter, name).batchColor!
+          .slice(0, count * 3).map(value => Math.round(value * 255));
+        expect(count).toBeGreaterThan(0);
+        for (let i = 0; i < count * 3; i += 3) {
+          expect(colors.slice(i, i + 3)).toEqual([0x12, 0x55, 0x82]);
+        }
+      }
+    },
+  );
+
   it('draws framed (3D) text as design-space strokes under a halo pass', () => {
     const parent = new Group();
     const font = createTestFont();
@@ -418,10 +441,11 @@ describe('ThreeSceneDimensionPainter', () => {
     // Halo in the halo color, glyphs in the external text color.
     const colors = Array.from(lines.geometry.getAttribute('batchColor').array.slice(0, vertexCount * 3)) as number[];
     const halo = srgb(rules.textHaloColor);
-    const text = srgb(SOLVESPACE_DIMENSION_THEME.textColors.external!);
+    const text = srgb('#125582');
     expect(colors[0]).toBeCloseTo(halo.r, 5);
     expect(colors[8 * 3]).toBeCloseTo(text.r, 5);
     expect(colors[8 * 3 + 1]).toBeCloseTo(text.g, 5);
+    expect(colors[8 * 3 + 2]).toBeCloseTo(text.b, 5);
     // Framed text is not hinted: its stems are not axis-aligned on screen.
     const snaps = Array.from(lines.geometry.getAttribute('pixelSnap').array.slice(0, vertexCount)) as number[];
     expect(snaps.every(snap => snap === 0)).toBe(true);
@@ -463,7 +487,8 @@ describe('ThreeSceneDimensionPainter', () => {
     expect(colors[2]).toBeCloseTo(halo.b, 5);
   });
 
-  it('gives glyph strokes the hinted text stroke width and label text color', () => {
+  it('gives glyph strokes the hinted text stroke width and a custom label color', () => {
+    const theme = { ...SOLVESPACE_DIMENSION_THEME, textColors: { normal: '#111827' } };
     const parent = new Group();
     const painter = new ThreeSceneDimensionPainter(parent, createTestFont());
     painter.resize(800, 600);
@@ -474,7 +499,7 @@ describe('ThreeSceneDimensionPainter', () => {
       'normal',
       0,
     );
-    painter.paint([layout('text-only', [glyph])], SOLVESPACE_DIMENSION_THEME);
+    painter.paint([layout('text-only', [glyph])], theme);
 
     const lines = painter.group.children[0] as any;
     const vertexCount = painter.getStats().lineVertexCount;
@@ -489,22 +514,21 @@ describe('ThreeSceneDimensionPainter', () => {
     expect(snaps.every(snap => snap === 1)).toBe(true);
     // … and 4 device px = 2 CSS px on a 2× one; the shader gets the ratio.
     painter.resize(800, 600, 2);
-    painter.paint([layout('text-only', [glyph])], SOLVESPACE_DIMENSION_THEME);
+    painter.paint([layout('text-only', [glyph])], theme);
     expect(widths().every(width => width === Math.fround(2))).toBe(true);
     expect(((lines as any).material as ShaderMaterial).uniforms.uPixelRatio!.value).toBe(2);
     expect(((lines as any).material as ShaderMaterial).vertexShader).toContain('float snapStem(float devicePx, float widthDevicePx)');
 
-    // 普通角色标签文字使用 textColors.normal (#111827)，而非尺寸品红；写进
-    // 缓冲的是 sRGB 编码分量（叠层直接画进 sRGB 画布，ADR 0064）。
+    // 自定义文字颜色同样以 sRGB 编码写入缓冲（ADR 0064）。
     const color = Array.from(
       lines.geometry.getAttribute('batchColor').array.slice(0, 3),
     ) as number[];
-    const expected = srgb(SOLVESPACE_DIMENSION_THEME.textColors.normal!);
+    const expected = srgb(theme.textColors.normal);
     expect(color[0]).toBeCloseTo(expected.r, 5);
     expect(color[1]).toBeCloseTo(expected.g, 5);
     expect(color[2]).toBeCloseTo(expected.b, 5);
     expect(expected.r).toBeCloseTo(0x11 / 255, 5);
-    expect(new Color(SOLVESPACE_DIMENSION_THEME.textColors.normal!).r).toBeLessThan(expected.r / 5);
+    expect(new Color(theme.textColors.normal).r).toBeLessThan(expected.r / 5);
     expect(srgbComponents('#0f172a')).toEqual([15 / 255, 23 / 255, 42 / 255].map(v => expect.closeTo(v, 4)));
   });
 

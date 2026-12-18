@@ -170,7 +170,7 @@ const NON_ROW_STAGGERED_PLACEMENTS: readonly Readonly<{ offsetM: number; labelT:
   { offsetM: 1.2, labelT: 0.36, side: -1 },
 ];
 
-/** 根据记录状态与精度档位映射 3D 语义角色：过期/失败走 invalid（琥珀虚线），估算走 approximate（点虚线），精确走 external（实线红）。 */
+/** 过期或失败的记录优先标为 invalid，其余记录按精度区分估算与精确尺寸。 */
 export function resolveClearanceSemanticRole(
   record: ClearanceRecord,
 ): ExternalDimensionRecord['role'] {

@@ -57,8 +57,6 @@ describe('dimension theme', () => {
         textHaloWidthPx: 1.4,
         textHaloColor: '#ffffff',
       },
-      // 普通/外部标签文字用深色提升可读性；语义/交互角色回落 colors 保持高亮。
-      textColors: { normal: '#111827', external: '#111827' },
     });
   });
 
@@ -99,15 +97,23 @@ describe('dimension theme', () => {
       .toBeLessThan(SOLVESPACE_DIMENSION_THEME.inspection.visibleAlpha);
   });
 
-  it('keeps external dimension lines apart from user magenta and the selection highlight', () => {
-    // 用户尺寸保持洋红；外部（MBD / 测量）尺寸线用图纸红（参考图风格），与 DTX 选中高亮 0xff4fd8
-    // 和默认蓝色管体都拉开（QW2 时曾用深橙 #c2410c）；选中态因此让出纯红、改用绿色。
-    expect(SOLVESPACE_DIMENSION_THEME.colors.normal).toBe('#ff1aff');
-    expect(SOLVESPACE_DIMENSION_THEME.colors.external).toBe('#c81e1e');
-    expect(SOLVESPACE_DIMENSION_THEME.colors['external-reference']).toBe('#c81e1e');
-    expect(SOLVESPACE_DIMENSION_THEME.colors.selected).toBe('#16a34a');
-    expect(SOLVESPACE_DIMENSION_THEME.colors.selected)
-      .not.toBe(SOLVESPACE_DIMENSION_THEME.colors.external);
+  it('uses pipe blue for measurements and estimates and keeps invalid dimensions amber', () => {
+    expect(SOLVESPACE_DIMENSION_THEME.colors).toMatchObject({
+      normal: '#125582',
+      external: '#125582',
+      'external-reference': '#125582',
+      approximate: '#125582',
+      pipe: '#125582',
+      invalid: '#f59e0b',
+    });
+  });
+
+  it('highlights hover and selection in distinct blues for all dimensions', () => {
+    expect(SOLVESPACE_DIMENSION_THEME.colors).toMatchObject({
+      hovered: '#0284c7',
+      selected: '#2563eb',
+      'pipe-selected': '#2563eb',
+    });
   });
 
   it('maps semantic and interaction roles through one theme', () => {
