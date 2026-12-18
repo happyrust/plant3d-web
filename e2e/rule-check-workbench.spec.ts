@@ -447,6 +447,7 @@ test('全量运行四套引擎校验，验证徽标渲染、火灾分区着色�
   await expect(page.getByTestId('rule-check-total-count')).toHaveText('5 条');
 
   // 填写带斜杠的 BRAN refno 与交互有序选集，验证自动规整为下划线格式
+  await page.getByTestId('rule-check-scope-toggle').click();
   await page.getByTestId('rule-check-bran-input').fill('24381/145018');
   await page.getByLabel('选集构件编号（可选）').fill('24381/10, 24381/20');
 
@@ -597,4 +598,52 @@ test('单引擎目录 503 时容错降级加载其余三引擎，阻止运行目
   await expect(page.getByTestId('rule-check-run-error')).toContainText('目录不可用');
 
   expect(pageErrors).toEqual([]);
+});
+
+test('规则目录可恢复空搜索，键盘展开详情不触发三维定位', async ({ page }) => {
+  await mockAllRuleCheckCatalogs(page);
+  const rule = SPATIAL_CATALOG[0]!;
+  await page.route('**/api/v1/rule-check/quick-run', route => route.fulfill({ json: {
+    summary: { verdict: 'violated', details_complete: true, total_findings: 1, rules_run: 1 },
+    readiness_status: 'passed', warnings: [],
+    spatial: {
+      tree_state: 'ready', warnings: [], rules_run: 1, elapsed_ms: 12,
+      results: [{
+        ...rule, source_items: 1, target_items: 1, checked_pairs: 1, violation_total: 1, truncated: false,
+        coverage: { unit: 'source', applicable: 1, checked: 1, unchecked: 0, pending: 0, not_applicable: 0, reasons: {} },
+        verdict: 'violated',
+        violations: [{
+          source: { refno: '8000_10566', noun: 'PIPE' }, target: { refno: '8000_10573', noun: 'WALL' },
+          highlight_refnos: ['8000_10566', '8000_10573'], measured_mm: 423.5, threshold_mm: 500, margin_mm: -76.5,
+        }],
+      }],
+    },
+  } }));
+  const errors = await openRuleCheckWorkbench(page);
+  const panel = page.locator('[data-panel="ruleCheck"]');
+  await expect(page.getByTestId('rule-check-selection-hint')).toContainText('跳过 1 条管道规则');
+  await page.getByTestId('rule-check-catalog-search').fill('zzzz-no-rule');
+  await panel.getByRole('button', { name: '清除目录筛选' }).click();
+  await expect(page.getByTestId('rule-check-catalog-row')).toHaveCount(5);
+  await page.getByTestId('rule-check-catalog-row').filter({ hasText: rule.id }).press('Space');
+  await page.getByTestId('rule-check-run-btn').click();
+  const toggle = page.getByTestId('rule-check-toggle-details');
+  const detail = page.getByTestId('rule-check-violation-details');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByTestId('rule-check-violation-row')).toContainText('差 76.5 mm');
+  await toggle.press('Enter');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(detail).toContainText('管道与墙体最小净距');
+  await toggle.press('Escape');
+  await expect(detail).toBeHidden();
+  await expect(toggle).toBeFocused();
+  const resultList = page.getByTestId('rule-check-result-list');
+  await resultList.press('ArrowDown');
+  await resultList.press('Space');
+  await expect(detail).toBeVisible();
+  await page.getByTestId('rule-check-result-search').fill('not-a-hit');
+  await panel.getByRole('button', { name: '清除结果筛选' }).click();
+  await expect(page.getByTestId('rule-check-result-search')).toHaveValue('');
+  await expect(toggle).toBeVisible();
+  expect(errors).toEqual([]);
 });

@@ -548,6 +548,14 @@ describe('RuleCheckPanel', () => {
     expect(activeKey()).toBe(rowKeys[1]);
     expect(host.querySelector('[data-testid="rule-check-result-position"]')?.textContent?.trim()).toBe('第 2 / 2 项');
 
+    await press(' ');
+    const disclosure = host.querySelectorAll<HTMLButtonElement>('[data-testid="rule-check-toggle-details"]')[1]!;
+    expect(disclosure.getAttribute('aria-expanded')).toBe('true');
+    expect(flyTo).not.toHaveBeenCalled();
+    await press('Escape');
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(disclosure);
+
     await press('Enter');
     await flushUi();
     expect(flyTo).toHaveBeenCalledTimes(1);
@@ -1816,12 +1824,12 @@ describe('RuleCheckPanel', () => {
     const rows = Array.from(host.querySelectorAll('[data-testid="rule-check-violation-row"]'));
     expect(rows).toHaveLength(5);
     expect(rows[0]!.textContent).toContain('实测 0.4 %');
-    expect(rows[0]!.textContent).toContain('/ 阈值 1.0 %');
+    expect(rows[0]!.textContent).toContain('阈值 1.0 %');
     expect(rows[1]!.textContent).toContain('实测 90.0 °');
-    expect(rows[1]!.textContent).toContain('/ 阈值 85.0 °');
-    expect(rows[1]!.textContent).toContain('超 5.0');
+    expect(rows[1]!.textContent).toContain('阈值 85.0 °');
+    expect(rows[1]!.textContent).toContain('超 5.0 °');
     expect(rows[2]!.textContent).toContain('实测 1.0 个');
-    expect(rows[2]!.textContent).toContain('/ 阈值 2.0 个');
+    expect(rows[2]!.textContent).toContain('阈值 2.0 个');
     expect(rows[3]!.textContent).toContain('实测 2.0 项');
     // Sentinel 0/0 metric on layout-020 suppresses misleading `0.0 mm`
     expect(rows[4]!.textContent).not.toContain('0.0 mm');
