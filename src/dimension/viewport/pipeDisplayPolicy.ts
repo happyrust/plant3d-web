@@ -25,6 +25,7 @@ export type PipeVisibilityDecision = {
   state: PipeFocusState;
   hidden: Map<string, ExplicitLodHiddenReason>;
   priority: string[];
+  reveal: Set<string>;
   retryIn?: number;
 };
 type Row = ExternalDimensionRecord & { layout: ExplicitLayoutInput; mbdSubjectRefno: string };
@@ -73,6 +74,7 @@ const byScore = (a: Candidate, b: Candidate) => a.score - b.score || a.row.id.lo
 export class PipeFocus {
   private groups = new Map<string, Row[]>();
   private rows = new Map<string, Row>();
+  private related = new Map<string, Row[]>();
   private isolated: string | null = null;
   private previous: string | null = null;
   private picked: string | null = null;
@@ -82,6 +84,7 @@ export class PipeFocus {
 
   update({ visibleRecords, isolatedPipe, pipeSubjects }: ExternalDimensionRegistrySnapshot) {
     this.groups.clear();
+    this.related.clear();
     this.rows.clear();
     for (const r of visibleRecords) {
       if (r.source !== 'mbd' || !r.mbdSubjectRefno || !pipeSubjects.has(r.mbdSubjectRefno)
@@ -91,11 +94,21 @@ export class PipeFocus {
       group.push(row);
       this.groups.set(row.mbdSubjectRefno, group);
       this.rows.set(row.id, row);
+      const key = this.groupKey(row);
+      if (key) {
+        const related = this.related.get(key) ?? [];
+        related.push(row);
+        this.related.set(key, related);
+      }
     }
     if (this.isolated !== isolatedPipe || (this.picked && !this.groups.has(this.picked))) this.picked = null;
     this.isolated = isolatedPipe;
     if (!this.previous || !this.groups.has(this.previous)) this.reset();
     this.challenge = null;
+  }
+
+  private groupKey(row: Row) {
+    return row.pipeInfo?.group ? JSON.stringify([row.mbdSubjectRefno, row.pipeInfo.group]) : null;
   }
 
   private reset() {
@@ -221,6 +234,7 @@ export class PipeFocus {
       hidden.set(row.id, reason);
     }
     const priority: string[] = [];
+    const reveal = new Set<string>();
     if (current) {
       const candidates = single ? [single] : current.rows.filter(c => c.row.pipeFiltered || !secondary(c.row) || c.scale >= policy.detail);
       const first = candidates.find(c => !secondary(c.row));
@@ -240,12 +254,19 @@ export class PipeFocus {
         }
         priority.push(row.id);
         hidden.delete(row.id);
+        const key = this.groupKey(row);
+        if (single && key) {
+          for (const member of this.related.get(key) ?? []) {
+            hidden.delete(member.id);
+            reveal.add(member.id);
+          }
+        }
       }
       for (const row of this.groups.get(current.subject)!) {
         const parent = mbdCompanionParentId(row);
         if (parent && priority.includes(parent)) hidden.delete(row.id);
       }
     }
-    return { state, hidden, priority, retryIn };
+    return { state, hidden, priority, reveal, retryIn };
   }
 }

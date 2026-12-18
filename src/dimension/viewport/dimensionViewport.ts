@@ -881,7 +881,8 @@ export class DimensionViewport {
       }, Math.ceil(decision.retryIn));
     }
     if (decision && !decision.state.selected && this.focus.has(this.selectionId)) this.setSelection(null);
-    const visible = decision ? inputs.filter(item => !decision.hidden.has(item.id)) : inputs;
+    const visible = decision ? inputs.filter(item => !decision.hidden.has(item.id)).map(item =>
+      decision.reveal.has(item.id) && 'lines' in item ? { ...item, lod: undefined, canGroup: false } : item) : inputs;
     const batch = layoutViewport(visible, {
       projector: this.projector,
       font: this.input.font,
