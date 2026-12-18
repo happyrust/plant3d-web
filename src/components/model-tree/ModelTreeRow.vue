@@ -352,11 +352,11 @@ onUnmounted(() => {
     <div class="flex min-w-0 flex-1 items-center gap-1 pl-1">
       <button v-if="row.hasChildren && !ghost" type="button"
         :aria-expanded="expanded" :aria-label="(expanded ? '折叠 ' : '展开 ') + displayName"
-        class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground/70 hover:bg-muted hover:text-foreground" @mousedown.stop @click="onToggleExpand">
+        class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground/70 hover:bg-muted hover:text-foreground" @mousedown.stop @click="onToggleExpand">
         <ChevronDown v-if="expanded" class="h-3.5 w-3.5" />
         <ChevronRight v-else class="h-3.5 w-3.5" />
       </button>
-      <span v-else class="h-5 w-5 shrink-0" />
+      <span v-else class="h-6 w-6 shrink-0" />
 
       <CircleMinus v-if="ghost" class="h-4 w-4 shrink-0 text-muted-foreground/60" />
       <component :is="groupIcon"
@@ -456,7 +456,7 @@ onUnmounted(() => {
         {{ nodeActionLabel }}
       </button>
       <button v-if="!ghost && (rvmStatus || rvmIncremental || dbStatus || nodeStatus)" type="button"
-        class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-sm hover:bg-muted"
+        class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-sm hover:bg-muted"
         :title="statusTitle"
         data-testid="model-tree-status"
         :data-rvm-status="rvmStatus?.verdict"
@@ -478,6 +478,7 @@ onUnmounted(() => {
         :disabled="props.loading && !canStopLoading"
         :title="visibilityTitle"
         :aria-label="visibilityTitle"
+        :aria-description="displayName"
         data-testid="model-tree-eye"
         :data-loading="props.loading ? 'true' : undefined"
         :data-stoppable="canStopLoading ? 'true' : undefined"

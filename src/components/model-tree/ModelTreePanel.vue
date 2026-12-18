@@ -179,7 +179,7 @@ const diffDbLabel = computed(() => (diffContext.value?.dbnum ? `数据库 ${diff
 const DIFF_FILTER_CHIPS: { key: TreeDiffFilter; label: string; activeCls: string }[] = [
   { key: 'all', label: '全部', activeCls: 'border-brand bg-brand-subtle text-brand' },
   { key: 'added', label: '新增', activeCls: 'border-success bg-success-subtle text-success' },
-  { key: 'modified', label: '修改', activeCls: 'border-warning bg-warning-subtle text-warning' },
+  { key: 'modified', label: '修改', activeCls: 'border-warning bg-warning-subtle tree-warning' },
   { key: 'deleted', label: '删除', activeCls: 'border-danger bg-danger-subtle text-danger' },
 ];
 
@@ -379,6 +379,8 @@ async function setVisible(id: string, visible: boolean) {
 }
 
 function selectByRowIndex(index: number, ev: MouseEvent) {
+  cancelPendingSearchFocus();
+  activeRow.value = index;
   if (treeDiff.isActive.value) {
     const row = displayRows.value[index];
     if (!row) return;
@@ -547,6 +549,8 @@ const rowVirtualizer = useVirtualizer({
 
 const activeRootId = computed(() => pdmsTree.rootIds.value[0]);
 
+let pickClickTimer: number | null = null;
+let focusAndCenterSeq = 0;
 let selectionSyncSeq = 0;
 let internalTreeSelection = false;
 
@@ -579,6 +583,7 @@ watch(
       return;
     }
 
+    cancelPendingSearchFocus();
     if (!refno || !isRefnoLike(refno)) {
       if (pdmsTree.selectedIds.value.size > 0) {
         pdmsTree.selectedIds.value = new Set();
@@ -591,7 +596,10 @@ watch(
       try {
         const already = pdmsTree.selectedIds.value.size === 1 && pdmsTree.selectedIds.value.has(targetId);
         if (!already) {
-          await pdmsTree.focusNodeById(targetId, { flyTo: false, syncSceneSelection: false, clearSearch: false });
+          await pdmsTree.focusNodeById(targetId, {
+            flyTo: false, syncSceneSelection: false, clearSearch: false,
+            isCurrent: () => seq === selectionSyncSeq,
+          });
         }
       } catch {
         void 0;
@@ -647,6 +655,63 @@ const virtualRows = computed(() => {
   return items;
 });
 const totalSize = computed(() => rowVirtualizer.value.getTotalSize());
+
+const activeRow = ref(0);
+const tabStop = computed(() => virtualRows.value.some(v => v.index === activeRow.value)
+  ? activeRow.value : virtualRows.value[0]?.index);
+
+async function focusTreeRow(index: number) {
+  if (!displayRows.value[index]) return;
+  activeRow.value = index;
+  rowVirtualizer.value.scrollToIndex(index, { align: 'auto' });
+  await nextTick();
+  requestAnimationFrame(() => {
+    if (activeRow.value !== index) return;
+    containerRef.value?.querySelector<HTMLElement>('[data-tree-index="' + index + '"]')?.focus({ preventScroll: true });
+  });
+}
+
+function navigateTree(ev: KeyboardEvent, index: number) {
+  const row = rowAt(index);
+  if (!row || !(ev.currentTarget instanceof HTMLElement) || ev.target !== ev.currentTarget) return;
+  const { key } = ev;
+  if (key === 'ContextMenu' || (ev.shiftKey && key === 'F10')) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const rect = ev.currentTarget.getBoundingClientRect();
+    openContextMenu(row.id, new MouseEvent('contextmenu', {
+      clientX: rect.left + 20, clientY: rect.bottom,
+    }), row, ev.currentTarget);
+    return;
+  }
+  if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter', ' '].includes(key)) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  if (key === 'Enter' || key === ' ') {
+    selectByRowIndex(index, new MouseEvent('mousedown', { shiftKey: ev.shiftKey, ctrlKey: ev.ctrlKey, metaKey: ev.metaKey }));
+    return;
+  }
+  if (key === 'ArrowLeft' || key === 'ArrowRight') {
+    const right = key === 'ArrowRight';
+    if (row.hasChildren && !row.ghost && isExpanded(row.id) !== right) {
+      void toggleExpand(row.id);
+    } else if (right) {
+      const child = rowAt(index + 1);
+      if (child && child.depth > row.depth) void focusTreeRow(index + 1);
+    } else {
+      for (let i = index - 1; i >= 0; i--) {
+        if (displayRows.value[i]!.depth < row.depth) {
+          void focusTreeRow(i);
+          break;
+        }
+      }
+    }
+    return;
+  }
+  const to = key === 'Home' ? 0 : key === 'End' ? displayRows.value.length - 1
+    : index + (key === 'ArrowDown' ? 1 : -1);
+  void focusTreeRow(to);
+}
 
 function getPdmsTreeE2ESnapshot(rawRefno?: string) {
   const targetId = normalizeRefnoKeyLike(rawRefno || '');
@@ -728,7 +793,13 @@ async function focusPdmsTreeRefnoForE2E(rawRefno: string) {
   };
 }
 
+let contextTrigger: HTMLElement | null = null;
+
 function closeContextMenu() {
+  if (contextTrigger && contextMenuRef.value?.contains(document.activeElement)) {
+    contextTrigger.focus({ preventScroll: true });
+  }
+  contextTrigger = null;
   contextMenuOpen.value = false;
   contextNodeId.value = null;
   contextRow.value = null;
@@ -745,7 +816,7 @@ function clampContextMenuPosition(x: number, y: number, width: number, height: n
   };
 }
 
-function openContextMenu(nodeId: string, ev: MouseEvent, row?: DiffFlatRow) {
+function openContextMenu(nodeId: string, ev: MouseEvent, row?: DiffFlatRow, trigger?: HTMLElement) {
   ev.preventDefault();
   ev.stopPropagation();
   // 幽灵节点（已删除、不在当前树中）仅展示，不提供右键操作
@@ -753,6 +824,7 @@ function openContextMenu(nodeId: string, ev: MouseEvent, row?: DiffFlatRow) {
     && !pdmsTree.nodesById.value[normalizeRefnoKeyLike(nodeId)]) {
     return;
   }
+  contextTrigger = trigger ?? null;
   contextNodeId.value = nodeId;
   contextRow.value = row ?? null;
 
@@ -766,6 +838,7 @@ function openContextMenu(nodeId: string, ev: MouseEvent, row?: DiffFlatRow) {
   void nextTick(() => {
     const el = contextMenuRef.value;
     if (!el) return;
+    if (trigger) el.querySelector<HTMLButtonElement>('button:enabled')?.focus();
     const rect = el.getBoundingClientRect();
     contextMenuPos.value = clampContextMenuPosition(
       contextMenuPos.value.x,
@@ -774,6 +847,13 @@ function openContextMenu(nodeId: string, ev: MouseEvent, row?: DiffFlatRow) {
       rect.height || menuHeight,
     );
   });
+}
+
+function onContextFocusOut(event: FocusEvent) {
+  if (event.relatedTarget instanceof Node && !contextMenuRef.value?.contains(event.relatedTarget)) {
+    contextTrigger = null;
+    closeContextMenu();
+  }
 }
 
 function onGlobalMouseDown(ev: MouseEvent) {
@@ -860,7 +940,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   window.removeEventListener('mousedown', onGlobalMouseDown, true);
-  if (pickClickTimer !== null) window.clearTimeout(pickClickTimer);
+  cancelPendingSearchFocus();
   
   // 清理自动定位事件监听器
   const handler = (window as any).__autoLocateHandler;
@@ -939,9 +1019,6 @@ function getSearchItemSubtitle(item: unknown): string {
   const id = getSearchItemId(item);
   return [nounLabel(noun), id].filter(Boolean).join(' · ');
 }
-
-let pickClickTimer: number | null = null;
-let focusAndCenterSeq = 0;
 
 function normalizeRefnoKeyLike(id: string): string {
   // 与项目其它处保持一致：统一使用 "_" refno 格式，并兼容后端/调试输出中的 record id 包装。
@@ -1032,13 +1109,32 @@ function locateModelVersionCompareRefno(refno: string): void {
   window.dispatchEvent(new CustomEvent(MODEL_UNIT_VERSION_COMPARE_EVENT, { detail: { action: 'focus', refno: target } }));
 }
 
+function cancelPendingSearchFocus() {
+  focusAndCenterSeq++;
+  if (pickClickTimer !== null) {
+    clearTimeout(pickClickTimer);
+    pickClickTimer = null;
+  }
+}
+
 async function focusAndCenterInTree(id: string, syncScene = false) {
-  const seq = ++focusAndCenterSeq;
+  cancelPendingSearchFocus();
+  const seq = focusAndCenterSeq;
   const targetId = normalizeRefnoKeyLike(id);
 
   try {
     // 双击只在树内定位并保留筛选。单击和回车同时定位已加载的模型。
-    await pdmsTree.focusNodeById(targetId, { flyTo: syncScene, syncSceneSelection: syncScene, clearSearch: syncScene });
+    if (syncScene && isRefnoLike(targetId)) {
+      // 选中即同步属性与送审目标，不等异步展开或相机移动。双击只做树内定位。
+      pdmsTree.selectedIds.value = new Set([targetId]);
+      handleSelectionChanged(pdmsTree.selectedIds.value);
+    }
+    await pdmsTree.focusNodeById(targetId, {
+      flyTo: syncScene,
+      syncSceneSelection: syncScene,
+      clearSearch: syncScene,
+      isCurrent: () => seq === focusAndCenterSeq,
+    });
   } catch (e) {
     if (import.meta.env.DEV) {
       console.warn('[model-tree] focusAndCenterInTree failed', e);
@@ -1056,6 +1152,7 @@ async function focusAndCenterInTree(id: string, syncScene = false) {
 
   const idx = displayRows.value.findIndex((r) => r.id === targetId);
   if (idx < 0) return;
+  activeRow.value = idx;
 
   const v = rowVirtualizer.value as unknown as { scrollToIndex?: (index: number, opts?: unknown) => void };
   if (typeof v.scrollToIndex === 'function') {
@@ -1078,10 +1175,8 @@ async function focusAndCenterInTree(id: string, syncScene = false) {
 }
 
 function onPickSearchItemClick(refno: string) {
-  // 区分单击/双击：避免双击触发两次后端查询与 focus。
-  if (pickClickTimer !== null) {
-    clearTimeout(pickClickTimer);
-  }
+  cancelPendingSearchFocus();
+  // 等待双击，双击只在树内定位。
   pickClickTimer = window.setTimeout(() => {
     pickClickTimer = null;
     closeTreePopovers();
@@ -1090,10 +1185,6 @@ function onPickSearchItemClick(refno: string) {
 }
 
 function onPickSearchItemDblClick(refno: string) {
-  if (pickClickTimer !== null) {
-    clearTimeout(pickClickTimer);
-    pickClickTimer = null;
-  }
   void (async () => {
     await focusAndCenterInTree(refno);
     closeTreePopovers();
@@ -1521,7 +1612,7 @@ function onSearchEnter(value: string) {
             @focus="showSearchResults"
             @click="showSearchResults"
             @input="onTreeSearch(($event.target as HTMLInputElement).value)"
-            @keydown.enter="onSearchEnter(($event.target as HTMLInputElement).value)" />
+            @keydown.enter="!$event.isComposing && onSearchEnter(($event.target as HTMLInputElement).value)" />
         </div>
         <div class="tree-source" role="group" aria-label="数据源" data-testid="model-tree-source-switch">
           <button v-for="preset in MODEL_TREE_SOURCE_PRESETS"
@@ -1676,7 +1767,7 @@ function onSearchEnter(value: string) {
       <div v-if="diffResolving" class="mt-1 text-[10px] text-brand" data-testid="model-tree-diff-resolving">
         正在定位变更节点 {{ diffResolveDone }}/{{ diffResolveTotal }}…
       </div>
-      <div v-else-if="diffUnplacedCount > 0" class="mt-1 text-[10px] text-warning" data-testid="model-tree-diff-unplaced">
+      <div v-else-if="diffUnplacedCount > 0" class="mt-1 text-xs tree-warning" data-testid="model-tree-diff-unplaced">
         {{ diffUnplacedCount }} 项变更未定位，已计入统计
       </div>
     </div>
@@ -1700,13 +1791,20 @@ function onSearchEnter(value: string) {
           切回项目文件
         </button>
       </div>
-      <div class="relative w-full"
+      <div class="relative w-full" role="tree" aria-label="设计层级" aria-multiselectable="true"
         :style="{ height: `${totalSize}px` }">
         <div v-for="vr in virtualRows"
           :key="String(vr.key)"
+          role="none"
           class="absolute left-0 top-0 w-full"
           :style="{ transform: `translateY(${vr.start}px)` }">
           <ModelTreeRow v-if="rowAt(vr.index)"
+            role="treeitem"
+            :data-tree-index="vr.index"
+            :aria-level="rowAt(vr.index)!.depth + 1"
+            :aria-expanded="rowAt(vr.index)!.hasChildren ? isExpanded(rowAt(vr.index)!.id) : undefined"
+            :aria-selected="isRowSelected(rowAt(vr.index)!)"
+            :tabindex="tabStop === vr.index ? 0 : -1"
             :indent="14"
             :row="rowAt(vr.index)!"
             :index="vr.index"
@@ -1721,6 +1819,8 @@ function onSearchEnter(value: string) {
             :full-names="showFullNames"
             :rvm-status="rvmStatusOf(rowAt(vr.index)!)"
             :rvm-incremental="rvmIncrementalOf(rowAt(vr.index)!)"
+            @focus="activeRow = vr.index"
+            @keydown="navigateTree($event, vr.index)"
             @toggle-expand="toggleExpand"
             @toggle-visible="setVisible"
             @select="selectByRowIndex"
@@ -1764,8 +1864,10 @@ function onSearchEnter(value: string) {
       <div v-if="contextMenuOpen"
         ref="contextMenuRef"
         data-model-tree-context-menu="true"
-        :class="cn('fixed z-[9999] w-44 rounded-md border border-border bg-background p-1 shadow-md')"
-        :style="{ left: `${contextMenuPos.x}px`, top: `${contextMenuPos.y}px` }">
+        :class="cn('fixed z-[9999] max-h-[calc(100dvh-16px)] w-44 overflow-y-auto rounded-md border border-border bg-background p-1 shadow-md')"
+        :style="{ left: `${contextMenuPos.x}px`, top: `${contextMenuPos.y}px` }"
+        @keydown.esc.stop.prevent="closeContextMenu"
+        @focusout="onContextFocusOut">
         <button v-if="contextRow?.secondary"
           type="button"
           class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted"
@@ -1802,7 +1904,7 @@ function onSearchEnter(value: string) {
         <button v-if="contextNodeId && isRefnoLike(contextNodeId) && !contextNodeIsGroup" type="button"
           data-testid="model-tree-regenerate-model"
           :data-refno="contextNodeId"
-          class="w-full rounded px-2 py-1 text-left text-sm text-warning hover:bg-muted"
+          class="w-full rounded px-2 py-1 text-left text-sm tree-warning hover:bg-muted"
           @click="regenerateNode">
           重新生成模型
         </button>
@@ -1877,6 +1979,7 @@ function onSearchEnter(value: string) {
 </template>
 
 <style scoped>
+.tree-warning { color: hsl(var(--warning)); }
 .tree-panel {
   container-type: size;
   color: var(--workbench-ink);

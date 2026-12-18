@@ -288,8 +288,8 @@ function onKeydown(event: KeyboardEvent): void {
 
 <template>
   <div class="dimension-semantic-list"
-    role="listbox"
-    tabindex="0"
+    :role="items.length ? 'listbox' : 'status'"
+    :tabindex="items.length ? 0 : undefined"
     aria-label="尺寸列表"
     :aria-activedescendant="activeDescendant"
     @keydown="onKeydown">

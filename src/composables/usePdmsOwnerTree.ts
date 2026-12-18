@@ -1189,6 +1189,7 @@ export function usePdmsOwnerTree(viewerRef: { value: DtxCompatViewer | null }) {
       flyTo?: boolean
       syncSceneSelection?: boolean
       clearSearch?: boolean
+      isCurrent?: () => boolean
     },
   ) {
     const viewer = viewerRef.value;
@@ -1248,11 +1249,14 @@ export function usePdmsOwnerTree(viewerRef: { value: DtxCompatViewer | null }) {
     // 确保最终父节点的子节点已加载（目标节点应在其中）
     await ensureChildrenLoaded(curParent);
 
+    if (options?.isCurrent?.() === false) return;
     expandedIds.value = nextExpanded;
     selectedIds.value = new Set([key]);
 
     if (syncScene) await syncSceneSelection();
+    if (options?.isCurrent?.() === false) return;
     if (fly) await flyTo(key);
+    if (options?.isCurrent?.() === false) return;
 
     if (clearSearch) {
       filterText.value = '';

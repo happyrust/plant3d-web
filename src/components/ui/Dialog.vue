@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, useId, useSlots, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, useId, useSlots, watch } from 'vue';
 
 import { X } from 'lucide-vue-next';
 
@@ -37,6 +37,44 @@ const emit = defineEmits<{
 }>();
 
 const slots = useSlots();
+const panel = ref<HTMLDialogElement | null>(null);
+let opener: HTMLElement | null = null;
+
+function closePanel() {
+  const dialog = panel.value;
+  if (!dialog?.open) return;
+  dialog.close();
+  if (opener?.isConnected) opener.focus({ preventScroll: true });
+  opener = null;
+}
+
+function onPanelKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing) return;
+  if (event.key === 'Escape') {
+    event.stopPropagation();
+    event.preventDefault();
+    if (!props.persistent) setOpen(false);
+    return;
+  }
+  if (event.key !== 'Tab' || !panel.value) return;
+  const controls = Array.from(panel.value.querySelectorAll<HTMLElement>(
+    'button, input, select, textarea, a[href], [tabindex], summary',
+  )).filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && !el.closest('[inert]') &&
+    el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
+  const first = controls.at(0);
+  const last = controls.at(-1);
+  if (!first || !last) {
+    event.preventDefault();
+    return;
+  }
+  if (event.shiftKey && (document.activeElement === first || document.activeElement === panel.value)) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
 const instanceScrollLockId = useId();
 const titleId = useId();
 
@@ -176,14 +214,20 @@ watch(
   (isOpen) => {
     if (isOpen) {
       lockBodyScroll();
+      opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      void nextTick(() => {
+        if (props.open && panel.value?.isConnected && !panel.value.open) panel.value.showModal();
+      });
       return;
     }
+    closePanel();
     unlockBodyScroll();
   },
   { immediate: true }
 );
 
 onBeforeUnmount(() => {
+  closePanel();
   unlockBodyScroll();
 });
 
@@ -198,40 +242,57 @@ if (import.meta.env.MODE === 'test') {
 
 <template>
   <Teleport to="body">
-    <div v-if="open"
-      :class="overlayClass"
-      data-testid="dialog-overlay"
-      @click.self="handleOverlayClick">
-      <section :class="panelClass"
-        role="dialog"
-        aria-modal="true"
-        :aria-labelledby="dialogAriaLabelledby"
-        :aria-label="!hasTitle && title ? title : undefined"
-        @click.stop>
-        <header v-if="hasHeader" :class="headerClass">
-          <div class="min-w-0 flex-1">
-            <slot name="title" :title-id="titleId">
-              <h2 v-if="title" :id="titleId" class="text-lg font-semibold text-[#111827]">{{ title }}</h2>
-            </slot>
+    <dialog v-if="open" ref="panel"
+      class="modal-shell"
+      role="dialog"
+      aria-modal="true"
+      :aria-labelledby="dialogAriaLabelledby"
+      :aria-label="!hasTitle && title ? title : undefined"
+      @cancel.prevent="handleOverlayClick"
+      @keydown="onPanelKeydown">
+      <div :class="overlayClass" data-testid="dialog-overlay" @click.self="handleOverlayClick">
+        <div :class="panelClass" @click.stop>
+          <div v-if="hasHeader" :class="headerClass">
+            <div class="min-w-0 flex-1">
+              <slot name="title" :title-id="titleId">
+                <h2 v-if="title" :id="titleId" class="text-lg font-semibold text-[#111827]">{{ title }}</h2>
+              </slot>
+            </div>
+            <button v-if="showClose"
+              type="button"
+              class="inline-flex h-9 w-9 items-center justify-center rounded-full text-[#6B7280] transition-colors hover:bg-[#F3F4F6] hover:text-[#111827]"
+              aria-label="关闭对话框"
+              data-testid="dialog-close"
+              @click="setOpen(false)">
+              <X class="h-4 w-4" aria-hidden="true" />
+            </button>
           </div>
-          <button v-if="showClose"
-            type="button"
-            class="inline-flex h-9 w-9 items-center justify-center rounded-full text-[#6B7280] transition-colors hover:bg-[#F3F4F6] hover:text-[#111827]"
-            aria-label="Close dialog"
-            data-testid="dialog-close"
-            @click="setOpen(false)">
-            <X class="h-4 w-4" aria-hidden="true" />
-          </button>
-        </header>
 
-        <div :class="bodyClass">
-          <slot />
+          <div :class="bodyClass">
+            <slot />
+          </div>
+
+          <div v-if="hasFooter" :class="footerClass">
+            <slot name="footer" />
+          </div>
         </div>
-
-        <footer v-if="hasFooter" :class="footerClass">
-          <slot name="footer" />
-        </footer>
-      </section>
-    </div>
+      </div>
+    </dialog>
   </Teleport>
 </template>
+
+<style scoped>
+.modal-shell {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  max-width: none;
+  max-height: none;
+  width: 100%;
+  height: 100%;
+  color: inherit;
+  background: transparent;
+}
+.modal-shell::backdrop { background: transparent; }
+.modal-shell :focus-visible { outline: 2px solid var(--workbench-blue); outline-offset: -2px; }
+</style>

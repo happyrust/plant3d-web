@@ -122,7 +122,7 @@ const validationMessages = computed(() =>
         <li v-for="[step, label] in steps"
           :key="step"
           class="rounded px-1.5 py-0.5"
-          :class="session.step === step ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-500'"
+          :class="session.step === step ? 'bg-[var(--workbench-blue)] text-white' : 'bg-[var(--workbench-surface)] text-[var(--workbench-muted)]'"
           :aria-current="session.step === step ? 'step' : undefined"
           :data-testid="`dimension.step.${step}`">
           {{ label }}

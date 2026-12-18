@@ -46,7 +46,7 @@ describe('Dialog', () => {
 
     expect(host.innerHTML).toContain('teleport');
     expect(overlay?.className).toContain('bg-black/50');
-    expect(panel?.className).toContain('rounded-[12px]');
+    expect(overlay?.firstElementChild?.className).toContain('rounded-[12px]');
     expect(panel?.textContent).toContain('Review task');
     expect(document.body.querySelector('[data-testid="body"]')?.textContent).toBe('Dialog content');
     expect(document.body.querySelector('[data-testid="footer"]')?.textContent).toBe('Confirm');

@@ -40,15 +40,17 @@ async function loadRoots(): Promise<void> {
 }
 
 async function toggle(row: RvmTreeRow): Promise<void> {
+  if (row.loading || row.childrenCount === 0) return;
+  row.loadFailed = false;
   row.expanded = !row.expanded;
-  if (!row.expanded || row.children.length > 0 || row.childrenCount === 0) return;
+  if (!row.expanded || row.children.length > 0) return;
   row.loading = true;
   try {
     const response = await genModelV1TreeChildren(row.refnoSlash);
     row.children = (response.nodes ?? []).map((node) => toRow(node, row.depth + 1));
-  } catch (cause) {
+  } catch {
     row.expanded = false;
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    row.loadFailed = true;
   } finally {
     row.loading = false;
   }
@@ -69,10 +71,12 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="min-h-0 flex-1 overflow-auto rounded border border-border">
-    <p v-if="loading" class="px-2 py-2 text-[11px] text-muted-foreground">正在读模型树…</p>
-    <p v-else-if="error" class="px-2 py-2 text-[11px] text-red-700">{{ error }}</p>
-    <p v-else-if="roots.length === 0" class="px-2 py-2 text-[11px] text-muted-foreground">这棵树是空的</p>
+  <div class="rvm-tree min-h-40 flex-1 overflow-auto rounded border border-border">
+    <p v-if="loading" class="px-2 py-2 text-sm text-[var(--workbench-muted)]">正在读模型树…</p>
+    <p v-else-if="error" role="alert" class="p-2 text-sm text-red-800">
+      模型树加载失败。<button type="button" class="underline" @click="loadRoots">重新加载</button>
+    </p>
+    <p v-else-if="roots.length === 0" class="px-2 py-2 text-sm text-[var(--workbench-muted)]">这棵树是空的</p>
     <ul v-else class="py-1 text-xs">
       <RvmCheckTreeNode :rows="roots" :selected="selected" @toggle="toggle" @choose="choose" />
     </ul>
