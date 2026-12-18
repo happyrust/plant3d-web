@@ -31,7 +31,7 @@ function placement(values: number[]) {
   return matrix;
 }
 
-function resolvePort(branch: string, item: ElementPtsetItem): BranchPort | undefined {
+function axes(item: ElementPtsetItem) {
   if (item.unit !== 'mm' || !item.catalogue?.point_set || !Array.isArray(item.points)
     || !Array.isArray(item.unresolved) || item.unresolved.some(p => [1, 2, 3].includes(p.number))) return;
   const transform = placement(item.world_transform);
@@ -39,8 +39,10 @@ function resolvePort(branch: string, item: ElementPtsetItem): BranchPort | undef
   const points = [1, 2, 3].map(number => {
     const matches = item.points.filter(p => p?.number === number);
     const p = matches[0];
-    if (matches.length !== 1 || !p || p.noun !== 'PTAX' || !finite(p.pt) || !finite(p.dir)
-      || !p.bore || !Number.isFinite(p.bore) || p.bore <= 0) return;
+    if (matches.length !== 1 || !p || p.noun !== 'PTAX' || !finite(p.pt) || !finite(p.dir)) return;
+    if (item.noun === 'VALV' && number === 3) {
+      if (p.bore !== null) return;
+    } else if (!p.bore || !Number.isFinite(p.bore) || p.bore <= 0) return;
     const dir = vector(p.dir);
     if (Math.abs(dir.length() - 1) > tolerance) return;
     return { at: vector(p.pt), dir: dir.normalize(), bore: p.bore };
@@ -61,18 +63,26 @@ function resolvePort(branch: string, item: ElementPtsetItem): BranchPort | undef
   const station = center.clone().sub(a.at).dot(b.dir);
   const axisPoint = a.at.clone().addScaledVector(b.dir, station);
   if (station < -tolerance || station > length + tolerance || axisPoint.distanceTo(center) > tolerance) return;
-  const component = toRefnoKey(item.refno);
+
   const port: Vec3 = c.at.clone().applyMatrix4(transform).toArray();
   const intersection: Vec3 = axisPoint.applyMatrix4(transform).toArray();
   if (!finite(port) || !finite(intersection)) return;
+  return { port, intersection, axis: b.dir, radial: c.dir, bore: c.bore, transform, length, station };
+}
+
+function resolvePort(branch: string, item: ElementPtsetItem): BranchPort | undefined {
+  const resolved = axes(item);
+  if (!resolved || !resolved.bore) return;
+  const { port, intersection, axis, radial, bore } = resolved;
+  const component = toRefnoKey(item.refno);
   return {
     id: 'branch-port:' + branch + ':' + component,
     type: item.noun === 'TEE' ? '三通' : '支管座',
-    component, angleDeg: b.dir.angleTo(c.dir) * 180 / Math.PI, port, intersection, bore: c.bore,
+    component, angleDeg: axis.angleTo(radial) * 180 / Math.PI, port, intersection, bore,
   };
 }
 
-export function branchPorts(branch: string, version: MbdV2SourceVersion, data: ElementPtsetResponse) {
+function checkedMembers(branch: string, version: MbdV2SourceVersion, data: ElementPtsetResponse) {
   const v = data?.source_version;
   if (!data || typeof data.refno !== 'string' || data.source !== 'e3d-model' || data.noun !== 'BRAN' || data.unit !== 'mm'
     || toRefnoKey(data.refno) !== branch || !v || !Number.isSafeInteger(v.sesno) || v.sesno < 0
@@ -87,7 +97,12 @@ export function branchPorts(branch: string, version: MbdV2SourceVersion, data: E
     const actual = versions.get(d.dbnum);
     return !actual || actual.sesno !== d.sesno || actual.db_type !== d.db_type;
   })) throw new Error('目录点集与标注的依赖库版本不一致');
-  const candidates = data.members.filter(m => m?.noun === 'TEE' || m?.noun === 'OLET');
+  return data.members;
+}
+
+export function branchPorts(branch: string, version: MbdV2SourceVersion, data: ElementPtsetResponse) {
+  const members = checkedMembers(branch, version, data);
+  const candidates = members.filter(m => m?.noun === 'TEE' || m?.noun === 'OLET');
   const components = new Set<string>();
   const ports: BranchPort[] = [];
   for (const item of candidates) {
@@ -95,7 +110,7 @@ export function branchPorts(branch: string, version: MbdV2SourceVersion, data: E
     const key = toRefnoKey(item.refno);
     if (components.has(key)) throw new Error('支口构件编号重复，无法确认归属');
     components.add(key);
-    if (item.dbnum !== v.dbnum || !/^\d+_\d+$/.test(key)) continue;
+    if (item.dbnum !== version.dbnum || !/^\d+_\d+$/.test(key)) continue;
     const result = resolvePort(branch, item);
     if (result) ports.push(result);
   }
@@ -116,6 +131,54 @@ export function portDimension(p: BranchPort): ExternalDimensionRecord {
       lines: [{ from: metres(p.intersection), to: target, part: 'dimension' }],
       arrowLines: [], labelAnchor: target,
       tag: { style: 'card', target, subject: p.component, dot: true, lines: [{ text }, { text: p.component }] },
+    },
+  };
+}
+
+export type ValveDirection = Readonly<{
+  id: string;
+  component: string;
+  origin: Vec3;
+  p3: Vec3;
+  direction: Vec3;
+}>;
+
+/** 只标注直通阀的目录 P3 轴。不能据此确定手轮包络或开关状态。 */
+export function valveDirections(branch: string, version: MbdV2SourceVersion, data: ElementPtsetResponse) {
+  const members = checkedMembers(branch, version, data);
+  const candidates = members.filter(item => item?.noun === 'VALV');
+  const seen = new Set<string>();
+  const directions: ValveDirection[] = [];
+  for (const valve of candidates) {
+    if (valve.dbnum !== version.dbnum || typeof valve.refno !== 'string') continue;
+    const component = toRefnoKey(valve.refno);
+    if (!/^\d+_\d+$/.test(component)) continue;
+    if (seen.has(component)) throw new Error('阀门构件编号重复，无法确认归属');
+    seen.add(component);
+    const shape = axes(valve);
+    if (!shape || shape.station <= tolerance || shape.station >= shape.length - tolerance
+      || Math.abs(shape.axis.dot(shape.radial)) > tolerance) continue;
+    const direction: Vec3 = shape.radial.clone().transformDirection(shape.transform).toArray();
+    if (!finite(direction)) continue;
+    directions.push({
+      id: 'valve-p3:' + branch + ':' + component,
+      component, origin: shape.intersection, p3: shape.port, direction,
+    });
+  }
+  return { directions, skipped: candidates.length - directions.length };
+}
+
+export function valveDimension(v: ValveDirection): ExternalDimensionRecord {
+  const target: Vec3 = [v.p3[0] / 1000, v.p3[1] / 1000, v.p3[2] / 1000];
+  const label = '阀门 P3 轴向';
+  return {
+    id: v.id, source: 'branch-port', sourceLabel: v.component + ' ' + label,
+    role: 'external-reference', category: 'annotation',
+    layout: {
+      id: v.id, role: 'external-reference', labelPinned: false, formattedLabel: label,
+      lines: [], arrowLines: [], labelAnchor: target,
+      tag: { style: 'card', target, subject: v.component, dot: true,
+        lines: [{ text: label }, { text: v.component }, { text: v.direction.map(n => Number(n.toFixed(4))).join(' / ') }] },
     },
   };
 }

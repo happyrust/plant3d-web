@@ -46,6 +46,32 @@ describe('临时支口定位', () => {
   });
   afterEach(() => app.unmount());
 
+  it('切换到阀门时撤下支口，选择和收起不改变其他来源', async () => {
+    api.load.mockResolvedValueOnce(payload);
+    await load();
+    const valve = {
+      ...payload.members[0]!, noun: 'VALV',
+      points: payload.members[0]!.points.map(p => p.number === 3 ? { ...p, bore: null } : p),
+    };
+    api.load.mockResolvedValueOnce({ ...payload, members: [valve] });
+    host.querySelector<HTMLButtonElement>('[data-testid="valve-direction"]')!.click();
+    await Promise.resolve();
+    await nextTick();
+    expect(host.querySelector('[data-port]')).toBeNull();
+    expect(host.textContent).toContain('方向 XYZ 0 / 1 / 0');
+    const id = 'valve-p3:1_1:1_2';
+    expect(api.replace).toHaveBeenLastCalledWith('branch-port', [expect.objectContaining({ id })]);
+    api.focus.mockReturnValue(true);
+    host.querySelector<HTMLButtonElement>('[data-valve]')!.click();
+    expect(api.focus).toHaveBeenCalledWith(id);
+    api.current.mockReturnValue('other');
+    api.select.mockClear();
+    Array.from(host.querySelectorAll('button')).find(b => b.textContent === '收起阀门方向')!.click();
+    await nextTick();
+    expect(api.select).not.toHaveBeenCalled();
+    expect(api.replace).toHaveBeenLastCalledWith('branch-port', []);
+  });
+
   it('按需载入、定位，换源时撤下记录与选中', async () => {
     api.load.mockResolvedValue(payload);
     expect(api.load).not.toHaveBeenCalled();
