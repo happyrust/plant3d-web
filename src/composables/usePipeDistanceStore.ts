@@ -11,7 +11,7 @@
  * - `maxAngle`（°，1–15）：**本地轴线估算兜底**的平行容差角，只喂 `detectDtxBranchAxisDistances`，
  *   服务端精算路径不消费它。
  */
-import { computed, ref, watch } from 'vue';
+import { computed, ref, toRaw, watch } from 'vue';
 
 import type { Vec3 } from '@/types/vec3';
 
@@ -26,7 +26,7 @@ import {
   pipeDistanceInputs,
   pipeDistanceResultToClearanceRecord,
 } from '@/clearance/adapters/pipeDistanceRecords';
-import { commitPipeRowDetection, confirmPipeRowGroup, isPipeRowRecord } from '@/clearance/adapters/pipeRowRecords';
+import { commitPipeRowDetection, confirmPipeRowGroup, isPipeRowRecord, pipeRowPairKey } from '@/clearance/adapters/pipeRowRecords';
 import { clearanceRecordId, withClearanceStatus, type ClearanceModelVersion, type ClearanceRecord } from '@/clearance/domain/clearanceRecord';
 import {
   PIPE_CONNECTED_CLEARANCE_MM,
@@ -35,6 +35,7 @@ import {
   type PipeConnectionKind,
   type PipeConnectivityLine,
 } from '@/clearance/domain/pipeConnectivity';
+import { pipeCrossing, type PipeCrossing } from '@/clearance/domain/pipeCrossing';
 import {
   detectPipeRows,
   isFormalPipeRowGroup,
@@ -98,6 +99,12 @@ export type NearbyDetectionGroup = Readonly<{
 }>;
 
 const clearanceStore = useClearanceStore();
+
+// 只随本次精算结果存活。重算、恢复或换版产生的新记录不沿用旧几何。
+const crossings = new WeakMap<ClearanceRecord, PipeCrossing>();
+function crossingFor(record: ClearanceRecord) {
+  return record.status === 'current' ? crossings.get(toRaw(record)) : undefined;
+}
 
 const maxDistance = ref(500); // mm，检测上限（range: 50-2000，见文件头口径）
 const maxAngle = ref(5); // degree，本地轴线估算的平行容差（range: 1-15）
@@ -329,6 +336,11 @@ const annotationRecords = computed(() => {
   const active = id && hiddenResultIds.value.has(id)
     ? undefined
     : visibleResults.value.find(record => record.id === id) ?? visibleResults.value[0];
+  if (active?.pipeRow && pipeRowBothMetrics.value) {
+    const pair = pipeRowPairKey(active);
+    const selected = new Set(visibleResults.value.filter(r => pipeRowPairKey(r) === pair).map(r => r.id));
+    return records.filter(record => !isPipeClearanceRecord(record) || selected.has(record.id));
+  }
   return records.filter(record => !isPipeClearanceRecord(record) || record.id === active?.id);
 });
 
@@ -794,6 +806,7 @@ export function usePipeDistanceStore() {
     const outOfRange = new Set<number>();
     // 相连的管（首尾或支管相接）外表面本来就贴着，不计净距：确定相连的不发请求，疑似的回来不超过 1 mm 才算相连
     const connections = new Map<number, PipeConnectionKind>();
+    const crossingByPair = new Map<number, PipeCrossing>();
     const settled: (ClearanceRecord | null)[] = Array(pairs.length).fill(null);
     // 现存记录要改的状态先记下，等回包到齐、本轮仍有效时再改：迟到的回包不许把已清空、已换上下文的记录写回去
     const invalidated = new Map<number, 'stale' | 'failed'>();
@@ -847,6 +860,8 @@ export function usePipeDistanceStore() {
           if (old.id !== record.id) clearanceStore.removeRecord(old.id);
         }
         const saved = clearanceStore.upsertRecord(record);
+        const crossing = crossingByPair.get(index);
+        if (crossing) crossings.set(saved, crossing);
         if (nearby) hitIds.push(saved.id);
         if (hidden) clearanceStore.setHidden(saved.id, true);
         lastRunSettledCount.value += 1;
@@ -978,6 +993,8 @@ export function usePipeDistanceStore() {
             }
             // 先收进按管对序的 settled，worker 全部结束后统一 upsert——记录顺序不随请求完成先后漂。
             settled[index] = surfaceClearanceToRecord(resp, inputs, new Date());
+            const crossing = pipeCrossing(resp, centerlines.get(sourceRefno), centerlines.get(targetRefno));
+            if (crossing) crossingByPair.set(index, crossing);
           } catch (error) {
             if (sequence !== detectionSequence) return;
             if (error instanceof SurfaceWitnessError) witnessConflict = true;
@@ -1405,6 +1422,7 @@ export function usePipeDistanceStore() {
     showAnnotations,
     onlyActiveAnnotation,
     annotationRecords,
+    crossingFor,
     maxDistance,
     maxAngle,
     selectedBranRefnos,

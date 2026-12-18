@@ -196,6 +196,42 @@ describe('SpatialComputePanel · BRAN 净距的类型 facet', () => {
     expect(host.querySelector('[data-testid="bran-draw-toggle-WALL:24381_11"]')?.textContent?.trim()).toBe('标注');
   });
 
+  it('射线命中显示管侧与板顶标高，切换条件或模型换版后撤下', async () => {
+    mounted = mountPanel();
+    const { host } = mounted;
+    const store = useSpatialCompute();
+    const floor = { ...candidate('24381_40', 'FLOOR', 1188), vertical: true };
+    const nearest = { success: true, nearest_by_group: [{ group: 'FLOOR', candidates: [floor] }], noun_counts: { FLOOR: 1 } };
+    const refined = {
+      source: { refno: '24381/145018' }, target: { refno: '24381/40' },
+      success: true, unit: 'mm', method: 'surface_to_surface', accuracy_class: 'exact-surface', error_bound_mm: 0.5, warnings: [],
+      result: {
+        distance_mm: 4913.756, intersects: false, witness: 'vertical-ray', vertical: true,
+        source_leaf_refno: '24381/145019', target_leaf_refno: '24381/40',
+        source_point: { x: 100, y: 200, z: 23083.756 }, target_point: { x: 100, y: 200, z: 18170 },
+      },
+    };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json(nearest)).mockResolvedValueOnce(Response.json(refined)));
+    const position = () => host.querySelector('[data-testid="bran-verified-position"]');
+    await store.submitScenario();
+    await nextTick();
+    expect(position()).toBeNull();
+    await store.refineBranCandidate('FLOOR:24381_40');
+    await nextTick();
+    expect(position()?.textContent).toContain('管侧 Z 23083.8 · 板顶 Z 18170.0 · 净高 4913.8');
+    const state = store.currentScenarioState.value;
+    const saved = state.searchRadius;
+    state.searchRadius = '7500';
+    await nextTick();
+    expect(position()).toBeNull();
+    state.searchRadius = saved;
+    await nextTick();
+    expect(position()).not.toBeNull();
+    store.markBranCandidatesStale(() => true);
+    await nextTick();
+    expect(position()).toBeNull();
+  });
+
   it('精算列表包含未标注的墙，保留标注开关，跳转使用相交见证点', async () => {
     const flyTo = vi.fn();
     viewerContextStub.viewerRef.value = {

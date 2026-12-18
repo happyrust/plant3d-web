@@ -21,7 +21,7 @@ import type { Vec3 } from '@/types/vec3';
 
 import { pipeClearanceLeavesText } from '@/clearance/adapters/pipeDistanceRecords';
 import { PIPE_ROW_NOMINAL_CONTACT_TOLERANCE_MM, pipeRowPairKey, pipeRowValueText } from '@/clearance/adapters/pipeRowRecords';
-import { isFormalPipeRowGroup, type PipeRowGroup } from '@/clearance/domain/pipeRowGeometry';
+import { isFormalPipeRowGroup, pipeSectionLevels, type PipeRowGroup, type PipeRowMember } from '@/clearance/domain/pipeRowGeometry';
 import { pipeRowGapEstimated, type PipeRowSideOd } from '@/clearance/domain/pipeRowTypes';
 import { useClearanceStore } from '@/clearance/stores/useClearanceStore';
 import { clampedNumberInput, positiveMmInput } from '@/components/pipe-distance/numberInput';
@@ -734,9 +734,18 @@ function recordDetailTitle(record: ClearanceRecord): string | undefined {
   const pipeRow = record.pipeRow;
   const warnings = computationWarningsText(record.provenance.warnings);
   if (!pipeRow) {
+    const crossing = store.crossingFor(record);
+    const snap = record.snapshot;
     return [
       `${metricLabel(record)} ${detailValue(record)}`,
       pipeClearanceLeavesText(record, findNounByRefnoAcrossAllDbnos),
+      record.provenance.method === 'surface-to-surface' && snap?.witness === 'closest-points' && !snap.intersects
+        ? `最近点（m）：${pointText(snap.sourcePoint)} → ${pointText(snap.targetPoint)}
+目标相对源点高差 ${((snap.targetPoint[2] - snap.sourcePoint[2]) * 1000).toFixed(1)} mm`
+        : '',
+      crossing ? `局部轴夹角 ${crossing.angleDeg.toFixed(2)}°（${crossing.sourceSegment} ↔ ${crossing.targetSegment}）`
+        : record.status === 'current' && record.provenance.method === 'surface-to-surface'
+          ? '未能在同版模型上唯一核实两侧直管内部的最近点，不标注夹角。' : '',
       warnings,
     ].filter(Boolean).join('\n') || undefined;
   }
@@ -803,6 +812,41 @@ function rowPairsTitle(group: PipeRowGroup): string {
     .join('\n');
 }
 
+function nominalGap(mm: number | null, estimated: boolean) {
+  if (mm === null) return '缺外径';
+  const prefix = estimated ? '≈' : '';
+  if (Math.abs(mm) <= PIPE_ROW_NOMINAL_CONTACT_TOLERANCE_MM) return prefix + '名义接触';
+  return prefix + (mm < 0 ? '名义重叠 ' : '') + Math.abs(mm).toFixed(1) + ' mm';
+}
+
+function sectionLevelText(member: PipeRowMember) {
+  const level = pipeSectionLevels(member.run, member.centerMm);
+  return [
+    `中心 Z ${level.centerMm.toFixed(1)}`,
+    level.odMm !== null ? `目录外径 ${level.odMm.toFixed(1)}` : '无可靠直管外径',
+    level.bottomMm !== null && level.topMm !== null
+      ? `管底 Z ${level.bottomMm.toFixed(1)} · 管顶 Z ${level.topMm.toFixed(1)}`
+      : '该处无法确定管底与管顶',
+  ].join(' · ');
+}
+
+function locateMinGap(group: PipeRowGroup) {
+  const section = group.commonSection;
+  if (!section || section.minGapMm === null) return;
+  const pair = section.adjacent.find(p => p.signedGapMm === section.minGapMm);
+  if (!pair) return;
+  const members = [pair.source, pair.target];
+  const active = store.pipeRowGroupRecords(group.key).find(r => r.pipeRow?.metric === 'derived-gap'
+    && r.pipeRow.section.axialStartM * 1000 <= section.sectionT && section.sectionT <= r.pipeRow.section.axialEndM * 1000
+    && members.every(m => m.anchorRefno === r.inputs.sourceRefno || m.anchorRefno === r.inputs.targetRefno));
+  if (active && !store.hiddenResultIds.value.has(active.id)) store.setActiveResult(active.id);
+  focusDesignPoints(
+    members.map(m => [m.centerMm.x, m.centerMm.y, m.centerMm.z] as Vec3),
+    members.map(m => m.branRefno),
+    store.activeResultId.value,
+  );
+}
+
 function rowLengthText(group: PipeRowGroup): string {
   return `${((group.section.axialEndMm - group.section.axialStartMm) / 1000).toFixed(2)} m`;
 }
@@ -822,7 +866,7 @@ function confirmRows(groups: readonly PipeRowGroup[]) {
 
 function locateRow(group: PipeRowGroup) {
   focusDesignPoints(
-    group.members.map(member => [member.centerMm.x, member.centerMm.y, member.centerMm.z] as Vec3),
+    (group.commonSection?.members ?? group.members).map(member => [member.centerMm.x, member.centerMm.y, member.centerMm.z] as Vec3),
     group.members.map(member => member.branRefno),
   );
 }
@@ -1197,6 +1241,31 @@ function onResultRowHover(id: string | null) {
               {{ rowStatus(group).text }}
             </span>
           </div>
+          <template v-if="!rowStatus(group).held && !group.incomplete">
+            <details v-if="group.commonSection" class="m-inline-fold" data-testid="pipe-row-common">
+              <summary>同截面中心跨度 {{ group.commonSection.spanMm.toFixed(1) }} mm</summary>
+              <p class="m-help">
+                沿排向投影 · 名义外宽
+                {{ group.commonSection.nominalWidthMm === null ? '缺外径' : (group.commonSection.estimated ? '≈' : '') + group.commonSection.nominalWidthMm.toFixed(1) + ' mm' }}
+                · 最小名义间隔 {{ nominalGap(group.commonSection.minGapMm, group.commonSection.estimated) }}
+              </p>
+              <p v-for="pair in group.commonSection.adjacent" :key="pair.source.anchorRefno" class="pipe-detail">
+                {{ pair.source.branRefno }} ↔ {{ pair.target.branRefno }} · 中心距 {{ pair.centerDistanceMm.toFixed(1) }} mm
+                · 名义间隔 {{ nominalGap(pair.signedGapMm, group.commonSection.estimated) }}
+              </p>
+              <details class="m-inline-fold" data-testid="pipe-section-levels">
+                <summary>直管截面标高（设计坐标，mm）</summary>
+                <p v-for="member in group.commonSection.members" :key="member.anchorRefno" class="pipe-detail">
+                  {{ member.branRefno }} · {{ sectionLevelText(member) }}
+                </p>
+                <p class="m-help">管底与管顶取各管轴线法截面的下缘和上缘，不计保温和管件。</p>
+              </details>
+              <button v-if="group.commonSection.minGapMm !== null" type="button" @click="locateMinGap(group)">
+                定位最小名义间隔
+              </button>
+            </details>
+            <p v-else class="m-help">各管段没有共同截面，仅列出逐对结果。</p>
+          </template>
           <details class="m-inline-fold">
             <summary :title="rowPairsTitle(group)">{{ rowMembersText(group) }}</summary>
             <p class="pipe-detail">{{ rowPairsTitle(group) }}</p>
@@ -1322,6 +1391,9 @@ function onResultRowHover(id: string | null) {
           </button>
           <button type="button" class="m-icon" title="定位" @click.stop="onResultClick(record)"><Locate /></button>
         </div>
+        <span v-if="store.crossingFor(record)" class="m-subtle" data-testid="pipe-local-angle">
+          局部轴夹角 {{ store.crossingFor(record)?.angleDeg.toFixed(2) }}°
+        </span>
         <span class="pipe-pair">
           {{ record.provenance.source.refno || record.inputs.sourceRefno }} ↔
           {{ record.provenance.target.refno || record.inputs.targetRefno }}

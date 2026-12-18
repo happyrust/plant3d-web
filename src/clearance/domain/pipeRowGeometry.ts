@@ -165,7 +165,23 @@ export type PipeRowPair = Readonly<{
   section: PipeRowSectionGeom;
 }>;
 
+export type PipeRowCommonSection = Readonly<{
+  sectionT: number;
+  members: readonly PipeRowMember[];
+  adjacent: readonly Readonly<{
+    source: PipeRowMember;
+    target: PipeRowMember;
+    centerDistanceMm: number;
+    signedGapMm: number | null;
+  }>[];
+  spanMm: number;
+  nominalWidthMm: number | null;
+  minGapMm: number | null;
+  estimated: boolean;
+}>;
+
 export type PipeRowGroup = Readonly<{
+  commonSection: PipeRowCommonSection | null;
   /** `row:<排序锚点串>@<区段>:<模式>`——同一确认的同一排恒定，供分组开关引用 */
   key: string;
   alignMode: PipeRowAlignMode;
@@ -459,6 +475,61 @@ export function formatAxialMm(t: number): string {
 /** 测量中用的外径：`catalogue` 可用；`bore-estimate` / `legacy-member` 可用但标估算；其余不可证 → null。 */
 function usableOd(member: { odMm: number | null; odEvidence: OutsideDiameterEvidence }): number | null {
   return member.odEvidence === 'catalogue' || isEstimatedOdEvidence(member.odEvidence) ? member.odMm : null;
+}
+
+/** 取真实直管的轴线法截面。斜管上下缘的 Z 偏移为 r·|轴向量的水平投影|。 */
+export function pipeSectionLevels(run: BranStraightRun, center: Vec3Mm) {
+  const unresolved = { centerMm: center.z, topMm: null, bottomMm: null, odMm: null };
+  const od = run.outsideDiameterMm;
+  if (!od || !Number.isFinite(od) || od <= 0 || run.odEvidence !== 'catalogue') return unresolved;
+  for (const segment of run.segments) {
+    if (!segment.implicit || segment.noun !== 'TUBI' || segment.outside_diameter_mm !== od
+      || segment.diameter_evidence?.source !== 'catalogue' || segment.diameter_evidence.catalogue_od_mm !== od) continue;
+    const axis = sub(segment.end, segment.start);
+    const unit = normalize(axis);
+    if (!unit) continue;
+    const offset = sub(center, segment.start);
+    const along = dot(offset, unit);
+    if (!(along > AXIAL_EPS_MM && along < length(axis) - AXIAL_EPS_MM)
+      || length(cross(offset, unit)) > AXIAL_EPS_MM) continue;
+    const horizontal = Math.hypot(unit.x, unit.y);
+    if (horizontal < SUPPORT_NORMAL_MIN_PROJECTION) return { ...unresolved, odMm: od };
+    const delta = horizontal * od / 2;
+    return { centerMm: center.z, topMm: center.z + delta, bottomMm: center.z - delta, odMm: od };
+  }
+  return unresolved;
+}
+
+function adjacentSpacing(source: PipeRowMember, target: PipeRowMember) {
+  const centerDistanceMm = length(sub(target.centerMm, source.centerMm));
+  const a = usableOd(source);
+  const b = usableOd(target);
+  return {
+    source, target, centerDistanceMm,
+    signedGapMm: a === null || b === null ? null : centerDistanceMm - (a + b) / 2,
+  };
+}
+
+function commonSectionAt(sectionT: number, members: PipeRowMember[]): PipeRowCommonSection {
+  members.sort((a, b) => a.rowCoordMm - b.rowCoordMm || a.anchorRefno.localeCompare(b.anchorRefno));
+  const adjacent = members.slice(1).map((target, i) => adjacentSpacing(members[i]!, target));
+  // 管底对齐时，沿排向的跨度与首尾两根管的空间中心距不同。
+  const spanMm = members.at(-1)!.rowCoordMm - members[0]!.rowCoordMm;
+  let min = Infinity;
+  let max = -Infinity;
+  const complete = members.every(member => {
+    const od = usableOd(member);
+    if (od === null) return false;
+    min = Math.min(min, member.rowCoordMm - od / 2);
+    max = Math.max(max, member.rowCoordMm + od / 2);
+    return true;
+  });
+  return {
+    sectionT, members, adjacent, spanMm,
+    nominalWidthMm: complete ? max - min : null,
+    minGapMm: complete ? adjacent.reduce((gap, pair) => Math.min(gap, pair.signedGapMm!), Infinity) : null,
+    estimated: members.some(member => isEstimatedOdEvidence(member.odEvidence)),
+  };
 }
 
 function pairKeyOf(a: string, b: string): string {
@@ -778,15 +849,10 @@ export function detectPipeRows(
         const [source, target]: [PipeRowMember, PipeRowMember] = midDelta > 0 || (midDelta === 0 && span.a.localeCompare(span.b) <= 0)
           ? [atA, atB]
           : [atB, atA];
-        const centerDistanceMm = length(sub(target.centerMm, source.centerMm));
-        const odA = usableOd(source);
-        const odB = usableOd(target);
+        const spacing = adjacentSpacing(source, target);
         return {
-          source,
-          target,
+          ...spacing,
           pairKey: pairKeyOf(source.anchorRefno, target.anchorRefno),
-          centerDistanceMm,
-          signedGapMm: odA !== null && odB !== null ? centerDistanceMm - (odA + odB) / 2 : null,
           gapEstimated: isEstimatedOdEvidence(source.odEvidence) || isEstimatedOdEvidence(target.odEvidence),
           rowKey,
           section: {
@@ -802,7 +868,23 @@ export function detectPipeRows(
 
       const sectionT = (row.t0 + row.t1) / 2;
       const centers = members.map(member => memberAt(inputsByAnchor.get(member.anchorRefno)!, repDir, sectionT));
+      // 只在全员同时归入该排的连续区段内取截面，不外推首尾管或拼接各对的中点。
+      let common: { start: number; end: number } | undefined;
+      let block: { start: number; end: number } | undefined;
+      for (const instance of row.instances) {
+        if (instance.members.length !== members.length) {
+          block = undefined;
+          continue;
+        }
+        const { t0, t1 } = instance.interval;
+        if (block && t0 - block.end <= AXIAL_EPS_MM) block.end = t1;
+        else block = { start: t0, end: t1 };
+        if (!common || block.end - block.start > common.end - common.start) common = block;
+      }
+      const t = common && (common.start + common.end) / 2;
       groups.push({
+        commonSection: t === undefined || row.incomplete ? null
+          : commonSectionAt(t, members.map(m => memberAtT(m.anchorRefno, t, dir2))),
         key: rowKey,
         alignMode,
         direction,
