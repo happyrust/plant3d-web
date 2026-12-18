@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue';
 
-import { ArrowLeftRight, Check, Copy, Crosshair, Funnel, ScanEye } from 'lucide-vue-next';
+import { ArrowLeftRight, Check, ChevronDown, Copy, Crosshair, Funnel, ScanEye, TriangleAlert } from 'lucide-vue-next';
 
 import type { UnifiedRuleViolation } from '@/api/ruleCheckApi';
 
@@ -9,7 +9,6 @@ import {
   hasViolationDisplayMetrics,
   resolveRuleViolationUnit,
   violationGapLabel,
-  violationGaugeRatio,
   violationObjectLabel,
 } from '@/utils/ruleCheckResultView';
 
@@ -39,24 +38,24 @@ const v = computed(() => props.violation);
 const severity = computed(() => {
   const x = v.value;
   if (x.highlightColor === 'red') {
-    return { label: '扩散性火灾', badge: 'border-red-200 bg-red-50 text-red-700', dot: 'bg-red-600' };
+    return { label: '扩散性火灾', badge: 'border-red-200 bg-red-50 text-red-700' };
   }
   if (x.highlightColor === 'yellow') {
-    return { label: '局部性火灾', badge: 'border-amber-200 bg-amber-50 text-amber-800', dot: 'bg-amber-500' };
+    return { label: '局部性火灾', badge: 'border-amber-200 bg-amber-50 text-amber-800' };
   }
   if (x.severity === 'warning') {
-    return { label: '警告', badge: 'border-amber-200 bg-amber-50 text-amber-800', dot: 'bg-amber-600' };
+    return { label: '警告', badge: 'border-amber-200 bg-amber-50 text-amber-800' };
   }
   if (x.severity === 'reminder') {
-    return { label: '提醒', badge: 'border-sky-200 bg-sky-50 text-sky-800', dot: 'bg-sky-600' };
+    return { label: '提醒', badge: 'border-sky-200 bg-sky-50 text-sky-800' };
   }
   if (x.severity === 'semi_auto') {
-    return { label: '半自动复核', badge: 'border-violet-200 bg-violet-50 text-violet-800', dot: 'bg-violet-600' };
+    return { label: '半自动复核', badge: 'border-violet-200 bg-violet-50 text-violet-800' };
   }
-  return { label: '违规', badge: 'border-red-200 bg-red-50 text-red-700', dot: 'bg-red-600' };
+  return { label: '违规', badge: 'border-red-200 bg-red-50 text-red-700' };
 });
 
-/** 平铺列表里普通违规只靠行首的红点区分（另有给读屏的文字），不再重复写「违规」。 */
+/** 平铺列表里普通违规用警告图标区分（另有给读屏的文字），不再重复写「违规」。 */
 const showSeverityBadge = computed(() => !props.showRule || severity.value.label !== '违规');
 
 const accuracyBadge = computed(() => {
@@ -89,8 +88,12 @@ const exactSurfaceNote = computed(() => {
 });
 
 const multipleValues = computed(() => v.value.ruleId.toLowerCase() === 'hvac-007');
-const gap = computed(() => multipleValues.value ? null : violationGapLabel(v.value));
-const gauge = computed(() => violationGaugeRatio(v.value));
+const gap = computed(() => {
+  const label = multipleValues.value ? null : violationGapLabel(v.value);
+  if (!label) return null;
+  const [direction, value] = label.split(' ');
+  return { direction, value };
+});
 
 const accuracyText = computed(() => {
   const x = v.value;
@@ -111,19 +114,23 @@ const whereText = computed(() => {
 });
 
 const copiedField = ref<string | null>(null);
+const copyError = ref(false);
 let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
 async function copyText(field: string, text: string) {
+  copyError.value = false;
   try {
     await navigator.clipboard.writeText(text);
+    copiedField.value = field;
   } catch {
-    return;
+    copiedField.value = null;
+    copyError.value = true;
   }
-  copiedField.value = field;
   if (copiedTimer) clearTimeout(copiedTimer);
   copiedTimer = setTimeout(() => {
     copiedField.value = null;
-  }, 1200);
+    copyError.value = false;
+  }, 2200);
 }
 
 onBeforeUnmount(() => {
@@ -135,87 +142,76 @@ onBeforeUnmount(() => {
   <div data-testid="rule-check-violation-row"
     :data-violation-key="violation.key"
     :data-active="active ? 'true' : undefined"
-    class="scroll-mt-28 cursor-pointer border-b border-border/60 transition-colors"
-    :class="active ? 'bg-brand-subtle' : 'hover:bg-muted'"
-    :aria-expanded="expanded"
+    class="finding"
     @click="emit('select', violation)">
-    <div class="space-y-1 py-2 pr-3" :class="showRule ? 'pl-3' : 'pl-6'">
-      <div class="flex min-w-0 flex-wrap items-center gap-1.5">
-        <span class="h-2 w-2 shrink-0 rounded-full" :class="severity.dot" aria-hidden="true" />
-        <span v-if="!showSeverityBadge" class="sr-only">{{ severity.label }}</span>
-        <template v-if="showRule">
-          <span class="shrink-0 font-mono text-[12px] font-semibold text-foreground">{{ violation.ruleId }}</span>
-          <span class="min-w-0 truncate text-[12px] text-muted-foreground" :title="violation.title">{{ violation.title }}</span>
-        </template>
-        <span v-if="showSeverityBadge"
-          class="shrink-0 rounded border px-1.5 text-[11px] font-medium"
-          :class="severity.badge">{{ severity.label }}</span>
-        <span class="flex-1" />
-        <span v-if="accuracyBadge"
-          data-testid="rule-check-accuracy-badge"
-          class="shrink-0 rounded border px-1.5 text-[11px] font-medium"
-          :class="accuracyBadge.cls"
-          :title="accuracyBadge.title">{{ accuracyBadge.label }}</span>
-        <span v-if="violation.copyNamed"
-          data-testid="rule-check-copy-badge"
-          class="shrink-0 border-l border-border px-1.5 text-[11px] text-muted-foreground"
-          :title="COPY_BADGE_TITLE">副本</span>
-        <span v-if="violation.hasColumn" class="shrink-0 rounded bg-amber-50 px-1 text-[11px] text-amber-800">有柱</span>
+    <div class="finding-body">
+      <div class="finding-head">
+        <button type="button"
+          class="finding-toggle"
+          data-testid="rule-check-toggle-details"
+          :aria-expanded="expanded"
+          :aria-label="[expanded ? '收起详情' : '展开详情', severity.label, violation.ruleId, violation.title, accuracyBadge?.label, violation.sourceLabel, violation.targetLabel].filter(Boolean).join(' ')"
+          @click.stop="emit('select', violation)">
+          <TriangleAlert v-if="!showSeverityBadge" class="h-3.5 w-3.5 shrink-0 text-red-700" aria-hidden="true" />
+          <span v-if="!showSeverityBadge" class="sr-only">{{ severity.label }}</span>
+          <span v-if="showRule" class="finding-id" :title="violation.ruleId">{{ violation.ruleId }}</span>
+          <span v-if="showRule" class="finding-title" :title="violation.title">{{ violation.title }}</span>
+          <span v-if="showSeverityBadge" class="finding-tag" :class="severity.badge">{{ severity.label }}</span>
+          <span v-if="accuracyBadge"
+            data-testid="rule-check-accuracy-badge"
+            class="finding-tag"
+            :class="accuracyBadge.cls"
+            :title="accuracyBadge.title">{{ accuracyBadge.label }}</span>
+          <ChevronDown class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :class="{ 'rotate-180': expanded }" aria-hidden="true" />
+        </button>
         <button type="button"
           data-testid="rule-check-focus-btn"
           title="定位并高亮构件"
           aria-label="定位高亮"
-          class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border bg-background text-muted-foreground hover:border-primary hover:text-primary disabled:opacity-40"
+          :aria-description="violation.sourceLabel + ' ' + violation.targetLabel"
+          class="finding-locate"
           :disabled="violation.highlightRefnos.length === 0"
           @click.stop="emit('focus', violation)">
-          <Crosshair class="h-3.5 w-3.5" aria-hidden="true" />
+          <Crosshair class="h-4 w-4" aria-hidden="true" />
         </button>
       </div>
-
-      <div v-if="showPair" class="flex flex-wrap items-center gap-x-1.5 pl-3.5 font-mono text-[12px] text-foreground">
+      <div v-if="showPair" class="finding-pair">
         <span :title="violation.sourceLabel">{{ violationObjectLabel(violation.sourceLabel) }}</span>
         <ArrowLeftRight class="h-3 w-3 text-muted-foreground" aria-hidden="true" />
         <span class="sr-only">与</span>
         <span :title="violation.targetLabel">{{ violationObjectLabel(violation.targetLabel) }}</span>
       </div>
-      <div v-else class="pl-3.5 text-[12px] leading-snug text-foreground">{{ violation.detail }}</div>
-
-      <div v-if="violation.roomNum || violation.branchRefno" class="flex flex-wrap gap-x-2 pl-3.5 font-mono text-[11px] text-muted-foreground">
+      <div v-else class="finding-description">{{ violation.detail }}</div>
+      <div v-if="violation.roomNum || violation.branchRefno || violation.copyNamed || violation.hasColumn" class="finding-notes">
         <span v-if="violation.roomNum">房 {{ violation.roomNum }}</span>
         <span v-if="violation.branchRefno">管道分支 {{ violation.branchRefno }}</span>
+        <span v-if="violation.copyNamed" data-testid="rule-check-copy-badge" :title="COPY_BADGE_TITLE">副本</span>
+        <span v-if="violation.hasColumn" class="text-amber-800">有柱</span>
       </div>
 
-      <div v-if="showMetrics && violation.measuredMm !== undefined" class="flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-3.5 font-mono text-[11px] tabular-nums">
-        <span class="whitespace-nowrap" :class="gap ? 'font-semibold text-red-700' : 'text-foreground'">实测 {{ withUnit(violation.measuredMm) }}</span>
-        <span v-if="multipleValues" class="text-muted-foreground">/ {{ violation.requirement }}</span>
-        <span v-else-if="violation.thresholdMm !== undefined" class="whitespace-nowrap text-muted-foreground">/ 阈值 {{ withUnit(violation.thresholdMm) }}</span>
-        <span v-if="gap" class="inline-flex items-center gap-2 whitespace-nowrap text-[12px] font-semibold text-red-700">
-          <span v-if="gauge !== null"
-            class="flex h-1 w-12 shrink-0 overflow-hidden bg-muted"
-            :title="`实测只有阈值的 ${Math.round(gauge * 100)}%`"
-            aria-hidden="true">
-            <span class="h-full bg-foreground/30" :style="{ width: `${gauge * 100}%` }" />
-            <span class="h-full flex-1 bg-red-500" />
-          </span>
-          {{ gap }}
-        </span>
+      <div v-if="showMetrics && violation.measuredMm !== undefined" class="finding-values"
+        :class="{ 'finding-values-multiple': multipleValues }">
+        <span><span>实测</span> <strong>{{ withUnit(violation.measuredMm) }}</strong></span>
+        <span v-if="multipleValues"><span>要求</span> <strong>{{ violation.requirement }}</strong></span>
+        <span v-else-if="violation.thresholdMm !== undefined"><span>阈值</span> <strong>{{ withUnit(violation.thresholdMm) }}</strong></span>
+        <span v-if="gap" class="finding-gap"><span>{{ gap.direction }}</span> <strong>{{ gap.value }} {{ displayUnit }}</strong></span>
       </div>
-      <div v-if="exactSurfaceNote" class="pl-3.5 font-mono text-[11px] tabular-nums text-muted-foreground">{{ exactSurfaceNote }}</div>
+      <div v-if="exactSurfaceNote" class="finding-notes">{{ exactSurfaceNote }}</div>
 
       <div v-if="expanded"
         data-testid="rule-check-violation-details"
-        class="ml-3.5 mt-1.5 cursor-default space-y-1 border-t border-primary/20 pt-2 text-[12px]"
+        class="finding-details cursor-default space-y-1 border-t border-primary/20 pt-2 text-xs"
         @click.stop>
         <div class="flex gap-2">
           <span class="w-14 shrink-0 text-[11px] text-muted-foreground">规范要求</span>
           <span class="min-w-0 text-foreground">
-            {{ violation.title }}（{{ violation.requirement }}）
+            <span class="font-mono">{{ violation.ruleId }}</span> · {{ violation.title }}（{{ violation.requirement }}）
             <span class="font-mono text-[11px] text-muted-foreground">#{{ violation.issue }}</span>
           </span>
         </div>
         <div v-if="violation.sourceLabel" class="flex items-center gap-2">
           <span class="w-14 shrink-0 text-[11px] text-muted-foreground">源构件</span>
-          <span class="min-w-0 flex-1 truncate font-mono" :title="violation.sourceLabel">{{ violationObjectLabel(violation.sourceLabel) }}</span>
+          <span class="min-w-0 flex-1 break-all font-mono" :title="violation.sourceLabel">{{ violationObjectLabel(violation.sourceLabel) }}</span>
           <button type="button"
             class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-primary"
             title="复制源构件"
@@ -226,7 +222,7 @@ onBeforeUnmount(() => {
         </div>
         <div v-if="violation.targetLabel" class="flex items-center gap-2">
           <span class="w-14 shrink-0 text-[11px] text-muted-foreground">目标构件</span>
-          <span class="min-w-0 flex-1 truncate font-mono" :title="violation.targetLabel">{{ violationObjectLabel(violation.targetLabel) }}</span>
+          <span class="min-w-0 flex-1 break-all font-mono" :title="violation.targetLabel">{{ violationObjectLabel(violation.targetLabel) }}</span>
           <button type="button"
             class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-primary"
             title="复制目标构件"
@@ -249,7 +245,7 @@ onBeforeUnmount(() => {
         </div>
         <div v-if="violation.highlightRefnos.length > 0" class="flex items-center gap-2">
           <span class="w-14 shrink-0 text-[11px] text-muted-foreground">构件编号</span>
-          <span class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">{{ violation.highlightRefnos.join(', ') }}</span>
+          <span class="min-w-0 flex-1 break-all font-mono text-[11px] text-muted-foreground">{{ violation.highlightRefnos.join(', ') }}</span>
           <button type="button"
             class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-primary"
             title="复制全部构件编号"
@@ -258,6 +254,7 @@ onBeforeUnmount(() => {
             <component :is="copiedField === 'refnos' ? Check : Copy" class="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
+        <span role="status" :class="copyError ? 'block text-amber-800' : 'sr-only'">{{ copyError ? '复制失败，请选中编号后手动复制' : copiedField ? '已复制' : '' }}</span>
         <div class="flex flex-wrap gap-1 pt-1">
           <button type="button"
             data-testid="rule-check-detail-focus"
@@ -288,3 +285,106 @@ onBeforeUnmount(() => {
     </div>
   </div>
 </template>
+
+<style scoped lang="scss">
+.finding {
+  scroll-margin-block-start: 86px;
+  cursor: pointer;
+  border-bottom: 1px solid #dfe5ec;
+  &:hover { background: var(--workbench-surface); }
+  &[data-active] { background: hsl(var(--brand-subtle)); }
+}
+.finding-body { padding: 4px 10px 9px; }
+.finding-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 28px;
+  gap: 4px;
+  align-items: start;
+}
+.finding-toggle, .finding-locate {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  text-align: left;
+  &:hover { color: var(--workbench-blue); }
+}
+.finding-toggle { flex-wrap: wrap; }
+.finding-toggle > svg:last-child { margin-left: auto; }
+.finding-locate {
+  justify-content: center;
+  color: var(--workbench-blue);
+  &:enabled:hover { background: var(--workbench-hover); }
+  &:disabled { opacity: .45; }
+}
+.finding-id {
+  font: 600 12px/1.4 'Fira Code', monospace;
+  max-width: 35%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.finding-title {
+  min-width: 0;
+  flex: 1 1 2em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  font-weight: 600;
+}
+.finding-tag { padding: 1px 4px; font-size: 12px; font-weight: 500; border-radius: 3px; }
+.finding-pair, .finding-notes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  color: var(--workbench-muted);
+  line-height: 1.5;
+}
+.finding-pair > span:not(.sr-only) { overflow-wrap: anywhere; }
+.finding-description { line-height: 1.55; }
+.finding-values {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  align-items: start;
+  gap: 3px 6px;
+  margin-top: 4px;
+  color: var(--workbench-muted);
+  font-size: 12px;
+  > span { display: flex; flex-direction: column; min-width: 0; }
+  strong { font-size: 13px; font-weight: 600; color: var(--workbench-ink); overflow-wrap: anywhere; }
+  .finding-gap {
+    text-align: end;
+    color: #a62321;
+    strong { color: inherit; font-weight: 700; }
+  }
+}
+.finding-values-multiple { grid-template-columns: 1fr 2fr; }
+.finding-details { margin-top: 7px; user-select: text; }
+@container inspection (min-width: 410px) {
+  .finding-body { padding-inline: 14px; }
+  .finding-values {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 18px;
+    > span { flex-direction: row; gap: 6px; flex: 0 1 auto; align-items: baseline; }
+    .finding-gap { margin-left: auto; }
+  }
+}
+@container inspection (max-width: 249px) {
+  .finding-body { padding-inline: 7px; }
+  .finding-toggle { column-gap: 4px; row-gap: 2px; }
+  .finding-values { gap: 3px; }
+  .finding-id { max-width: 49%; }
+  .finding-values strong { font-size: 12px; }
+  .finding-title { order: 1; flex-basis: 100%; }
+  .finding-pair { gap: 2px 4px; }
+}
+@media (pointer: coarse) {
+  .finding-head { grid-template-columns: minmax(0, 1fr) 40px; }
+  .finding-head button { min-height: 40px; }
+  .finding-id { max-width: 30%; }
+  .finding-details button { min-height: 36px; min-width: 36px; }
+}
+</style>
