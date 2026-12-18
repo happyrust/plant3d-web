@@ -230,7 +230,7 @@ import {
   buildMeasurementComponentsText,
   buildMeasurementValueText,
 } from '@/utils/xeokitMeasurementFormat';
-import { beginCameraIntent, isCameraIntentCurrent, supersedeCameraIntents } from '@/viewer/camera/cameraIntent';
+import { beginCameraIntent, currentCameraIntent, isCameraIntentCurrent, supersedeCameraIntents } from '@/viewer/camera/cameraIntent';
 import { computeSceneClipPlanes, resolveDynamicCameraNear } from '@/viewer/camera/clipPlanes';
 import { flyToScope } from '@/viewer/camera/focusScope';
 import {
@@ -5156,6 +5156,7 @@ onMounted(async () => {
     // `popstate` 也会因 `mbd_refno` 等别的参数触发；`show_refno` 没变就不动几何。
     if (requestKey === lastShowRefnoKey) return;
     lastShowRefnoKey = requestKey;
+    const cameraStamp = currentCameraIntent();
     const initialRound = !showRefnoInitialRoundDone;
     showRefnoInitialRoundDone = true;
     // 调试入口（2026-09-12 MBD 长度尺寸显示优化 QW3）：`show_refno_select=0` 只加载该 BRAN、
@@ -5259,7 +5260,9 @@ onMounted(async () => {
             const segs = lineLayer.setRootLines(lineDbno, rootTag, dbGroups);
             totalSegs += segs;
             if (segs > 0) {
-              (compat as any).__dtxAfterLinesLoaded?.(lineDbno, { autoFit });
+              (compat as any).__dtxAfterLinesLoaded?.(lineDbno, {
+                autoFit: autoFit && isCameraIntentCurrent(cameraStamp),
+              });
             }
           }
           return totalSegs;
@@ -5441,7 +5444,7 @@ onMounted(async () => {
 
       requestRender();
       // 所有组装完再 fit 一次，避免每组各 fit 一次把镜头来回甩。
-      if (fitDtxViewerToFocusBox(dtxViewer, dtxLayer, 0)) {
+      if (isCameraIntentCurrent(cameraStamp) && fitDtxViewerToFocusBox(dtxViewer, dtxLayer, 0)) {
         requestRender();
       }
 
