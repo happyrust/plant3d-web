@@ -15,6 +15,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   back: [];
+  fit: [];
   isolate: [refno: string | null];
   locate: [record: ExternalDimensionRecord];
 }>();
@@ -23,6 +24,11 @@ const expanded = ref(!!props.isolated);
 const query = ref('');
 const opened = ref<string | null>(props.isolated);
 const hidden = computed(() => new Set(props.hiddenIds));
+const allHidden = computed(() => {
+  const items = props.records.filter(r => r.source === 'mbd' && r.mbdSubjectRefno
+    && props.subjects.has(r.mbdSubjectRefno) && (!props.isolated || props.isolated === r.mbdSubjectRefno));
+  return items.length > 0 && items.every(r => hidden.value.has(r.id));
+});
 const reasons = computed(() => new Map(props.layouts.map(item => [item.dimensionId, item.derived.lodHidden])));
 const searchKey = (text: string) => text.trim().replace(/\//g, '_').toLowerCase();
 
@@ -89,7 +95,7 @@ function state(record: ExternalDimensionRecord) {
   if (hidden.value.has(record.id)) return '已隐藏';
   if (props.isolated && props.isolated !== record.mbdSubjectRefno) return '切换定位';
   const reason = reasons.value.get(record.id);
-  if (reason === 'pipe-far') return '放大查看';
+  if (reason === 'pipe-far') return props.focus?.reason === 'outside' ? '画面外' : '放大查看';
   if (reason === 'pipe-other') return '切换支管';
   if (reason === 'pipe-single') return '切换查看';
   if (reason === 'pipe-density') return '空间不足';
@@ -128,8 +134,13 @@ const folded = computed(() => {
         恢复全部
       </button>
     </header>
-    <div v-if="focus" class="focus" data-testid="mbd-pipe-focus" :data-mode="focus.mode">
-      <template v-if="focus.mode === 'far'">远景已隐藏标注，放大或从明细定位</template>
+    <p v-if="allHidden" role="status">当前支管标注已全部手动隐藏，请在列表中恢复。</p>
+    <div v-else-if="focus" class="focus" data-testid="mbd-pipe-focus" :data-mode="focus.mode">
+      <template v-if="focus.reason === 'outside'">
+        目标在画面外
+        <button type="button" data-testid="mbd-refit" @click="emit('fit')">回到支管</button>
+      </template>
+      <template v-else-if="focus.mode === 'far'">远景已隐藏标注，放大或从明细定位</template>
       <template v-else-if="focus.mode === 'segment'">
         <span>单项 · {{ focus.subject }}</span>
         <button type="button" data-testid="mbd-return-branch" @click="emit('back')">返回支管</button>

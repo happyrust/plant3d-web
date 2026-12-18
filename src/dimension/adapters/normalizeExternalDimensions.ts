@@ -54,6 +54,8 @@ export type ExternalDimensionRecord = Readonly<{
   pipeUnrestricted?: boolean;
   /** A kind filter can leave only aid lines from a 3D pipe package. */
   pipeAuxiliary?: boolean;
+  /** 显式类别筛选，仍受支管隔离和远景门槛约束。 */
+  pipeFiltered?: boolean;
   /**
    * PML FUNCTION 类别（MBD `function`，#103 M1-3），如「一级尺寸」「定位尺寸」，原样是求解器给的
    * 文本。只有 MBD 生产者写，面板据它按类别成组、整组临时显隐；缺省 = 未声明，回落到原有分组。
@@ -102,6 +104,7 @@ export function normalizeExternalDimension(
 ): NormalizedDimensionInput | ExplicitLayoutInput {
   return {
     ...record.layout,
+    ...(record.pipeFiltered ? { lod: undefined, canGroup: false } : {}),
     ...('authoritativeText' in record.layout ? { textSource: 'external' } : {}),
     ...('pipe3d' in record.layout && record.layout.pipe3d && record.mbdSubjectRefno
       ? { pipeSubject: record.mbdSubjectRefno } : {}),

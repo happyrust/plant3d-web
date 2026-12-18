@@ -544,12 +544,16 @@ export function createMbdExternalSync(
             if (presentation3dDisabled) return withoutPresentation3d(item);
             if (!pipe) return item;
             if (lodDisabled) return { ...item, pipeUnrestricted: true };
-            if (auxiliaryOnly) return { ...item, pipeAuxiliary: true };
+            const scoped = {
+              ...item,
+              ...(auxiliaryOnly ? { pipeAuxiliary: true } : {}),
+              ...(kindFilter ? { pipeFiltered: true } : {}),
+            };
             const source = primitiveById.get(record.id);
-            if (!source) return item;
+            if (!source) return scoped;
             const nodes = new Set([...(source.node_refnos ?? []), source.object_refno]
               .map(node => toRefnoKey(node)).filter(Boolean));
-            return nodes.size ? { ...item, pipeNodes: [...nodes] } : item;
+            return nodes.size ? { ...scoped, pipeNodes: [...nodes] } : scoped;
           });
           // 只有通用端点明确声明了 `payload.subject.refno` 时才按归属对象跨输入去重；
           // 未声明 `subject` 的老管道包 / 合成夹具按输入 `refno` 各自隔离，避免被占位 `branch_refno` 误并。

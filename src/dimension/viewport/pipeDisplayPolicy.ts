@@ -19,6 +19,7 @@ export type PipeFocusState = Readonly<{
   source: 'auto' | 'isolated' | 'picked';
   scale: number;
   changes: number;
+  reason?: 'outside' | 'distance';
 }>;
 export type PipeVisibilityDecision = {
   state: PipeFocusState;
@@ -47,8 +48,9 @@ function nearest(a: Vec2, b: Vec2, point: Vec2) {
 }
 
 function project(row: Row, p: ViewportProjector): Candidate | undefined {
-  const d = row.layout.dimension3d;
-  const at = anchor(row.layout);
+  const d = row.layout.dimension3d ?? (!row.layout.tag && !row.layout.arcs?.length
+    ? row.layout.lines[0] : undefined);
+  const at = d ? lerp3(d.from, d.to, 0.5) : anchor(row.layout);
   const a = p.project(d?.from ?? at), b = d ? p.project(d.to) : a;
   if (![a, b].every(v => Number.isFinite(v.x + v.y) && v.depth >= -1 && v.depth <= 1)) return;
   const width = p.widthCssPx, height = p.heightCssPx;
@@ -111,10 +113,10 @@ export class PipeFocus {
     return !!this.probe && scaleAt(p, this.probe) < PIPE_DISPLAY_POLICY.exit;
   }
   needsFit(subject: string, p: ViewportProjector) {
-    const measurements = this.groups.get(subject)?.filter(r => r.layout.dimension3d || r.layout.tag?.pipeReference) ?? [];
+    const measurements = this.groups.get(subject)?.filter(r => r.pipeFiltered || r.layout.dimension3d || r.layout.tag?.pipeReference) ?? [];
     return measurements.length > 0 && !measurements.some(row => {
       const item = project(row, p);
-      return item && (row.layout.tag || item.span > 0);
+      return item && (row.pipeFiltered || row.layout.tag || item.span > 0);
     });
   }
 
@@ -147,19 +149,22 @@ export class PipeFocus {
     const forced = this.isolated ?? selected?.mbdSubjectRefno ?? this.picked;
     const branches: Branch[] = [];
     const policy = PIPE_DISPLAY_POLICY;
+    let inFrame = false;
     for (const [subject, members] of this.groups) {
       if (this.isolated && subject !== this.isolated) continue;
       const rows: Candidate[] = [];
       for (const row of members) {
-        if (!row.layout.dimension3d && !row.layout.tag?.pipeReference && row !== selected) continue;
+        if (!row.pipeFiltered && !row.layout.dimension3d && !row.layout.tag?.pipeReference && row !== selected) continue;
         const item = project(row, p);
-        if (!item || item.scale < (subject === this.previous ? policy.exit : policy.enter)) continue;
+        if (!item) continue;
+        inFrame = true;
+        if (item.scale < (subject === this.previous ? policy.exit : policy.enter)) continue;
         if (!item.span && row.layout.dimension3d && row !== selected) continue;
         rows.push(item);
       }
       rows.sort(byScore);
       const best = rows.find(x => x.row === selected)
-        ?? rows.find(x => !secondary(x.row)) ?? rows.find(x => x.scale >= policy.detail);
+        ?? rows.find(x => x.row.pipeFiltered || !secondary(x.row)) ?? rows.find(x => x.scale >= policy.detail);
       if (best) branches.push({ subject, rows, score: best.score, scale: best.scale });
     }
     branches.sort((a, b) => a.score - b.score || a.subject.localeCompare(b.subject));
@@ -205,6 +210,7 @@ export class PipeFocus {
     const state: PipeFocusState = {
       mode: !current ? 'far' : single ? 'segment' : 'branch',
       subject: current?.subject ?? null, selected: single?.row.id ?? null,
+      reason: current ? undefined : inFrame ? 'distance' : 'outside',
       source: this.isolated ? 'isolated' : explicit ? 'picked' : 'auto',
       scale: current?.scale ?? 0, changes: this.changes,
     };
@@ -216,7 +222,7 @@ export class PipeFocus {
     }
     const priority: string[] = [];
     if (current) {
-      const candidates = single ? [single] : current.rows.filter(c => !secondary(c.row) || c.scale >= policy.detail);
+      const candidates = single ? [single] : current.rows.filter(c => c.row.pipeFiltered || !secondary(c.row) || c.scale >= policy.detail);
       const first = candidates.find(c => !secondary(c.row));
       candidates.sort((a, b) => Number(secondary(a.row)) - Number(secondary(b.row))
         || Number(!!first?.row.chainId && b.row.chainId === first.row.chainId)
@@ -224,11 +230,11 @@ export class PipeFocus {
         || byScore(a, b));
       const hasLongSpan = candidates.some(c => c.span >= 20);
       for (const { row, span } of candidates) {
-        if (!single && row.layout.dimension3d && span < 20 && hasLongSpan) {
+        if (!single && !row.pipeFiltered && row.layout.dimension3d && span < 20 && hasLongSpan) {
           hidden.set(row.id, 'short-line');
           continue;
         }
-        if (priority.length >= policy.maxReadings) {
+        if (!row.pipeFiltered && priority.length >= policy.maxReadings) {
           hidden.set(row.id, 'pipe-density');
           continue;
         }
