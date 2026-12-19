@@ -31,13 +31,20 @@ async function open(page: Page) {
   await page.waitForFunction(() => (window as any).__viewerContext?.dimensionSystem?.value
     ?.externalRegistry.snapshot.records.length > 0);
   const pane = page.locator('[aria-label="个人标注调整"]');
-  if (!await pane.count()) {
-    await page.getByText('视图', { exact: true }).first().click();
-    await page.getByRole('button', { name: '尺寸标注' }).first().click();
+  const tab = page.locator('.dv-tab').getByText('尺寸标注', { exact: true });
+  if (!await pane.isVisible()) {
+    if (await tab.isVisible()) {
+      await tab.click();
+    } else {
+      await page.getByText('视图', { exact: true }).first().click();
+      if (await tab.isVisible()) await tab.click();
+      else await page.getByRole('button', { name: '尺寸标注' }).first().click();
+    }
   }
-  if (await pane.locator('button.toggle').getAttribute('aria-expanded') !== 'true') {
-    await pane.locator('button.toggle').click();
-  }
+  const toggle = pane.locator('button.toggle');
+  await expect(toggle).toBeVisible();
+  if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   return pane;
 }
 
