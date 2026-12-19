@@ -26,8 +26,8 @@ export type MbdDiagnosticsSourceSnapshot = Readonly<{
   sourceVersion: MbdV2SourceVersion | null;
   /** 该包求解器自报的直段表（`meta.isolines`）；缺省 / `null` 时为空数组。 */
   isolines: readonly MbdV2Isoline[];
-  /** 支管轴线与 PTSET 同为设计世界毫米坐标。 */
-  supportAxisVerified?: boolean;
+  /** 标注包使用设计世界毫米，未另加旋转或平移。 */
+  designMillimetres?: boolean;
   /**
    * 该包求解器声明的产出类别（`meta.coverage`）；缺省 / `null` = 未声明，
    * 面板只按覆盖声明判不完整，未声明的不报（#144）。

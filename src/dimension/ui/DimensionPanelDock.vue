@@ -22,6 +22,7 @@ import {
 } from './dimensionBoundActions';
 import DimensionSemanticList from './DimensionSemanticList.vue';
 import DimensionToolbar from './DimensionToolbar.vue';
+import EquipmentNozzles from './EquipmentNozzles.vue';
 import { expectedKindsFor, mbdAnnotationTypeLabel } from './mbdAnnotationTypes';
 import MbdChainPanel from './MbdChainPanel.vue';
 import {
@@ -1406,6 +1407,7 @@ function act(
         @click="toggleAnglePlane">
         {{ restoreAngleView ? '返回原视角' : '正对角度平面' }}
       </button>
+      <EquipmentNozzles v-if="!isolatedPipe" />
       <MbdPipePanel v-if="pipeSubjects.size"
         :records="externalRecords" :subjects="pipeSubjects" :isolated="isolatedPipe" :focus="pipeFocus"
         :hidden-ids="hiddenExternalIds"

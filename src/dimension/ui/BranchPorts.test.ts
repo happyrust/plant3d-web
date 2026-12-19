@@ -3,9 +3,9 @@ import { createApp, nextTick, shallowRef } from 'vue';
 
 import BranchPorts from './BranchPorts.vue';
 
-const api = vi.hoisted(() => ({ load: vi.fn(), replace: vi.fn(), select: vi.fn(), focus: vi.fn(), current: vi.fn() }));
+const api = vi.hoisted(() => ({ load: vi.fn(), walls: vi.fn(), replace: vi.fn(), select: vi.fn(), focus: vi.fn(), current: vi.fn() }));
 const version = { dbnum: 7, sesno: 4, databases: [{ dbnum: 7, sesno: 4, db_type: 'DESI' }] };
-const source = () => ({ sources: [{ refno: '1_1', sourceVersion: version, supportAxisVerified: false,
+const source = () => ({ sources: [{ refno: '1_1', sourceVersion: version, designMillimetres: false,
   isolines: [{ index: 0, members: ['1_2', '1_3'], od_mm: 20, cheight_mm: 1 }] }] });
 const snapshot = shallowRef(source());
 const system = shallowRef({
@@ -16,6 +16,10 @@ const system = shallowRef({
 vi.mock('@/composables/useMbdDiagnosticsStore', () => ({ useMbdDiagnosticsStore: () => ({ snapshot }) }));
 vi.mock('@/composables/useViewerContext', () => ({ useViewerContext: () => ({ dimensionSystem: system }) }));
 vi.mock('@/api/genModelV1Api', () => ({ genModelV1ElementPtset: api.load }));
+vi.mock('../adapters/wallCrossing', () => ({
+  wallCrossings: api.walls,
+  crossingDimension: (item: { id: string }) => ({ id: item.id, source: 'branch-port' }),
+}));
 
 const payload = {
   refno: '1/1', dbnum: 7, noun: 'BRAN', unit: 'mm', source: 'e3d-model', source_version: version,
@@ -118,7 +122,7 @@ describe('临时支口定位', () => {
     expect(host.textContent).toContain('坐标系未核实');
     expect(api.load).not.toHaveBeenCalled();
     const next = source();
-    next.sources[0]!.supportAxisVerified = true;
+    next.sources[0]!.designMillimetres = true;
     snapshot.value = next;
     await nextTick();
     let complete!: (data: typeof payload) => void;
@@ -132,5 +136,51 @@ describe('临时支口定位', () => {
     await nextTick();
     expect(api.replace).not.toHaveBeenCalled();
     expect(button.disabled).toBe(false);
+  });
+
+  it('从墙面双交点定位，切换核对项目时清除读数与选中', async () => {
+    const next = source();
+    next.sources[0]!.designMillimetres = true;
+    snapshot.value = next;
+    await nextTick();
+    const id = 'wall-crossing:1_1:2_3:0';
+    api.walls.mockResolvedValue({ skipped: 2, unavailable: 1, crossings: [{
+      id, segment: 'Head~1_2', wall: '2_3', center: [0, 6, 3], entry: [-100, 5, 3], exit: [100, 7, 3],
+    }] });
+    host.querySelector<HTMLButtonElement>('[data-testid="wall-crossing"]')!.click();
+    await Promise.resolve();
+    await nextTick();
+    expect(api.load).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('中点 0.00 / 6.00 / 3.00');
+    expect(host.textContent).toContain('1 个墙体读取失败');
+    expect(api.replace).toHaveBeenCalledWith('branch-port', [expect.objectContaining({ id })]);
+    api.focus.mockReturnValue(true);
+    host.querySelector<HTMLButtonElement>('[data-crossing]')!.click();
+    expect(api.select).toHaveBeenCalledWith(id);
+    expect(api.focus).toHaveBeenCalledWith(id);
+    api.current.mockReturnValue(id);
+    api.load.mockResolvedValue({ ...payload, members: [] });
+    await load();
+    expect(api.select).toHaveBeenLastCalledWith(null);
+    expect(api.replace).toHaveBeenLastCalledWith('branch-port', []);
+    expect(host.querySelector('[data-crossing]')).toBeNull();
+  });
+
+  it('取消后不显示迟到的穿墙读数', async () => {
+    const next = source();
+    next.sources[0]!.designMillimetres = true;
+    snapshot.value = next;
+    await nextTick();
+    let done!: (value: unknown) => void;
+    api.walls.mockReturnValueOnce(new Promise(resolve => { done = resolve; }));
+    host.querySelector<HTMLButtonElement>('[data-testid="wall-crossing"]')!.click();
+    await nextTick();
+    Array.from(host.querySelectorAll('button')).find(b => b.textContent === '取消核对')!.click();
+    expect(api.walls.mock.calls[0]![2].aborted).toBe(true);
+    done({ crossings: [{ id: 'stale' }], skipped: 0, unavailable: 0 });
+    await Promise.resolve();
+    await nextTick();
+    expect(api.replace).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-crossing]')).toBeNull();
   });
 });
