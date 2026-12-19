@@ -27,6 +27,8 @@ export type ThemeConfig = {
    * 键为 spec_value 字符串（"1"=PIPE "2"=ELEC "3"=INST "4"=HVAC "5"=CIVIL "6"=STRU）。
    */
   disciplineMaterials?: Record<string, MaterialConfigEntry>
+  /** 单独加载的管件可能没有 BRAN 或专业信息。仅为材质选择补充管路类型对应的专业，不改模型记录。 */
+  routeDisciplineByNoun?: Record<string, number>
   /**
    * E3D 风格：重点构件类型（VALV/FLAN/INST 等）的强调材质，优先于专业基色，
    * 使阀门/法兰/仪表在同色管路中保持可辨识（对齐 E3D autocolour 惯例）。
@@ -167,6 +169,16 @@ function normalizeOwnerSpecOverrides(
   return out;
 }
 
+function normalizeRouteDisciplines(map?: Record<string, number>): Record<string, number> | undefined {
+  if (!map) return undefined;
+  const normalized: Record<string, number> = {};
+  for (const [key, value] of Object.entries(map)) {
+    const noun = normalizeNounKey(key);
+    if (noun && Number.isInteger(value) && value > 0) normalized[noun] = value;
+  }
+  return normalized;
+}
+
 function normalizeDisciplineMaterials(
   map?: Record<string, MaterialConfigEntry>
 ): Record<string, MaterialConfigEntry> {
@@ -231,6 +243,7 @@ function mergeThemes(
       ownerOverrides: normalizeMaterialMap(value.ownerOverrides),
       ownerSpecOverrides: normalizeOwnerSpecOverrides(value.ownerSpecOverrides),
       disciplineMaterials: normalizeDisciplineMaterials(value.disciplineMaterials),
+      routeDisciplineByNoun: normalizeRouteDisciplines(value.routeDisciplineByNoun),
       nounAccents: normalizeMaterialMap(value.nounAccents),
     };
   }
@@ -250,6 +263,9 @@ function mergeThemes(
     merged[key] = {
       ...base,
       ...localTheme,
+      routeDisciplineByNoun: localTheme.routeDisciplineByNoun
+        ? { ...base.routeDisciplineByNoun, ...normalizeRouteDisciplines(localTheme.routeDisciplineByNoun) }
+        : base.routeDisciplineByNoun,
       ownerOverrides: {
         ...(base.ownerOverrides || {}),
         ...normalizeMaterialMap(localTheme.ownerOverrides),
@@ -505,10 +521,11 @@ export function resolveThemeOwnerOverride(
  * 主题材质解析顺序（E3D 规则）：
  * 1. instanceConfigs[refno]        —— 显式按元素覆盖，最高优先级（对应 E3D 对单个元素 COLOUR）
  * 2. theme.nounAccents[noun]       —— 重点构件强调色（阀门/法兰/仪表等）
- * 3. theme.disciplineMaterials     —— 管路元素按专业着色（spec_value > 0 时）
- * 4. theme.ownerSpecOverrides / ownerOverrides —— 旧版 owner 覆盖（design3d 主题）
- * 5. theme.baseMaterial            —— 主题基础材质（E3D「Add element colour」；e3dFactory 主题全靠它 → lightgrey）
- * 6. materialConfigs[noun] / defaultMaterial   —— 类型基色兜底
+ * 3. theme.disciplineMaterials     —— 管路按已知专业着色
+ * 4. theme.ownerSpecOverrides / ownerOverrides —— 上级构件覆盖
+ * 5. theme.routeDisciplineByNoun   —— 管路缺少专业时，按构件类型取专业色
+ * 6. theme.baseMaterial            —— 主题基础材质（E3D「Add element colour」；e3dFactory 主题全靠它 → lightgrey）
+ * 7. materialConfigs[noun] / defaultMaterial   —— 类型基色兜底
  */
 export function resolveMaterialWithTheme(
   config: ModelDisplayConfig,
@@ -535,16 +552,22 @@ export function resolveMaterialWithTheme(
       return resolveEntryMaterial(config, accent);
     }
 
-    if (isPipingRoute && specValue != null && specValue > 0) {
+    // 单独到达的弯头可能缺 BRAN。已知属于设备的同名零件不套用管路规则。
+    const routeDefault = !ownerKey || ownerKey === 'BRAN' || ownerKey === 'PIPE'
+      ? themeConfig.routeDisciplineByNoun?.[nounKey]
+      : undefined;
+    const hasSpec = specValue != null && specValue > 0;
+    if (hasSpec && (isPipingRoute || routeDefault != null)) {
       const discipline = themeConfig.disciplineMaterials?.[String(specValue)];
-      if (discipline) {
-        return resolveEntryMaterial(config, discipline);
-      }
+      if (discipline) return resolveEntryMaterial(config, discipline);
     }
 
     const override = resolveThemeOwnerOverride(config, theme, ownerNoun, specValue);
-    if (override) {
-      return resolveEntryMaterial(config, override);
+    if (override) return resolveEntryMaterial(config, override);
+
+    if (!hasSpec && routeDefault != null) {
+      const fallback = themeConfig.disciplineMaterials?.[String(routeDefault)];
+      if (fallback) return resolveEntryMaterial(config, fallback);
     }
 
     if (themeConfig.baseMaterial) {
@@ -647,6 +670,9 @@ export function buildExportConfig(config: ModelDisplayConfig): ModelDisplayConfi
       color: normalizeColorString(config.defaultMaterial?.color),
     },
     materialConfigs: exportedMaterialConfigs,
+    ...(config.instanceConfigs && Object.keys(config.instanceConfigs).length > 0
+      ? { instanceConfigs: { ...config.instanceConfigs } }
+      : {}),
     ...(config.disciplineOverrides && Object.keys(config.disciplineOverrides).length > 0
       ? { disciplineOverrides: { ...config.disciplineOverrides } }
       : {}),
