@@ -30,6 +30,23 @@ const partNames: Record<string, string> = {
 const selectedPart = ref('');
 const leaves = shallowRef<{ key: string; noun: string }[]>([]);
 const elevation = ref('');
+const layer = ref('0');
+const layerMm=computed(()=>parseMm(layer.value));
+const adjusted=computed<SupportReading[]>(()=>{
+  const t=layerMm.value, tube=current.value?.station.tube;
+  if(t===undefined || t<=0 || t>1000 || !tube || !faces.value)return [];
+  const dx=tube.end.x-tube.start.x,dy=tube.end.y-tube.start.y;
+  const cos=Math.hypot(dx,dy)/tube.length_mm;
+  return faces.value.rows.flatMap(r=>{
+    if(r.method!=='mesh'||r.kind.includes('最近点'))return [];
+    const vertical=r.kind.includes('管底')||r.kind.includes('管顶');
+    if(vertical && !(cos>0.01))return [];
+    const delta=t/(vertical?cos:1);
+    if(Math.abs(r.value)<1e-8)return [{...r,id:r.id+':layer',method:'trial' as const,kind:'含保温 · '+r.kind,value:r.value-delta}];
+    const from=r.from.map((x,i)=>x+(r.to[i]!-x)*delta/r.value) as [number,number,number];
+    return [{...r,from,id:r.id+':layer',method:'trial' as const,kind:'含保温 · '+r.kind,value:r.value-delta}];
+  });
+});
 const current = computed(() => data.value?.points.find(p => p.station.attachment === selected.value));
 
 function parseMm(text: string) {
@@ -47,7 +64,7 @@ const manual = computed(() => {
   return current.value && z !== undefined ? manualGap(current.value.station, z) : undefined;
 });
 const readings = computed(() => [
-  ...(manual.value ? [manual.value] : []), ...(faces.value?.rows ?? []), ...(current.value?.axial ?? []),
+  ...adjusted.value, ...(manual.value ? [manual.value] : []), ...(faces.value?.rows ?? []), ...(current.value?.axial ?? []),
 ]);
 
 function erase(system = dimensionSystem.value) {
@@ -65,6 +82,7 @@ function clearReadings(system = dimensionSystem.value) {
   faces.value = undefined;
   showing.value = false;
   elevation.value = '';
+  layer.value='0';
   notice.value = '';
 }
 function leaveStation(system = dimensionSystem.value) {
@@ -81,7 +99,7 @@ function reset(system = dimensionSystem.value) {
 watch([source, dimensionSystem, () => props.branch, () => modelUnitCompareActive?.value, () => snapshot.value.modelSessionsByDbnum],
   (_, [, previous]) => reset(previous), { flush: 'sync' });
 onBeforeUnmount(() => reset());
-watch(elevation, () => { if (active.value?.method === 'trial') erase(); }, { flush: 'sync' });
+watch([elevation,layer], () => { if (active.value?.method === 'trial') erase(); }, { flush: 'sync' });
 
 function show(row: SupportReading, focus = true) {
   const system = dimensionSystem.value;
@@ -196,6 +214,11 @@ async function inspect() {
           {{ showing ? '加载中…' : selectedPart ? '显示指定零件' : '显示支架模型' }}
         </button>
         <p v-if="faces">支架 {{ faces.structure }} · 上下及侧向按吊点位置测量，最近点按整段管身测量。未计保温，承重关系需复核。接触范围为 ±0.5 mm。</p>
+        <label v-if="faces">管身外加保温试算（径向 mm）
+          <input v-model="layer" inputmode="decimal" data-testid="support-layer" />
+          <small>仅适用于未建保温的直管，按吊点截面外扩，不能代替承重核验。</small>
+        </label>
+        <p v-if="faces && (layerMm===undefined || layerMm<0 || layerMm>1000)" role="alert">保温厚度应在 0 至 1000 mm 内。</p>
         <p v-if="faces?.capped">网格对数过多，未核实整段最近点。请指定零件复核。</p>
         <p v-if="faces?.skipped">有 {{ faces.skipped }} 项测点或版本未核实，已跳过。</p>
         <label>支承面设计标高试算（mm）
@@ -205,7 +228,7 @@ async function inspect() {
         <button v-for="row in readings" :key="row.id" class="reading" type="button" :aria-pressed="active?.id === row.id"
           :data-support-reading="row.id" :disabled="!!busy" @click="show(row)">
           <span :class="row.value < -0.5 ? 'risk' : ''">{{ clearanceLabel(row) }}</span>
-          <small>{{ row.method === 'trial' ? '目录外径推算，支承面待核实' : row.method === 'mesh' ? '零件' : '管件' }} {{ row.target }}</small>
+          <small>{{ row.id.endsWith(':layer') ? '外加保温试算，支承面待核实' : row.method === 'trial' ? '目录外径推算，支承面待核实' : row.method === 'mesh' ? '零件' : '管件' }} {{ row.target }}</small>
         </button>
       </template>
       <p v-else>未找到唯一包含吊点的直管管身，仅显示已核实的吊点间距。</p>

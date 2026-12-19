@@ -1547,6 +1547,11 @@ function handleRibbonCommand(commandId: string) {
     case 'project.testConnection':
       void testE3dConnection();
       return;
+    case 'access.workbench':
+    case 'access.preview':
+      accessKind.value = commandId==='access.workbench'?'workbench':'preview';
+      openPanel('access');
+      return;
     case 'access.valve':
     case 'access.equipment':
     case 'access.path':

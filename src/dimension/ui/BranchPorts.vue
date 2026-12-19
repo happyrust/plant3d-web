@@ -205,6 +205,7 @@ function locate(port: { id: string }) {
       <template v-else>
         <small v-if="row.kind === '矩形孔'">孔宽 × 高 {{ row.width.toFixed(2) }} × {{ row.height.toFixed(2) }} mm</small>
         <small v-else>孔径约 {{ row.width.toFixed(2) }} mm</small>
+        <small v-if="row.clearances">墙面局部左 / 右 / 上 / 下投影余量（mm） {{ row.clearances.map(v=>v.toFixed(2)).join(' / ') }}</small>
         <small>管外径 {{ row.od }} mm</small>
       </template>
       <small>入口 XYZ {{ coordinates(row.entry) }} mm</small>

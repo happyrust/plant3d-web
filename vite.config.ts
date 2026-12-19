@@ -153,6 +153,8 @@ export default defineConfig(({ mode }) => {
       }
     },
     optimizeDeps: {
+      // 首次开启移位试算时避免 Vite 因发现新依赖而重新加载整个工程。
+      include: ['three/examples/jsm/controls/TransformControls.js'],
       // Zrimo 的 docx 解析器用 import.meta.url 找 wasm。预构建会把地址改到
       // .vite/deps 却不拷贝 wasm，浏览器拿到的是 index.html。
       exclude: ['@zrimo/viewer', '@silurus/ooxml'],

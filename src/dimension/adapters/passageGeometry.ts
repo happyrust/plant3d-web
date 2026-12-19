@@ -7,7 +7,7 @@ type Body = NonNullable<ReturnType<typeof closedMesh>>;
 type Straight = NonNullable<ReturnType<typeof wallFacePair>>;
 type Probe = { point: Vec3; normal: Vec3 };
 type Passage = { entry: Vec3; exit: Vec3; center: Vec3; probes: Probe[] };
-export type OpeningPass = Passage & { kind: '矩形孔' | '圆孔'; width: number; height: number; gap: number; rim: Vec3; pipe: Vec3; boundary: Vec3[] };
+export type OpeningPass = Passage & { kind: '矩形孔' | '圆孔'; clearances?:number[]; width: number; height: number; gap: number; rim: Vec3; pipe: Vec3; boundary: Vec3[] };
 export type ArcPass = Passage & { kind: '弧墙'; length: number; thickness: number };
 
 const eps = 0.05; // 设计毫米，容纳单精度网格的坐标舍入
@@ -140,7 +140,19 @@ export function openingPass(hole: ReturnType<typeof openingProfiles>[number], fr
   }
   if (!Number.isFinite(gap) || !onAxis || !rim || onAxis.distanceTo(a) < eps || onAxis.distanceTo(a) >= length - eps) return;
   const pipe = onAxis.clone().addScaledVector(rim.clone().sub(onAxis).normalize(), od / 2);
-  return { kind, width, height, gap, boundary, rim: rim.toArray(), pipe: pipe.toArray(), entry: entry.toArray(), exit: exit.toArray(),
+  // 沿墙面局部横向和竖向量取两端截面的圆柱投影外包络。
+  const right=new Vector3(0,0,1).cross(axis).normalize();
+  const up=axis.clone().cross(right).normalize();
+  const unit=delta.clone().normalize();
+  const clearances=right.lengthSq()<0.5 ? undefined : [right.clone().negate(),right,up,up.clone().negate()].map(direction=>{
+    const edge=Math.min(...sides.flatMap(side=>{
+      const approach=-direction.dot(side.normal);
+      return approach>1e-8?[Math.min(side.distance(entry),side.distance(exit))/approach]:[];
+    }));
+    const extent=od/2*Math.hypot(1,direction.dot(unit)/unit.dot(axis));
+    return edge-extent;
+  });
+  return { kind, width, height, gap, clearances, boundary, rim: rim.toArray(), pipe: pipe.toArray(), entry: entry.toArray(), exit: exit.toArray(),
     center: entry.clone().lerp(exit, 0.5).toArray(), probes: [hole.probes[index]!, hole.probes[(index + Math.floor(sides.length / 2)) % sides.length]!] };
 }
 

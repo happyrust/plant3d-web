@@ -131,7 +131,8 @@ async function measure() {
       </div>
       <p v-if="error" class="m-error" role="alert">{{ error }}</p>
       <template v-if="result">
-        <p role="status" class="m-help">{{ result.rows.length ? '按余量从小到大排列，选择一条定位。' : '未取得可显示的间隔。' }}</p>
+        <p role="status" class="m-help">{{ result.rows.length ? '按已核实段的余量从小到大排列，选择一条定位。' : '未取得可显示的间隔。' }}</p>
+        <p v-if="result.notes.length" class="m-warning">存在复核提示，仅代表已核实范围，不能据此判定整管通过。</p>
         <details v-if="result.notes.length" class="m-warning">
           <summary>有 {{ result.notes.length }} 条复核提示</summary>
           <p v-for="note in result.notes" :key="note" class="break-all">{{ note }}</p>

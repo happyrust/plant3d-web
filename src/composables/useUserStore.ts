@@ -363,6 +363,8 @@ export function normalizeReviewTask(raw: unknown): ReviewTask | null {
     createdAt,
     updatedAt,
     dueDate: toNumber(record.dueDate ?? record.due_date),
+    clearanceRecheckRun: typeof record.clearanceRecheckRun==='string'?record.clearanceRecheckRun:undefined,
+    clearanceRecheckState: typeof record.clearanceRecheckState==='string'?record.clearanceRecheckState:undefined,
     currentNode: (typeof record.currentNode === 'string'
       ? record.currentNode
       : typeof record.current_node === 'string'

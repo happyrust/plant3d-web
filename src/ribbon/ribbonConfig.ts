@@ -177,6 +177,8 @@ const ALL_RIBBON_TABS: RibbonTabConfig[] = [
           { kind: 'button', id: 'access.valve', label: '阀门操作空间', icon: 'diameter', commandId: 'access.valve' },
           { kind: 'button', id: 'access.equipment', label: '设备检修空间', icon: 'cube', commandId: 'access.equipment' },
           { kind: 'button', id: 'access.path', label: '通道净空', icon: 'align_vertical_space_between', commandId: 'access.path' },
+          { kind: 'button', id: 'access.preview', label: '动态移位试算', icon: 'move_horizontal', commandId: 'access.preview' },
+          { kind: 'button', id: 'access.workbench', label: '净空检查工作台', icon: 'clipboard_list', commandId: 'access.workbench' },
           { kind: 'button', id: 'access.rules', label: '规范校验', icon: 'clipboard_list', commandId: 'panel.ruleCheck' },
         ],
       },
