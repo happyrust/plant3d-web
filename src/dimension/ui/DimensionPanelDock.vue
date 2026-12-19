@@ -50,6 +50,7 @@ import type { UserDimensionRecord } from '../domain/types';
 import type { DimensionSessionStatus } from '../interaction/pointerController';
 import type { LayoutResult } from '../kernel/types';
 
+import { branchEntry } from '@/clearance/access/accessKind';
 import { activeMbdRefnos, hasMbdModelRoots } from '@/composables/mbdModelTargets';
 import { mbdPackages, mbdSourceState, mbdSubjectRefno } from '@/composables/mbdPackages';
 import {
@@ -1407,6 +1408,9 @@ function act(
         @click="toggleAnglePlane">
         {{ restoreAngleView ? '返回原视角' : '正对角度平面' }}
       </button>
+      <p v-if="branchEntry && !pipeSubjects.size" class="my-1 text-sky-800" role="status">
+        请先在上方添加支管编号，再从支管明细选择{{ branchEntry.kind === 'support' ? '支架净距' : '穿墙或孔洞检查' }}。
+      </p>
       <EquipmentNozzles v-if="!isolatedPipe" />
       <MbdPipePanel v-if="pipeSubjects.size"
         :records="externalRecords" :subjects="pipeSubjects" :isolated="isolatedPipe" :focus="pipeFocus"

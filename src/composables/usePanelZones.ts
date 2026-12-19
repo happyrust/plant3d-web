@@ -16,7 +16,7 @@ export const ZONE_PANELS: Record<ZoneName, string[]> = {
     'measurement', 'dimension', 'annotation', 'manager', 'properties',
     'ptset', 'annotationStyle', 'renderModeSettings', 'materialConfig', 'review',
     'initiateReview', 'reviewerTasks', 'myTasks', 'designerCommentHandling',
-    'modelVersionCompare', 'hydraulic', 'spatialCompute', 'ruleCheck',
+    'modelVersionCompare', 'hydraulic', 'access', 'spatialCompute', 'ruleCheck',
   ],
   bottom: ['console', 'incrementRecords', 'rvmCheck'],
 };

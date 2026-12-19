@@ -40,6 +40,7 @@ app.component('ModelVersionComparePanel', defineAsyncComponent(() => import('@/c
 app.component('ReviewAttachmentPreviewPanel', defineAsyncComponent(() => import('@/components/dock_panels/ReviewAttachmentPreviewPanelDock.vue')));
 app.component('DraftPanel', defineAsyncComponent(() => import('@/components/dock_panels/DraftPanelDock.vue')));
 app.component('ConsolePanel', defineAsyncComponent(() => import('@/components/dock_panels/ConsolePanelDock.vue')));
+app.component('AccessPanel', defineAsyncComponent(() => import('@/clearance/access/AccessPanelDock.vue')));
 app.component('SpatialComputePanel', defineAsyncComponent(() => import('@/components/dock_panels/SpatialComputePanelDock.vue')));
 app.component('RuleCheckPanel', defineAsyncComponent(() => import('@/components/dock_panels/RuleCheckPanelDock.vue')));
 app.component('IncrementRecordsPanel', defineAsyncComponent(() => import('@/components/dock_panels/IncrementRecordsPanelDock.vue')));

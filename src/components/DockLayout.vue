@@ -6,6 +6,7 @@ import { DockviewVue, type DockviewReadyEvent, themeLight } from 'dockview-vue';
 import type { ReviewTask } from '@/types/auth';
 
 import { authVerifyToken, clearAuthToken, setAuthToken } from '@/api/reviewApi';
+import { accessKind, branchEntry } from '@/clearance/access/accessKind';
 import { openDraftViewerSplit } from '@/components/dock_panels/draftPanelLayout';
 import { openReviewAttachmentSplit } from '@/components/dock_panels/reviewAttachmentPreviewLayout';
 import { restoreEmbedWorkbenchContext } from '@/components/review/embedContextRestore';
@@ -803,6 +804,7 @@ function createDefaultLayout(dockApi: DockApi) {
   closePanelIfExists(dockApi, 'modelVersionCompare');
   closePanelIfExists(dockApi, 'reviewAttachmentPreview');
   closePanelIfExists(dockApi, 'draftViewer');
+  closePanelIfExists(dockApi, 'access');
   closePanelIfExists(dockApi, 'spatialCompute');
   closePanelIfExists(dockApi, 'ruleCheck');
   closePanelIfExists(dockApi, 'incrementRecords');
@@ -900,6 +902,7 @@ function createEmbedFocusedLayout(
     'reviewAttachmentPreview',
     'draftViewer',
     'materialConfig',
+    'access',
     'spatialCompute',
     'ruleCheck',
     'incrementRecords',
@@ -1167,6 +1170,9 @@ function ensurePanel(panelId: string) {
         ? { referencePanel: viewerPanel, direction: 'below' }
         : undefined,
     });
+  }
+  if (normalizedPanelId === 'access') {
+    return addPanelSafely(dockApi, { id: 'access', component: 'AccessPanel', title: '空间试算', ...rightZoneExtras() });
   }
   if (normalizedPanelId === 'spatialCompute') {
     return addPanelSafely(dockApi, {
@@ -1540,6 +1546,17 @@ function handleRibbonCommand(commandId: string) {
       return;
     case 'project.testConnection':
       void testE3dConnection();
+      return;
+    case 'access.valve':
+    case 'access.equipment':
+    case 'access.path':
+      accessKind.value = commandId === 'access.valve' ? 'valve' : commandId === 'access.equipment' ? 'equipment' : 'path';
+      openPanel('access');
+      return;
+    case 'access.support':
+    case 'access.opening':
+      branchEntry.value = { kind: commandId === 'access.support' ? 'support' : 'opening' };
+      openPanel('dimension');
       return;
     case 'panel.spatialCompute':
       openPanel('spatialCompute');

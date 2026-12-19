@@ -170,6 +170,17 @@ const ALL_RIBBON_TABS: RibbonTabConfig[] = [
     groups: [
       ...MEASUREMENT_GROUPS,
       {
+        id: 'measurement.access', label: '工程净空',
+        items: [
+          { kind: 'button', id: 'access.support', label: '支吊架净距', icon: 'ruler', commandId: 'access.support' },
+          { kind: 'button', id: 'access.opening', label: '穿墙与孔洞', icon: 'between_vertical_start', commandId: 'access.opening' },
+          { kind: 'button', id: 'access.valve', label: '阀门操作空间', icon: 'diameter', commandId: 'access.valve' },
+          { kind: 'button', id: 'access.equipment', label: '设备检修空间', icon: 'cube', commandId: 'access.equipment' },
+          { kind: 'button', id: 'access.path', label: '通道净空', icon: 'align_vertical_space_between', commandId: 'access.path' },
+          { kind: 'button', id: 'access.rules', label: '规范校验', icon: 'clipboard_list', commandId: 'panel.ruleCheck' },
+        ],
+      },
+      {
         id: 'measurement.manage',
         label: '管理',
         items: [

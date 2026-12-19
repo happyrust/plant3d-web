@@ -1,5 +1,6 @@
 export * from './adapters/archivedV5Source';
 export * from './adapters/branExternalDimensions';
+export { valveDirections } from './adapters/branchPort';
 export * from './adapters/mbdRuleWordings';
 export * from './adapters/mbdV2Contract';
 export * from './adapters/mbdV2ExternalAnnotations';
