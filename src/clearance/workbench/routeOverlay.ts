@@ -1,0 +1,26 @@
+import { BufferGeometry, Group, Line, LineBasicMaterial, Mesh, MeshBasicMaterial, SphereGeometry, Vector3 } from 'three';
+
+import type { TranslationPath } from './translationPath';
+import type { DtxCompatViewer } from '@/viewer/dtx/DtxCompatViewer';
+
+export function routeOverlay(viewer:DtxCompatViewer, path:TranslationPath, center:Vector3){
+  const group=new Group();
+  group.matrixAutoUpdate=false;
+  group.matrix.copy(viewer.__dtxLayer.getGlobalModelMatrix());
+  const nodes=path.waypoints_mm.map(v=>new Vector3(...v).add(center));
+  const geometry=new BufferGeometry().setFromPoints(nodes);
+  const mat=new LineBasicMaterial({color:'#125582',depthTest:false,transparent:true});
+  const line=new Line(geometry,mat);
+  line.renderOrder=110;line.raycast=()=>undefined;group.add(line);
+  const markerGeometry=new SphereGeometry(Math.min(50,Math.max(1,path.length_mm/90)),12,8);
+  const base=new MeshBasicMaterial({color:'#125582',depthTest:false,transparent:true});
+  const warning=new MeshBasicMaterial({color:'#b42318',depthTest:false,transparent:true});
+  const marker=(pos:Vector3,highlight:boolean)=>{
+    const dot=new Mesh(markerGeometry,highlight?warning:base);
+    dot.position.copy(pos);dot.renderOrder=highlight?112:111;dot.raycast=()=>undefined;group.add(dot);
+  };
+  nodes.forEach(pos=>marker(pos,false));
+  marker(new Vector3(...(path.first_hit??path.minimum).delta_mm).add(center),true);
+  viewer.__dtxViewer.scene.add(group);viewer.requestRender?.();
+  return ()=>{group.removeFromParent();geometry.dispose();markerGeometry.dispose();mat.dispose();base.dispose();warning.dispose();viewer.requestRender?.();};
+}

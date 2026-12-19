@@ -269,7 +269,8 @@ watch(currentTask, () => {
 <template>
   <div class="min-w-0">
     <p v-if="currentTask?.clearanceRecheckRun" class="my-2 break-all rounded border bg-sky-50 p-2 text-xs text-sky-900">
-      净空复核 · {{ recheckLabels[currentTask.clearanceRecheckState ?? ''] ?? '待核对' }}<br />
+      净空复核 · {{ currentTask.status === 'approved' && currentTask.clearanceRecheckState === 'pending_confirmation'
+        ? '未再检出，校审已批准' : recheckLabels[currentTask.clearanceRecheckState ?? ''] ?? '待核对' }}<br />
       批次 {{ currentTask.clearanceRecheckRun }}
     </p>
     <div class="text-sm font-semibold">辅助校审数据</div>

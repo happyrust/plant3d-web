@@ -85,7 +85,7 @@ async function load(mode: keyof Checks) {
       check.value = { kind: mode, rows };
       system.replaceExternalSource('branch-port', rows.map(passageDimension));
       status.value = [
-        !rows.length && (mode === 'arcs' ? '未核实弧墙双面穿越。' : '未核实无套管通孔。'),
+        !rows.length && (mode === 'arcs' ? '未核实弧墙双面穿越。' : '未核实无套管通孔。有附件时请用套管复核。'),
         skipped && skipped + ' 面候选墙未核实，已跳过。',
         unavailable && unavailable + ' 面墙读取失败，请重试。',
       ].filter(Boolean).join('');
@@ -224,6 +224,7 @@ function locate(port: { id: string }) {
         :disabled="insulation === undefined" @click="locate(row)">
         <strong>套管 {{ row.fit }} · {{ allowanceText(row, 0) }}</strong>
         <small>墙 {{ row.wall }} · 管段 {{ row.segment }}</small>
+        <small v-if="row.host">组合套管 {{ row.host }} · 套管实体 {{ row.fit }}</small>
         <small>套管内径 {{ row.sleeveId }} mm · 管外径 {{ row.pipeOd }} mm</small>
         <small>套管长 {{ row.length }} mm · 最大偏心 {{ row.eccentricity.toFixed(2) }} mm</small>
         <small>套管中心 XYZ {{ coordinates(row.center) }} mm</small>

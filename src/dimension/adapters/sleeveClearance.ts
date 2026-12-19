@@ -1,6 +1,6 @@
 import { Box3, Vector3 } from 'three';
 
-import { checkSleeve, radialAllowance, sleeveSize } from './sleeveGeometry';
+import { checkSleeve, compoundSleeveSize, radialAllowance, sleeveParent, sleeveSize } from './sleeveGeometry';
 import { instanceMesh, loadWall, verifyFace, wallCandidates } from './wallCrossing';
 
 import type { MbdV2Isoline, MbdV2SourceVersion } from './mbdV2Contract';
@@ -15,6 +15,8 @@ import { toRefnoKey } from '@/utils/refnoKey';
 export type SleeveClearance = Readonly<{
   id: string;
   fit: string;
+  host?: string;
+  wallInterval?: { axis: Vec3; low: number; high: number; entry: Vec3; exit: Vec3 };
   wall: string;
   segment: string;
   sleeveId: number;
@@ -57,7 +59,7 @@ export async function sleeveClearances(branch: string, version: MbdV2SourceVersi
     const seen = new Set<string>();
     for (const w of walls) {
       guard.assertCurrent();
-      if (w.noun !== 'STWALL') continue;
+      if (w.noun !== 'STWALL' && w.noun !== 'GWALL') continue;
       const db = w.dbnum && read.get(w.dbnum);
       if (!db || db.db_type !== 'DESI' || !/^[1-9]\d*_[1-9]\d*$/.test(w.refno)) {
         skipped++;
@@ -76,7 +78,8 @@ export async function sleeveClearances(branch: string, version: MbdV2SourceVersi
         continue;
       }
       for (const item of wall.items) {
-        if (item.generic !== 'FITT') continue;
+        const compound = w.noun === 'GWALL' && item.generic === 'SBFI';
+        if (!compound && (w.noun !== 'STWALL' || item.generic !== 'FITT')) continue;
         const fit = toRefnoKey(item.refno);
         if (!/^[1-9]\d*_[1-9]\d*$/.test(fit) || fit === w.refno) {
           skipped++;
@@ -90,7 +93,10 @@ export async function sleeveClearances(branch: string, version: MbdV2SourceVersi
         guard.assertCurrent();
         try {
           const data = await genModelV1ElementAttributes(fit, { signal: guard.signal });
-          const size = sleeveSize(data, fit, w.refno, db.dbnum, db.sesno);
+          const host = compound ? sleeveParent(data, fit, db.dbnum, db.sesno) : undefined;
+          if (compound && (!host || toRefnoKey(item.owner ?? '') !== w.refno)) { skipped++; continue; }
+          const size = host ? compoundSleeveSize(data, await genModelV1ElementAttributes(host, { signal: guard.signal }),
+            fit, w.refno, db.dbnum, db.sesno, wall.pair.across.span) : sleeveSize(data, fit, w.refno, db.dbnum, db.sesno);
           if (!size) { skipped++; continue; }
           const body = await instanceMesh(item, guard.signal);
           const sleeve = body && checkSleeve(wall.pair, body.mesh, body.matrix, size);
@@ -101,14 +107,17 @@ export async function sleeveClearances(branch: string, version: MbdV2SourceVersi
             if (!pass) continue;
             const pipeOd = segmentDiameter(s, isolines);
             if (!pipeOd) { skipped++; continue; }
-            found.push({ ...pass, center: sleeve.center, pipeOd, sleeveId: size.sleeveId, length: size.length,
+            const inner = sleeve.pass(xyz(s.start), xyz(s.end), true);
+            if (!inner) { skipped++; continue; }
+            const wallInterval = { axis: sleeve.axis, low: sleeve.low, high: sleeve.high, entry: inner.entry, exit: inner.exit };
+            found.push({ ...pass, host, wallInterval, center: sleeve.center, pipeOd, sleeveId: size.sleeveId, length: size.length,
               fit, wall: w.refno, segment: s.refno, id: 'sleeve:' + branch + ':' + fit + ':' + s.order });
           }
           if (!found.length) continue;
           let valid = true;
           for (const probe of sleeve.probes) {
             guard.assertCurrent();
-            if (!await verifyFace({ refno: fit, noun: 'FITT' }, db.sesno, probe.point, new Vector3(...probe.normal), guard.signal)) {
+            if (!await verifyFace({ refno: fit, noun: item.generic }, db.sesno, probe.point, new Vector3(...probe.normal), guard.signal)) {
               valid = false;
               break;
             }

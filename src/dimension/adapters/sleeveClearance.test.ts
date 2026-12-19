@@ -54,6 +54,25 @@ describe('套管、孔与管段的共同依据', () => {
     });
   });
 
+  it('组合套管必须由同版 CMPF 归属、尺寸与两端 SBFI 内壁共同核实', async () => {
+    const parent = { ...attrs, refno:'2/3', noun:'CMPF', attributes:[
+      { name:'OWNER', value:'2/1' }, { name:'JGOBJBASE', value:'套管（T）|Φ150|圆形|186*186*1600' },
+    ] };
+    const part = { ...attrs, noun:'SBFI', attributes:[{name:'OWNER',value:'2/3'}, {name:'DESP',value:[150,186,18,1600]}] };
+    api.candidates.mockResolvedValue({ ...group, walls:[{...wall,noun:'GWALL'}] });
+    api.wall.mockResolvedValue({pair:{across:{span:1300}},items:[{...fit,generic:'SBFI',owner:'2_1'}]});
+    api.attributes.mockResolvedValueOnce(part).mockResolvedValueOnce(parent);
+    expect((await run()).rows[0]).toMatchObject({host:'2_3', fit:'2_2', sleeveId:150,length:1600});
+    expect(api.face.mock.calls[0]![0]).toEqual({refno:'2_2',noun:'SBFI'});
+    for (const changed of [{sesno:19},{noun:'FITT'},{complete:false},{refno:'2/4'},
+      {attributes:[{name:'OWNER',value:'2/4'},parent.attributes[1]]},
+      {attributes:[parent.attributes[0],{name:'JGOBJBASE',value:'套管（T）|Φ200|圆形|186*186*1600'}]}]) {
+      api.attributes.mockResolvedValueOnce(part).mockResolvedValueOnce({...parent,...changed});
+      expect((await run()).rows).toEqual([]);
+    }
+    expect(api.face).toHaveBeenCalledTimes(2);
+  });
+
   it('不采用估算直径、缺失直径、冲突的目录数值或其他管段', async () => {
     for (const change of [{ outside_diameter_mm: 73 }, { outside_diameter_mm: null },
       { diameter_evidence: { source: 'bore-estimate', catalogue_od_mm: 60 } }]) {

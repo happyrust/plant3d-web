@@ -31,6 +31,36 @@ export function sleeveSize(data: ElementAttributesResponse, fit: string, wall: s
   return { sleeveOd, sleeveId: sleeveOd - 2 * thickness, wallThickness, length: wallThickness + left + right };
 }
 
+function stored(data: ElementAttributesResponse, key: string) {
+  const rows = data.attributes.filter(a => a.name === key && !a.is_unset);
+  return rows.length === 1 ? rows[0]?.value : undefined;
+}
+
+export function sleeveParent(data: ElementAttributesResponse, fit: string, db: number, session: number) {
+  if (data.source !== 'e3d-io' || data.complete !== true || data.noun !== 'SBFI'
+    || data.dbnum !== db || data.sesno !== session || toRefnoKey(data.refno) !== fit) return;
+  const raw = stored(data, 'OWNER');
+  const owner = typeof raw === 'string' && toRefnoKey(raw);
+  if (owner && owner !== fit && /^[1-9]\d*_[1-9]\d*$/.test(owner)) return owner;
+}
+
+/** 组合套管由 CMPF 标识类型，SBFI 给出内外径、壁厚和总长。墙厚独立取自两侧实测平面。 */
+export function compoundSleeveSize(data: ElementAttributesResponse, parent: ElementAttributesResponse,
+  fit: string, wall: string, db: number, session: number, wallThickness: number): SleeveSize | undefined {
+  const owner = sleeveParent(data, fit, db, session);
+  if (!owner || owner === wall || parent.source !== 'e3d-io' || parent.complete !== true || parent.noun !== 'CMPF'
+    || parent.dbnum !== db || parent.sesno !== session || toRefnoKey(parent.refno) !== owner) return;
+  const host = stored(parent, 'OWNER'), kind = stored(parent, 'JGOBJBASE'), params = stored(data, 'DESP');
+  if (typeof host !== 'string' || toRefnoKey(host) !== wall || typeof kind !== 'string' || !Array.isArray(params)
+    || params.length < 4 || !params.slice(0, 4).every(x => Number.isFinite(x) && x > 0)
+    || !Number.isFinite(wallThickness) || wallThickness <= 0) return;
+  const match = /^套管（T）\|[Φφ](\d+(?:\.\d+)?)\|圆形\|(\d+(?:\.\d+)?)\*(\d+(?:\.\d+)?)\*(\d+(?:\.\d+)?)$/.exec(kind);
+  const [sleeveId, sleeveOd, thickness, length] = params;
+  if (!match || !close(sleeveId + 2 * thickness, sleeveOd) || thickness <= 2 * tolerance
+    || length + tolerance < wallThickness || ![sleeveId, sleeveOd, sleeveOd, length].every((v, i) => close(v, Number(match[i + 1])))) return;
+  return { sleeveId, sleeveOd, length, wallThickness };
+}
+
 // 倾斜圆管在端面上的截面是椭圆。两端最大偏心加长半径包住全长内每个截面。
 export function radialAllowance(item: Envelope, insulation: number) {
   return item.sleeveId / 2 - item.eccentricity - (item.pipeOd / 2 + insulation) / item.cosine;
@@ -137,17 +167,20 @@ export function checkSleeve(wall: StraightWall, mesh: ParsedMeshGeometry, matrix
   const first = probes[0], last = probes[probes.length - 1];
   if (!first || !last || first.depth >= 0 || last.depth <= 0 || !throughHole(wall, center, outer)) return;
 
-  function pass(from: Vec3, to: Vec3) {
+  function pass(from: Vec3, to: Vec3, wallOnly = false) {
     const start = new Vector3(...from), end = new Vector3(...to);
     const x = start.dot(axis) - mid, y = end.dot(axis) - mid;
-    if (Math.min(x, y) > -half || Math.max(x, y) < half) return;
+    const low = wallOnly ? across.min - mid : -half;
+    const high = wallOnly ? across.max - mid : half;
+    if (Math.min(x, y) > low || Math.max(x, y) < high) return;
     const cosine = Math.abs(x - y) / start.distanceTo(end);
     if (!Number.isFinite(cosine) || cosine <= 0) return;
     const cut = (z: number) => start.clone().lerp(end, (z - x) / (y - x));
-    const entry = cut(x < y ? -half : half), exit = cut(x < y ? half : -half);
+    const entry = cut(x < y ? low : high), exit = cut(x < y ? high : low);
     const eccentricity = Math.max(radial(entry, center, axis).length(), radial(exit, center, axis).length());
     if (eccentricity >= inner - tolerance) return;
     return { entry: entry.toArray(), exit: exit.toArray(), eccentricity, cosine: Math.min(1, cosine) };
   }
-  return { pass, probes: [first, last], center: center.toArray() };
+  return { pass, probes: [first, last], center: center.toArray(),
+    axis: axis.toArray(), low: across.min - mid, high: across.max - mid };
 }

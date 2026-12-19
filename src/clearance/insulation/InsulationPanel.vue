@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 
-import { coatingReading } from './coating';
 import { insulationHistory as history } from './history';
-import { measurePairs, meshReading, type Batch } from './insulatedPairs';
+import { measurePairs, type Batch } from './insulatedPairs';
 import InsulatedResults from './InsulatedResults.vue';
 import { manualThickness, readingText, type Input, type Mode } from './insulation';
+import { measureEntities } from './meshEvidence';
 
 import type { StructureFilter } from './insulatedStructure';
 import type { PipeRowGroup } from '@/clearance/domain/pipeRowGeometry';
@@ -80,8 +80,8 @@ async function measure() {
     const branches = props.branches.map(toRefnoKey);
     let batch: Batch;
     if (mesh.value) {
-      const bare=await meshReading(sourceMesh.value,targetMesh.value,signal);
-      batch = { rows: [mode.value==='coating'?coatingReading(bare,coating.value):bare], notes: [] };
+      batch = await measureEntities(sourceMesh.value, targetMesh.value, signal,
+        mode.value === 'coating' ? coating.value : undefined);
     } else if (props.structure) {
       const { measureStructure } = await import('./insulatedStructure');
       guard.assertCurrent();

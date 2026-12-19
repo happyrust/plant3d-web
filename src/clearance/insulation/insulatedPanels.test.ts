@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createApp, nextTick, shallowRef } from 'vue';
+import { createApp, h, nextTick, shallowRef } from 'vue';
 
 import { BoxGeometry, Matrix4 } from 'three';
 
@@ -167,6 +167,35 @@ describe('保温复核', () => {
     await wait();
     expect(root.textContent).toContain('套管余量下界 128.00 mm');
     expect(root.textContent).toContain('同处裸管 168.00 mm');
+  });
+
+  it('手填厚度变化后保留共孔支管，两个直段均只扣减一次，切换来源清空编号', async () => {
+    const manual = shallowRef('');
+    const source = shallowRef(branch);
+    const sleeves = [{
+      id:'through', fit:'3_1', segment:'Head~1_1', pipeOd:114, sleeveId:1600, length:900,
+      center:[500,0,0], eccentricity:0, cosine:1,
+      wallInterval:{axis:[1,0,0],low:-400,high:400,entry:[100,0,0],exit:[900,0,0]},
+    }];
+    app = createApp({render: () => h(PassageInsulation, {
+      branch:source.value, version, sleeves, passages:[], manual:manual.value,
+    })});
+    app.mount(root);
+    const selector='[data-testid="shared-branch"]';
+    await input(selector,'1_2','change');
+    await wait();
+    expect(root.textContent).toContain('共孔管间下界 359.00 mm');
+    manual.value='10';
+    await wait();
+    expect(root.querySelector<HTMLInputElement>(selector)?.value).toBe('1_2');
+    expect(root.textContent).toContain('共孔管间下界 339.00 mm');
+    manual.value='';
+    await wait();
+    expect(root.textContent).toContain('共孔管间下界 359.00 mm');
+    source.value='1_3';
+    await wait();
+    expect(root.querySelector<HTMLInputElement>(selector)?.value).toBe('');
+    expect(root.textContent).not.toContain('共孔管间下界');
   });
 
   it('孔壁按裸管最近点扣减径向厚度，清空输入时撤下试算标注', async () => {

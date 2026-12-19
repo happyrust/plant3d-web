@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { defineAsyncComponent, onBeforeUnmount, shallowRef, watch } from 'vue';
 
-import { readingDimension, readingText, type InsulatedReading } from './insulation';
+import { displayReading, readingDimension, readingText, type InsulatedReading } from './insulation';
 
 import { useViewerContext } from '@/composables/useViewerContext';
 
@@ -57,7 +57,7 @@ onBeforeUnmount(() => clear());
           :data-insulated-result="row.id" :aria-pressed="active === row.id" :disabled="displayed === false" @click="select(row, true)">
           <strong :class="row.gapMm < 0.01 ? 'text-amber-800' : 'text-sky-900'">{{ readingText(row) }}</strong>
           <span class="block break-all">{{ row.label }}</span>
-          <span v-if="row.bareMm !== null">同处裸管 {{ row.bareMm.toFixed(2) }} mm</span>
+          <span v-if="row.bareMm !== null">同处裸管 {{ displayReading(row, row.bareMm).toFixed(2) }} mm</span>
         </button>
         <details class="break-all text-slate-600">
           <summary class="cursor-pointer">计算来源</summary>{{ row.evidence }}

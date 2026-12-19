@@ -7,12 +7,12 @@ import { insulationHistory } from './history';
 import { readRun, refKey } from './insulatedPairs';
 import InsulatedResults from './InsulatedResults.vue';
 import { evidence, manualThickness, metres, sameSessions, type InsulatedReading, type LineVersion } from './insulation';
-import { sharedOpening, type Aperture } from './sharedOpening';
+import { sharedOpening, sharedSleeve, type Aperture, type SleeveInterval } from './sharedOpening';
 
 import { measurementSceneRevision } from '@/clearance/stores/measurementSceneState';
 import { subscribeGenModelV1GenerationChange } from '@/model-source/genModelV1/serviceLifecycle';
 
-type Sleeve = { id: string; fit: string; segment: string; pipeOd: number; sleeveId: number; eccentricity: number; cosine: number; center: readonly number[] };
+type Sleeve = SleeveInterval & { id: string; fit: string; segment: string; pipeOd: number; sleeveId: number; eccentricity: number; cosine: number; center: readonly number[] };
 type Passage = { id: string; kind: '弧墙' } | Aperture & {
   id: string; kind: '矩形孔' | '圆孔'; wall: string; segment: string; od: number; gap: number;
   pipe: readonly number[]; rim: readonly number[]; center: readonly number[];
@@ -37,7 +37,7 @@ const selected = computed(() => props.sleeves.length && props.manual.trim() ? 'm
 onBeforeUnmount(subscribeGenModelV1GenerationChange(() => {
   mode.value='bare';peers.value='';allowance.value=seal.value='0';rows.value=[];
 }));
-watch([source, () => props.branch, () => props.version, () => props.manual, measurementSceneRevision, insulationHistory.revision], () => {
+watch([source, () => props.branch, () => props.version, measurementSceneRevision, insulationHistory.revision], () => {
   mode.value = 'bare';
   input.value = '';
   peers.value='';allowance.value=seal.value='0';
@@ -50,7 +50,7 @@ watch([source, selected, input, allowance, seal, peers, () => props.manual], asy
   const choice = selected.value;
   const deduct=reserve.value;
   if(deduct===undefined){message.value='请核对施工预留量，单项范围 0 至 1000 mm。';return;}
-  if (props.sleeves.length && props.manual.trim() && !deduct) return;
+  if (props.sleeves.length && props.manual.trim() && !deduct && !peers.value.trim()) return;
   if (choice === 'bare' && !deduct && !peers.value.trim()) return;
   const manual = choice === 'manual';
   const mm = manual ? manualThickness(props.sleeves.length ? props.manual : input.value) : undefined;
@@ -99,15 +99,20 @@ watch([source, selected, input, allowance, seal, peers, () => props.manual], asy
       const {run:neighbour}=await readRun(peer,manual?{mode:'manual',mm:mm!}:{mode:choice},controller.signal);
       if(!sameSessions(run.version,neighbour.version))throw new Error('共孔管版本不一致');
       const before=readings.length;
-      for(const item of props.passages){
-        if(item.kind==='弧墙')continue;
-        const own=run.tubes.find(t=>t.segment.refno===item.segment&&t.radius*2===item.od);
-        if(!own)continue;
+      for(const item of source.value){
+        if('kind' in item && item.kind==='弧墙')continue;
+        const tubes=run.tubes.filter(t=>t.segment.refno===item.segment && t.radius*2===('fit' in item?item.pipeOd:item.od));
+        const own=tubes[0];
+        if(!own || tubes.length!==1)continue;
         for(const t of neighbour.tubes){
-          const gap=sharedOpening(item,t,own.insulation.mm);
-          if(gap)readings.push({id:['peer',item.id,peer,t.segment.order].join(':'),label:props.branch+' ↔ '+peer,
+          const gap='fit' in item ? sharedSleeve(item,t,own.insulation.mm) : sharedOpening(item,t,own.insulation.mm);
+          if(!gap)continue;
+          const location='fit' in item?'套管 '+item.fit:'孔 '+item.wall;
+          const partial='full' in gap && !gap.full;
+          if(partial)message.value+=' '+peer+' 仅核实墙内轴段，未贯穿套管全长，需复核外伸部分。';
+          readings.push({id:['peer',item.id,peer,t.segment.order].join(':'),label:props.branch+' ↔ '+peer+' · '+location,
             source:props.branch,target:peer,trial:true,basis:'共孔管间下界',gapMm:gap.gap,bareMm:gap.bare,from:gap.from,to:gap.to,
-            evidence:evidence(run,own)+' · '+evidence(neighbour,t)+' · 按墙内有限轴段核算'});
+            evidence:evidence(run,own)+' · '+evidence(neighbour,t)+' · '+location+' · 仅按墙内有限轴段核算'+(partial?' · 外伸部分待核实':'')});
         }
       }
       if(before===readings.length||neighbour.skipped)message.value+=' '+peer+' 未找到同孔直管或存在未核实段。';
@@ -132,7 +137,7 @@ watch([source, selected, input, allowance, seal, peers, () => props.manual], asy
 
 <template>
   <section class="my-1 rounded border border-slate-200 p-2" data-testid="passage-insulation">
-    <label>保温后{{ kind }}复核
+    <label class="choice">保温后{{ kind }}复核
       <select v-model="mode" :disabled="sleeves.length > 0 && !!manual.trim()">
         <option value="bare">裸管</option>
         <option value="auto">按管段读取</option>
@@ -141,9 +146,9 @@ watch([source, selected, input, allowance, seal, peers, () => props.manual], asy
     </label>
     <input v-if="selected === 'manual' && !sleeves.length" v-model="input" inputmode="decimal" aria-label="预留孔保温厚度" placeholder="保温厚度 mm" />
     <p v-if="sleeves.length && manual.trim()" class="text-slate-600">清空下方手填厚度后可按管段读取。</p>
-    <label v-if="!sleeves.length">共孔支管编号
-      <input v-model.lazy="peers" placeholder="可选，多个以逗号分隔" />
-      <small>核对其他穿过同一孔洞的直段，手填厚度同时适用各管。</small>
+    <label class="peers">共孔支管编号
+      <input v-model.lazy="peers" data-testid="shared-branch" placeholder="可选，多个以逗号分隔" />
+      <small>只核对墙内两根直管之间的余量，手填厚度同时适用各管。</small>
     </label>
     <details>
       <summary>安装及封堵预留（单侧 mm）</summary>
@@ -156,3 +161,10 @@ watch([source, selected, input, allowance, seal, peers, () => props.manual], asy
     <InsulatedResults v-if="rows.length" :rows="rows" source="insulated-passages" :displayed="true" />
   </section>
 </template>
+
+<style scoped>
+.choice,.peers{display:block;margin-bottom:8px}
+.peers input{display:block;box-sizing:border-box;width:100%;margin:4px 0;padding:5px 7px;border:1px solid #b8cadb;border-radius:4px}
+.peers small{display:block;color:#47647d;line-height:1.5}
+[role=status]{margin:6px 0;color:#90520c;overflow-wrap:anywhere}
+</style>

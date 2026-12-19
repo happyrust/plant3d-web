@@ -49,6 +49,8 @@ test('AMS 净空检查工作台可恢复三轴控件、热力图及离线报告'
   await expect(preview).toContainText('包围盒估算');
   await preview.getByRole('button', { name: '重置', exact: true }).click();
   await expect(drag).toHaveText('三维拖动');
+  await expect(preview.locator('input[type=number]').nth(1)).toHaveValue('0');
+  await expect(preview.getByTestId('path-export')).toHaveCount(0);
   await open(page, 'workbench');
   const panel = page.getByTestId('clearance-workbench');
   await panel.getByLabel('检查范围').selectOption('pipes');

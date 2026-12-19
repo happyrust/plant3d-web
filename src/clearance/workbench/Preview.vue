@@ -8,18 +8,57 @@ import {showEnvelope} from '../access/overlay';
 
 import {dragPreview} from './drag';
 import Favorites from './Favorites.vue';
+import {previewMeshes} from './previewMeshes';
+import {routeOverlay} from './routeOverlay';
 import {refs} from './scan';
+import { pathInputs, routeOffset, validatePreview, type Comparison } from './translationPath';
 
 import {genModelV1Fetch,isGenModelV1ApiError} from '@/api/genModelV1Api';
 import {getGlobalSelectedRefno} from '@/composables/useSelectionStore';
 import {useViewerContext} from '@/composables/useViewerContext';
+import {getOutputProjectFromUrl} from '@/lib/currentProject';
 import {subscribeGenModelV1GenerationChange} from '@/model-source/genModelV1/serviceLifecycle';
 
-type Reading={source:string;target:string;distance_mm:number;remaining_mm:number;intersects:boolean;sessions:number[]};
-type Pair={unit:string;trial:boolean;before:Reading;after:Reading};
 const {viewerRef,modelUnitCompareActive}=useViewerContext();
 const source=ref(''),target=ref(''),delta=ref<XYZ>([0,0,0]),layer=ref([0,0]),reach=ref(1000);
-const message=ref(''),result=shallowRef<Pair>(),working=ref(false);
+const message=ref(''),result=shallowRef<Comparison>(),working=ref(false);
+const viaText=ref(''),travel=ref(0);
+const visualNote=ref('');
+let calculatedAt='';
+let temporary: Awaited<ReturnType<typeof previewMeshes>> | undefined;
+async function showMoving(ids:string[], token:AbortController){
+  const viewer=viewerRef.value;
+  if(!viewer || token.signal.aborted)return;
+  try{
+    const preview=await previewMeshes(viewer,ids,token.signal);
+    if(token.signal.aborted || cancel!==token || viewerRef.value!==viewer){preview.dispose();return;}
+    temporary=preview;
+    remove?.();remove=undefined;
+    removeRoute?.();removeRoute=undefined;
+    temporary.move(at.value);
+    if(path.value)removeRoute=routeOverlay(viewer,path.value,preview.center);
+    visualNote.value='青色为平移副本，共 '+preview.count+' 个网格。原模型保持原位。';
+  }catch{
+    if(!token.signal.aborted)visualNote.value=remove?'实体副本未加载，仅显示包围盒预览。':'未加载三维预览，可查看下方测量证据。';
+  }
+}
+function exportResult(){
+  if(!result.value)return;
+  const report={
+    project:getOutputProjectFromUrl(),generated:calculatedAt,
+    scope:'仅已选实体，临时平移，未写回模型。采样最小值不能替代全程下界。',
+    source_refnos:refs(source.value),target_refnos:refs(target.value),
+    insulation_mm:layer.value,result:result.value,
+  };
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));
+  link.download='净空移位试算-'+calculatedAt.slice(0,10)+'.json';
+  link.click();setTimeout(()=>URL.revokeObjectURL(link.href),3000);
+}
+let removeRoute:(()=>void)|undefined;
+const path=computed(()=>result.value?.path);
+const at=computed(()=>path.value?routeOffset(path.value.waypoints_mm,travel.value):delta.value);
+const traceLabel=computed(()=>path.value?.status==='contact'?'已检出接触或余量不足':path.value?.status==='separated'?'已选对象在本次路径中保持间隙':'仍有区间待核实');
 let cancel:AbortController|undefined,remove:(()=>void)|undefined;
 const handle=shallowRef<ReturnType<typeof dragPreview>>();
 function detach(){handle.value?.dispose();handle.value=undefined;}
@@ -33,29 +72,40 @@ function drag(){
 }
 const undo=ref<XYZ[]>([[0,0,0]]),cursor=ref(0);
 function clear(){
-  cancel?.abort();cancel=undefined;remove?.();remove=undefined;result.value=undefined;message.value='';working.value=false;
+  temporary?.dispose();temporary=undefined;visualNote.value='';cancel?.abort();cancel=undefined;removeRoute?.();removeRoute=undefined;remove?.();remove=undefined;result.value=undefined;message.value='';working.value=false;
 }
-function reset(){detach();undo.value=[[0,0,0]];cursor.value=0;delta.value=[0,0,0];clear();}
+function reset(){detach();viaText.value='';travel.value=0;layer.value=[0,0];undo.value=[[0,0,0]];cursor.value=0;delta.value=[0,0,0];clear();}
 const off=subscribeGenModelV1GenerationChange(()=>{source.value='';target.value='';reset();});
 onBeforeUnmount(()=>{off();detach();clear();});
 watch([source,target,modelUnitCompareActive,viewerRef],reset,{flush:'sync'});
 const valid=computed(()=>delta.value.every(v=>Number.isFinite(v)&&Math.abs(v)<=1e6)&&layer.value.every(v=>Number.isFinite(v)&&v>=0&&v<=1000));
-function draw(){
-  clear();const viewer=viewerRef.value;
-  if(!viewer||modelUnitCompareActive.value||!valid.value)return;
+function draw(){clear();render(delta.value);}
+function confirmNumber(event: FocusEvent){
+  // 面板按钮自己决定执行或取消，移焦时避免额外启动一次终点查询。
+  if(event.relatedTarget instanceof HTMLButtonElement && event.relatedTarget.closest('section.preview'))return;
+  void calculate();
+}
+function render(offset:XYZ){
+  if(temporary){temporary.move(offset);return;}
+  remove?.();remove=undefined;
+  const viewer=viewerRef.value;
+  if(!viewer||modelUnitCompareActive.value||!valid.value){
+    visualNote.value='未显示三维预览。';return;
+  }
+  visualNote.value='';
   handle.value?.move(delta.value);
   const inverse=viewer.__dtxLayer.getGlobalModelMatrix().clone().invert();
   const bounds=(id:string)=>{
     const v=viewer.scene.getAABB([id,...viewer.scene.getSubtreeRefnos([id])]);
-    if(!v||v.length!==6||!Array.from(v).every(Number.isFinite))throw new Error('请先加载所选构件。');
+    if(!v||v.length!==6||!Array.from(v).every(Number.isFinite)||[0,1,2].some(i=>v[i]!>v[i+3]!))throw new Error('请先加载所选构件。');
     return new Box3(new Vector3().fromArray(v),new Vector3().fromArray(v,3)).applyMatrix4(inverse);
   };
-  const poses:Pose[]=[];
+  const poses:Pose[]=[];const group=new Box3();
   let gap=Infinity;
   try{
     const targets=refs(target.value).map(bounds);
     for(const id of refs(source.value)){
-      const box=bounds(id).translate(new Vector3(...delta.value));
+      const box=bounds(id);group.union(box);box.translate(new Vector3(...offset));
       poses.push({center_mm:box.getCenter(new Vector3()).toArray(),axis:[1,0,0],up:[0,0,1],size_mm:box.getSize(new Vector3()).toArray(),shape:'box'});
       for(const other of targets){
         const p=box.clampPoint(other.getCenter(new Vector3()),new Vector3());
@@ -63,13 +113,16 @@ function draw(){
       }
     }
     if(poses.length)remove=showEnvelope(viewer,poses,null,false);
-    if(Number.isFinite(gap))message.value='包围盒估算余量 '+(gap-layer.value[0]!-layer.value[1]!).toFixed(2)+' mm';
-  }catch(e){message.value=String(e);}
+    if(path.value&&!removeRoute&&!group.isEmpty())removeRoute=routeOverlay(viewer,path.value,group.getCenter(new Vector3()));
+    if(!path.value&&Number.isFinite(gap))message.value='包围盒估算余量 '+(gap-layer.value[0]!-layer.value[1]!).toFixed(2)+' mm';
+  }catch(e){visualNote.value='无法显示三维预览。'+String(e);}
 }
+watch(viaText,clear,{flush:'sync'});
+watch(travel,()=>{if(path.value)render(at.value);});
 watch([delta,layer],draw,{deep:true,flush:'sync'});
-async function calculate(record=true){
+async function calculate(record=true,trace=false){
   if(!valid.value||modelUnitCompareActive.value)return;
-  cancel?.abort();const token=new AbortController();cancel=token;
+  clear();if(trace)detach();const token=new AbortController();cancel=token;
   working.value=true;result.value=undefined;
   try{
     const a=refs(source.value),b=refs(target.value);
@@ -77,11 +130,21 @@ async function calculate(record=true){
     if(record && delta.value.some((x,i)=>x!==undo.value[cursor.value]![i])){
       undo.value.splice(cursor.value+1,Infinity,[...delta.value]);cursor.value++;
     }
-    const data=await genModelV1Fetch<Pair>('/api/v1/spatial/clearance-preview',{method:'POST',signal:token.signal,timeoutMs:90000,
-      body:{source_refnos:a,target_refnos:b,delta_mm:delta.value,insulation_mm:layer.value}});
+    const via=trace?pathInputs(viaText.value,delta.value):undefined;
+    const data=await genModelV1Fetch<Comparison>('/api/v1/spatial/clearance-preview',{method:'POST',signal:token.signal,timeoutMs:90000,
+      body:{source_refnos:a,target_refnos:b,delta_mm:delta.value,insulation_mm:layer.value,...(via?{path_via_mm:via}:{})}});
     if(token.signal.aborted)return;
-    if(!data.trial||data.unit!=='mm'||![data.before,data.after].every(v=>Number.isFinite(v?.remaining_mm)&&Number.isFinite(v.distance_mm)&&v.distance_mm>=0&&v.sessions?.length===2&&v.sessions.every(n=>Number.isSafeInteger(n)&&n>=0)))throw new Error('试算结果缺失测量依据。');
-    result.value=data;message.value='仅对指定对象作终点复核，不含移动途中和未选对象。';
+    result.value=validatePreview(data,delta.value,layer.value,via);
+    calculatedAt=new Date().toISOString();
+    void showMoving(a,token);
+    if(data.path){
+      travel.value=(data.path.first_hit??data.path.minimum).travel_mm;
+      render(at.value);
+      message.value='检验范围限已选对象，红点表示限制姿态的移动组中心。';
+    }else{
+      render(delta.value);
+      message.value='仅对指定对象作终点复核，不含移动途中和未选对象。';
+    }
   }catch(e){if(!token.signal.aborted)message.value=isGenModelV1ApiError(e)&&e.status===404&&!e.hasEnvelope
     ?'当前服务缺少移位实体复核接口，预览仅为包围盒估算。':String(e);}
   finally{if(cancel===token)working.value=false;}
@@ -91,7 +154,7 @@ function applyFavorite(raw:string){
   try{
     const v=JSON.parse(raw);
     if(typeof v.source!=='string'||typeof v.target!=='string'||!Array.isArray(v.delta)||v.delta.length!==3||!v.delta.every(Number.isFinite)||!Array.isArray(v.layer)||v.layer.length!==2||!v.layer.every(Number.isFinite))throw new Error();
-    reset();source.value=v.source;target.value=v.target;delta.value=v.delta;layer.value=v.layer;
+    reset();source.value=v.source;target.value=v.target;viaText.value=typeof v.viaText==='string'?v.viaText:'';delta.value=v.delta;layer.value=v.layer;
   }catch{message.value='收藏参数已失效';}
 }
 </script>
@@ -107,23 +170,52 @@ function applyFavorite(raw:string){
     <label>拖动范围 ± <input v-model.number="reach" type="number" min="1" max="1000000" /></label>
     <label v-for="(_,i) in delta" :key="i">{{ 'XYZ'[i] }}
       <input v-model.number="delta[i]" type="range" :min="-reach" :max="reach" step="1" @change="calculate()" />
-      <input v-model.number="delta[i]" type="number" step="any" @change="calculate()" />
+      <input v-model.number="delta[i]" type="number" step="any" @blur="confirmNumber" @keydown.enter.prevent="calculate()" />
     </label>
     <p>未建保温时可扣减两侧厚度，已建保温实体请保留 0。</p>
-    <label v-for="(_,i) in layer" :key="i">{{ i?'目标':'来源' }}外加保温 <input v-model.number="layer[i]" type="number" min="0" max="1000" @change="calculate()" /></label>
-    <button :disabled="!valid||working" @click="calculate()">实体复核</button>
+    <label v-for="(_,i) in layer" :key="i">{{ i?'目标':'来源' }}外加保温 <input v-model.number="layer[i]" type="number" min="0" max="1000" @blur="confirmNumber" @keydown.enter.prevent="calculate()" /></label>
+    <details class="route">
+      <summary>拆装路径 · 可选转折点</summary>
+      <p>原位为 0，终点取上方 XYZ。每行输入一个相对原位的 XYZ 位移，最多 16 个。留空检查直线移动。</p>
+      <textarea v-model="viaText" rows="3" aria-label="中间位移" placeholder="0, 0, 100&#10;225, 0, 100" />
+    </details>
+    <button :disabled="!valid||modelUnitCompareActive" @click="calculate()">实体复核</button>
+    <button :disabled="!valid||modelUnitCompareActive" data-testid="preview-route" @click="calculate(true,true)">检查全程</button>
     <button :disabled="!cursor" @click="move(cursor-1)">撤销</button><button :disabled="cursor+1>=undo.length" @click="move(cursor+1)">重做</button>
     <button @click="reset">重置</button>
+    <button v-if="working" @click="clear">取消检查</button>
     <p v-if="!valid">请核对位移与保温厚度。</p>
     <p role="status">{{ working?'复核中…':message }}</p>
+    <p v-if="visualNote" class="visual-note">{{ visualNote }}</p>
+    <section v-if="path" class="route" data-testid="route-result">
+      <strong>{{ traceLabel }}</strong>
+      <p>总行程 {{ path.length_mm.toFixed(2) }} mm · {{ path.samples }} 个姿态</p>
+      <p>最小余量下界 {{ (Math.floor(path.lower_mm*100)/100).toFixed(2) }} mm · 已测最小值 {{ path.minimum.remaining_mm.toFixed(2) }} mm</p>
+      <p>{{ path.minimum.source }} ↔ {{ path.minimum.target }} · 第 {{ path.minimum.segment+1 }} 段</p>
+      <p v-if="path.first_hit">最早检出 {{ path.first_hit.travel_mm.toFixed(2) }} mm · {{ path.first_hit.source }} ↔ {{ path.first_hit.target }} · {{ path.first_hit.intersects?'网格接触':'外加层余量不足' }}</p>
+      <p v-if="path.first_possible_mm!==null">从 {{ (Math.floor(path.first_possible_mm*100)/100).toFixed(2) }} mm 起不能排除接触。</p>
+      <p v-if="path.unresolved||path.budget_exhausted">待核实 {{ path.unresolved }} 个区间。{{ path.budget_exhausted?'已达计算上限，请拆分路径。':'' }}</p>
+      <label>沿途预览 {{ travel.toFixed(2) }} mm
+        <input v-model.number="travel" aria-label="沿途预览" type="range" min="0" :max="path.length_mm" step="any" />
+      </label>
+      <small>XYZ {{ at.map(x=>x.toFixed(2)).join(' / ') }} mm</small>
+      <div>
+        <button @click="travel=path.minimum.travel_mm">定位最小值</button>
+        <button v-if="path.first_hit" @click="travel=path.first_hit.travel_mm">定位接触</button>
+        <button @click="travel=path.length_mm">查看终点</button>
+      </div>
+    </section>
     <div v-if="result">
       <p v-for="(r,i) in [result.before,result.after]" :key="i">{{ i?'调整后':'调整前' }} · {{ r.source }} ↔ {{ r.target }}<br />实体 {{ r.distance_mm.toFixed(2) }} mm · 余量 {{ r.remaining_mm.toFixed(2) }} mm {{ r.intersects?'实体相交':'' }}</p>
       <strong>变化 {{ (result.after.remaining_mm-result.before.remaining_mm).toFixed(2) }} mm</strong>
     </div>
-    <Favorites kind="preview" :params="JSON.stringify({source,target,delta,layer})" @apply="applyFavorite" />
+    <button v-if="result" data-testid="path-export" @click="exportResult">导出试算证据 JSON</button>
+    <Favorites kind="preview" :params="JSON.stringify({source,target,delta,layer,viaText})" @apply="applyFavorite" />
   </section>
 </template>
 
 <style scoped>
 .preview{padding:14px;height:100%;overflow:auto;font-size:13px;color:#17384e;line-height:1.7}label{display:block;margin:9px 0}button,input,textarea{border:1px solid #c5d4de;border-radius:4px;padding:4px;margin:2px}textarea{width:100%}input[type=number]{width:92px}input[type=range]{width:44%;accent-color:#125582}strong{color:#125582}
+.route{border:1px solid #b9d2df;background:#f2f7fb;padding:9px;margin:10px 0;border-radius:6px}
+.route input[type=range]{width:100%}summary{cursor:pointer}button:disabled{opacity:.5}
 </style>
