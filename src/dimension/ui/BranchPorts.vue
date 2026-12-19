@@ -9,7 +9,10 @@ import { matchesModelSessions } from '../adapters/verifiedDependencies';
 import { crossingDimension, wallCrossings, type WallCrossing } from '../adapters/wallCrossing';
 import { passageDimension, passageLabel, wallPassages, type WallReading } from '../adapters/wallPassages';
 
+import SupportClearance from './SupportClearance.vue';
+
 import { genModelV1ElementAttributes, genModelV1ElementPtset } from '@/api/genModelV1Api';
+import PassageInsulation from '@/clearance/insulation/PassageInsulation.vue';
 import { useMbdDiagnosticsStore } from '@/composables/useMbdDiagnosticsStore';
 import { useViewerContext } from '@/composables/useViewerContext';
 import { toRefnoKey } from '@/utils/refnoKey';
@@ -191,6 +194,8 @@ function locate(port: { id: string }) {
     <button v-if="valves.length" type="button" @click="reset()">收起阀门方向</button>
     <button v-if="ports.length" type="button" @click="reset()">收起支口</button>
     <p v-if="status" role="status">{{ status }}</p>
+    <PassageInsulation v-if="(passages.length && check?.kind === 'openings') || sleeves.length"
+      :branch="branch" :version="source.sourceVersion" :passages="passages" :sleeves="sleeves" :manual="thickness" />
     <p v-if="passages.length && check?.kind === 'openings'">按裸管外径量至实际孔壁，圆孔按网格边界计算。未计保温和其他管线，未判定施工合规。</p>
     <p v-else-if="passages.length">按弧墙网格内外面与管轴的交点测量。穿越长度与设计壁厚分别列出，不能据此判断是否预留孔洞。</p>
     <button v-for="row in passages" :key="row.id" type="button" class="port" :data-passage="row.id" @click="locate(row)">
@@ -256,6 +261,7 @@ function locate(port: { id: string }) {
       <small>轴线交点 XYZ {{ port.intersection.map(n => n.toFixed(2)).join(' / ') }}</small>
       <small>P3 通径 {{ port.bore }} mm</small>
     </button>
+    <SupportClearance :branch="branch" />
   </section>
 </template>
 
