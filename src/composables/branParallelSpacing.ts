@@ -39,6 +39,8 @@ export type BranCenterlineInput = {
 
 /** 一条直段：连续共线的中心线段合并后的一段，`direction` 是 `start → end` 的单位向量。 */
 export type BranStraightRun = {
+  /** 相同端点（如 Head~Tail）或房间多截的区分键，保留原始成员身份。 */
+  inspectionAnchor?: string;
   branRefno: string;
   start: Vec3Mm;
   end: Vec3Mm;

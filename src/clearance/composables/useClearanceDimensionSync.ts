@@ -1,5 +1,6 @@
 import { watch, type Ref, type WatchStopHandle } from 'vue';
 
+import type { RowPreview } from '../rows/preview';
 import type { useClearanceStore } from '@/clearance/stores/useClearanceStore';
 import type { ExternalDimensionRecord } from '@/dimension';
 
@@ -28,6 +29,7 @@ export function useClearanceDimensionSync(
   },
   requestRender?: () => void,
   display: Readonly<{
+    rowPreview?: Ref<RowPreview | null>;
     pipeRowBothMetrics?: Ref<boolean>;
     pipeRowKeyPoints?: Ref<boolean>;
     showIntersectionMarkers?: Ref<boolean>;
@@ -39,18 +41,25 @@ export function useClearanceDimensionSync(
   function sync() {
     const system = dimensionSystemRef.value;
     if (!system) return;
-    if (!clearanceStore.showAnnotations.value) {
+    const preview = display.rowPreview?.value;
+    if (!clearanceStore.showAnnotations.value && !preview) {
       system.replaceExternalSource(CLEARANCE_EXTERNAL_SOURCE, []);
       requestRender?.();
       return;
     }
-    const result = clearanceRecordsToExternalDimensions(clearanceStore.visibleRecords.value, {
+    const persisted = clearanceStore.showAnnotations.value ? clearanceStore.visibleRecords.value : [];
+    const result = clearanceRecordsToExternalDimensions(preview
+      ? persisted.filter(r => !preview.mask.has(r.id)) : persisted, {
       pipeRowBothMetrics: display.pipeRowBothMetrics?.value ?? false,
       pipeRowKeyPoints: display.pipeRowKeyPoints?.value ?? false,
       showIntersectionMarkers: display.showIntersectionMarkers?.value ?? false,
       surfaceEndMarkers: display.surfaceEndMarkers?.value ?? false,
     });
-    system.replaceExternalSource(CLEARANCE_EXTERNAL_SOURCE, result.records);
+    // 本轮预览和已保留记录共享一份外部尺寸源。显式统一偏移，连续尺寸不逐条交错。
+    const temporary = preview ? clearanceRecordsToExternalDimensions(preview.records, {
+      pipeRowBothMetrics: true, offsetM: 0.24, showIntersectionMarkers: true,
+    }).records : [];
+    system.replaceExternalSource(CLEARANCE_EXTERNAL_SOURCE, [...result.records, ...temporary, ...(preview?.notes ?? [])]);
     if (result.skipped.length !== lastSkipped) {
       lastSkipped = result.skipped.length;
       if (result.skipped.length > 0 && import.meta.env.DEV) {
@@ -67,7 +76,7 @@ export function useClearanceDimensionSync(
 
   const stop: WatchStopHandle = watch(
     [dimensionSystemRef, clearanceStore.visibleRecords, clearanceStore.showAnnotations,
-      () => display.pipeRowBothMetrics?.value, () => display.pipeRowKeyPoints?.value],
+      () => display.pipeRowBothMetrics?.value, () => display.pipeRowKeyPoints?.value, () => display.rowPreview?.value],
     sync,
     { deep: true, immediate: true },
   );

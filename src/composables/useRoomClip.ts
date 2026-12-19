@@ -43,6 +43,7 @@ import { panelTriMesh, type AabbMm, type PanelTriMesh } from '@/room-clip/predic
 import {
   buildCapMatrix,
   buildPieceMatrix,
+  computeTubeAxisMm,
   collectInternalCutPoints,
   detectPrism,
   planTubeClip,
@@ -218,6 +219,15 @@ let computeRafId: number | null = null;
 const savedTubes = new Map<string, SavedTubeState>();
 /** 已在本轮房间视图中截断处理过的直段 objectId。 */
 const processedTubeObjectIds = new Set<string>();
+// 截断会把余段交给 overlay，测量不能只读已改写的第一段矩阵。
+export type RoomTubeCut = {
+  axis: ReturnType<typeof computeTubeAxisMm>;
+  pieces: readonly [number, number][];
+};
+const tubeCuts = new Map<string, RoomTubeCut | null>();
+export function roomTubeCut(objectId: string): RoomTubeCut | null | undefined {
+  return tubeCuts.get(objectId);
+}
 /** 被我们在本轮房间视图里隐藏的在册面板 refno（退房或兜底时恢复可见）。 */
 const hiddenPanelRefnos = new Set<string>();
 /** geoHash -> Prism 檢測结果缓存（`'non-prism'` 表示非沿 Z 棱柱）。 */
@@ -278,6 +288,7 @@ export function restoreClippedTubes(viewer = resolveViewer()): void {
   cancelComputeLoop();
   overlay.clearCapsAndPieces();
   processedTubeObjectIds.clear();
+  tubeCuts.clear();
 
   const dtxLayer = resolveDtxLayer(viewer);
   if (dtxLayer && savedTubes.size > 0) {
@@ -468,6 +479,7 @@ function startTubeClippingPass(ctx: ActiveRoomContext, viewer: DtxCompatViewer):
       const item = candidates[cursor]!;
       const { objectId, carrierRefno, tubeKey } = item;
       processedTubeObjectIds.add(objectId);
+      tubeCuts.set(objectId, null);
 
       const obj = dtxLayer.getObject(objectId);
       if (!obj) {
@@ -490,6 +502,7 @@ function startTubeClippingPass(ctx: ActiveRoomContext, viewer: DtxCompatViewer):
       const plan = planTubeClip(solid, origMatrix, prism);
       switch (plan.kind) {
         case 'whole':
+          tubeCuts.delete(objectId);
           whole++;
           break;
         case 'hidden': {
@@ -513,6 +526,7 @@ function startTubeClippingPass(ctx: ActiveRoomContext, viewer: DtxCompatViewer):
             });
           }
           const manuallyHidden = tubeKey ? isDtxTubeSegmentHidden(tubeKey) : false;
+          tubeCuts.set(objectId, { axis: computeTubeAxisMm(origMatrix, prism), pieces: plan.pieces });
           const firstPiece = plan.pieces[0]!;
           const firstMatrix = buildPieceMatrix(origMatrix, prism, firstPiece);
           dtxLayer.setObjectMatrix(objectId, firstMatrix);

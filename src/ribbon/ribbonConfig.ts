@@ -31,6 +31,7 @@ export const MEASUREMENT_GROUPS = [
       { kind: 'button', id: 'measurement.pipe_to_pipe', label: '管间中心距', icon: 'diameter', commandId: 'measurement.pipe_to_pipe' },
       // 构件 → 墙外表面净距（真实网格精算，docs/plans/2026-09-17-component-to-wall-surface-clearance-plan.md §6.3）：先选中构件再点墙。
       { kind: 'button', id: 'clearance.componentToWall', label: '构件至墙净距', icon: 'move_horizontal', commandId: 'clearance.componentToWall' },
+      { kind: 'button', id: 'panel.pipeRows', label: '排管标注', icon: 'between_vertical_start', commandId: 'panel.pipeRows' },
       { kind: 'button', id: 'panel.pipeDistance', label: '管道距离', icon: 'between_vertical_start', commandId: 'panel.pipeDistance' },
       { kind: 'button', id: 'measurement.structure', label: '结构净距', icon: 'calculator', commandId: 'panel.spatialCompute' },
     ],
