@@ -6,6 +6,7 @@ import {
   prepareReviewClearanceRestore,
   ReviewClearanceConflictError,
   reviewClearanceSnapshotKey,
+  saveReviewClearanceConflictBackup,
   type ReviewClearanceResolution,
   type ReviewClearanceSnapshot,
   type ReviewClearanceStores,
@@ -101,6 +102,59 @@ function stripNullFields(value: unknown): unknown {
       .map(([key, entry]) => [key, stripNullFields(entry)]),
   );
 }
+
+describe('saveReviewClearanceConflictBackup (#234)', () => {
+  const snapshot: ReviewClearanceSnapshot = {
+    schemaVersion: 1,
+    modelContext: makeModelContext(),
+    coordinateSpaces: { component: 'design-world-m', pipe: 'e3d-world-mm', bran: 'e3d-world-mm' },
+    component: { records: [{ id: 'clearance:a:b' }] },
+    pipe: { results: [] },
+    bran: { branGroups: [] },
+  };
+  const messageOf = (run: () => void): string => {
+    try {
+      run();
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+    return '';
+  };
+
+  it('把整份本机快照连同保存时间写进浏览器本机存储', () => {
+    const setItem = vi.fn();
+    saveReviewClearanceConflictBackup(() => ({ setItem }), 'scope-key', snapshot, () => new Date('2026-12-01T12:00:00.000Z'));
+
+    expect(setItem).toHaveBeenCalledTimes(1);
+    const [key, value] = setItem.mock.calls[0] as [string, string];
+    expect(key).toBe('plant3d-review-clearance-conflict-backup-v1:scope-key');
+    expect(JSON.parse(value)).toEqual({ schemaVersion: 1, snapshot, savedAt: '2026-12-01T12:00:00.000Z' });
+  });
+
+  it.each([
+    ['Chrome / Safari', 'QuotaExceededError'],
+    ['Firefox', 'NS_ERROR_DOM_QUOTA_REACHED'],
+  ])('本机存储空间不足（%s）时用中文说明原因，不带浏览器的报错原文和存储键', (_browser, name) => {
+    const raw = new DOMException('Failed to execute \'setItem\' on \'Storage\': Setting the value of \'plant3d-review-clearance-conflict-backup-v1:scope-key\' exceeded the quota.', name);
+    const message = messageOf(() => saveReviewClearanceConflictBackup(() => ({ setItem: () => { throw raw; } }), 'scope-key', snapshot));
+
+    expect(message).toContain('本机存储空间不足');
+    expect(message).toContain('保留本机结果');
+    expect(message).not.toMatch(/Failed to execute|scope-key|plant3d-review-clearance/);
+  });
+
+  it('本机存储不可用时说明备份没有成功，不说成空间不足', () => {
+    const message = messageOf(() => saveReviewClearanceConflictBackup(
+      () => { throw new DOMException('The operation is insecure.', 'SecurityError'); },
+      'scope-key',
+      snapshot,
+    ));
+
+    expect(message).toContain('本机存储不可用');
+    expect(message).not.toContain('空间不足');
+    expect(message).not.toMatch(/insecure|scope-key/);
+  });
+});
 
 describe('reviewClearanceSnapshot (#214)', () => {
   afterEach(() => {
