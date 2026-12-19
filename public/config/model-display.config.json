@@ -1,7 +1,7 @@
 {
   "version": "2.0",
   "description": "模型显示与材质配置文件 - E3D 风格配色（类型基色 + 专业着色 + 重点构件强调）",
-  "lastModified": "2026-08-03",
+  "lastModified": "2026-12-19",
   "disciplineOverrides": {
     "1": "#4682B4",
     "2": "#E8A33D",
@@ -230,18 +230,18 @@
   },
   "themes": {
     "e3d": {
-      "name": "E3D",
+      "name": "E3D 专业色",
       "disciplineMaterials": {
         "1": {
           "name": "管道 PIPE",
-          "color": "#4682B4",
+          "color": "pdms:green",
           "metalness": 0.18,
           "roughness": 0.55,
           "opacity": 1
         },
         "2": {
-          "name": "电气 ELEC",
-          "color": "#E8A33D",
+          "name": "电气桥架 ELEC",
+          "color": "pdms:green",
           "metalness": 0.2,
           "roughness": 0.5,
           "opacity": 1
@@ -310,7 +310,102 @@
           "metalness": 0.1,
           "roughness": 0.6,
           "opacity": 1
+        },
+        "SCTN": {
+          "name": "型钢",
+          "color": "pdms:tan",
+          "metalness": 0.4,
+          "roughness": 0.55,
+          "opacity": 1
+        },
+        "GENSEC": {
+          "name": "通用型材",
+          "color": "pdms:tan",
+          "metalness": 0.4,
+          "roughness": 0.55,
+          "opacity": 1
+        },
+        "SUPPO": {
+          "name": "支架",
+          "color": "pdms:tan",
+          "metalness": 0.4,
+          "roughness": 0.55,
+          "opacity": 1
+        },
+        "SUPP": {
+          "name": "支架",
+          "color": "pdms:tan",
+          "metalness": 0.4,
+          "roughness": 0.55,
+          "opacity": 1
+        },
+        "PCLA": {
+          "name": "管夹",
+          "color": "pdms:229",
+          "metalness": 0.26,
+          "roughness": 0.44,
+          "opacity": 1
+        },
+        "HELE": {
+          "name": "吊架连接件",
+          "color": "pdms:royalblue",
+          "metalness": 0.3,
+          "roughness": 0.45,
+          "opacity": 1
+        },
+        "HROD": {
+          "name": "吊杆",
+          "color": "pdms:royalblue",
+          "metalness": 0.3,
+          "roughness": 0.45,
+          "opacity": 1
+        },
+        "HANG": {
+          "name": "吊架",
+          "color": "pdms:orangered",
+          "metalness": 0.2,
+          "roughness": 0.55,
+          "opacity": 1
+        },
+        "PFIT": {
+          "name": "板件附件",
+          "color": "pdms:orangered",
+          "metalness": 0.2,
+          "roughness": 0.55,
+          "opacity": 1
+        },
+        "PANE": {
+          "name": "面板",
+          "color": "pdms:lightblue",
+          "metalness": 0.05,
+          "roughness": 0.8,
+          "opacity": 0.45
+        },
+        "PANEL": {
+          "name": "面板",
+          "color": "pdms:lightblue",
+          "metalness": 0.05,
+          "roughness": 0.8,
+          "opacity": 0.45
         }
+      },
+      "routeDisciplineByNoun": {
+        "PIPE": 1,
+        "BRAN": 1,
+        "TUBI": 1,
+        "ELBO": 1,
+        "BEND": 1,
+        "TEE": 1,
+        "CROS": 1,
+        "REDU": 1,
+        "CAP": 1,
+        "COUP": 1,
+        "OLET": 1,
+        "WELD": 1,
+        "PCOM": 1,
+        "FTUB": 2,
+        "CTRAY": 2,
+        "TRAY": 2
       }
     },
     "design3d": {
