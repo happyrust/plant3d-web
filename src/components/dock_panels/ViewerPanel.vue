@@ -28,6 +28,7 @@ import {
 } from 'three';
 
 import type { PtsetResponse } from '@/api/genModelPdmsAttrApi';
+import type { RowPreview } from '@/clearance/rows/preview';
 
 import {
   MODEL_LINE_KINDS,
@@ -47,6 +48,7 @@ import { useClearanceDimensionSync } from '@/clearance/composables/useClearanceD
 import { useClearanceXraySync } from '@/clearance/composables/useClearanceXraySync';
 import { useComponentToWallClearance } from '@/clearance/composables/useComponentToWallClearance';
 import { type ClearanceRecord } from '@/clearance/domain/clearanceRecord';
+import PipeRowPanel from '@/clearance/rows/PipeRowPanel.vue';
 import { useClearanceStore } from '@/clearance/stores/useClearanceStore';
 import {
   createDtxLoadViewportState,
@@ -898,6 +900,14 @@ const activeMeasureHoverText = computed(() => {
 const toolbarSettingsOpen = ref(false);
 const spatialQueryOpen = ref(false);
 const pipeDistDrawerOpen = ref(false);
+const rowPanelOpen = ref(false);
+const rowPreview = shallowRef<RowPreview | null>(null);
+watch(rowPanelOpen, open => {
+  if (!open) { rowPreview.value = null; return; }
+  prepareMeasurementDrawer();
+  pipeDistDrawerOpen.value = false;
+  spatialQueryOpen.value = false;
+});
 const modelGenerationOpen = ref(false);
 // 共用画布左上角。收起前一个窗口只释放它自己的拾取和隔离，保留输入与结果。
 function prepareMeasurementDrawer() {
@@ -908,11 +918,13 @@ function prepareMeasurementDrawer() {
 }
 watch(spatialQueryOpen, (open) => {
   if (!open) return;
+  rowPanelOpen.value = false;
   prepareMeasurementDrawer();
   pipeDistDrawerOpen.value = false;
 });
 watch(pipeDistDrawerOpen, (open) => {
   if (!open) return;
+  rowPanelOpen.value = false;
   prepareMeasurementDrawer();
   spatialQueryOpen.value = false;
 });
@@ -920,6 +932,7 @@ watch(() => store.toolMode.value, mode => {
   if (mode.startsWith('measure_') || mode.startsWith('xeokit_measure_')) {
     spatialQueryOpen.value = false;
     pipeDistDrawerOpen.value = false;
+    rowPanelOpen.value = false;
   }
 });
 const projectRedeployOpen = ref(false);
@@ -2412,6 +2425,7 @@ function runMeasurementCommand(commandId: string): void {
 }
 
 function isMeasurementCommandActive(commandId: string): boolean {
+  if (commandId === 'panel.pipeRows') return rowPanelOpen.value;
   if (commandId === 'panel.pipeDistance') return pipeDistDrawerOpen.value;
   if (commandId === 'clearance.componentToWall') return componentToWallClearance.picking.value;
   if (commandId === 'measurement.distance' || commandId === 'measurement.shortest') {
@@ -2519,6 +2533,7 @@ useClearanceDimensionSync(viewerContext.dimensionSystem, {
   showAnnotations: clearanceStore.showAnnotations,
   activeId: clearanceStore.activeId,
 }, requestRender, {
+  rowPreview,
   pipeRowBothMetrics: pipeDistanceStore.pipeRowBothMetrics,
   pipeRowKeyPoints: pipeDistanceStore.pipeRowKeyPoints,
   showIntersectionMarkers: ref(true),
@@ -2728,6 +2743,9 @@ function handleRibbonCommand(commandId: string) {
       store.setToolMode('annotation');
       requestRender();
       return;
+    case 'panel.pipeRows':
+      rowPanelOpen.value = !rowPanelOpen.value;
+      return;
     case 'panel.pipeDistance.open':
       pipeDistDrawerOpen.value = true;
       return;
@@ -2737,12 +2755,14 @@ function handleRibbonCommand(commandId: string) {
     case 'clearance.componentToWall':
       if (hasSelectedRefno.value) exitXeokitMeasureMode();
       if (componentToWallClearance.start()) {
+        rowPanelOpen.value = false;
         pipeDistDrawerOpen.value = false;
         spatialQueryOpen.value = false;
         closeToolbarMenus();
       }
       return;
     case 'clearance.clear':
+      rowPanelOpen.value = false;
       clearanceStore.clearRecords();
       spatialComputeStore.resetScenario('branNearestClearance');
       clearBranClearanceAnnotations();
@@ -7206,6 +7226,10 @@ onUnmounted(() => {
 
       <!-- 管道间距离标注控制面板 -->
       <PipeDistanceDrawer v-model:open="pipeDistDrawerOpen" />
+      <PipeRowPanel v-if="rowPanelOpen" :layer="dtxLayerRef"
+        :disabled="!!modelUnitCompareState || historyBrowse.active"
+        :context-key="clearanceStorageContext.key"
+        @close="rowPanelOpen = false" @preview="rowPreview = $event" />
 
       <!-- 模型生成 / 库初始化弹窗 -->
       <ModelGenerationDialog v-model:open="modelGenerationOpen" />
