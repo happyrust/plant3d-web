@@ -51,6 +51,8 @@ export type PipeRowDetectOptions = {
   rowToleranceMm?: number;
   /** 最小共同区段长度（mm），缺省沿用重叠下限 1 */
   minCommonLengthMm?: number;
+  /** 逐段排管检查要求同一成员集合贯穿整个标注区段。 */
+  stableMembership?: boolean;
   /** 管底对齐的支承法向（世界系，任意非零向量）；缺省取世界向上在截面内的投影 */
   supportNormal?: Vec3Mm;
   /**
@@ -67,7 +69,7 @@ export type PipeRowDetectOptions = {
 
 /** 直段身份：首段成员 refno（隐式管身 `a_b~c_d`，与 branSpacingRecords 同一约定）。 */
 export function runAnchorRefno(run: BranStraightRun): string {
-  return String(run.segments[0]?.refno ?? '').trim();
+  return String(run.inspectionAnchor ?? run.segments[0]?.refno ?? '').trim();
 }
 
 // --- 局部向量小工具（mm） ----------------------------------------------------
@@ -374,6 +376,16 @@ type ClusteredRow = { members: number[]; dir: Point2; ambiguous: boolean; diagno
 function clusterRowsCenter(points: readonly Point2[], rowTol: number, maxAdjacent: number | null): ClusteredRow[] {
   const remaining = new Set(points.map((_, i) => i));
   const rows: ClusteredRow[] = [];
+  // 长直管廊常见严格共线，避免枚举全部点对并为每对保存相同的内点集。
+  if (points.length >= 3) {
+    const a = points[0]!;
+    const b = points.find(p => Math.hypot(p.x - a.x, p.y - a.y) > rowTol
+      && (maxAdjacent === null || Math.hypot(p.x - a.x, p.y - a.y) <= maxAdjacent));
+    const dir = b && canonicalDir2(b.x - a.x, b.y - a.y);
+    if (dir && points.every(p => perpendicularDistance(p, a, dir) <= COINCIDENT_EPS_MM)) {
+      return [{ members: [...remaining], dir, ambiguous: false, diagnostics: [] }];
+    }
+  }
   let contested = false;
 
   while (remaining.size >= 2) {
@@ -554,6 +566,11 @@ function adjacentPairKeys(members: readonly PipeRowMember[]): Set<string> {
   return keys;
 }
 
+function sameMembers(prev: RowInstance, next: RowInstance): boolean {
+  return prev.members.length === next.members.length
+    && prev.members.every((member, i) => member.anchorRefno === next.members[i]!.anchorRefno);
+}
+
 /**
  * 后一区段的排是否是前一区段那排的延续：至少一对相邻关系不变，且两边共有成员的相对次序一致
  * （排向在两区段间翻号时整体反序也算一致）。成员在排端进出不打断延续——错开起止的管仍在同一排。
@@ -656,7 +673,8 @@ export function detectPipeRows(
       };
     };
 
-    const intervals = stableIntervals(group, minCommon);
+    // 无关端点只改变本次扫描的参与集。先合并邻接关系稳定的连续区段，再判断最短长度。
+    const intervals = stableIntervals(group, options.stableMembership ? AXIAL_EPS_MM : minCommon);
     if (intervals.length === 0) {
       diagnostics.push(`管向组 ${group.map(e => runAnchorRefno(e.input.run)).join(',')} 内没有 ≥ 最小共同长度且 ≥2 根参与的共同区段`);
       continue;
@@ -775,6 +793,7 @@ export function detectPipeRows(
           && candidate.ambiguous === instance.ambiguous
           && candidate.incomplete === instance.incomplete
           && candidate.estimated === instance.estimated
+          && (!options.stableMembership || sameMembers(candidate.instances[candidate.instances.length - 1]!, instance))
           && continuesRow(candidate.instances[candidate.instances.length - 1]!, instance));
         if (target) {
           target.instances.push(instance);
@@ -797,6 +816,7 @@ export function detectPipeRows(
 
     // 定稿：成员取各自在排内出现区段的中点落点；相邻对按「连续区段内保持相邻」合并成一条测量，截面取该对区段中点
     for (const row of merged) {
+      if (options.stableMembership && row.t1 - row.t0 < minCommon) continue;
       const dominant = row.instances.reduce((best, instance) =>
         (instance.interval.t1 - instance.interval.t0 > best.interval.t1 - best.interval.t0 ? instance : best));
       const dir2 = dominant.dir;
