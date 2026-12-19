@@ -2,6 +2,8 @@
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue';
 
 import { branchPorts, portDimension, portLabel, valveDimension, valveDirections, type BranchPort, type ValveDirection } from '../adapters/branchPort';
+import { allowanceText, insulationInput, sleeveClearances, sleeveDimension, type SleeveClearance } from '../adapters/sleeveClearance';
+import { radialAllowance } from '../adapters/sleeveGeometry';
 import { spacingDimension, supportSpacings, type SupportSpan } from '../adapters/supportSpacing';
 import { matchesModelSessions } from '../adapters/verifiedDependencies';
 import { crossingDimension, wallCrossings, type WallCrossing } from '../adapters/wallCrossing';
@@ -16,13 +18,24 @@ const { dimensionSystem, modelUnitCompareActive } = useViewerContext();
 const { snapshot } = useMbdDiagnosticsStore();
 const source = computed(() => snapshot.value.sources.find(s => !s.loadError && !s.deduplicatedInto
   && !s.deleted && toRefnoKey(s.subject?.refno ?? s.refno) === props.branch));
-type Checks = { ports: BranchPort[]; valves: ValveDirection[]; supports: SupportSpan[]; walls: WallCrossing[] };
+type Checks = { ports: BranchPort[]; valves: ValveDirection[]; supports: SupportSpan[]; walls: WallCrossing[]; sleeves: SleeveClearance[] };
 type Check = { [K in keyof Checks]: { kind: K; rows: Checks[K] } }[keyof Checks];
 const check = shallowRef<Check>();
 const ports = computed(() => check.value?.kind === 'ports' ? check.value.rows : []);
 const valves = computed(() => check.value?.kind === 'valves' ? check.value.rows : []);
 const spans = computed(() => check.value?.kind === 'supports' ? check.value.rows : []);
 const crossings = computed(() => check.value?.kind === 'walls' ? check.value.rows : []);
+const sleeves = computed(() => check.value?.kind === 'sleeves' ? check.value.rows : []);
+const thickness = shallowRef('');
+const insulation = computed(() => insulationInput(thickness.value));
+function drawSleeves() {
+  const system = dimensionSystem.value;
+  if (!system || !sleeves.value.length) return;
+  const mm = insulation.value;
+  if (mm === undefined && sleeves.value.some(row => row.id === system.viewport.getSelection())) system.viewport.setSelection(null);
+  system.replaceExternalSource('branch-port', mm === undefined ? [] : sleeves.value.map(row => sleeveDimension(row, mm)));
+}
+watch(thickness, drawSleeves, { flush: 'sync' });
 const coordinates = (v: readonly number[]) => v.map(value => value.toFixed(2)).join(' / ');
 const status = shallowRef('');
 const busy = shallowRef<keyof Checks | null>(null);
@@ -38,6 +51,7 @@ function reset(system = dimensionSystem.value) {
     system.replaceExternalSource('branch-port', []);
   }
   check.value = undefined;
+  thickness.value = '';
 }
 watch([source, dimensionSystem, () => modelUnitCompareActive?.value, () => snapshot.value.modelSessionsByDbnum, () => props.branch],
   (_, [, previous]) => reset(previous), { flush: 'sync' });
@@ -52,7 +66,7 @@ async function load(mode: keyof Checks) {
     status.value = '模型与支管标注版本不一致，请刷新标注。';
     return;
   }
-  if ((mode === 'supports' || mode === 'walls') && !source.value?.designMillimetres) {
+  if ((mode === 'supports' || mode === 'walls' || mode === 'sleeves') && !source.value?.designMillimetres) {
     status.value = '直段与模型的坐标系未核实，无法定位。';
     return;
   }
@@ -60,6 +74,18 @@ async function load(mode: keyof Checks) {
   request = controller;
   busy.value = mode;
   try {
+    if (mode === 'sleeves') {
+      const { rows, skipped, unavailable } = await sleeveClearances(props.branch, version, source.value?.isolines ?? [], controller.signal);
+      if (controller.signal.aborted) return;
+      check.value = { kind: mode, rows };
+      drawSleeves();
+      status.value = [
+        !rows.length && '未核实贯通的直墙圆套管。',
+        skipped && skipped + ' 项缺少双面孔边、版本或管径依据，已跳过。',
+        unavailable && unavailable + ' 项读取失败，请重试。',
+      ].filter(Boolean).join('');
+      return;
+    }
     if (mode === 'walls') {
       const { crossings: rows, skipped, unavailable } = await wallCrossings(props.branch, version, controller.signal);
       if (controller.signal.aborted) return;
@@ -134,12 +160,35 @@ function locate(port: { id: string }) {
     <button type="button" :disabled="!!busy" data-testid="wall-crossing" @click="load('walls')">
       {{ busy === 'walls' ? '核对墙面…' : '穿墙中心' }}
     </button>
+    <button type="button" :disabled="!!busy" data-testid="sleeve-check" @click="load('sleeves')">
+      {{ busy === 'sleeves' ? '核对孔边与套管…' : '套管余量' }}
+    </button>
+    <button v-if="sleeves.length" type="button" @click="reset()">收起套管</button>
     <button v-if="crossings.length" type="button" @click="reset()">收起穿墙中心</button>
     <button v-if="busy" type="button" @click="reset()">取消核对</button>
     <button v-if="spans.length" type="button" @click="reset()">收起支吊点</button>
     <button v-if="valves.length" type="button" @click="reset()">收起阀门方向</button>
     <button v-if="ports.length" type="button" @click="reset()">收起支口</button>
     <p v-if="status" role="status">{{ status }}</p>
+    <template v-if="sleeves.length">
+      <p>已核实直墙两侧圆孔与套管内壁。按套管全长的最大偏心和斜穿截面计算名义径向余量下界。</p>
+      <label>保温厚度试算（mm）
+        <input v-model="thickness" data-testid="sleeve-insulation" type="text" inputmode="decimal"
+          class="w-full rounded border border-slate-300 px-2 py-1" placeholder="留空只看裸管" :aria-invalid="insulation === undefined" />
+      </label>
+      <p v-if="insulation === undefined" role="alert">请输入 0 至 1000 mm，最多三位小数。已暂停显示试算标注。</p>
+      <p>手填厚度应用于本次全部结果。显示下界为零或负值时需复核，不能据此判定碰撞或施工合规。</p>
+      <button v-for="row in sleeves" :key="row.id" class="port" type="button" :data-sleeve="row.id"
+        :disabled="insulation === undefined" @click="locate(row)">
+        <strong>套管 {{ row.fit }} · {{ allowanceText(row, 0) }}</strong>
+        <small>墙 {{ row.wall }} · 管段 {{ row.segment }}</small>
+        <small>套管内径 {{ row.sleeveId }} mm · 管外径 {{ row.pipeOd }} mm</small>
+        <small>套管长 {{ row.length }} mm · 最大偏心 {{ row.eccentricity.toFixed(2) }} mm</small>
+        <small>套管中心 XYZ {{ coordinates(row.center) }} mm</small>
+        <strong v-if="insulation">{{ allowanceText(row, insulation) }}</strong>
+        <small v-if="insulation !== undefined && radialAllowance(row, insulation) < 0.01" class="text-amber-800">需复核</small>
+      </button>
+    </template>
     <p v-if="crossings.length">按直管轴穿过墙体实体两侧的交点取中点。设计坐标 XYZ，单位 mm。开孔和净空需另行核验。</p>
     <button v-for="c in crossings" :key="c.id" type="button" class="port" :data-crossing="c.id" @click="locate(c)">
       墙 {{ c.wall }} · 穿墙中心
