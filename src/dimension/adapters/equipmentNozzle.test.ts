@@ -66,6 +66,12 @@ describe('设备管嘴目录 P1', () => {
     expect(equipmentNozzles('1_1', version, data)).toEqual({ nozzles: [], skipped: 0 });
   });
 
+  it('有目录 P1 却没有任何目录库会话时不能标为已核实', () => {
+    const data = sample();
+    data.source_version!.databases = [design];
+    expect(() => equipmentNozzles('1_1', version, data)).toThrow('目录库');
+  });
+
   it('拒绝错误主体、缺少依赖、版本不一致和重复管嘴', () => {
     const invalid: ((data: ElementPtsetResponse) => void)[] = [
       d => { d.refno = '1/3'; },

@@ -6,7 +6,7 @@ import { wallFacePair, type WallPass } from './wallFaces';
 import type { MbdV2SourceVersion } from './mbdV2Contract';
 import type { ExternalDimensionRecord } from './normalizeExternalDimensions';
 import type { Vec3 } from '../kernel/types';
-import type { SpatialClearanceCandidate, SpatialPosition, V1Transform } from '@/api/genModelV1Api';
+import type { SpatialClearanceCandidate, SpatialNearestClearanceResponse, SpatialPosition, V1Transform } from '@/api/genModelV1Api';
 
 import {
   genModelV1PointToSurface, genModelV1SpatialCenterline, genModelV1SpatialNearestClearance,
@@ -32,6 +32,20 @@ const wallNouns = ['STWALL', 'GWALL', 'WALL'];
 const toleranceMm = 0.5;
 const probeOffsetMm = 5;
 
+function completeWallGroups(near: SpatialNearestClearanceResponse) {
+  const filters = near.resolved_filters;
+  if (filters?.group_by !== 'noun' || filters.surface !== false || !Array.isArray(filters.target_nouns)
+    || !wallNouns.every(noun => filters.target_nouns.includes(noun))
+    || !Array.isArray(near.nearest_by_group) || !near.noun_counts) return false;
+  const seen = new Set<string>();
+  for (const { group, candidates } of near.nearest_by_group) {
+    if (!wallNouns.includes(group) || seen.has(group) || !Array.isArray(candidates)
+      || candidates.length !== (near.noun_counts[group] ?? 0) || candidates.some(c => c.noun !== group)) return false;
+    seen.add(group);
+  }
+  return Object.entries(near.noun_counts).every(([noun, count]) => count === 0 || seen.has(noun));
+}
+
 function validTransform(t: V1Transform) {
   return t?.translation?.length === 3 && t.scale?.length === 3 && t.rotation?.length === 4
     && t.translation.every(Number.isFinite) && t.scale.every(s => Number.isFinite(s) && s > 0)
@@ -47,7 +61,8 @@ async function faces(wall: SpatialClearanceCandidate, signal: AbortSignal) {
   }
   if (!item || self.length !== 1 || item.generic !== wall.noun || item.insts.length !== 1) return;
   const instance = item.insts[0];
-  if (!instance || instance.is_tubi || !validTransform(item.world_trans) || !validTransform(instance.transform)) return;
+  if (!instance || instance.is_tubi || !instance.geo_hash?.trim()
+    || !validTransform(item.world_trans) || !validTransform(instance.transform)) return;
   const response = await fetch(getModelSource().meshes.meshUrl(instance.geo_hash, ''), { signal });
   if (!response.ok) throw new Error('墙体网格读取失败。');
   const mesh = parseMeshGeometry(await response.arrayBuffer());
@@ -69,7 +84,7 @@ async function verifyFace(wall: SpatialClearanceCandidate, session: number, hit:
     && vector(surface.query_point).distanceTo(outside) <= toleranceMm
     && r?.feature === 'face' && toRefnoKey(r.target_leaf_refno) === wall.refno && r.target_leaf_noun === wall.noun
     && finite(r.target_point) && vector(r.target_point).distanceTo(contact) <= toleranceMm
-    && Math.abs(r.distance_mm - probeOffsetMm) <= toleranceMm
+    && Number.isFinite(r.distance_mm) && Math.abs(r.distance_mm - probeOffsetMm) <= toleranceMm
     && finite(r.normal) && vector(r.normal).distanceTo(normal) < 0.001;
 }
 
@@ -99,8 +114,8 @@ async function readCrossings(branch: string, version: MbdV2SourceVersion, signal
     || near.model_version?.dbnum !== version.dbnum || near.model_version.sesno !== version.sesno) {
     throw new Error('管轴与标注的来源或版本不一致，请刷新标注。');
   }
-  if (near.coverage !== 'global-tree' || near.spatial_state !== 'ready' || near.truncated_candidates !== false || near.resolved_filters?.surface !== false
-    || near.nearest_by_group.some(g => (near.noun_counts[g.group] ?? 0) > g.candidates.length)
+  if (near.coverage !== 'global-tree' || near.spatial_state !== 'ready' || near.truncated_candidates !== false
+    || near.distance_method !== 'centerline_aabb_clearance_mm' || !completeWallGroups(near)
     || line.segment_count !== line.segments.length || near.source.segment_count !== line.segment_count) {
     throw new Error('空间查询或中心线不完整，无法核实穿墙中心。');
   }

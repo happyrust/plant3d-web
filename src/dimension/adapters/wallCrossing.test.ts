@@ -24,7 +24,8 @@ const line = { refno: '1_1', dbnum: 7, source_version: version, segment_count: 1
 const wall = { noun: 'STWALL', refno: '2_1', dbnum: 8, intersects: true, distance_mm: 0 };
 const near = {
   success: true, unit: 'mm', model_version: { dbnum: 7, sesno: 11 }, spatial_state: 'ready',
-  coverage: 'global-tree', truncated_candidates: false, resolved_filters: { surface: false },
+  coverage: 'global-tree', truncated_candidates: false, distance_method: 'centerline_aabb_clearance_mm',
+  resolved_filters: { surface: false, group_by: 'noun', target_nouns: ['GWALL', 'WALL', 'STWALL'] },
   source: { kind: 'bran_centerline', refno: '1_1', dbnum: 7, segment_count: 1 },
   nearest_by_group: [{ group: 'STWALL', candidates: [wall] }], noun_counts: { STWALL: 1 },
 };
@@ -90,11 +91,37 @@ describe('穿墙中心核验', () => {
     await expect(run()).rejects.toThrow('轴线');
   });
 
+  it('组计数必须与返回的各类墙体逐项对应，漏组或重复组都不能当作查全', async () => {
+    for (const change of [
+      { distance_method: 'aabb' },
+      { resolved_filters: { ...near.resolved_filters, target_nouns: ['STWALL'] } },
+      { noun_counts: { STWALL: 1, WALL: 1 } },
+      { nearest_by_group: [] },
+      { nearest_by_group: [near.nearest_by_group[0], { group: 'STWALL', candidates: [] }] },
+      { nearest_by_group: [{ group: 'STWALL', candidates: [{ ...wall, noun: 'GWALL' }] }] },
+      { noun_counts: {} },
+      { noun_counts: { STWALL: 0 } },
+    ]) {
+      api.nearby.mockResolvedValueOnce({ ...near, ...change });
+      await expect(run()).rejects.toThrow('不完整');
+    }
+    expect(api.records).not.toHaveBeenCalled();
+  });
+
+  it('完整查询的空组与确实没有墙体的情况不报错', async () => {
+    for (const nearest_by_group of [[], [{ group: 'WALL', candidates: [] }]]) {
+      api.nearby.mockResolvedValueOnce({ ...near, nearest_by_group, noun_counts: {} });
+      await expect(run()).resolves.toEqual({ crossings: [], skipped: 0, unavailable: 0 });
+    }
+    expect(api.records).not.toHaveBeenCalled();
+  });
+
   it('任意一面来自旧会话、附件、孔边、错坐标或错法向均不标注', async () => {
     const end = face(1);
     for (const invalid of [
       { ...end, model: { target_sesno: 20 } }, { ...end, error_bound_mm: 2 },
       { ...end, result: { ...end.result, feature: 'edge' } },
+      { ...end, result: { ...end.result, distance_mm: '5' } },
       { ...end, result: { ...end.result, target_leaf_refno: '2/7' } },
       { ...end, result: { ...end.result, normal: { x: -1, y: 0, z: 0 } } },
       { ...end, result: { ...end.result, target_point: { ...end.result.target_point, x: 1001 } } },

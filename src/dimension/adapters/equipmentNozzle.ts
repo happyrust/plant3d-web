@@ -30,8 +30,9 @@ function verifiedMembers(equipment: string, version: MbdV2SourceVersion, data: E
     || v.dbnum !== version.dbnum || v.sesno !== version.sesno || data.dbnum !== v.dbnum) {
     throw new Error('无法核实设备及目录点集版本，请刷新标注后重试');
   }
-  if (!verifiedDependencies(version, v)) throw new Error('设备目录点集与标注的依赖库版本不一致');
-  return data.members;
+  const dependencies = verifiedDependencies(version, v);
+  if (!dependencies) throw new Error('设备目录点集与标注的依赖库版本不一致');
+  return { members: data.members, hasCatalogue: [...dependencies.values()].some(db => db.db_type === 'CATA') };
 }
 
 const finite = (v: Vec3) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
@@ -54,7 +55,7 @@ function connection(item: ElementPtsetItem) {
 }
 
 export function equipmentNozzles(equipment: string, version: MbdV2SourceVersion, data: ElementPtsetResponse) {
-  const members = verifiedMembers(equipment, version, data);
+  const { members, hasCatalogue } = verifiedMembers(equipment, version, data);
   const candidates = members.filter(m => m?.noun === 'NOZZ');
   const seen = new Set<string>();
   const nozzles: EquipmentNozzle[] = [];
@@ -64,7 +65,9 @@ export function equipmentNozzles(equipment: string, version: MbdV2SourceVersion,
     if (seen.has(component)) throw new Error('管嘴构件编号重复，无法确认归属');
     seen.add(component);
     const p1 = connection(item);
-    if (p1) nozzles.push({ id: 'equipment-nozzle:' + equipment + ':' + component, component, ...p1 });
+    if (!p1) continue;
+    if (!hasCatalogue) throw new Error('缺少管嘴目录库版本，请刷新标注后重试');
+    nozzles.push({ id: 'equipment-nozzle:' + equipment + ':' + component, component, ...p1 });
   }
   return { nozzles, skipped: candidates.length - nozzles.length };
 }
