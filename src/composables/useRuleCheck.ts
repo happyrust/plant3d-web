@@ -6,6 +6,7 @@ import {
 } from './ruleCheckExecution';
 
 import type { GenModelV1RequestOptions } from '@/api/genModelV1Api';
+import type { ClearanceReading } from '@/utils/ruleCheckClearance';
 
 import {
   fetchAllRuleCatalogs,
@@ -20,9 +21,11 @@ import {
   type UnifiedRuleViolation,
 } from '@/api/ruleCheckApi';
 import {
-  getRuleCheckRun, listRuleCheckRuns, normalizeStoredBatches, startRuleCheckRun, tryQuickRuleRun,
+  getRuleCheckRun, listRuleCheckRuns, normalizeStoredBatches, startRuleCheckDelta, startRuleCheckRun, tryQuickRuleRun,
   type CheckRunRecord, type FindingScope, type RuleCheckRequest, type RuleRunStatus,
 } from '@/api/ruleCheckRuns';
+import { onCurrentProjectPathChange } from '@/lib/currentProject';
+import { subscribeGenModelV1GenerationChange } from '@/model-source/genModelV1/serviceLifecycle';
 import { batchHasGap, hasCoverageGap, ruleVerdict } from '@/utils/ruleCheckVerdict';
 
 export type RuleCheckEngineFilter = 'all' | RuleCheckEngine;
@@ -58,6 +61,7 @@ export const RULE_CHECK_ENGINE_LABELS: Record<RuleCheckEngineFilter, string> = {
 
 function createInitialState() {
   return {
+    clearance: null as (ClearanceReading & { rule: UnifiedRuleCatalogRow; comparison: string }) | null,
     catalog: [] as UnifiedRuleCatalogRow[],
     catalogLoaded: false,
     failedCatalogs: [] as RuleCheckEngine[],
@@ -142,6 +146,12 @@ export function resetRuleCheckStore() {
   savedRequestOptions = {};
   Object.assign(state, createInitialState());
 }
+
+function releaseMeasurementReference() {
+  state.clearance = null;
+}
+subscribeGenModelV1GenerationChange(releaseMeasurementReference);
+onCurrentProjectPathChange(releaseMeasurementReference);
 
 function isAbortError(err: unknown): boolean {
   return (err as { name?: string } | null)?.name === 'AbortError';
@@ -777,7 +787,7 @@ export function useRuleCheck() {
   }
 
   async function runFormal(
-    source: string | RuleCheckRequest,
+    source: string | RuleCheckRequest | { baseline: CheckRunRecord; changed: string[] },
     options: GenModelV1RequestOptions = {},
     onStart?: () => void,
   ): Promise<boolean> {
@@ -794,11 +804,12 @@ export function useRuleCheck() {
     acquireController(controller);
     const requestOptions = { ...options, signal: controller.signal };
     const starting = typeof source !== 'string';
-    state.request = starting ? source : null;
+    const delta = starting && 'baseline' in source;
+    state.request = starting && !delta ? source : null;
     try {
-      let run = starting
-        ? await startRuleCheckRun(source, requestOptions)
-        : await getRuleCheckRun(source, requestOptions);
+      let run = !starting ? await getRuleCheckRun(source, requestOptions)
+        : delta ? await startRuleCheckDelta(source.baseline, source.changed, requestOptions)
+          : await startRuleCheckRun(source, requestOptions);
       const id = starting ? run.run_id : source;
       checkRunIdentity(run, id, options);
       requestOptions.identity = { project: run.project, mdb: run.mdb, namespace: run.namespace };

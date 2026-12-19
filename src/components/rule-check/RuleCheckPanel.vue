@@ -40,6 +40,7 @@ import {
   type RuleCheckEngineRun,
 } from '@/composables/useRuleCheck';
 import { useSelectionStore } from '@/composables/useSelectionStore';
+import { basisLabels } from '@/utils/ruleCheckClearance';
 import { describeRuleCheckError, formatRuleCheckClock, formatRuleCheckDuration, ruleCatalogWarning } from '@/utils/ruleCheckResultView';
 import { coverageText, storedVerdictLabel, ruleVerdict, runStatusLabels, verdictLabels } from '@/utils/ruleCheckVerdict';
 
@@ -88,6 +89,15 @@ const catalogOnlyHit = ref(false);
 const collapsedSections = ref<string[]>([]);
 const catalogErrorCopied = ref(false);
 const catalogCopyFailed = ref(false);
+
+watch(() => state.clearance, reading => {
+  if (!reading) return;
+  activeTab.value = 'catalog';
+  settingsOpen.value = true;
+  scopeOpen.value = true;
+  catalogOnlyHit.value = false;
+  collapsedSections.value = [];
+}, { immediate: true });
 
 const runLabel = computed(() =>
   state.mode === 'formal' ? '发起正式校验' : state.selectedRuleIds.length > 0
@@ -398,7 +408,7 @@ function resetResultView() {
 async function handleRunChecks() {
   const started = await runChecks({
     onStart: () => {
-
+      state.clearance = null;
       resetResultView();
       settingsOpen.value = false;
       activeTab.value = 'results';
@@ -423,6 +433,7 @@ function handleClearResults() {
 
 /** 清空要点两次：第一下只布防 3 秒，免得一次几分钟的全项目结果被误点清掉。 */
 function prepareSupportCheck() {
+  state.clearance = null;
   state.activeEngine = 'attrs';
   state.selectedRuleIds = ['hvac-006'];
   scopeOpen.value = true;
@@ -439,6 +450,17 @@ function rerunStored() {
 
     resetResultView();
     settingsOpen.value = false;
+  });
+}
+
+function rerunDelta(changed: string[]) {
+  const baseline = state.formalRun;
+  if (!baseline || state.running) return;
+  const { project, mdb, namespace } = baseline;
+  void runFormal({ baseline, changed }, { identity: { project, mdb, namespace } }, () => {
+    resetResultView();
+    settingsOpen.value = false;
+    activeTab.value = 'results';
   });
 }
 
@@ -521,6 +543,15 @@ function handleAppendScopeFromSelection() {
       </template>
     </div>
 
+    <div v-if="state.clearance && activeTab === 'catalog'" class="shrink-0 border-b bg-sky-50 px-3 py-2 text-xs"
+      data-testid="rule-check-clearance">
+      <button class="float-right text-sky-800" type="button" @click="state.clearance = null">收起来源</button>
+      <strong>测量参考 · {{ state.clearance.label }}</strong>
+      <p>{{ state.clearance.source }}<span v-if="state.clearance.target"> ↔ {{ state.clearance.target }}</span></p>
+      <p>{{ basisLabels[state.clearance.basis] }}<span v-if="Number.isFinite(state.clearance.measuredMm)"> {{ state.clearance.measuredMm }} mm</span></p>
+      <p>{{ state.clearance.rule.id }} · {{ state.clearance.comparison }}</p>
+      <p>测量值仅供参考，请确认下方校验范围。<template v-if="state.clearance.rule.engine === 'spatial'">空间规则按厂区或分区运行，留空会检查全项目。</template></p>
+    </div>
     <!-- 运行设置：运行后收成一行摘要 -->
     <button v-if="!settingsOpen"
       type="button"
@@ -926,7 +957,10 @@ function handleAppendScopeFromSelection() {
                   </span>
                 </div>
                 <div class="catalog-title text-sm font-medium">{{ row.title }}</div>
-                <div class="catalog-requirement text-xs leading-5 text-muted-foreground">{{ ruleOutcomes.get(`${row.engine}:${row.id}`)?.requirement || row.requirement }}</div>
+                <div class="catalog-requirement text-xs leading-5 text-muted-foreground">
+                  <span v-if="state.clearance?.rule.id === row.id">{{ ruleOutcomes.has(`${row.engine}:${row.id}`) ? '上次校验要求' : '内置要求' }} </span>
+                  {{ ruleOutcomes.get(`${row.engine}:${row.id}`)?.requirement || row.requirement }}
+                </div>
                 <span v-if="ruleOutcomes.has(`${row.engine}:${row.id}`)" class="text-[11px] text-muted-foreground">
                   {{ coverageText(ruleOutcomes.get(`${row.engine}:${row.id}`)!) }}
                 </span>
@@ -1005,7 +1039,7 @@ function handleAppendScopeFromSelection() {
         </div>
       </div>
       <RuleResultOverview v-if="!state.running || state.results.length"
-        :key="resultEpoch" @clear="handleClearResults" @rerun="rerunStored"
+        :key="resultEpoch" @clear="handleClearResults" @rerun="rerunStored" @delta="rerunDelta"
         @manual="prepareSupportCheck" @formal="state.mode = 'formal'; settingsOpen = true; activeTab = 'catalog'"
         @catalog="activeTab = 'catalog'" />
     </div>

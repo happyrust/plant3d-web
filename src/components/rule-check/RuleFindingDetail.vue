@@ -7,6 +7,7 @@ import RuleFindingEvidence from './RuleFindingEvidence.vue';
 
 import type { useRuleResultNavigation } from '@/composables/useRuleResultNavigation';
 
+import { useRuleCheck } from '@/composables/useRuleCheck';
 import { useRuleFindingScene } from '@/composables/useRuleFindingScene';
 import { coverageText, ruleVerdict } from '@/utils/ruleCheckVerdict';
 
@@ -14,6 +15,8 @@ const props = defineProps<{ nav: ReturnType<typeof useRuleResultNavigation> }>()
 const emit = defineEmits<{ back: []; formal: []; manual: [] }>();
 const { group, index, page, current, loading, error, go, runId } = props.nav;
 const { busy, isolated, notice, focus, release } = useRuleFindingScene();
+const { state } = useRuleCheck();
+const packRevision = computed(() => state.batches.find(batch => batch.engine === current.value?.engine)?.rulePackRevision);
 const root = ref<HTMLElement>();
 const body = ref<HTMLElement>();
 const jumpInput = ref<HTMLInputElement>();
@@ -90,7 +93,7 @@ function keydown(event: KeyboardEvent) {
       </div>
       <p v-else-if="loading" class="message" role="status">正在读取第 {{ index + 1 }} 项…</p>
       <RuleFindingEvidence v-else-if="current" :key="current.key" :item="current" :busy="busy"
-        :notice="notice" :isolated="isolated" @locate="locate" />
+        :notice="notice" :isolated="isolated" :run-id="runId" :pack-revision="packRevision" @locate="locate" />
       <div v-else-if="group.kind === 'coverage'" class="message" data-testid="rule-check-coverage">
         <h4>检查范围与覆盖情况</h4>
         <p>{{ coverageText(group.row) }}</p>

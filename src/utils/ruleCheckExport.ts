@@ -65,6 +65,9 @@ export type RuleViewSnapshot = {
   coverageNotes?: string[];
   rulePackRevision?: number;
   rulePackChecksum?: string;
+  baselineRunId?: string;
+  deltaSummary?: string;
+  watermarks?: unknown[];
   error?: string | null;
 }
 
@@ -138,26 +141,31 @@ export function buildRuleCheckCsv(
 ): string {
   if (snapshot && summaryRows?.length) {
     const rows = [
-      ['引擎', '规则ID', '专业', '规则标题', '检出总数', '待复核', '结论', '批次', '省略原因', '筛选条件', '分类状态', '覆盖说明'],
+      ['引擎', '规则ID', '专业', '规则标题', '检出总数', '待复核', '结论', '批次', '省略原因', '筛选条件', '分类状态', '覆盖说明', '规范要求', '规则包版本', '规则包校验和', '基线批次', '复核差异', '模型水位'],
       ...summaryRows.map((rule, i) => [
         ENGINE_ZH_LABEL[rule.engine], rule.id, rule.discipline, rule.title, rule.violationTotal,
         rule.coverage?.pending ?? rule.pendingReviews?.length ?? 0, ruleVerdict(rule), snapshot.runId, snapshot.omissionReason,
         JSON.stringify(snapshot.filters), snapshot.categoryStatus, snapshot.coverageNotes?.[i],
+        rule.requirement, snapshot.rulePackRevision, snapshot.rulePackChecksum, snapshot.baselineRunId,
+        snapshot.deltaSummary, JSON.stringify(snapshot.watermarks),
       ]),
     ];
     return '\uFEFF' + rows.map(row => row.map(escapeCsvCell).join(',')).join('\r\n') + '\r\n';
   }
   const extraColumns = snapshot
-    ? ['模式', '批次', '状态', '总数', '保留数', '导出数', '待复核数', '已截断', '覆盖完整', '明细完整', '规则包版本', '运行范围', '筛选条件', '折叠规则', '引擎状态', '当前页', '省略原因', '几何覆盖版本', '覆盖说明']
+    ? ['模式', '批次', '状态', '总数', '保留数', '导出数', '待复核数', '已截断', '覆盖完整', '明细完整', '规则包版本', '运行范围', '筛选条件', '折叠规则', '引擎状态', '当前页', '省略原因', '几何覆盖版本', '覆盖说明', '规则包校验和', '基线批次', '复核差异', '模型水位']
     : [];
   const extraValues = snapshot
     ? [snapshot.mode, snapshot.runId, snapshot.status, snapshot.totalCount, snapshot.retainedCount,
       snapshot.exportedCount, snapshot.pendingCount, snapshot.truncated, snapshot.coverageComplete, snapshot.detailsComplete,
       snapshot.rulePackRevision, JSON.stringify(snapshot.request), JSON.stringify(snapshot.filters),
       snapshot.foldedRuleKeys.join('|'), JSON.stringify(snapshot.engineRuns), JSON.stringify(snapshot.page), snapshot.omissionReason,
-      snapshot.geometryCoverageVersion, snapshot.coverageNotes?.join(' | ')]
+      snapshot.geometryCoverageVersion, snapshot.coverageNotes?.join(' | '), snapshot.rulePackChecksum,
+      snapshot.baselineRunId, snapshot.deltaSummary, JSON.stringify(snapshot.watermarks)]
     : [];
-  const lines: string[] = [[...CSV_HEADERS, ...extraColumns].map(escapeCsvCell).join(',')];
+  const proof = violations.some(v => v.witness || v.evidence?.length || v.fingerprint || v.pendingReason);
+  const proofColumns = proof ? ['检出指纹', '起点 XYZ (mm)', '终点 XYZ (mm)', '见证方法', '判定依据', '待复核原因'] : [];
+  const lines: string[] = [[...CSV_HEADERS, ...proofColumns, ...extraColumns].map(escapeCsvCell).join(',')];
   if (snapshot && violations.length === 0) {
     lines.push([...CSV_HEADERS.map(() => ''), ...extraValues].map(escapeCsvCell).join(','));
   }
@@ -188,6 +196,8 @@ export function buildRuleCheckCsv(
       formatNumber(v.exactSurfaceMm),
       v.branchRefno ?? '',
       v.copyNamed ? '是' : '',
+      ...(proof ? [v.fingerprint, v.witness?.source_point?.join(' / '), v.witness?.target_point?.join(' / '),
+        v.witness?.method, JSON.stringify(v.evidence), v.pendingReason] : []),
       ...extraValues,
     ];
     lines.push(row.map(escapeCsvCell).join(','));

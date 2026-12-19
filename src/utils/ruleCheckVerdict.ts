@@ -1,6 +1,6 @@
 import type { RuleVerdict, UnifiedRuleCheckBatchResult, UnifiedRuleResult } from '@/api/ruleCheckApi';
 
-import { hasCurrentGeometryCoverage, type CheckRunRecord, type RuleRunStatus } from '@/api/ruleCheckRuns';
+import { hasCompleteRuleEvidence, hasCurrentGeometryCoverage, type CheckRunRecord, type RuleRunStatus } from '@/api/ruleCheckRuns';
 
 export type DisplayVerdict = RuleVerdict | 'unknown';
 
@@ -38,12 +38,14 @@ export function storedVerdictLabel(run: CheckRunRecord): string {
   if (!hasCurrentGeometryCoverage(run) || !run.summary.rule_results?.length || !run.summary.verdict) {
     return '历史覆盖未知，需重新校验';
   }
+  if (run.summary.verdict === 'passed' && !hasCompleteRuleEvidence(run)) return '检查不完整';
   return verdictLabels[run.summary.verdict] ?? '覆盖未知';
 }
 
 function hasInputGap(row: UnifiedRuleResult): boolean {
   const c = row.coverage;
-  return !c || c.unchecked !== 0 || c.pending !== 0 || !!row.pendingReviews?.length
+  return !c || row.truncated || !!row.precise?.unavailable || !!row.precise?.capped
+    || c.unchecked !== 0 || c.pending !== 0 || !!row.pendingReviews?.length
     || c.checked !== c.applicable || Object.keys(c.reasons ?? {}).length > 0 || !!row.reasonCodes?.length;
 }
 

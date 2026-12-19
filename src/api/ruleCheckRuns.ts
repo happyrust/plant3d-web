@@ -71,7 +71,28 @@ interface RunMetadata {
   };
 }
 
+export interface RuleDeltaStats {
+  comparable: boolean;
+  baseline_run_id?: string;
+  changed_count: number;
+  fallback_full: boolean;
+  fallback_reason?: string;
+  added: number;
+  resolved: number;
+  unchanged: number;
+}
+
+export interface ProjectRulePack {
+  project: string;
+  revision: number;
+  checksum: string;
+  active: boolean;
+  overrides: Record<string, { enabled?: boolean; threshold_mm?: number }>;
+}
+
 export interface CheckRunRecord extends RunMetadata, RuleCheckRequest {
+  parent_run_id?: string;
+  delta_stats?: RuleDeltaStats;
   project: string;
   mdb: string;
   namespace: string;
@@ -164,6 +185,55 @@ export async function tryQuickRuleRun(params: RuleCheckRequest, options?: GenMod
 
 export function startRuleCheckRun(params: RuleCheckRequest, options?: GenModelV1RequestOptions) {
   return genModelV1Fetch<CheckRunRecord>(runs, postParams(params, options));
+}
+
+export function readProjectRulePack(options?: GenModelV1RequestOptions) {
+  return genModelV1Fetch<ProjectRulePack>(BASE + '/rule-pack', { ...options, cache: 'no-store' });
+}
+
+export function hasCompleteRuleEvidence(run: CheckRunRecord): boolean {
+  const summary = run.summary;
+  return run.status === 'completed' && hasCurrentGeometryCoverage(run) && !!summary.details_complete
+    && !!summary.rule_results?.length && summary.rule_results.length === summary.rules_run
+    && !summary.pending_count && !summary.degraded_reasons?.length
+    && (!run.readiness_status || run.readiness_status === 'passed')
+    && summary.rule_results.every(row => {
+      const coverage = row.coverage;
+      return !!coverage && !row.truncated && !row.reason_codes?.length
+        && !!row.verdict && ['passed', 'violated', 'manual_required', 'not_applicable'].includes(row.verdict)
+        && Number.isSafeInteger(coverage.applicable) && coverage.applicable >= 0
+        && (row.verdict !== 'passed' || coverage.checked > 0)
+        && coverage.unchecked === 0 && coverage.pending === 0 && coverage.applicable === coverage.checked
+        && !Object.keys(coverage.reasons ?? {}).length && !row.precise?.capped && !row.precise?.unavailable;
+    });
+}
+
+export function deltaSummary(run: CheckRunRecord) {
+  const stats = run.delta_stats;
+  if (!stats) return '';
+  const method = stats.fallback_full ? '已回退全量重算' + (stats.fallback_reason ? '（' + stats.fallback_reason + '）' : '') : '增量复核';
+  const valid = stats.comparable === true && stats.baseline_run_id && hasCompleteRuleEvidence(run)
+    && (!run.parent_run_id || run.parent_run_id === stats.baseline_run_id)
+    && [stats.added, stats.unchanged, stats.resolved].every(n => Number.isSafeInteger(n) && n >= 0);
+  return method + ' · ' + (valid
+    ? '新增 ' + stats.added + ' · 持续 ' + stats.unchanged + ' · 已消除 ' + stats.resolved
+    : '基线或覆盖不完整，无法复核变更');
+}
+
+export async function startRuleCheckDelta(baseline: CheckRunRecord, changed: readonly string[], options?: GenModelV1RequestOptions) {
+  const { project, mdb, namespace, engines, rules, scope, bran_refno, attr_refnos, precise, respect_scope } = baseline;
+  if (!baseline.durable || !baseline.run_id || !project || !mdb || !namespace || !hasCompleteRuleEvidence(baseline)) {
+    throw new Error('增量复核需要已完成且覆盖完整的持久化基线');
+  }
+  const changed_refnos = [...new Set(changed.map(normalizeRuleRefnoToken))];
+  if (!changed_refnos.length || changed_refnos.some(id => !/^[1-9]\d*_[1-9]\d*$/.test(id))) {
+    throw new Error('请填写有效的变更构件编号');
+  }
+  const request = postParams({ engines, rules, scope, bran_refno, attr_refnos, precise, respect_scope }, options);
+  return genModelV1Fetch<CheckRunRecord>(BASE + '/run-delta', {
+    ...request, identity: { project, mdb, namespace },
+    body: { ...request.body, baseline_run_id: baseline.run_id, changed_refnos },
+  });
 }
 
 export function getRuleCheckRun(id: string, options?: GenModelV1RequestOptions) {
