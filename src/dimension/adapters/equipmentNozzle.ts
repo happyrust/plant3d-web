@@ -1,8 +1,9 @@
 import { Vector3 } from 'three';
 
 import { checkedRigidPlacement } from './branchPort';
+import { verifiedDependencies } from './verifiedDependencies';
 
-import type { MbdV2SourceDatabase, MbdV2SourceVersion } from './mbdV2Contract';
+import type { MbdV2SourceVersion } from './mbdV2Contract';
 import type { ExternalDimensionRecord } from './normalizeExternalDimensions';
 import type { Vec3 } from '../kernel/types';
 import type { ElementPtsetItem, ElementPtsetResponse } from '@/api/genModelV1Api';
@@ -22,17 +23,6 @@ function refno(value: string | null | undefined) {
   return /^[1-9]\d*_[1-9]\d*$/.test(key) ? key : undefined;
 }
 
-function sessionMap(databases?: readonly MbdV2SourceDatabase[]) {
-  const map = new Map<number, MbdV2SourceDatabase>();
-  if (!Array.isArray(databases)) return;
-  for (const db of databases) {
-    if (!db || !Number.isSafeInteger(db.dbnum) || db.dbnum <= 0 || !Number.isSafeInteger(db.sesno)
-      || db.sesno < 0 || typeof db.db_type !== 'string' || !db.db_type.trim() || map.has(db.dbnum)) return;
-    map.set(db.dbnum, db);
-  }
-  return map;
-}
-
 function verifiedMembers(equipment: string, version: MbdV2SourceVersion, data: ElementPtsetResponse) {
   const v = data?.source_version;
   if (!equipment || !data || data.source !== 'e3d-model' || data.noun !== 'EQUI' || data.unit !== 'mm'
@@ -40,14 +30,7 @@ function verifiedMembers(equipment: string, version: MbdV2SourceVersion, data: E
     || v.dbnum !== version.dbnum || v.sesno !== version.sesno || data.dbnum !== v.dbnum) {
     throw new Error('无法核实设备及目录点集版本，请刷新标注后重试');
   }
-  // 设备包还会读取定位墙和楼板的目录，点集只需核实其自身读取的全部库。
-  const model = sessionMap(version.databases);
-  const points = sessionMap(v.databases);
-  if (!model || !points || points.get(v.dbnum)?.sesno !== v.sesno || points.get(v.dbnum)?.db_type !== 'DESI'
-    || [...points.values()].some(db => {
-      const expected = model.get(db.dbnum);
-      return expected?.sesno !== db.sesno || expected.db_type !== db.db_type;
-    })) throw new Error('设备目录点集与标注的依赖库版本不一致');
+  if (!verifiedDependencies(version, v)) throw new Error('设备目录点集与标注的依赖库版本不一致');
   return data.members;
 }
 

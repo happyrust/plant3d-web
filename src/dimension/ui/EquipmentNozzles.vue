@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue';
 
 import { equipmentNozzles, nozzleDimension, type EquipmentNozzle } from '../adapters/equipmentNozzle';
+import { matchesModelSessions } from '../adapters/verifiedDependencies';
 
 import type { MbdDiagnosticsSourceSnapshot } from '@/composables/useMbdDiagnosticsStore';
 
@@ -61,8 +62,7 @@ async function toggle(source: MbdDiagnosticsSourceSnapshot) {
   if (close || !dimensionSystem.value) return;
   const version = source.sourceVersion;
   const sessions = snapshot.value.modelSessionsByDbnum;
-  if (!source.designMillimetres || !version || version.databases.some(db =>
-    sessions?.[db.dbnum] !== undefined && sessions[db.dbnum] !== db.sesno)) {
+  if (!source.designMillimetres || !version || !matchesModelSessions(version, sessions)) {
     check.value = { refno, kind: 'error', message: !source.designMillimetres
       ? '设备坐标系未核实，无法定位管嘴。' : '设备与标注版本未核实，请刷新标注。' };
     return;
