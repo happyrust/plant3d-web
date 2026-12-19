@@ -3,7 +3,7 @@ import { createApp, nextTick, shallowRef } from 'vue';
 
 import BranchPorts from './BranchPorts.vue';
 
-const api = vi.hoisted(() => ({ load: vi.fn(), walls: vi.fn(), replace: vi.fn(), select: vi.fn(), focus: vi.fn(), current: vi.fn() }));
+const api = vi.hoisted(() => ({ load: vi.fn(), sleeves: vi.fn(), walls: vi.fn(), replace: vi.fn(), select: vi.fn(), focus: vi.fn(), current: vi.fn() }));
 const version = { dbnum: 7, sesno: 4, databases: [{ dbnum: 7, sesno: 4, db_type: 'DESI' }] };
 const source = () => ({ sources: [{ refno: '1_1', sourceVersion: version, designMillimetres: false,
   isolines: [{ index: 0, members: ['1_2', '1_3'], od_mm: 20, cheight_mm: 1 }] }] });
@@ -16,6 +16,10 @@ const system = shallowRef({
 vi.mock('@/composables/useMbdDiagnosticsStore', () => ({ useMbdDiagnosticsStore: () => ({ snapshot }) }));
 vi.mock('@/composables/useViewerContext', () => ({ useViewerContext: () => ({ dimensionSystem: system }) }));
 vi.mock('@/api/genModelV1Api', () => ({ genModelV1ElementPtset: api.load }));
+vi.mock('../adapters/sleeveClearance', async importOriginal => ({
+  ...await importOriginal<typeof import('../adapters/sleeveClearance')>(),
+  sleeveClearances: api.sleeves,
+}));
 vi.mock('../adapters/wallCrossing', () => ({
   wallCrossings: api.walls,
   crossingDimension: (item: { id: string }) => ({ id: item.id, source: 'branch-port' }),
@@ -182,5 +186,68 @@ describe('临时支口定位', () => {
     await nextTick();
     expect(api.replace).not.toHaveBeenCalled();
     expect(host.querySelector('[data-crossing]')).toBeNull();
+  });
+
+  const sleeve = { id: 'sleeve:1_1:2_2:0', fit: '2_2', wall: '2_1', segment: 'Head~1_3', length: 600,
+    center: [1000, 0, 0], entry: [700, 3, 4], exit: [1300, 3, 4], sleeveId: 200, pipeOd: 60, eccentricity: 5, cosine: 1 };
+  async function startSleeve() {
+    const next = source();
+    next.sources[0]!.designMillimetres = true;
+    snapshot.value = next;
+    await nextTick();
+    host.querySelector<HTMLButtonElement>('[data-testid="sleeve-check"]')!.click();
+    await Promise.resolve();
+    await nextTick();
+  }
+
+  it('按手填保温厚度试算，无效输入清空已有标牌，清除厚度后仅显示裸管', async () => {
+    api.sleeves.mockResolvedValue({ rows: [sleeve], skipped: 0, unavailable: 0 });
+    await startSleeve();
+    const input = host.querySelector<HTMLInputElement>('[data-testid="sleeve-insulation"]')!;
+    const set = async (v: string) => {
+      input.value = v;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await nextTick();
+    };
+    const locate = host.querySelector<HTMLButtonElement>('[data-sleeve]')!;
+    expect(locate.textContent).toContain('裸管下界 65.00 mm');
+    api.focus.mockReturnValue(true);
+    locate.click();
+    expect(api.focus).toHaveBeenCalledWith(sleeve.id);
+    api.current.mockReturnValue(sleeve.id);
+    await set('20');
+    expect(locate.textContent).toContain('试算下界 45.00 mm');
+    expect(api.replace.mock.calls.at(-1)![1][0].layout.tag.lines[2].text).toContain('保温 20 mm');
+    await set('80');
+    expect(locate.textContent).toContain('需复核');
+    await set('-1');
+    expect(locate.disabled).toBe(true);
+    expect(api.replace).toHaveBeenLastCalledWith('branch-port', []);
+    expect(api.select).toHaveBeenCalledWith(null);
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
+    await set('');
+    expect(locate.disabled).toBe(false);
+    expect(locate.textContent).not.toContain('试算下界');
+    expect(api.sleeves).toHaveBeenCalledTimes(1);
+    snapshot.value = source();
+    await nextTick();
+    expect(host.querySelector('[data-sleeve]')).toBeNull();
+    expect(api.replace).toHaveBeenLastCalledWith('branch-port', []);
+  });
+
+  it('取消后到达的套管结果不进入视口，坐标系未核实时也不取数', async () => {
+    host.querySelector<HTMLButtonElement>('[data-testid="sleeve-check"]')!.click();
+    await nextTick();
+    expect(api.sleeves).not.toHaveBeenCalled();
+    let finish!: (v: unknown) => void;
+    api.sleeves.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    await startSleeve();
+    Array.from(host.querySelectorAll('button')).find(b => b.textContent === '取消核对')!.click();
+    expect(api.sleeves.mock.calls[0]![3].aborted).toBe(true);
+    finish({ rows: [sleeve], skipped: 0, unavailable: 0 });
+    await Promise.resolve();
+    await nextTick();
+    expect(api.replace).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-sleeve]')).toBeNull();
   });
 });

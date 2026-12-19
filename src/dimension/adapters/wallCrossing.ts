@@ -6,7 +6,7 @@ import { wallFacePair, type WallPass } from './wallFaces';
 import type { MbdV2SourceVersion } from './mbdV2Contract';
 import type { ExternalDimensionRecord } from './normalizeExternalDimensions';
 import type { Vec3 } from '../kernel/types';
-import type { SpatialClearanceCandidate, SpatialNearestClearanceResponse, SpatialPosition, V1Transform } from '@/api/genModelV1Api';
+import type { GeomInstQuery, SpatialClearanceCandidate, SpatialNearestClearanceResponse, SpatialPosition, V1Transform } from '@/api/genModelV1Api';
 
 import {
   genModelV1PointToSurface, genModelV1SpatialCenterline, genModelV1SpatialNearestClearance,
@@ -52,7 +52,7 @@ function validTransform(t: V1Transform) {
     && t.rotation.every(Number.isFinite) && Math.abs(Math.hypot(...t.rotation) - 1) < 1e-5;
 }
 
-async function faces(wall: SpatialClearanceCandidate, signal: AbortSignal) {
+export async function loadWall(wall: SpatialClearanceCandidate, signal: AbortSignal) {
   const records = await collectRecordsByAncestor(wall.refno, { signal });
   const self = records.items.filter(item => toRefnoKey(item.refno) === wall.refno);
   const item = self[0];
@@ -60,6 +60,13 @@ async function faces(wall: SpatialClearanceCandidate, signal: AbortSignal) {
     throw new Error('墙体实例读取不完整。');
   }
   if (!item || self.length !== 1 || item.generic !== wall.noun || item.insts.length !== 1) return;
+  const data = await instanceMesh(item, signal);
+  const pair = data && wallFacePair(data.mesh, data.matrix);
+  if (pair) return { pair, items: records.items };
+}
+
+export async function instanceMesh(item: GeomInstQuery, signal: AbortSignal) {
+  if (item.insts.length !== 1) return;
   const instance = item.insts[0];
   if (!instance || instance.is_tubi || !instance.geo_hash?.trim()
     || !validTransform(item.world_trans) || !validTransform(instance.transform)) return;
@@ -67,10 +74,10 @@ async function faces(wall: SpatialClearanceCandidate, signal: AbortSignal) {
   if (!response.ok) throw new Error('墙体网格读取失败。');
   const mesh = parseMeshGeometry(await response.arrayBuffer());
   if (!mesh) throw new Error('墙体网格无效。');
-  return wallFacePair(mesh, composeInstanceMatrix(item.world_trans, instance.transform));
+  return { mesh, matrix: composeInstanceMatrix(item.world_trans, instance.transform) };
 }
 
-async function verifyFace(wall: SpatialClearanceCandidate, session: number, hit: Vec3, normal: Vector3, signal: AbortSignal) {
+export async function verifyFace(wall: Pick<SpatialClearanceCandidate, 'refno' | 'noun'>, session: number, hit: Vec3, normal: Vector3, signal: AbortSignal) {
   const contact = new Vector3(...hit);
   const outside = contact.clone().addScaledVector(normal, probeOffsetMm);
   const { x, y, z } = outside;
@@ -97,7 +104,7 @@ export async function wallCrossings(branch: string, version: MbdV2SourceVersion,
   }
 }
 
-async function readCrossings(branch: string, version: MbdV2SourceVersion, signal: AbortSignal, ensureCurrent: () => void) {
+export async function wallCandidates(branch: string, version: MbdV2SourceVersion, signal: AbortSignal, ensureCurrent: () => void) {
   ensureCurrent();
   const [line, near] = await Promise.all([
     genModelV1SpatialCenterline(branch, { signal }),
@@ -128,10 +135,14 @@ async function readCrossings(branch: string, version: MbdV2SourceVersion, signal
     }
     orders.add(s.order);
   }
-  if (!segments.length) return { crossings: [], skipped: 0, unavailable: 0 };
   const walls = near.nearest_by_group.flatMap(group => group.candidates.filter(c =>
     c.intersects === true && c.distance_mm === 0 && !c.vertical && wallNouns.includes(c.noun)));
   if (new Set(walls.map(w => w.refno)).size !== walls.length) throw new Error('墙体编号重复，无法确认归属。');
+  return { walls: segments.length ? walls : [], segments, read };
+}
+
+async function readCrossings(branch: string, version: MbdV2SourceVersion, signal: AbortSignal, ensureCurrent: () => void) {
+  const { walls, segments, read } = await wallCandidates(branch, version, signal, ensureCurrent);
   const crossings: WallCrossing[] = [];
   let skipped = 0;
   let unavailable = 0;
@@ -144,7 +155,7 @@ async function readCrossings(branch: string, version: MbdV2SourceVersion, signal
     }
     const accepted: WallCrossing[] = [];
     try {
-      const pair = await faces(w, signal);
+      const pair = (await loadWall(w, signal))?.pair;
       if (pair) {
         for (const s of segments) {
           ensureCurrent();

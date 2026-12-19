@@ -19,7 +19,7 @@ function extent(vertices: Vector3[], axis: Vector3) {
   return { min, max, span: max - min };
 }
 
-export function wallFacePair(mesh: ParsedMeshGeometry, matrix: readonly number[]) {
+export function closedMesh(mesh: ParsedMeshGeometry, matrix: readonly number[]) {
   if (matrix.length !== 16 || !matrix.every(Number.isFinite)
     || matrix[3] || matrix[7] || matrix[11] || matrix[15] !== 1) return;
   const transform = new Matrix4().fromArray(matrix);
@@ -38,11 +38,9 @@ export function wallFacePair(mesh: ParsedMeshGeometry, matrix: readonly number[]
     if (!finite(point.toArray())) return;
   }
 
-  // .mesh 可按面拆点，闭合性须按几何边核对。按面积选择占主导的竖直面方向。
+  // .mesh 可按面拆点，闭合性须按几何边核对。
   const edges = new Map<number, number>();
   const triangles: Triangle[] = [];
-  const directions = new Map<number, { axis: Vector3; area: number; largest: number }>();
-  let verticalArea = 0;
   for (let i = 0; i < indices.length; i += 3) {
     const a = vertices[indices[i]!], b = vertices[indices[i + 1]!], c = vertices[indices[i + 2]!];
     if (!a || !b || !c) return;
@@ -55,6 +53,19 @@ export function wallFacePair(mesh: ParsedMeshGeometry, matrix: readonly number[]
       const key = Math.min(u, v) * ids.size + Math.max(u, v);
       edges.set(key, (edges.get(key) ?? 0) + 1);
     }
+  }
+  for (const count of edges.values()) if (count !== 2) return;
+  return { triangles, vertices };
+}
+
+export function wallFacePair(mesh: ParsedMeshGeometry, matrix: readonly number[]) {
+  const body = closedMesh(mesh, matrix);
+  if (!body) return;
+  const { vertices, triangles } = body;
+  const directions = new Map<number, { axis: Vector3; area: number; largest: number }>();
+  let verticalArea = 0;
+  for (const tri of triangles) {
+    const area = tri.getArea();
     const normal = tri.getNormal(new Vector3());
     if (Math.abs(normal.z) > 1e-5) continue;
     verticalArea += area;
@@ -68,7 +79,6 @@ export function wallFacePair(mesh: ParsedMeshGeometry, matrix: readonly number[]
     }
     directions.set(bin, group);
   }
-  for (const count of edges.values()) if (count !== 2) return;
   const main = [...directions.values()].sort((a, b) => b.area - a.area)[0];
   if (!main) return;
   const axis = main.axis.setZ(0).normalize();
@@ -112,5 +122,5 @@ export function wallFacePair(mesh: ParsedMeshGeometry, matrix: readonly number[]
     const center = entry.clone().lerp(exit, 0.5).toArray();
     return { entry: (x < y ? entry : exit).toArray(), exit: (x < y ? exit : entry).toArray(), normal, center };
   }
-  return { intersect };
+  return { intersect, axis, across, faces, rest };
 }
