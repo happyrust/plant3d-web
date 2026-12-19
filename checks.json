@@ -1,0 +1,621 @@
+{
+  "pipe_pairs": [
+    {
+      "source": "24381_146830",
+      "target": "24381_146810",
+      "expected": 114.49405492460718,
+      "frontend": 114.49365683783606,
+      "delta": 0.00039808677112773694,
+      "accuracy": "approximate-capsule"
+    },
+    {
+      "source": "24381_146830",
+      "target": "24381_144960",
+      "expected": 324.9739697508471,
+      "frontend": 324.97413727858304,
+      "delta": 0.00016752773592543235,
+      "accuracy": "exact-analytic"
+    },
+    {
+      "source": "24381_146830",
+      "target": "24381_145870",
+      "expected": 57.52520831471864,
+      "frontend": 57.52544274468809,
+      "delta": 0.00023442996945277628,
+      "accuracy": "exact-analytic"
+    }
+  ],
+  "support_witnesses_mm": [
+    {
+      "branch": "24383_68047",
+      "hanger": "24383_71143",
+      "structure": "24383_71099",
+      "attachment": "24383_68053",
+      "kind": "管底至下方支承候选面",
+      "leaf": "24383_71101",
+      "value_mm": 5.0,
+      "from_mm": [
+        18600.0,
+        693.83,
+        2366.0
+      ],
+      "to_mm": [
+        18600.0,
+        693.83,
+        2361.0
+      ]
+    },
+    {
+      "branch": "24383_68047",
+      "hanger": "24383_71143",
+      "structure": "24383_71099",
+      "attachment": "24383_68053",
+      "kind": "管顶至上层限制面",
+      "leaf": "24383_71107",
+      "value_mm": 5.0,
+      "from_mm": [
+        18600.0,
+        693.83,
+        2534.0
+      ],
+      "to_mm": [
+        18600.0,
+        693.83,
+        2539.0
+      ]
+    },
+    {
+      "branch": "24383_68047",
+      "hanger": "24383_71143",
+      "structure": "24383_71099",
+      "attachment": "24383_68053",
+      "kind": "侧向一",
+      "leaf": "24383_71113",
+      "value_mm": 5.0,
+      "from_mm": [
+        18516.0,
+        693.83,
+        2450.0
+      ],
+      "to_mm": [
+        18511.0,
+        693.83,
+        2450.0
+      ]
+    },
+    {
+      "branch": "24383_68047",
+      "hanger": "24383_71143",
+      "structure": "24383_71099",
+      "attachment": "24383_68053",
+      "kind": "侧向二",
+      "leaf": "24383_71131",
+      "value_mm": 5.0,
+      "from_mm": [
+        18684.0,
+        693.83,
+        2450.0
+      ],
+      "to_mm": [
+        18689.0,
+        693.83,
+        2450.0
+      ]
+    },
+    {
+      "branch": "24383_68047",
+      "hanger": "24383_71143",
+      "structure": "24383_71099",
+      "attachment": "24383_68053",
+      "kind": "管段至支架最近点",
+      "leaf": "24383_71101",
+      "value_mm": 5.0,
+      "from_mm": [
+        18600.0,
+        613.8300170898438,
+        2366.0
+      ],
+      "to_mm": [
+        18600.0,
+        613.8300170898438,
+        2361.0
+      ]
+    },
+    {
+      "branch": "24383_68047",
+      "hanger": "24383_71143",
+      "structure": "24383_71099",
+      "attachment": "24383_68053",
+      "kind": "弯头接口",
+      "leaf": "24383_68048",
+      "value_mm": 4438.6397,
+      "from_mm": [
+        18600.0,
+        693.83,
+        2450.0
+      ],
+      "to_mm": [
+        18600.0,
+        5132.4697,
+        2450.0
+      ]
+    },
+    {
+      "branch": "24383_68047",
+      "hanger": "24383_71143",
+      "structure": "24383_71099",
+      "attachment": "24383_68053",
+      "kind": "弯头接口",
+      "leaf": "24383_68055",
+      "value_mm": 6416.4096,
+      "from_mm": [
+        18600.0,
+        693.83,
+        2450.0
+      ],
+      "to_mm": [
+        18600.0,
+        -5722.5796,
+        2450.0
+      ]
+    },
+    {
+      "branch": "24383_68196",
+      "hanger": "24383_70816",
+      "structure": "24383_70782",
+      "attachment": "24383_68199",
+      "kind": "管底至下方支承候选面",
+      "leaf": "24383_70793",
+      "value_mm": 5.000653100675208,
+      "from_mm": [
+        -6012.55,
+        -19223.22,
+        2366.000653100675
+      ],
+      "to_mm": [
+        -6012.55,
+        -19223.22,
+        2361.0
+      ]
+    },
+    {
+      "branch": "24383_68196",
+      "hanger": "24383_70816",
+      "structure": "24383_70782",
+      "attachment": "24383_68199",
+      "kind": "管顶至上层限制面",
+      "leaf": "24383_70809",
+      "value_mm": 5.000653100675208,
+      "from_mm": [
+        -6012.55,
+        -19223.22,
+        2533.999346899325
+      ],
+      "to_mm": [
+        -6012.55,
+        -19223.22,
+        2539.0
+      ]
+    },
+    {
+      "branch": "24383_68196",
+      "hanger": "24383_70816",
+      "structure": "24383_70782",
+      "attachment": "24383_68199",
+      "kind": "侧向一",
+      "leaf": "24383_70785",
+      "value_mm": 53.627622348574704,
+      "from_mm": [
+        -5970.553338314686,
+        -19150.47959556172,
+        2450.0
+      ],
+      "to_mm": [
+        -5943.739541696703,
+        -19104.036703859212,
+        2450.0
+      ]
+    },
+    {
+      "branch": "24383_68196",
+      "hanger": "24383_70816",
+      "structure": "24383_70782",
+      "attachment": "24383_68199",
+      "kind": "侧向二",
+      "leaf": "24383_70784",
+      "value_mm": 449.0016184429046,
+      "from_mm": [
+        -6054.5532927139475,
+        -19295.971889725093,
+        2450.0
+      ],
+      "to_mm": [
+        -6279.05398006156,
+        -19684.818768000845,
+        2450.0
+      ]
+    },
+    {
+      "branch": "24383_68196",
+      "hanger": "24383_70816",
+      "structure": "24383_70782",
+      "attachment": "24383_68199",
+      "kind": "管段至支架最近点",
+      "leaf": "24383_70793",
+      "value_mm": 5.0,
+      "from_mm": [
+        -5960.593419338888,
+        -19253.224779827913,
+        2366.0
+      ],
+      "to_mm": [
+        -5960.593419338889,
+        -19253.22477982791,
+        2361.0
+      ]
+    },
+    {
+      "branch": "24383_68196",
+      "hanger": "24383_70816",
+      "structure": "24383_70782",
+      "attachment": "24383_68199",
+      "kind": "弯头接口",
+      "leaf": "24383_68198",
+      "value_mm": 194.32841531798599,
+      "from_mm": [
+        -6012.55,
+        -19223.22,
+        2450.0
+      ],
+      "to_mm": [
+        -5844.26,
+        -19320.39,
+        2450.0
+      ]
+    },
+    {
+      "branch": "24383_68196",
+      "hanger": "24383_70816",
+      "structure": "24383_70782",
+      "attachment": "24383_68199",
+      "kind": "弯头接口",
+      "leaf": "24383_68202",
+      "value_mm": 5699.192784195058,
+      "from_mm": [
+        -6012.55,
+        -19223.22,
+        2450.0
+      ],
+      "to_mm": [
+        -10948.2,
+        -16373.631,
+        2450.0
+      ]
+    },
+    {
+      "branch": "24383_67485",
+      "hanger": "24383_72553",
+      "structure": "24383_72530",
+      "attachment": "24383_67493",
+      "kind": "管段至支架最近点",
+      "leaf": "24383_72532",
+      "value_mm": 710.5,
+      "from_mm": [
+        11657.412129641249,
+        -713.952239277932,
+        3972.5
+      ],
+      "to_mm": [
+        11657.412129641249,
+        -713.952239277932,
+        4683.0
+      ]
+    },
+    {
+      "branch": "24383_67485",
+      "hanger": "24383_72553",
+      "structure": "24383_72530",
+      "attachment": "24383_67493",
+      "kind": "弯头接口",
+      "leaf": "24383_67492",
+      "value_mm": 136.00525648962983,
+      "from_mm": [
+        11665.86,
+        -695.83,
+        3928.0
+      ],
+      "to_mm": [
+        11723.342,
+        -572.5691,
+        3928.0
+      ]
+    },
+    {
+      "branch": "24383_67485",
+      "hanger": "24383_72553",
+      "structure": "24383_72530",
+      "attachment": "24383_67493",
+      "kind": "弯头接口",
+      "leaf": "24383_67494",
+      "value_mm": 135.99157174937363,
+      "from_mm": [
+        11665.86,
+        -695.83,
+        3928.0
+      ],
+      "to_mm": [
+        11608.389,
+        -819.08093,
+        3928.0
+      ]
+    }
+  ],
+  "access_preview": [
+    {
+      "mode": "wheel",
+      "count": 33,
+      "mark": 1,
+      "svg": true,
+      "user": 0,
+      "clear": true
+    },
+    {
+      "mode": "handle",
+      "count": 43,
+      "mark": 1,
+      "svg": true,
+      "user": 0,
+      "clear": true
+    },
+    {
+      "mode": "stem",
+      "count": 33,
+      "mark": 1,
+      "svg": true,
+      "user": 0,
+      "clear": true
+    },
+    {
+      "mode": "extract",
+      "count": 17,
+      "mark": 1,
+      "svg": true,
+      "user": 0,
+      "clear": true
+    },
+    {
+      "mode": "lift",
+      "count": 21,
+      "mark": 1,
+      "svg": true,
+      "user": 0,
+      "clear": true
+    },
+    {
+      "mode": "cabinet",
+      "count": 23,
+      "mark": 1,
+      "svg": true,
+      "user": 0,
+      "clear": true
+    },
+    {
+      "mode": "box",
+      "count": 17,
+      "mark": 1,
+      "svg": true,
+      "user": 0,
+      "clear": true
+    },
+    {
+      "mode": "cylinder",
+      "count": 17,
+      "mark": 1,
+      "svg": true,
+      "user": 0,
+      "clear": true
+    },
+    {
+      "mode": "path",
+      "count": 106,
+      "mark": 1,
+      "svg": true,
+      "user": 0,
+      "clear": true
+    }
+  ],
+  "layout": [
+    {
+      "branch": "24381_145018",
+      "mode": "flat",
+      "tier": "far",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 0,
+      "non_finite": 0
+    },
+    {
+      "branch": "24381_145018",
+      "mode": "flat",
+      "tier": "mid",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 0,
+      "non_finite": 0
+    },
+    {
+      "branch": "24381_145018",
+      "mode": "flat",
+      "tier": "near",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 6,
+      "non_finite": 0
+    },
+    {
+      "branch": "24383_91813",
+      "mode": "flat",
+      "tier": "far",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 0,
+      "non_finite": 0
+    },
+    {
+      "branch": "24383_91813",
+      "mode": "flat",
+      "tier": "mid",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 0,
+      "non_finite": 0
+    },
+    {
+      "branch": "24383_91813",
+      "mode": "flat",
+      "tier": "near",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 0,
+      "non_finite": 0
+    },
+    {
+      "branch": "24381_145018",
+      "mode": "flat-polar",
+      "tier": "far",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 0,
+      "non_finite": 0
+    },
+    {
+      "branch": "24381_145018",
+      "mode": "flat-polar",
+      "tier": "mid",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 0,
+      "non_finite": 0
+    },
+    {
+      "branch": "24381_145018",
+      "mode": "flat-polar",
+      "tier": "near",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 6,
+      "non_finite": 0
+    },
+    {
+      "branch": "24383_91813",
+      "mode": "flat-polar",
+      "tier": "far",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 0,
+      "non_finite": 0
+    },
+    {
+      "branch": "24383_91813",
+      "mode": "flat-polar",
+      "tier": "mid",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 0,
+      "non_finite": 0
+    },
+    {
+      "branch": "24383_91813",
+      "mode": "flat-polar",
+      "tier": "near",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 0,
+      "non_finite": 0
+    },
+    {
+      "branch": "24381_145018",
+      "mode": "off",
+      "tier": "far",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 0,
+      "non_finite": 0
+    },
+    {
+      "branch": "24381_145018",
+      "mode": "off",
+      "tier": "mid",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 0,
+      "non_finite": 0
+    },
+    {
+      "branch": "24381_145018",
+      "mode": "off",
+      "tier": "near",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 0,
+      "non_finite": 0
+    },
+    {
+      "branch": "24383_91813",
+      "mode": "off",
+      "tier": "far",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 0,
+      "non_finite": 0
+    },
+    {
+      "branch": "24383_91813",
+      "mode": "off",
+      "tier": "mid",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 0,
+      "non_finite": 0
+    },
+    {
+      "branch": "24383_91813",
+      "mode": "off",
+      "tier": "near",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 0,
+      "non_finite": 0
+    },
+    {
+      "branch": "24381_145018",
+      "mode": "polar",
+      "tier": "far",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 0,
+      "non_finite": 0
+    },
+    {
+      "branch": "24381_145018",
+      "mode": "polar",
+      "tier": "mid",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 0,
+      "non_finite": 0
+    },
+    {
+      "branch": "24381_145018",
+      "mode": "polar",
+      "tier": "near",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 0,
+      "non_finite": 0
+    },
+    {
+      "branch": "24383_91813",
+      "mode": "polar",
+      "tier": "far",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 0,
+      "non_finite": 0
+    },
+    {
+      "branch": "24383_91813",
+      "mode": "polar",
+      "tier": "mid",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 0,
+      "non_finite": 0
+    },
+    {
+      "branch": "24383_91813",
+      "mode": "polar",
+      "tier": "near",
+      "visible_overlaps": 0,
+      "all_projected_overlaps": 0,
+      "non_finite": 0
+    }
+  ]
+}
