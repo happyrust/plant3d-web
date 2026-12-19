@@ -30,6 +30,24 @@ const movingParts=computed({
 });
 const pathKind=ref('普通通行');
 const pathUses=['普通通行','检修通行','疏散通道'];
+const templates: {name:string;mode:Mode;note:string}[]=[
+  {name:'泵或电机抽出',mode:'extract',note:'选联轴器拆卸后的抽出端面。固定机座、地脚与管线必须保留。'},
+  {name:'换热器抽芯',mode:'extract',note:'以管板外侧为基准。行程计入管束抽出长度和检修余量。'},
+  {name:'滤芯上拆',mode:'lift',note:'从滤芯底面起算，核对盖板、上方管线和吊点。'},
+  {name:'执行机构拆卸',mode:'lift',note:'先核对阀杆方向，固定阀体与相邻手轮应保留。'},
+  {name:'仪表柜开门',mode:'cabinet',note:'选择铰链下端，核对门宽、门厚、开启方向和摆角。'},
+  {name:'正面操作区',mode:'box',note:'核对目录 P80 及朝向，按项目规则填写人员操作空间。'},
+  {name:'圆柱抽出区',mode:'cylinder',note:'从底面中心起算，长度填检查区域总长。'},
+];
+const templateId=ref(-1);
+function applyTemplate(){
+  const template=templates[templateId.value];
+  if(!template)return;
+  clear();equipmentParts.value=[];exclude.value='';
+  plan.mode=template.mode;
+  plan.axis=template.mode==='lift'||template.mode==='cabinet'?[0,0,1]:[1,0,0];
+  originHint.value='请核实基准和尺寸。数值未从设备规格推断。';
+}
 const operationHint=computed(()=>({
   extract:'泵、电机或换热器沿轴抽出。以设备端面中心为基准，长度不含行程。',
   lift:'滤芯、执行机构向上拆卸。以底面中心为基准，长度不含行程。',
@@ -251,7 +269,14 @@ function save(){
     <h3>{{ kind==='valve'?'阀门操作':kind==='path'?'通道净空':'设备检修' }} <small>试验 · 设计坐标 mm</small></h3>
     <p v-if="modelUnitCompareActive">请先退出历史版本对比。</p>
     <template v-else>
-      <label v-if="!path">检查类型<select v-model="plan.mode" data-testid="access-mode">
+      <template v-if="kind==='equipment'">
+        <label>检修场景<select v-model.number="templateId" @change="applyTemplate">
+          <option :value="-1">自定义</option>
+          <option v-for="(item,i) in templates" :key="item.name" :value="i">{{ item.name }}</option>
+        </select></label>
+        <p v-if="templates[templateId]">{{ templates[templateId]?.note }}</p>
+      </template>
+      <label v-if="!path">检查类型<select v-model="plan.mode" data-testid="access-mode" @change="templateId=-1">
         <option v-for="m in choices[kind]" :key="m" :value="m">{{ modes[m] }}</option>
       </select></label>
       <label v-else>用途<select v-model="pathKind"><option v-for="usage in pathUses" :key="usage">{{ usage }}</option></select></label>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 
+import { parseSpanTable, spanLimit } from '../adapters/spanRules';
 import { clearanceLabel, manualGap, supportDimension, type SupportReading } from '../adapters/supportClearance';
 import { pickPlane } from '../adapters/supportPlane';
 import { matchesModelSessions } from '../adapters/verifiedDependencies';
@@ -48,6 +49,28 @@ const adjusted=computed<SupportReading[]>(()=>{
     return [{...r,from,id:r.id+':layer',method:'trial' as const,kind:'含保温 · '+r.kind,value:r.value-delta}];
   });
 });
+const spanTableText = ref('');
+const spanConditions = ref({material:'', medium:'', condition:''});
+const spanTable = computed(() => {
+  try {
+    return {rows:parseSpanTable(spanTableText.value), error:''};
+  } catch(e) {
+    return {rows:[], error:e instanceof Error ? e.message : '跨度表无法读取'};
+  }
+});
+const spanStations=computed(()=>(data.value?.points??[]).map(({station})=>{
+  const d=station.tube?.diameter_evidence;
+  return {segment:station.segment,od:d?.source === 'catalogue' && d.catalogue_od_mm === station.tube?.outside_diameter_mm ? (d.catalogue_od_mm ?? undefined) : undefined};
+}));
+const spanLimits = computed(() => (data.value?.spans ?? []).map(span => {
+  const ods = spanStations.value.filter(p => p.segment === span.segment).map(p => p.od);
+  const rule = spanLimit(spanTable.value.rows, spanConditions.value, ods);
+  const diff = rule ? rule.maxSpan - span.distanceMm : undefined;
+  const summary = rule && diff !== undefined
+    ? '版本 ' + rule.revision + ' · 允许 ' + rule.maxSpan + ' mm · ' + (diff < 0 ? '超出 ' : '剩余 ') + Math.abs(diff).toFixed(2) + ' mm'
+    : '外径、工况或规则未唯一匹配，待核对。';
+  return {id:span.id, segment:span.segment, distanceMm:span.distanceMm, summary, risk:diff !== undefined && diff < 0};
+}));
 const current = computed(() => data.value?.points.find(p => p.station.attachment === selected.value));
 
 function parseMm(text: string) {
@@ -116,6 +139,8 @@ function reset(system = dimensionSystem.value) {
   data.value = undefined;
   selected.value = '';
   limit.value = '';
+  spanTableText.value='';
+  spanConditions.value={material:'',medium:'',condition:''};
 }
 watch([source, dimensionSystem, () => props.branch, () => modelUnitCompareActive?.value, () => snapshot.value.modelSessionsByDbnum],
   (_, [, previous]) => reset(previous), { flush: 'sync' });
@@ -199,6 +224,22 @@ async function inspect() {
     <p v-if="notice" role="status">{{ notice }}</p>
     <p v-if="data?.skipped">有 {{ data.skipped }} 个直段归属或坐标未核实，已跳过。</p>
     <template v-if="data && current">
+      <details v-if="data.spans.length" class="span-table">
+        <summary>项目跨度表试算</summary>
+        <p>每行依次粘贴版本、材质、介质、工况、最小外径、最大外径和允许跨度。使用逗号或制表符，尺寸为 mm，范围含两端。</p>
+        <textarea v-model="spanTableText" rows="3" aria-label="项目允许跨度表" />
+        <label>材质 <input v-model="spanConditions.material" /></label>
+        <label>介质 <input v-model="spanConditions.medium" /></label>
+        <label>工况 <input v-model="spanConditions.condition" /></label>
+        <p v-if="spanTable.error" role="alert">{{ spanTable.error }}</p>
+        <template v-else-if="spanTable.rows.length">
+          <p v-for="r in spanLimits" :key="r.id">
+            直段 {{ r.segment }} · {{ r.distanceMm.toFixed(2) }} mm
+            <strong :class="r.risk ? 'risk' : ''">{{ r.summary }}</strong>
+          </p>
+        </template>
+        <small>按同一直段已核实吊点的目录外径取最小适用跨度，只用于本次试算。</small>
+      </details>
       <label v-if="data.spans.length">间距上限试算（mm）
         <input v-model="limit" placeholder="按项目规定填写" inputmode="decimal" data-testid="support-limit" />
       </label>
@@ -271,4 +312,6 @@ input, select, label, .reading { display: block; width: 100%; margin-top: 4px; t
 small { display: block; overflow-wrap: anywhere; }
 p { margin: 4px 0; }
 .risk, [role="alert"] { color: #9a3412; }
+.span-table textarea { display:block; width:100%; border:1px solid #bacfdb; border-radius:4px; padding:5px; }
+.span-table strong { display:block; }
 </style>
