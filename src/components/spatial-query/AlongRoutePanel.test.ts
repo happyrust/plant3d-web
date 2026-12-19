@@ -1,0 +1,101 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { createApp, nextTick, ref, shallowRef } from 'vue';
+
+import { AlongRoutePanel } from './alongRouteView';
+
+const selected = ref('1_20');
+const paint = vi.fn();
+const compare = ref(false);
+const view = shallowRef({ replaceExternalSource: paint, viewport: { setHover: vi.fn() } });
+const fetchPage = vi.fn();
+const health = vi.fn();
+vi.mock('@/api/genModelV1Api', () => ({
+  genModelV1Health: () => health(),
+  genModelV1Fetch: (...args: unknown[]) => fetchPage(...args),
+}));
+vi.mock('@/composables/useSelectionStore', () => ({ useSelectionStore: () => ({ selectedRefno: selected }) }));
+vi.mock('@/composables/useSpatialQuery', () => ({ useSpatialQuery: () => ({ restoreScene: vi.fn() }) }));
+vi.mock('@/composables/useViewerContext', () => ({ useViewerContext: () => ({ modelUnitCompareActive: compare, dimensionSystem: view }) }));
+function page(exact: boolean) {
+  const hit = { kind: 'wall', target: exact ? '1_4' : '1_3', from: [0,0,0], to: [0,0,20], witness: exact ? 'closest-points' : 'bounds',
+    distance_mm: 20, intersects: false, spec: 5, noun: 'WALL', pending: false };
+  return { branch: '1_2', phase: exact ? 'exact' : 'preview', total: 1, snapshot: 's1', offset: 0, next: exact ? null : 0,
+    warnings: [], unit: 'mm', truncated: false, segments: [{ key: '1_20', order: 0, start: [0,0,0], end: [5,0,0],
+      noun: 'FTUB', readings: [hit,{...hit,target:'1_9',spec:0,pending:true}], warnings: [] }] };
+}
+let dispose: (() => void) | undefined;
+function mount() {
+  const el = document.createElement('div');
+  const app = createApp(AlongRoutePanel);
+  app.mount(el);
+  dispose = () => app.unmount();
+  return el;
+}
+afterEach(() => { dispose?.(); dispose = undefined; vi.clearAllMocks(); vi.useRealTimers(); selected.value = '1_20'; });
+it('自动预览后精算重新选择最近目标，分开待核实，清除图层', async () => {
+  vi.useFakeTimers();
+  health.mockResolvedValue({ capabilities: { branch_structure_clearance: true } });
+  fetchPage.mockResolvedValueOnce(page(false)).mockResolvedValueOnce(page(true));
+  const el = mount();
+  await vi.advanceTimersByTimeAsync(400);
+  await nextTick();
+  expect(fetchPage).toHaveBeenCalledTimes(2);
+  expect(el.textContent).toContain('1_4');
+  expect(el.textContent).not.toContain('1_3');
+  expect(el.textContent).not.toContain('1_9');
+  Array.from(el.querySelectorAll('button')).find(b => b.textContent?.includes('待核实项'))?.click();
+  await nextTick();
+  expect(el.textContent).toContain('1_9');
+  expect(paint.mock.calls[paint.mock.calls.length-1]?.[1]).toHaveLength(2);
+  dispose?.(); dispose = undefined;
+  expect(paint).toHaveBeenLastCalledWith('branch-structure', []);
+});
+it('旧后端不请求精算', async () => {
+  health.mockResolvedValue({});
+  const el = mount();
+  await vi.waitFor(() => expect(el.textContent).toContain('升级后端'));
+  expect(fetchPage).not.toHaveBeenCalled();
+});
+
+it('切换管道后旧精算回包不会重画，更改半径清空过期结果', async () => {
+  vi.useFakeTimers();
+  health.mockResolvedValue({ capabilities: { branch_structure_clearance: true } });
+  let finish!: (value: unknown) => void;
+  const old = new Promise(resolve => { finish = resolve; });
+  const fresh = (exact: boolean) => {
+    const r = page(exact);
+    r.branch = '1_55';
+    r.snapshot = 's3';
+    r.segments[0]!.readings[0]!.target = '2_77';
+    return r;
+  };
+  fetchPage.mockResolvedValueOnce(page(false)).mockReturnValueOnce(old)
+    .mockResolvedValueOnce(fresh(false)).mockResolvedValueOnce(fresh(true));
+  const el = mount();
+  await vi.advanceTimersByTimeAsync(380);
+  expect(el.textContent).toContain('1_3');
+  selected.value = '1_55';
+  await vi.advanceTimersByTimeAsync(380);
+  expect(el.textContent).toContain('2_77');
+  finish(page(true));
+  await vi.advanceTimersByTimeAsync(50);
+  expect(el.textContent).not.toContain('1_4');
+  const radius = el.querySelector<HTMLInputElement>('input[type=number]')!;
+  radius.value = '3200';
+  radius.dispatchEvent(new Event('input'));
+  await nextTick();
+  expect(el.textContent).not.toContain('2_77');
+  expect(paint).toHaveBeenLastCalledWith('branch-structure', []);
+});
+
+it('版本冲突后重新预览一次，重试失败时停止', async () => {
+  vi.useFakeTimers();
+  health.mockResolvedValue({ capabilities: { branch_structure_clearance: true } });
+  fetchPage.mockResolvedValueOnce(page(false)).mockRejectedValueOnce({status:409})
+    .mockResolvedValueOnce(page(false)).mockRejectedValueOnce({status:409});
+  const el = mount();
+  await vi.advanceTimersByTimeAsync(400);
+  expect(fetchPage).toHaveBeenCalledTimes(4);
+  expect(el.textContent).toContain('计算失败');
+  expect(el.textContent).not.toContain('1_3');
+});

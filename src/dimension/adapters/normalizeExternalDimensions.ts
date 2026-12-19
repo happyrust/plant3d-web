@@ -12,6 +12,7 @@ import type {
  */
 export type ExternalDimensionCategory = 'dimension' | 'annotation';
 export type ExternalDimensionSource =
+  | 'branch-structure'
   | 'bran-clearance'
   | 'clearance'
   | 'mbd'
