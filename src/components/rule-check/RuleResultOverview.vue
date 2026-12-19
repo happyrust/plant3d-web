@@ -8,14 +8,15 @@ import RuleFindingDetail from './RuleFindingDetail.vue';
 import type { UnifiedRuleResult } from '@/api/ruleCheckApi';
 import type { RuleViewSnapshot } from '@/utils/ruleCheckExport';
 
-import { ruleCheckReportUrl } from '@/api/ruleCheckRuns';
-import { useRuleCheck } from '@/composables/useRuleCheck';
+import { deltaSummary, hasCompleteRuleEvidence, ruleCheckReportUrl } from '@/api/ruleCheckRuns';
+import { parseScopeRefnoList, useRuleCheck } from '@/composables/useRuleCheck';
 import { countFor, highest, pendingCount, ruleKey, severityNames, severityOrder, useRuleResultNavigation, type ResultKind } from '@/composables/useRuleResultNavigation';
+import { useSelectionStore } from '@/composables/useSelectionStore';
 import { buildRuleCheckCsv, buildRuleCheckJson, formatExportTimestamp, triggerTextDownload } from '@/utils/ruleCheckExport';
 import { describeRuleCheckError, formatRuleCheckDuration } from '@/utils/ruleCheckResultView';
 import { coverageText, hasCoverageGap, ruleVerdict, runStatusLabels, storedVerdictLabel, verdictLabels } from '@/utils/ruleCheckVerdict';
 
-const emit = defineEmits<{ clear: []; rerun: []; manual: []; formal: []; catalog: [] }>();
+const emit = defineEmits<{ clear: []; rerun: []; delta: [changed: string[]]; manual: []; formal: []; catalog: [] }>();
 const store = useRuleCheck();
 const { state, summaryStats, coverageSummary, resultStatus, loadDetailPage, retryEngine } = store;
 const nav = useRuleResultNavigation(store);
@@ -27,6 +28,14 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let anchor: HTMLElement | null = null;
 let scrollTop = 0;
 const run = computed(() => state.formalRun);
+const selection = useSelectionStore();
+const changed = ref('');
+const changedIds = computed(() => [...new Set(parseScopeRefnoList(changed.value))]);
+const validChange = computed(() => changedIds.value.length && changedIds.value.every(id => /^[1-9]\d*_[1-9]\d*$/.test(id)));
+function fillChanges() {
+  changed.value = (selection.selectedRefnos?.value?.length
+    ? selection.selectedRefnos.value : [selection.selectedRefno.value]).filter(Boolean).join(' ');
+}
 const pagedLegacy = computed(() => !!run.value && !run.value.summary.rule_results?.length);
 const unknown = computed(() => state.batches.some(b => b.legacy));
 const fireColor = (row: UnifiedRuleResult) => {
@@ -143,6 +152,9 @@ function exportView(format: 'json' | 'csv') {
     omissionReason: summaryOnly ? 'summary_only' : pagedLegacy.value ? 'current_page' : trimmed.value ? 'preview_limit'
       : partial ? 'incomplete_run' : filtered ? 'view_filter' : undefined,
     rulePackRevision: state.batches[0]?.rulePackRevision, rulePackChecksum: state.batches[0]?.rulePackChecksum,
+    deltaSummary: run.value ? deltaSummary(run.value) : undefined,
+    baselineRunId: run.value?.delta_stats?.baseline_run_id,
+    watermarks: run.value?.watermarks,
     error: state.runError, categoryStatus: status.value,
   };
   const content = format === 'csv' ? buildRuleCheckCsv(violations, snapshot, summaryOnly ? rows : undefined) : buildRuleCheckJson({
@@ -169,6 +181,9 @@ function exportView(format: 'json' | 'csv') {
         {{ state.resultMode === 'quick' ? '快速检查' : '正式校验' }} · 共运行 {{ summaryStats.rulesRun }} 条
         <span v-if="!state.running"> · 用时 {{ formatRuleCheckDuration(state.runElapsedMs) }}</span>
       </div>
+      <p v-if="run?.delta_stats && !state.running" data-testid="rule-check-delta-summary" class="note">
+        {{ deltaSummary(run) }}<br />基线 {{ run.delta_stats.baseline_run_id || '未知' }} · 变更 {{ run.delta_stats.changed_count }} 件
+      </p>
       <button v-if="hint && !state.running" type="button" class="alert row" :data-testid="unknown && !failed.length && resultStatus !== 'cancelled' ? 'rule-check-legacy' : 'rule-check-incomplete-summary'"
         @click="gaps.length ? selectStatus('coverage') : openInfo = !openInfo">
         <TriangleAlertIcon class="icon" /><span>{{ hint }}</span><ChevronRight class="icon ml-auto" />
@@ -246,6 +261,26 @@ function exportView(format: 'json' | 'csv') {
       <button class="link" type="button" :disabled="state.loadingPage || !state.detailPage.offset" @click="loadDetailPage(Math.max(0, state.detailPage.offset - state.detailPage.limit))">上一页</button>
       <button class="link" type="button" :disabled="state.loadingPage || state.detailPage.offset + state.detailPage.count >= state.detailPage.total" @click="loadDetailPage(state.detailPage.offset + state.detailPage.count)">下一页</button>
     </div>
+    <details v-if="run?.durable && !state.running" class="extra" data-testid="rule-check-delta">
+      <summary class="row"><RotateCcw class="icon" />按变更构件复核<ChevronDown class="icon ml-auto" /></summary>
+      <div class="info">
+        <template v-if="hasCompleteRuleEvidence(run)">
+          <p>以当前批次为基线，沿用原规则与范围。请列出全部变更构件，条件不满足时服务会回退全量重算。</p>
+          <label class="block">变更构件编号
+            <textarea v-model="changed" class="block w-full rounded border p-1" rows="2" placeholder="多个编号用逗号或空格分隔" />
+          </label>
+          <p v-if="changed && !validChange" role="alert">请填写有效构件编号，不能直接使用隐式直管段。</p>
+          <div class="row">
+            <button type="button" class="link" @click="fillChanges">读取选中</button>
+            <button type="button" class="link" :disabled="!validChange" data-testid="rule-check-delta-run"
+              @click="emit('delta', changedIds)">
+              发起正式复核（{{ changedIds.length }}）
+            </button>
+          </div>
+        </template>
+        <p v-else>此批次覆盖不完整，无法用作增量基线。请按原范围重新校验。</p>
+      </div>
+    </details>
     <details v-if="state.resultMode" :open="openInfo" class="extra" @toggle="openInfo = ($event.target as HTMLDetailsElement).open">
       <summary data-testid="rule-check-warnings-toggle" class="row">
         <ClipboardList class="icon" />校验信息

@@ -6,6 +6,9 @@ import BranchPorts from './BranchPorts.vue';
 import type { ExternalDimensionRecord } from '../adapters/normalizeExternalDimensions';
 import type { LayoutResult } from '../kernel/types';
 
+import { branchEntry } from '@/clearance/access/accessKind';
+import { getGlobalSelectedRefno } from '@/composables/useSelectionStore';
+
 const props = defineProps<{
   records: readonly ExternalDimensionRecord[];
   subjects: ReadonlySet<string>;
@@ -103,6 +106,17 @@ watch(() => props.isolated, refno => {
 watch(() => props.subjects, subjects => {
   if (opened.value && !subjects.has(opened.value)) opened.value = null;
 });
+
+watch([branchEntry, branches], ([request, pipes]) => {
+  if (!request || !pipes.length) return;
+  expanded.value = true;
+  query.value = '';
+  const selected = getGlobalSelectedRefno()?.replace('/', '_');
+  const subject = props.isolated ?? pipes.find(p => p.refno === selected)?.refno
+    ?? (pipes.length === 1 ? pipes[0]?.refno : undefined);
+  if (subject) opened.value = subject;
+  branchEntry.value = undefined;
+}, { immediate: true });
 
 const matches = computed(() => {
   const needle = searchKey(query.value);

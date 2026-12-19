@@ -20,6 +20,11 @@ export type ExternalDimensionSource =
   | 'pipe-information'
   | 'branch-port'
   | 'equipment-nozzle'
+  | 'support-clearance'
+  | 'insulated-pipes'
+  | 'insulated-structure'
+  | 'insulated-passages'
+  | 'access-envelope'
   | 'xeokit-measurement'
   | 'grid';
 

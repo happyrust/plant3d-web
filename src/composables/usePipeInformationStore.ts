@@ -4,6 +4,7 @@ import type { ElementAttributesResponse, SpatialCenterlineResponse } from '@/api
 import type { PipeBendAngle, PipeInformationRecord, PipeInsulationRow, PipeMemberMaterial } from '@/dimension';
 
 import { genModelV1ElementAttributes, genModelV1ModelBounds, genModelV1SpatialCenterline, genModelV1TreeChildren } from '@/api/genModelV1Api';
+import { catalogueInsulation } from '@/clearance/insulation/insulation';
 import { createScopedResultPersistence } from '@/clearance/services/scopedResultPersistence';
 import { attributeText, buildPipeInformation, pipeAttribute, pipeInformationRefno, validatePipeInformationRecord } from '@/dimension';
 
@@ -166,7 +167,7 @@ export function usePipeInformationStore() {
       if (attributes.noun !== 'BRAN') throw new Error('请选择管道 BRAN；风管或其他构件请使用对应标注');
       const warnings: string[] = [];
       const [centerlineResult, boundsResult] = await Promise.allSettled([
-        genModelV1SpatialCenterline(refno), genModelV1ModelBounds(refno),
+        genModelV1SpatialCenterline(refno, { includeInsulation: true }), genModelV1ModelBounds(refno),
       ]);
       if (stamp !== sequence) return false;
       // The backend route rejects HVAC branches. Never annotate an unsupported
@@ -242,6 +243,13 @@ export function usePipeInformationStore() {
         const base = { refno: segment.refno, order: segment.order,
           boreMm: typeof bore === 'number' && Number.isFinite(bore) && bore > 0 ? bore : null,
           outsideDiameterMm: typeof od === 'number' && Number.isFinite(od) && od > 0 ? od : null };
+        if (segment.insulation != null) {
+          const thickness = catalogueInsulation(segment.insulation, centerline.source_version);
+          if (!thickness) return { ...base, para1Mm: null, status: 'unconfirmed', text: '保温厚度待核实',
+            source: segment.insulation.source || '无有效保温来源' };
+          return { ...base, para1Mm: null, thicknessMm: thickness.mm, status: 'read',
+            text: thickness.mm ? '径向厚度 ' + thickness.mm + ' mm' : '已核实裸管', source: thickness.source };
+        }
         const spec = insulationSpecs[index];
         if (!spec) return { ...base, para1Mm: null, status: 'unconfirmed', text: '成员属性未读到，保温未核实', source: memberMaterials[index]?.source ?? '' };
         if (!spec.ispe) return { ...base, para1Mm: null, status: 'none', text: '无保温规格', source: spec.source };

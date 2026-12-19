@@ -10,12 +10,12 @@ import type { ElementAttributesResponse, ElementPtsetResponse } from '@/api/genM
 import { toRefnoKey } from '@/utils/refnoKey';
 
 type ReadAttributes = (refno: string) => Promise<ElementAttributesResponse>;
-type Station = { attachment: string; hanger: string; point: Vec3; along: number };
+export type SupportStation = { attachment: string; hanger: string; point: Vec3; along: number };
 export type SupportSpan = {
   id: string;
   segment: number;
-  start: Station;
-  end: Station;
+  start: SupportStation;
+  end: SupportStation;
   distanceMm: number;
 };
 
@@ -46,9 +46,9 @@ async function verifiedHanger(branch: string, key: string, version: MbdV2SourceV
 
 // MBD 直段轴与 PTSET 位置的舍入位数不同。容差只用于检验点是否在轴线上。
 const onAxisMm = 0.05;
-export async function supportSpacings(
+export async function supportStations(
   branch: string, version: MbdV2SourceVersion, data: ElementPtsetResponse,
-  segments: readonly MbdV2Isoline[], read: ReadAttributes, signal: AbortSignal,
+  segments: readonly MbdV2Isoline[], read: ReadAttributes, signal: AbortSignal, includeSingles = true,
 ) {
   const members = checkedMembers(branch, version, data).filter(item => item?.noun === 'ATTA');
   const attachments = new Map(members.map(item => [toRefnoKey(item.refno), item]));
@@ -56,6 +56,7 @@ export async function supportSpacings(
     throw new Error('直段编号重复，无法核实支吊点归属');
   }
   if (attachments.size !== members.length) throw new Error('支管附件编号重复，不能确认支吊点归属');
+  const groups: { segment: number; stations: SupportStation[] }[] = [];
   const spans: SupportSpan[] = [];
   let skipped = 0;
   const ownerCount = new Map<string, number>();
@@ -63,7 +64,7 @@ export async function supportSpacings(
     const keys = segment.members.map(toRefnoKey).filter(k => attachments.has(k));
     for (const k of keys) ownerCount.set(k, (ownerCount.get(k) ?? 0) + 1);
     return { ...segment, keys };
-  }).filter(s => s.keys.length > 1);
+  }).filter(s => s.keys.length >= (includeSingles ? 1 : 2));
   const pending = [...new Set(candidates.flatMap(s => s.keys))];
   const links = new Map<string, string | null | undefined>();
   let cursor = 0;
@@ -90,7 +91,7 @@ export async function supportSpacings(
     const length = dir.length();
     if (!Number.isFinite(length) || length <= onAxisMm) { skipped++; continue; }
     dir.normalize();
-    const stations: Station[] = [];
+    const stations: SupportStation[] = [];
     let invalid = false;
     for (const key of keys) {
       const hanger = links.get(key);
@@ -112,6 +113,7 @@ export async function supportSpacings(
       skipped++;
       continue;
     }
+    if (stations.length) groups.push({ segment: index, stations });
     for (let i = 1; i < stations.length; i++) {
       const a = stations[i - 1]!, b = stations[i]!;
       spans.push({
@@ -120,6 +122,14 @@ export async function supportSpacings(
       });
     }
   }
+  return { groups, spans, skipped };
+}
+
+export async function supportSpacings(
+  branch: string, version: MbdV2SourceVersion, data: ElementPtsetResponse,
+  segments: readonly MbdV2Isoline[], read: ReadAttributes, signal: AbortSignal,
+) {
+  const { spans, skipped } = await supportStations(branch, version, data, segments, read, signal, false);
   return { spans, skipped };
 }
 

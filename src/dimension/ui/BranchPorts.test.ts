@@ -3,6 +3,8 @@ import { createApp, nextTick, shallowRef } from 'vue';
 
 import BranchPorts from './BranchPorts.vue';
 
+vi.mock('@/components/rule-check/ClearanceRuleActions.vue', () => ({ default: { template: '<span />' } }));
+
 const api = vi.hoisted(() => ({ load: vi.fn(), passages: vi.fn(), sleeves: vi.fn(), walls: vi.fn(), replace: vi.fn(), select: vi.fn(), focus: vi.fn(), current: vi.fn() }));
 const version = { dbnum: 7, sesno: 4, databases: [{ dbnum: 7, sesno: 4, db_type: 'DESI' }] };
 const source = () => ({ sources: [{ refno: '1_1', sourceVersion: version, designMillimetres: false,

@@ -11,6 +11,7 @@ import {
   type ClearanceModelVersion,
   type ClearanceRecord,
 } from '@/clearance/domain/clearanceRecord';
+import { insulationHistory } from '@/clearance/insulation/history';
 import {
   defaultClearanceService,
   type ClearanceService,
@@ -269,6 +270,7 @@ export function useClearanceStore() {
 
   /** 与 Viewer 的项目/库/任务/轮次/用户/节点/模型版本上下文绑定；旧请求不能写入新上下文。 */
   function bindPersistence(scope: string, storage: Pick<Storage, 'getItem' | 'setItem'> | null, allowCalculations = true) {
+    insulationHistory.bindPersistence(scope, storage, allowCalculations);
     if (calculationsAllowed !== allowCalculations) {
       recordEpoch += 1;
       pairRequests.clear();
@@ -326,6 +328,7 @@ export function useClearanceStore() {
   }
 
   function detachPersistence() {
+    insulationHistory.detachPersistence();
     persistRecords();
     persistenceScope = null;
     persistenceStorage = null;
@@ -380,6 +383,7 @@ export function useClearanceStore() {
   }
 
   function clearRecords() {
+    insulationHistory.clear();
     recordEpoch += 1;
     pendingComputations = 0;
     pairRequests.clear();
@@ -640,7 +644,7 @@ export function useClearanceStore() {
     acceptCenterlines,
     measurementGuard,
     canMeasure: () => calculationsAllowed,
-    invalidateInteractions: () => { interactionEpoch += 1; },
+    invalidateInteractions: () => { interactionEpoch += 1; insulationHistory.revision.value++; },
     pendingPairs: () => [...pairRequests.entries()].filter(([id, pair]) => id === clearanceRecordId(pair)),
     markStaleByModelSesno,
     setDerivedDimensionId,

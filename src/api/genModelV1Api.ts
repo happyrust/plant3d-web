@@ -3439,6 +3439,7 @@ export type SpatialClearanceGroupBy = 'target_groups' | 'noun';
 export type SpatialClearanceScope = 'all_loaded' | 'same_dbnum';
 
 export type GenModelV1SpatialNearestClearanceRequest = {
+  sourceInsulationMm?: number;
   /** 源构件，`a_b` / `a/b`。中心线模式必须是 BRAN（不是 → 422 `precondition`；库里没有 → 404）；`aabb` 模式任意有盒的构件 */
   sourceRefno: string;
   sourceMode?: SpatialClearanceSourceMode;
@@ -3580,7 +3581,7 @@ export type SpatialClearanceModelVersion = { dbnum: number; sesno: number };
 
 export type SpatialClearanceGeometryInputs = {
   outside_diameter_mm: number | null;
-  /** 中心线走廊不带保温：恒为 null（距离不扣保温） */
+  /** 手填的径向保温厚度，未指定时为 null */
   insulation_mm: number | null;
   /** 实际从距离里扣掉的源侧半径；没扣为 null */
   source_radius_mm: number | null;
@@ -3629,6 +3630,7 @@ function joinCsv(values: readonly (string | number)[] | undefined): string | und
 function spatialNearestClearanceQuery(req: GenModelV1SpatialNearestClearanceRequest): Record<string, QueryValue> {
   return {
     source_refno: toV1Refno(req.sourceRefno),
+    source_insulation_mm: req.sourceInsulationMm,
     source_mode: req.sourceMode,
     target_groups: joinCsv(req.targetGroups),
     structural_angle_deg: req.structuralAngleDeg,
@@ -3675,7 +3677,14 @@ export type PipeDiameterEvidence = {
   arrive_bore_mm: number | null;
 };
 
+export type SegmentInsulation = {
+  kind: 'bare' | 'attribute' | 'catalogue' | 'unknown';
+  thickness_mm: number | null;
+  source: string;
+};
+
 export type SpatialCenterlineSegment = {
+  insulation?: SegmentInsulation | null;
   refno: string;
   /** 成员序（`BranchMember.order`） */
   order: number;
@@ -3717,11 +3726,12 @@ export type SpatialCenterlineResponse = {
  */
 export function genModelV1SpatialCenterline(
   refno: string,
-  options?: GenModelV1RequestOptions,
+  options?: GenModelV1RequestOptions & { includeInsulation?: boolean },
 ): Promise<SpatialCenterlineResponse> {
+  const { includeInsulation, ...request } = options ?? {};
   return genModelV1Fetch<SpatialCenterlineResponse>('/api/v1/spatial/centerline', {
-    ...options,
-    query: { refno: toV1Refno(refno) },
+    ...request,
+    query: { refno: toV1Refno(refno), include_insulation: includeInsulation || undefined },
   });
 }
 
@@ -3934,9 +3944,11 @@ export type GenModelV1PipeClearanceRequest = {
   /** 保温厚（mm，0..1000）；缺省不扣 */
   sourceInsulationMm?: number;
   targetInsulationMm?: number;
+  includeInsulation?: boolean;
 };
 
 export type PipeClearanceSegment = {
+  insulation?: SegmentInsulation | null;
   refno: string;
   order: number;
   start: SpatialPosition;
@@ -3999,6 +4011,7 @@ export function genModelV1PipeClearance(
       target_refno: toV1Refno(req.targetRefno),
       source_segment: req.sourceSegment,
       target_segment: req.targetSegment,
+      include_insulation: req.includeInsulation || undefined,
       source_insulation_mm: req.sourceInsulationMm,
       target_insulation_mm: req.targetInsulationMm,
     },

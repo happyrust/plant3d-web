@@ -3,9 +3,12 @@ import { computed, ref } from 'vue';
 
 import { Copy, Crosshair, ScanEye } from 'lucide-vue-next';
 
+import RuleDraftAction from './RuleDraftAction.vue';
+
 import type { UnifiedRuleViolation } from '@/api/ruleCheckApi';
 
 import { classifyViolationOverlayCategory, RULE_CHECK_OVERLAY_PALETTE } from '@/composables/useRuleCheckOverlay';
+import { clearanceRefs } from '@/utils/ruleCheckClearance';
 import { hasViolationDisplayMetrics, resolveRuleViolationUnit, violationGapLabel } from '@/utils/ruleCheckResultView';
 
 const props = defineProps<{
@@ -13,6 +16,8 @@ const props = defineProps<{
   busy: boolean;
   notice: string;
   isolated: boolean;
+  runId?: string;
+  packRevision?: number;
 }>();
 defineEmits<{ locate: [isolate: boolean] }>();
 
@@ -29,6 +34,21 @@ const points = computed(() => {
   if (props.item.accuracy !== 'exact' || !w) return [];
   const values = [w.source_point, w.target_point];
   return values.every(p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite)) ? values : [];
+});
+const memberIds = computed(() => clearanceRefs([props.item.sourceLabel, props.item.targetLabel, ...props.item.highlightRefnos]));
+const description = computed(() => {
+  const item = props.item;
+  return [
+    [item.ruleId, item.requirement, props.packRevision == null ? '' : '规则包 v' + props.packRevision,
+      props.runId ? '批次 ' + props.runId : '快速检查', item.fingerprint].filter(Boolean).join(' · '),
+    item.pendingReason ? '待复核 ' + item.pendingReason : item.detail,
+    hasViolationDisplayMetrics(item) ? [
+      Number.isFinite(item.measuredMm) ? '测量值 ' + item.measuredMm + ' ' + unit.value : '',
+      Number.isFinite(item.thresholdMm) ? '阈值 ' + item.thresholdMm + ' ' + unit.value : '',
+      Number.isFinite(item.marginMm) ? '裕度 ' + item.marginMm + ' ' + unit.value : '',
+    ].filter(Boolean).join(' · ') : '',
+    points.value[1] ? '目标测点 XYZ（mm）' + points.value[1].join(' / ') : '',
+  ].filter(Boolean).join('\n');
 });
 const copied = ref('');
 async function copyRefs() {
@@ -59,6 +79,8 @@ async function copyRefs() {
           <ScanEye />{{ isolated ? '取消隔离' : '隔离显示' }}
         </button>
       </div>
+      <RuleDraftAction v-if="memberIds.length" :disabled="busy" :title="item.title" :detail="description"
+        :refnos="memberIds" :point-mm="points[0]" class="mt-2" />
       <p v-if="notice" role="status" class="notice">{{ notice }}</p>
     </section>
     <section data-testid="rule-check-evidence">
