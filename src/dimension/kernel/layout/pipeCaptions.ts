@@ -162,7 +162,8 @@ export function placePipeCaptions(
   for (const indices of groups) {
     if (indices.length < 2) continue;
     const members = indices.map(i => layouts[i]!);
-    if (members.every(m => onScreen(m.labelBounds, viewport) && !obstructedByControl(m))) continue;
+    const conflict = members.some((m,i) => members.slice(i+1).some(n => rectsOverlap(m.labelBounds,n.labelBounds)));
+    if (!conflict && members.every(m => onScreen(m.labelBounds, viewport) && !obstructedByControl(m))) continue;
     const fitted = compactAngle(members, ctx, viewport, grid, new Set(members), obstacles.overlays, true);
     fitted?.forEach((item, n) => replace(indices[n]!, item));
   }

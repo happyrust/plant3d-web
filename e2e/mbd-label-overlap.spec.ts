@@ -211,6 +211,7 @@ async function collectTier(page: Page, scale: number | null, base: Camera | null
       .map(layout => ({ id: layout.dimensionId as string, r: layout.labelBounds }))
       .filter(entry => entry.r && entry.r.width > 0 && entry.r.height > 0);
     let overlaps = 0;
+    let visibleOverlaps = 0;
     const overlapPairs: string[] = [];
     for (let i = 0; i < rects.length; i += 1) {
       for (let j = i + 1; j < rects.length; j += 1) {
@@ -220,6 +221,9 @@ async function collectTier(page: Page, scale: number | null, base: Camera | null
         const h = Math.min(a.r.y + a.r.height, b.r.y + b.r.height) - Math.max(a.r.y, b.r.y);
         if (w > 1 && h > 1) {
           overlaps += 1;
+          const visibleW = Math.min(a.r.x + a.r.width, b.r.x + b.r.width, width) - Math.max(a.r.x, b.r.x, 0);
+          const visibleH = Math.min(a.r.y + a.r.height, b.r.y + b.r.height, height) - Math.max(a.r.y, b.r.y, 0);
+          if (visibleW > 1 && visibleH > 1) visibleOverlaps++;
           if (overlapPairs.length < 60) overlapPairs.push(`${a.id} x ${b.id}`);
         }
       }
@@ -256,7 +260,7 @@ async function collectTier(page: Page, scale: number | null, base: Camera | null
       tagCount: explicit.filter(record => record.layout.tag).length,
       nonFinite,
       nonFiniteIds: [...nonFiniteIds],
-      overlaps,
+      overlaps, visibleOverlaps,
       overlapPairs,
       // Compare against the strokes from this same published frame, before
       // changing the camera or waiting for another browser paint.
@@ -354,6 +358,7 @@ test.describe('mbd label overlap', () => {
           overlapHidden: tier.overlapHidden,
           nonFinite: tier.nonFinite,
           overlaps: tier.overlaps,
+          visibleOverlaps: tier.visibleOverlaps,
         }]));
         console.log(`[mbd-label-overlap] ${refno} ${mode} ${JSON.stringify(brief)} perf=${JSON.stringify(perf.map(entry => entry && ({
           layoutP95: entry.layoutMs?.p95,
