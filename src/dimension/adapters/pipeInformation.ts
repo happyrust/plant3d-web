@@ -15,7 +15,7 @@ export type PipeBendArc = { refno: string; noun: string; angleDeg: number | null
 /** `none` = the segment has no ISPE (uninsulated); `para1Mm` is the selected INSU component's PARA[1], meaning unconfirmed. */
 export type PipeInsulationRow = {
   refno: string; order: number; boreMm: number | null; outsideDiameterMm: number | null; para1Mm: number | null;
-  status: PipeInformationField['status'] | 'none'; text: string; source: string;
+  thicknessMm?: number; status: PipeInformationField['status'] | 'none'; text: string; source: string;
 };
 export type PipeSegmentElevation = {
   refno: string; order: number; slope: 'horizontal' | 'vertical' | 'sloped'; startZ: number; endZ: number;
@@ -147,6 +147,12 @@ export function buildPipeInformation(input: {
   const sized = straightElevations.filter(item => item.topMm !== null);
   const topBottomText = sized.length ? `管顶最高 ${mm(Math.max(...sized.map(item => item.topMm!)))}，管底最低 ${mm(Math.min(...sized.map(item => item.bottomMm!)))}（${sized.length}/${straightElevations.length}段）` : null;
   const insulationRows = input.insulationRows;
+  const resolved = insulationRows?.filter(row => row.thicknessMm !== undefined && row.status === 'read') ?? [];
+  const resolvedSizes = resolved.flatMap(row => {
+    const segment = memberDiameters.find(s => s.refno === row.refno && s.order === row.order);
+    if (segment?.source !== 'catalogue' || segment.outsideDiameterMm !== row.outsideDiameterMm || !row.outsideDiameterMm) return [];
+    return [row.outsideDiameterMm + 2 * row.thicknessMm!];
+  });
   const insulated = insulationRows?.filter(row => row.para1Mm !== null) ?? [];
   const rangeOf = (values: number[]) => `${mm(Math.min(...values))}${Math.max(...values) !== Math.min(...values) ? ` ～ ${mm(Math.max(...values))}` : ''}`;
   const paraText = insulated.length ? `PARA[1] ${[...new Set(insulated.map(row => mm(row.para1Mm!)))].join('、')}（${insulated.length}/${insulationRows!.length}段，含义待确认）` : null;
@@ -170,7 +176,13 @@ export function buildPipeInformation(input: {
       memberDiameters.length && memberDiameters.every(member => member.source === 'catalogue') ? 'read' : 'unconfirmed'),
     field('material', '业务材质', input.material?.text ?? attributeText(attrs, 'MATN'), input.material?.source ?? `${source}:MATN/MATR`, input.material?.status ?? 'read'),
     field('insulation', '保温规格', attributeText(attrs, 'ISPE'), `${source}:ISPE（规格参考号）`),
-    ...(insulationRows?.some(row => row.status !== 'none') ? [
+    ...(resolved.length ? [
+      field('insulation-thickness', '已核实径向厚度', rangeOf(resolved.map(row => row.thicknessMm!))
+        + '（' + resolved.length + '/' + insulationRows!.length + ' 段）', '以同版本中心线的各段保温来源为准，未核实段不折算为 0'),
+      field('insulated-outer-diameter', '含保温设计外径',
+        resolvedSizes.length ? rangeOf(resolvedSizes) : null, '各段外径加两倍径向厚度，未确认保温实体边界', 'derived'),
+    ] : []),
+    ...(insulationRows?.some(row => row.status !== 'none' && row.thicknessMm === undefined) ? [
       field('insulation-parameter', '保温参数', paraText,
         '各段 ISPE（隐式直管取 BRAN 或上游成员）按 BRAN TEMP 与该段通径逐级选取保温规格行，读 GTYP INSU 目录件 PARA[1]', 'unconfirmed'),
       field('insulated-od', '含保温外径参考', insulatedOdText,
@@ -254,6 +266,7 @@ export function validatePipeInformationRecord(value: unknown): PipeInformationRe
   if (record.insulationRows !== undefined && (!Array.isArray(record.insulationRows) || !record.insulationRows.every(row => row
     && [row.refno, row.text, row.source].every(value => typeof value === 'string') && Number.isSafeInteger(row.order)
     && ['read', 'derived', 'missing', 'unconfirmed', 'none'].includes(row.status)
+    && (row.thicknessMm === undefined || (Number.isFinite(row.thicknessMm) && row.thicknessMm >= 0 && row.thicknessMm <= 1000))
     && [row.boreMm, row.outsideDiameterMm, row.para1Mm].every(value => value === null || (typeof value === 'number' && Number.isFinite(value))))))
     throw new Error('保温选取保存格式无效');
   return { ...record, memberDiameters: record.memberDiameters ?? [], stale: true };

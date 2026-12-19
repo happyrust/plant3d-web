@@ -23,8 +23,10 @@ import { pipeClearanceLeavesText } from '@/clearance/adapters/pipeDistanceRecord
 import { PIPE_ROW_NOMINAL_CONTACT_TOLERANCE_MM, pipeRowPairKey, pipeRowValueText } from '@/clearance/adapters/pipeRowRecords';
 import { isFormalPipeRowGroup, pipeSectionLevels, type PipeRowGroup, type PipeRowMember } from '@/clearance/domain/pipeRowGeometry';
 import { pipeRowGapEstimated, type PipeRowSideOd } from '@/clearance/domain/pipeRowTypes';
+import InsulationPanel from '@/clearance/insulation/InsulationPanel.vue';
 import { useClearanceStore } from '@/clearance/stores/useClearanceStore';
 import { clampedNumberInput, positiveMmInput } from '@/components/pipe-distance/numberInput';
+import ClearanceRuleActions from '@/components/rule-check/ClearanceRuleActions.vue';
 import { computationMethodLabel, computationWarningsText } from '@/composables/measurementMethodLabel';
 import { parseTubeKey } from '@/composables/spatialTree';
 import {
@@ -1060,6 +1062,8 @@ function onResultRowHover(id: string | null) {
           }}
         </p>
       </div>
+      <InsulationPanel :branches="store.selectedBranRefnos.value" :radius="store.maxDistance.value"
+        :groups="isRowMode ? (rowPreview?.groups ?? []) : undefined" :displayed="store.showAnnotations.value" />
       <div class="m-section">
         <template v-if="isRowMode">
           <div class="m-field">
@@ -1406,6 +1410,12 @@ function onResultRowHover(id: string | null) {
           <details v-if="resultDetails.get(record.id)" class="m-inline-fold" @toggle="revealDetail" @click.stop>
             <summary>测量依据</summary>
             <p class="pipe-detail">{{ resultDetails.get(record.id) }}</p>
+            <ClearanceRuleActions v-if="record.snapshot && record.status === 'current' && record.pipeRow?.metric !== 'center-distance'"
+              :source="record.provenance.source.refno || record.inputs.sourceRefno"
+              :target="record.provenance.target.refno || record.inputs.targetRefno"
+              :measured-mm="record.snapshot.distanceM * 1000"
+              :basis="record.provenance.method === 'surface-to-surface' ? 'mesh' : 'estimate'"
+              :label="metricLabel(record)" :rule-ids="['layout-005','hyd-001-4','hyd-001-5']" />
           </details>
         </div>
       </div>

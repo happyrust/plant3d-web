@@ -110,6 +110,10 @@
       <p v-if="computeState.error" class="m-error" role="alert">{{ computeState.error }}</p>
     </form>
 
+    <InsulationPanel :branches="[computeState.suppoRefno]" :radius="Number(computeState.searchRadius || 5000)"
+      :structure="{ category: computeState.structureCategory, nouns: computeState.targetNouns,
+                    exclude: computeState.excludeNouns, angle: Number(computeState.structuralAngleDeg || 5) }"
+      :displayed="true" />
     <div class="m-section" data-testid="bran-inspect-block">
       <div class="m-actions">
         <button type="button"
@@ -280,6 +284,10 @@
         class="m-inline-fold" data-testid="bran-verified-position">
         <summary>精算落点（设计坐标，mm）</summary>
         <p class="m-help" style="white-space: pre-line">{{ row.positionText }}</p>
+        <ClearanceRuleActions v-if="computeState.queriedSourceRefno && !row.parallel && !computeState.failedKeys.includes(row.candidateKey ?? '')"
+          :source="computeState.queriedSourceRefno" :target="row.refno" :measured-mm="row.distanceMm ?? undefined"
+          :basis="row.approximate ? 'estimate' : 'mesh'" label="管道与结构净距"
+          :rule-ids="['layout-001','hyd-001-2']" />
       </details>
       <div class="m-actions">
         <button v-if="row.candidateKey && !row.parallel"
@@ -324,8 +332,10 @@ import { ArrowRight, Check, Loader2 } from 'lucide-vue-next';
 import type { SpatialComputeResultRow } from '@/composables/useSpatialCompute';
 
 import { branAnnotationPointsMm } from '@/clearance/adapters/branClearanceEvidence';
+import InsulationPanel from '@/clearance/insulation/InsulationPanel.vue';
 import { summarizeClearanceWarnings } from '@/clearance/services/clearanceContract';
 import { useClearanceStore } from '@/clearance/stores/useClearanceStore';
+import ClearanceRuleActions from '@/components/rule-check/ClearanceRuleActions.vue';
 import { deliveryUnitSceneRefnos } from '@/composables/deliveryUnitScene';
 import { confirmSpatialLoad } from '@/composables/spatialBatch';
 import { useGetWorkMeasurementSync } from '@/composables/useGetWorkMeasurementSync';
