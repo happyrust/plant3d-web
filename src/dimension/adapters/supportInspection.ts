@@ -183,7 +183,7 @@ export async function inspectSupportFaces(
       } : row);
     }
     guard.assertCurrent();
-    return { structure, leaves, rows: accepted, skipped: section.length - accepted.length, capped: !nearest };
+    return { structure, leaves, parts: model, rows: accepted, skipped: section.length - accepted.length, capped: !nearest };
   } finally {
     guard.dispose();
   }

@@ -6,7 +6,7 @@ import type { ExternalDimensionRecord } from '@/dimension';
 import { toRefnoKey } from '@/utils/refnoKey';
 
 export type Thickness = Readonly<{ mm: number; source: string }>;
-export type Mode = 'bare' | 'auto' | 'manual' | 'mesh';
+export type Mode = 'bare' | 'auto' | 'manual' | 'mesh' | 'coating';
 export type Position = [number, number, number];
 export type InsulatedReading = Readonly<{
   id: string;
@@ -17,7 +17,7 @@ export type InsulatedReading = Readonly<{
   to: Position;
   bareMm: number | null;
   gapMm: number;
-  basis: '直管名义间隔' | '连排截面' | '结构名义间隔' | '管端下界' | '指定实体净距' | '孔壁名义间隔' | '共孔管间下界' | '套管余量下界';
+  basis: '直管名义间隔' | '连排截面' | '结构名义间隔' | '管端下界' | '指定实体净距' | '管件外扩下界' | '孔壁名义间隔' | '共孔管间下界' | '套管余量下界';
   trial: boolean;
   evidence: string;
 }>;
@@ -149,7 +149,7 @@ export function pairReading(a: Run, b: Run, trial: boolean, section?: {
 }
 
 export function readingText(row: InsulatedReading) {
-  const value = row.basis === '共孔管间下界' || row.basis === '套管余量下界' || row.basis === '管端下界'
+  const value = row.basis === '管件外扩下界' || row.basis === '共孔管间下界' || row.basis === '套管余量下界' || row.basis === '管端下界'
     ? Math.floor(row.gapMm * 100) / 100 : row.gapMm;
   return (row.trial ? '试算 · ' : '') + row.basis + ' ' + value.toFixed(2) + ' mm' + (value < 0.01 ? ' · 需复核' : '');
 }

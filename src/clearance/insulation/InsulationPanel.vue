@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 
+import { coatingReading } from './coating';
 import { insulationHistory as history } from './history';
 import { measurePairs, meshReading, type Batch } from './insulatedPairs';
 import InsulatedResults from './InsulatedResults.vue';
@@ -32,11 +33,13 @@ const request = shallowRef<AbortController>();
 const origin = computed(() => props.structure ? 'insulated-structure' : 'insulated-pipes');
 const title = computed(() => props.structure ? '结构' : props.groups ? '连排' : props.branches.length === 1 ? '周边' : '管间');
 const manual = computed(() => mode.value === 'manual');
-const mesh = computed(() => mode.value === 'mesh');
+const coating=ref(['0','0','0','0']);
+const coatingLabels=['源侧保温','源侧伴热外凸','目标保温','目标伴热外凸'];
+const mesh = computed(() => mode.value === 'mesh'||mode.value==='coating');
 const active = computed(() => expanded.value && mode.value !== 'bare' && !modelUnitCompareActive?.value && history.allowed.value);
 const key = computed(() => JSON.stringify([origin.value, title.value, mode.value, props.branches,
   props.radius, props.structure, props.groups?.map(g => g.key),
-  manual.value ? [left.value, right.value] : mesh.value ? [sourceMesh.value, targetMesh.value] : null]));
+  manual.value ? [left.value, right.value] : mesh.value ? [sourceMesh.value, targetMesh.value,coating.value] : null]));
 
 function clear() {
   request.value?.abort();
@@ -46,10 +49,16 @@ function clear() {
 }
 
 const off = subscribeGenModelV1GenerationChange(clear);
+watch(mode, (to, from) => {
+  if (from === 'mesh' || from === 'coating' || to === 'mesh' || to === 'coating') {
+    sourceMesh.value = targetMesh.value = '';
+    coating.value = ['0','0','0','0'];
+  }
+}, { flush: 'sync' });
 watch([key, active, dimensionSystem, history.revision, measurementSceneRevision, () => props.groups], clear, { flush: 'sync' });
 watch(history.revision, () => {
   left.value = right.value = sourceMesh.value = targetMesh.value = '';
-  mode.value = 'bare';
+  mode.value = 'bare';coating.value=['0','0','0','0'];
 }, { flush: 'sync' });
 onBeforeUnmount(() => { clear(); off(); });
 
@@ -71,7 +80,8 @@ async function measure() {
     const branches = props.branches.map(toRefnoKey);
     let batch: Batch;
     if (mesh.value) {
-      batch = { rows: [await meshReading(sourceMesh.value, targetMesh.value, signal)], notes: [] };
+      const bare=await meshReading(sourceMesh.value,targetMesh.value,signal);
+      batch = { rows: [mode.value==='coating'?coatingReading(bare,coating.value):bare], notes: [] };
     } else if (props.structure) {
       const { measureStructure } = await import('./insulatedStructure');
       guard.assertCurrent();
@@ -83,7 +93,7 @@ async function measure() {
     const rows = batch.rows.map(row => ({ ...row, id: origin.value + ':' + mode.value + ':' + row.id }))
       .sort((a, b) => a.gapMm - b.gapMm);
     result.value = { rows, notes: [...new Set(batch.notes)] };
-    history.save(key.value, title.value + ' · ' + (mesh.value ? '指定实体' : manual.value ? '手填试算' : '按管段读取'), rows, result.value.notes);
+    history.save(key.value, title.value + ' · ' + (mode.value==='coating'?'管件外扩试算':mesh.value ? '指定实体' : manual.value ? '手填试算' : '按管段读取'), rows, result.value.notes);
   } catch (cause) {
     if (!controller.signal.aborted) error.value = cause instanceof Error ? cause.message : '读取失败，请重试。';
   } finally {
@@ -105,13 +115,18 @@ async function measure() {
           <option value="auto">含保温 · 按管段读取</option>
           <option value="manual">手填试算</option>
           <option value="mesh">已建保温实体</option>
+          <option value="coating">裸管件保温及伴热外扩试算</option>
         </select>
       </label>
       <p v-if="mode === 'bare'" class="m-help">沿用原检测结果。核对保温时另列读数。</p>
       <template v-else-if="mesh">
-        <label class="m-field">保温实体编号<input v-model="sourceMesh" placeholder="构件编号" data-testid="insulation-mesh-source" /></label>
+        <label class="m-field">{{ mode==='coating'?'裸管件编号':'保温实体编号' }}<input v-model="sourceMesh" placeholder="构件编号" data-testid="insulation-mesh-source" /></label>
         <label class="m-field">目标实体编号<input v-model="targetMesh" placeholder="构件编号" data-testid="insulation-mesh-target" /></label>
-        <p class="m-help">按指定两实体的实际表面测量。请确认编号对应的实体，不再扣减厚度。</p>
+        <template v-if="mode==='coating'">
+          <label v-for="(label,i) in coatingLabels" :key="label" class="m-field">{{ label }} mm<input v-model="coating[i]" inputmode="decimal" /></label>
+          <p class="m-help">仅选未建保温的弯头、三通、法兰、阀门等。伴热输入超出原外表面的最大径向值，各方向等量外扩，不能判定实际干涉。</p>
+        </template>
+        <p v-else class="m-help">按指定两实体的实际表面测量。请确认编号对应的实体，不再扣减厚度。</p>
       </template>
       <template v-else>
         <template v-if="manual">

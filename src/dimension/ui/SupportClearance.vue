@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 
 import { clearanceLabel, manualGap, supportDimension, type SupportReading } from '../adapters/supportClearance';
+import { pickPlane } from '../adapters/supportPlane';
 import { matchesModelSessions } from '../adapters/verifiedDependencies';
 
 import type { inspectSupportFaces, inspectSupports } from '../adapters/supportInspection';
@@ -12,7 +13,7 @@ import { showModelByRefnosWithAck, useViewerContext } from '@/composables/useVie
 import { toRefnoKey } from '@/utils/refnoKey';
 
 const props = defineProps<{ branch: string }>();
-const { dimensionSystem, modelUnitCompareActive } = useViewerContext();
+const { viewerRef, dimensionSystem, modelUnitCompareActive } = useViewerContext();
 const { snapshot } = useMbdDiagnosticsStore();
 const source = computed(() => snapshot.value.sources.find(s => !s.loadError && !s.deleted && !s.deduplicatedInto
   && toRefnoKey(s.subject?.refno ?? s.refno) === props.branch));
@@ -63,7 +64,26 @@ const manual = computed(() => {
   const z = parseMm(elevation.value);
   return current.value && z !== undefined ? manualGap(current.value.station, z) : undefined;
 });
+const picked=shallowRef<SupportReading>();
+const stop=shallowRef<()=>void>();
+function endPick(){
+  stop.value?.();
+  stop.value=undefined;
+}
+function startPick(){
+  if(stop.value){endPick();notice.value='';return;}
+  if(!viewerRef.value||!current.value||!faces.value?.parts?.length)return;
+  notice.value='仅拾取当前核对的支架零件，请点击吊点正下方的水平面，Esc 取消。';
+  stop.value=pickPlane(viewerRef.value,current.value.station,faces.value.parts,row=>{
+    stop.value=undefined;
+    if(!row){notice.value='已取消或未核实吊点下方的有限水平面。';return;}
+    picked.value=row;
+    notice.value='点选面标高 '+row.to[2].toFixed(2)+' mm，支承关系需确认。';
+    show(row,false);
+  });
+}
 const readings = computed(() => [
+  ...(picked.value ? [picked.value] : []),
   ...adjusted.value, ...(manual.value ? [manual.value] : []), ...(faces.value?.rows ?? []), ...(current.value?.axial ?? []),
 ]);
 
@@ -76,6 +96,7 @@ function erase(system = dimensionSystem.value) {
 }
 
 function clearReadings(system = dimensionSystem.value) {
+  endPick();picked.value=undefined;
   busy.value?.abort();
   busy.value = undefined;
   erase(system);
@@ -98,6 +119,7 @@ function reset(system = dimensionSystem.value) {
 }
 watch([source, dimensionSystem, () => props.branch, () => modelUnitCompareActive?.value, () => snapshot.value.modelSessionsByDbnum],
   (_, [, previous]) => reset(previous), { flush: 'sync' });
+if(viewerRef)watch(viewerRef,()=>{endPick();picked.value=undefined;erase();},{flush:'sync'});
 onBeforeUnmount(() => reset());
 watch([elevation,layer], () => { if (active.value?.method === 'trial') erase(); }, { flush: 'sync' });
 
@@ -221,6 +243,9 @@ async function inspect() {
         <p v-if="faces && (layerMm===undefined || layerMm<0 || layerMm>1000)" role="alert">保温厚度应在 0 至 1000 mm 内。</p>
         <p v-if="faces?.capped">网格对数过多，未核实整段最近点。请指定零件复核。</p>
         <p v-if="faces?.skipped">有 {{ faces.skipped }} 项测点或版本未核实，已跳过。</p>
+        <button v-if="faces?.parts?.length" type="button" :disabled="!!busy" @click="startPick">
+          {{ stop?'取消点选':'点选支承面' }}
+        </button>
         <label>支承面设计标高试算（mm）
           <input v-model="elevation" :disabled="!!busy" inputmode="decimal" placeholder="输入标高 Z" data-testid="support-level" />
         </label>
@@ -228,7 +253,7 @@ async function inspect() {
         <button v-for="row in readings" :key="row.id" class="reading" type="button" :aria-pressed="active?.id === row.id"
           :data-support-reading="row.id" :disabled="!!busy" @click="show(row)">
           <span :class="row.value < -0.5 ? 'risk' : ''">{{ clearanceLabel(row) }}</span>
-          <small>{{ row.id.endsWith(':layer') ? '外加保温试算，支承面待核实' : row.method === 'trial' ? '目录外径推算，支承面待核实' : row.method === 'mesh' ? '零件' : '管件' }} {{ row.target }}</small>
+          <small>{{ row.id.includes(':picked:') ? '点选水平面 · 试算' : row.id.endsWith(':layer') ? '外加保温试算，支承面待核实' : row.method === 'trial' ? '目录外径推算，支承面待核实' : row.method === 'mesh' ? '零件' : '管件' }} {{ row.target }}</small>
         </button>
       </template>
       <p v-else>未找到唯一包含吊点的直管管身，仅显示已核实的吊点间距。</p>
