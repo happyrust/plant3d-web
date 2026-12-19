@@ -29,7 +29,7 @@ export type SleeveClearance = Readonly<{
 
 const xyz = (p: SpatialPosition): Vec3 => [p.x, p.y, p.z];
 
-function diameter(s: SpatialCenterlineSegment, isolines: readonly MbdV2Isoline[]) {
+export function segmentDiameter(s: SpatialCenterlineSegment, isolines: readonly MbdV2Isoline[]) {
   const evidence = s.diameter_evidence, od = s.outside_diameter_mm;
   if (!od || !Number.isFinite(od) || od <= 0 || evidence?.source !== 'catalogue'
     || evidence.catalogue_od_mm !== od) return;
@@ -99,7 +99,7 @@ export async function sleeveClearances(branch: string, version: MbdV2SourceVersi
           for (const s of nearby) {
             const pass = sleeve.pass(xyz(s.start), xyz(s.end));
             if (!pass) continue;
-            const pipeOd = diameter(s, isolines);
+            const pipeOd = segmentDiameter(s, isolines);
             if (!pipeOd) { skipped++; continue; }
             found.push({ ...pass, center: sleeve.center, pipeOd, sleeveId: size.sleeveId, length: size.length,
               fit, wall: w.refno, segment: s.refno, id: 'sleeve:' + branch + ':' + fit + ':' + s.order });

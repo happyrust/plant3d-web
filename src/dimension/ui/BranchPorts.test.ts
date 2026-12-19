@@ -3,7 +3,7 @@ import { createApp, nextTick, shallowRef } from 'vue';
 
 import BranchPorts from './BranchPorts.vue';
 
-const api = vi.hoisted(() => ({ load: vi.fn(), sleeves: vi.fn(), walls: vi.fn(), replace: vi.fn(), select: vi.fn(), focus: vi.fn(), current: vi.fn() }));
+const api = vi.hoisted(() => ({ load: vi.fn(), passages: vi.fn(), sleeves: vi.fn(), walls: vi.fn(), replace: vi.fn(), select: vi.fn(), focus: vi.fn(), current: vi.fn() }));
 const version = { dbnum: 7, sesno: 4, databases: [{ dbnum: 7, sesno: 4, db_type: 'DESI' }] };
 const source = () => ({ sources: [{ refno: '1_1', sourceVersion: version, designMillimetres: false,
   isolines: [{ index: 0, members: ['1_2', '1_3'], od_mm: 20, cheight_mm: 1 }] }] });
@@ -19,6 +19,10 @@ vi.mock('@/api/genModelV1Api', () => ({ genModelV1ElementPtset: api.load }));
 vi.mock('../adapters/sleeveClearance', async importOriginal => ({
   ...await importOriginal<typeof import('../adapters/sleeveClearance')>(),
   sleeveClearances: api.sleeves,
+}));
+vi.mock('../adapters/wallPassages', async importOriginal => ({
+  ...await importOriginal<typeof import('../adapters/wallPassages')>(),
+  wallPassages: api.passages,
 }));
 vi.mock('../adapters/wallCrossing', () => ({
   wallCrossings: api.walls,
@@ -249,5 +253,62 @@ describe('临时支口定位', () => {
     await nextTick();
     expect(api.replace).not.toHaveBeenCalled();
     expect(host.querySelector('[data-sleeve]')).toBeNull();
+  });
+
+  it('切换孔洞与弧墙时撤下原标牌和选中项，读数按不同口径呈现', async () => {
+    const data = source();
+    data.sources[0]!.designMillimetres = true;
+    snapshot.value = data;
+    await nextTick();
+    const common = { wall: '2_1', segment: 'Head~1_2', entry: [0, 0, 0], exit: [1000, 0, 0], center: [500, 0, 0] };
+    const rect = { ...common, id: 'openings:1_1:2_1:0', kind: '矩形孔', width: 500, height: 300, gap: 65,
+      od: 60, pipe: [0, 30, 0], rim: [0, 95, 0] };
+    const arc = { ...common, id: 'arcs:1_1:2_1:0', kind: '弧墙', length: 1000, thickness: 900 };
+    const choose = async (name: string) => {
+      host.querySelector<HTMLButtonElement>('[data-testid="' + name + '"]')!.click();
+      await Promise.resolve();
+      await nextTick();
+    };
+    api.passages.mockResolvedValueOnce({ rows: [rect], skipped: 0, unavailable: 1 });
+    await choose('opening-check');
+    expect(host.textContent).toContain('裸管净距 65.00 mm');
+    expect(host.textContent).toContain('500.00 × 300.00');
+    expect(host.textContent).toContain('读取失败');
+    api.focus.mockReturnValue(true);
+    host.querySelector<HTMLButtonElement>('[data-passage]')!.click();
+    expect(api.focus).toHaveBeenCalledWith(rect.id);
+    api.current.mockReturnValue(rect.id);
+    api.passages.mockResolvedValueOnce({ rows: [arc], skipped: 0, unavailable: 0 });
+    await choose('arc-check');
+    expect(api.select).toHaveBeenCalledWith(null);
+    expect(host.textContent).not.toContain('裸管净距');
+    expect(host.textContent).toContain('沿管轴 1000.00 mm');
+    expect(host.textContent).toContain('设计壁厚 900 mm');
+    expect(api.replace.mock.calls.at(-1)![1][0].layout.lines[0].to).toEqual([1, 0, 0]);
+    await choose('close-passages');
+    expect(api.replace).toHaveBeenLastCalledWith('branch-port', []);
+    expect(host.querySelector('[data-passage]')).toBeNull();
+  });
+
+  it('未核实坐标时不开查，取消后不接受迟到的穿越结果', async () => {
+    const control = () => host.querySelector<HTMLButtonElement>('[data-testid="arc-check"]')!.click();
+    control();
+    await nextTick();
+    expect(api.passages).not.toHaveBeenCalled();
+    const data = source();
+    data.sources[0]!.designMillimetres = true;
+    snapshot.value = data;
+    await nextTick();
+    let finish!: (r: unknown) => void;
+    api.passages.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    control();
+    await nextTick();
+    Array.from(host.querySelectorAll('button')).find(b => b.textContent === '取消核对')!.click();
+    expect(api.passages.mock.calls[0]![4].aborted).toBe(true);
+    finish({ rows: [{ id: 'late' }], skipped: 0, unavailable: 0 });
+    await Promise.resolve();
+    await nextTick();
+    expect(api.replace).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-passage]')).toBeNull();
   });
 });

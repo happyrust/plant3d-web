@@ -52,7 +52,7 @@ function validTransform(t: V1Transform) {
     && t.rotation.every(Number.isFinite) && Math.abs(Math.hypot(...t.rotation) - 1) < 1e-5;
 }
 
-export async function loadWall(wall: SpatialClearanceCandidate, signal: AbortSignal) {
+export async function wallMesh(wall: SpatialClearanceCandidate, signal: AbortSignal) {
   const records = await collectRecordsByAncestor(wall.refno, { signal });
   const self = records.items.filter(item => toRefnoKey(item.refno) === wall.refno);
   const item = self[0];
@@ -61,8 +61,13 @@ export async function loadWall(wall: SpatialClearanceCandidate, signal: AbortSig
   }
   if (!item || self.length !== 1 || item.generic !== wall.noun || item.insts.length !== 1) return;
   const data = await instanceMesh(item, signal);
+  if (data) return { ...data, item, items: records.items };
+}
+
+export async function loadWall(wall: SpatialClearanceCandidate, signal: AbortSignal) {
+  const data = await wallMesh(wall, signal);
   const pair = data && wallFacePair(data.mesh, data.matrix);
-  if (pair) return { pair, items: records.items };
+  if (pair && data) return { pair, items: data.items };
 }
 
 export async function instanceMesh(item: GeomInstQuery, signal: AbortSignal) {
