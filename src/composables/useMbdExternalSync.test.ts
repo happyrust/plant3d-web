@@ -1822,3 +1822,136 @@ it('在途包沿用最后的分类，切换筛选不取消或重取', async () =
     notes: [expect.stringContaining('mbd_kinds=label')],
   }));
 });
+
+describe('分级显示只重排已校验标注包', () => {
+  it('离线开关二十次只读取一次，保留记录身份，主动刷新仍重读', async () => {
+    const state = { search: '?mbd_refno=A', fetchPipeData: vi.fn()
+      .mockResolvedValueOnce({ ok: true, data: contractPayload(), diagnostics: [] })
+      .mockRejectedValue(new Error('offline')) };
+    const h = createHarness(state);
+    await h.sync.sync(h.target);
+    for (let i = 0; i < 20; i++) {
+      state.search = '?mbd_refno=A' + (i % 2 ? '' : '&mbd_lod=0');
+      await h.sync.sync(h.target, { locationChanged: true });
+      const records = h.target.replaceExternalSource.mock.calls.at(-1)![1];
+      expect(records).toHaveLength(1);
+      expect(records[0].id).toBe('dim-1');
+      expect(!!records[0].layout.lod).toBe(i % 2 !== 0);
+    }
+    expect(state.fetchPipeData).toHaveBeenCalledTimes(1);
+    await h.sync.sync(h.target);
+    expect(state.fetchPipeData).toHaveBeenCalledTimes(2);
+  });
+
+  it('请求尚未完成时按最后一次选择显示，改变契约条件或输入对象才重取', async () => {
+    let send!: (v: MbdV2ParseResult) => void;
+    const result = { ok: true as const, data: contractPayload(), diagnostics: [] };
+    const state = { search: '?mbd_refno=A', fetchPipeData: vi.fn()
+      .mockImplementationOnce(() => new Promise<MbdV2ParseResult>(resolve => { send = resolve; }))
+      .mockResolvedValue(result) };
+    const h = createHarness(state);
+    const first = h.sync.sync(h.target);
+    const location = () => h.sync.sync(h.target, { locationChanged: true });
+    state.search += '&mbd_lod=0';
+    await location();
+    send(result);
+    await first;
+    expect(h.target.replaceExternalSource.mock.calls.at(-1)![1][0].layout.lod).toBeUndefined();
+    expect(state.fetchPipeData).toHaveBeenCalledTimes(1);
+    state.search += '&mbd_partial=1';
+    await location();
+    state.search = '?mbd_refno=B&mbd_partial=1';
+    await location();
+    expect(state.fetchPipeData).toHaveBeenCalledTimes(3);
+    h.sync.invalidate();
+    await location();
+    expect(state.fetchPipeData).toHaveBeenCalledTimes(4);
+  });
+
+  it('个人预览随开关重排，撤回后仍用新的分级选项', async () => {
+    const data = contractPayload();
+    const bind = vi.fn();
+    const target = { replaceExternalSource: vi.fn() };
+    let search = '?mbd_refno=A';
+    const sync = createMbdExternalSync({
+      getSearch: () => search, diagnostics: createDiagnostics(), emitToast: vi.fn(),
+      fetchPipeData: async () => ({ ok: true, data, diagnostics: [] }),
+      personal: { bind, detach: vi.fn() } as unknown as MbdExternalSyncDeps['personal'],
+    });
+    await sync.sync(target);
+    const [record] = bind.mock.calls[0]![0];
+    record.apply({ ...data, primitives: data.primitives.map(p => ({ ...p, text: 'preview' })) });
+    search += '&mbd_lod=0';
+    await sync.sync(target, { locationChanged: true });
+    expect(bind).toHaveBeenCalledTimes(1);
+    const last = () => target.replaceExternalSource.mock.calls.at(-1)![1][0].layout;
+    expect(last().formattedLabel).toBe('preview');
+    expect(last().lod).toBeUndefined();
+    record.apply(data);
+    expect(last().formattedLabel).toBe('1000');
+    expect(last().lod).toBeUndefined();
+  });
+});
+
+it('批量装载后的本地分级保留来源去重、分支隔离和明细诊断', async () => {
+  const diagnostics = createDiagnostics();
+  const target = { replaceExternalSource: vi.fn(), externalRegistry: { isolatePipe: vi.fn() } };
+  const fetchObjectsData = vi.fn(async () => ({
+    results: ['A', 'B'].map(input => ({
+      ok: true as const, data: contractPayload({ input_refno: input, subject: { refno: 'shared' } as MbdV2PipeData['subject'] }),
+      diagnostics: [],
+    })),
+  }));
+  let search = '?mbd_refno=A,B';
+  const sync = createMbdExternalSync({
+    getSearch: () => search, fetchObjectsData, fetchPipeData: vi.fn(), diagnostics, emitToast: vi.fn(),
+  });
+  await sync.sync(target);
+  search += '&mbd_lod=0';
+  await sync.sync(target, { locationChanged: true });
+  expect(fetchObjectsData).toHaveBeenCalledTimes(1);
+  expect(target.externalRegistry.isolatePipe).not.toHaveBeenCalled();
+  const records = target.replaceExternalSource.mock.calls.at(-1)![1];
+  expect(records).toHaveLength(1);
+  expect(records[0].layout.lod).toBeUndefined();
+  expect(vi.mocked(diagnostics.set).mock.calls.at(-1)![0].sources?.[1]?.deduplicatedInto).toBe('shared');
+});
+
+it('分类与 LOD 交替切换只读一次，保留完整记录、手动隐藏和类别诊断', async () => {
+  const data = contractPayload();
+  const state = {
+    search: '?mbd_refno=A',
+    fetchPipeData: vi.fn(async () => ({
+      ok: true as const,
+      data: contractPayload({ primitives: [data.primitives[0]!, { ...data.primitives[0]!, id: 'dim-2' }] }),
+      diagnostics: [],
+    })),
+  };
+  const harness = createHarness(state);
+  // 分类切换会读取上一次已发布的快照。普通测试替身只记录调用，需在这里同步保存。
+  const { diagnostics } = harness;
+  vi.mocked(diagnostics.set).mockImplementation(update => {
+    diagnostics.snapshot.value = {
+      ...diagnostics.snapshot.value,
+      ...update,
+      isolines: update.isolines ?? [],
+    };
+  });
+  const registry = new ExternalDimensionRegistry();
+  const target = { externalRegistry: registry, replaceExternalSource: registry.replaceSource.bind(registry) };
+  await harness.sync.sync(target);
+  registry.setHidden('dim-1', true);
+  for (const flags of ['&mbd_kinds=label', '&mbd_kinds=label&mbd_lod=0', '&mbd_lod=0', '']) {
+    state.search = '?mbd_refno=A' + flags;
+    await harness.sync.sync(target, { locationChanged: true });
+    const { records, visibleRecords } = registry.snapshot;
+    expect(records).toHaveLength(2);
+    expect(registry.isHidden('dim-1')).toBe(true);
+    const filtered = flags.includes('mbd_kinds');
+    expect(visibleRecords.map(row => row.id)).toEqual(filtered ? [] : ['dim-2']);
+    const notes = diagnostics.snapshot.value.notes;
+    expect(notes.some(note => note.startsWith('mbd_kinds=label'))).toBe(filtered);
+    expect(notes.some(note => note.includes('mbd_lod=0'))).toBe(flags.includes('mbd_lod=0'));
+  }
+  expect(state.fetchPipeData).toHaveBeenCalledTimes(1);
+});

@@ -72,9 +72,11 @@ export type MbdLatestRefreshInput = Readonly<{
 export type MbdExternalSyncOptions = Readonly<{
   /** 宿主级过期判定（例如尺寸系统已被替换或组件已卸载）。 */
   isCancelled?: () => boolean;
+  /** 仅 URL 呈现参数变化。主动刷新与换项目不走这里。 */
+  locationChanged?: boolean;
   /** 「取最新」增量刷新上下文（#142）；常规地址栏同步时省略。 */
   latestRefresh?: MbdLatestRefreshInput;
-  /** 仅模型树显隐发生变化，可复用仍在场景内且展示参数一致的包。 */
+  /** 仅模型树显隐发生变化，可复用仍在场景内且来源与解析条件一致的包。 */
   modelVisibilityChanged?: boolean;
 }>;
 
@@ -248,6 +250,18 @@ function isMbdPolarEnabled(raw: string | null): boolean {
   return raw?.trim() === '1';
 }
 
+function readPresentation(params: URLSearchParams) {
+  const labelPresentation = parseLabelPresentation(params.get('mbd_label'));
+  const lodDisabled = isMbdLodDisabled(params.get('mbd_lod'));
+  const presentation3dDisabled = isMbd3dDisabled(params.get('mbd_3d'));
+  const polarEnabled = isMbdPolarEnabled(params.get('mbd_polar'));
+  return {
+    labelPresentation, lodDisabled, presentation3dDisabled, polarEnabled,
+    key: JSON.stringify([labelPresentation,
+      lodDisabled, presentation3dDisabled, polarEnabled]),
+  };
+}
+
 /**
  * 多对象同屏时，跨记录的去重分组键（`declutter.group` / `declutter.parentId`）也要加前缀，
  * 避免不同对象里同号组名互相碰撞。
@@ -284,8 +298,6 @@ export function createMbdExternalSync(
   deps: MbdExternalSyncDeps,
 ): MbdExternalSync {
   let syncVersion = 0;
-  // 只有类别改变时直接投影，正在飞行的完整请求继续使用最新筛选。
-  let lastQuery: { target: MbdExternalSyncTarget; key: string; kinds: string; cancelled: () => boolean } | undefined;
   let lastSource: string | null = null;
   let sourceScope: string | undefined;
   const filterNotes = (target: MbdExternalSyncTarget, notes: readonly string[]): string[] => {
@@ -301,6 +313,14 @@ export function createMbdExternalSync(
     return plain;
   };
   let activeAbortController: AbortController | null = null;
+  // 同一数据请求只维护一份当前呈现。请求尚未结束时改变显示选项也不必重启请求。
+  let presentation: {
+    target: MbdExternalSyncTarget;
+    identity: string;
+    kinds: string;
+    cancelled(): boolean;
+    update(params: URLSearchParams): void;
+  } | undefined;
 
   const isAbortError = (error: unknown): boolean =>
     error instanceof Error && error.name === 'AbortError';
@@ -335,6 +355,7 @@ export function createMbdExternalSync(
   const cachedOutcomes = new Map<string, Readonly<{
     optionsSignature: string;
     outcome: MbdSourceLoadOutcome;
+    parsed: Extract<MbdV2ParseResult, { ok: true }>;
   }>>();
 
   const toNormalizedRefnoSet = (
@@ -428,7 +449,6 @@ export function createMbdExternalSync(
       const kinds = params.get('mbd_kinds') ?? '';
       params.delete('mbd_kinds');
       const scope = JSON.stringify(deps.scope?.() ?? null);
-      const key = JSON.stringify([params.toString(), requestedRefnos, scope]);
       if (sourceScope !== undefined && sourceScope !== scope) {
         cachedOutcomes.clear();
         deps.personal?.detach();
@@ -438,13 +458,22 @@ export function createMbdExternalSync(
       sourceScope = scope;
       const registry = target.externalRegistry;
       registry?.setMbdKinds?.(filter);
-      if (lastQuery?.target === target && lastQuery.key === key && lastQuery.kinds !== kinds
-        && !lastQuery.cancelled() && !options.latestRefresh && !options.modelVisibilityChanged) {
-        lastQuery.kinds = kinds;
-        const current = deps.diagnostics.snapshot.value;
-        if (current.channel) deps.diagnostics.set({ ...current, notes: filterNotes(target, current.notes) });
+      const sourceParams = new URLSearchParams(params);
+      for (const name of ['mbd_lod', 'mbd_3d', 'mbd_label', 'mbd_polar']) sourceParams.delete(name);
+      sourceParams.sort();
+      const identity = JSON.stringify([sourceParams.toString(), requestedRefnos, scope]);
+      if (presentation?.target === target && presentation.identity === identity
+        && !presentation.cancelled() && !options.latestRefresh && !options.modelVisibilityChanged
+        && (options.locationChanged || presentation.kinds !== kinds)) {
+        if (presentation.kinds !== kinds) {
+          presentation.kinds = kinds;
+          const current = deps.diagnostics.snapshot.value;
+          if (current.channel) deps.diagnostics.set({ ...current, notes: filterNotes(target, current.notes) });
+        }
+        presentation.update(params);
         return;
       }
+      presentation = undefined;
       const version = ++syncVersion;
       activeAbortController?.abort();
       const abortController = new AbortController();
@@ -453,8 +482,6 @@ export function createMbdExternalSync(
         version !== syncVersion
         || abortController.signal.aborted
         || (options.isCancelled?.() ?? false);
-
-      lastQuery = { target, key, kinds, cancelled };
 
       if (requestedRefnos.length === 0) {
         if (cancelled()) return;
@@ -482,10 +509,24 @@ export function createMbdExternalSync(
 
       const channel = 'api' as const;
       const partialEnabled = isMbdPartialEnabled(params.get('mbd_partial'));
-      const labelPresentation = parseLabelPresentation(params.get('mbd_label'));
-      const lodDisabled = isMbdLodDisabled(params.get('mbd_lod'));
-      const presentation3dDisabled = isMbd3dDisabled(params.get('mbd_3d'));
-      const polarEnabled = isMbdPolarEnabled(params.get('mbd_polar'));
+      let display = readPresentation(params);
+      let redraw: (() => void) | undefined;
+      let needsRedraw = false;
+      const activePackages = new Map<string, Extract<MbdV2ParseResult, { ok: true }>>();
+      presentation = {
+        target,
+        identity,
+        kinds,
+        cancelled,
+        update(next) {
+          if (cancelled()) return;
+          const updated = readPresentation(next);
+          if (updated.key === display.key) return;
+          display = updated;
+          if (redraw) redraw();
+          else needsRedraw = true;
+        },
+      };
       /**
        * 多对象同屏时给记录 id 加 `subjectKey:` 前缀：各包的图元 id 编号空间各自
        * 独立（两个对象都能叫 dim-1），`replaceSource` 又是整槽校验、遇重复
@@ -495,14 +536,8 @@ export function createMbdExternalSync(
        * 前后已有记录的 `id` 不变。单对象保持裸 id，与旧行为一致。
        */
       const multiRefnos = requestedRefnos.length > 1;
-      const optionsSignature = [
-        partialEnabled ? '1' : '0',
-        labelPresentation,
-        lodDisabled ? '0' : '1',
-        presentation3dDisabled ? '0' : '1',
-        polarEnabled ? '1' : '0',
-        multiRefnos ? 'm' : 's',
-      ].join('|');
+      // 缓存的是已校验的源数据，呈现选项只影响派生结果。
+      const optionsSignature = JSON.stringify([scope, partialEnabled]);
       const latestRefresh = options.latestRefresh;
       const affectedRefnoSet = toNormalizedRefnoSet(latestRefresh?.affectedRefnos);
       const affectedDbnumSet = toDbnumSet(latestRefresh?.affectedDbnums);
@@ -510,6 +545,20 @@ export function createMbdExternalSync(
       const modelSessionsByDbnum = normalizeModelSessions(latestRefresh?.modelSessionsByDbnum);
 
       const discoveredPipes: string[] = [];
+      const mappedPackages = new WeakMap<MbdV2PipeData, {
+        label: typeof display.labelPresentation;
+        result: ReturnType<typeof mbdV2ToExternalRecords>;
+      }>();
+      const mapPackage = (payload: MbdV2PipeData) => {
+        const { labelPresentation } = display;
+        const cached = mappedPackages.get(payload);
+        if (cached?.label === labelPresentation) return cached.result;
+        const result = mbdV2ToExternalRecords(
+          payload, labelPresentation === 'above' ? { labelPresentation } : {},
+        );
+        mappedPackages.set(payload, { label: labelPresentation, result });
+        return result;
+      };
       const processParsedOutcome = (
         refno: string,
         parsed: MbdV2ParseResult,
@@ -544,12 +593,10 @@ export function createMbdExternalSync(
             }
             throw new MbdAtomicRejectionError(parsed.error, parsed.issues ?? [], []);
           }
+          const { labelPresentation, lodDisabled, presentation3dDisabled, polarEnabled } = display;
           const payload: MbdV2PipeData = parsed.data;
           const channelSkipped = parsed.diagnostics;
-          const mapped = mbdV2ToExternalRecords(
-            payload,
-            labelPresentation === 'above' ? { labelPresentation } : {},
-          );
+          const mapped = mapPackage(payload);
           const skipped = [...channelSkipped, ...mapped.skipped];
           const mappedSkipped = mapped.skipped;
           if (mappedSkipped.length > 0 && !partialEnabled) {
@@ -671,7 +718,10 @@ export function createMbdExternalSync(
                 : []),
             ],
           };
-          if (!preview) cachedOutcomes.set(refno, { optionsSignature, outcome: okOutcome });
+          if (!preview) {
+            activePackages.set(refno, parsed);
+            cachedOutcomes.set(refno, { optionsSignature, outcome: okOutcome, parsed });
+          }
           return okOutcome;
         } catch (error) {
           if (!preview) cachedOutcomes.delete(refno);
@@ -729,7 +779,7 @@ export function createMbdExternalSync(
               fileLatestSessionsByDbnum,
             ))
         ) {
-          outcomes[i] = previousCached.outcome;
+          outcomes[i] = processParsedOutcome(refno, previousCached.parsed, previousCached);
         } else {
           toFetch.push({ index: i, refno });
         }
@@ -811,6 +861,14 @@ export function createMbdExternalSync(
         },
       );
 
+      if (needsRedraw) {
+        for (const [index, result] of results.entries()) {
+          const parsed = activePackages.get(result.refno);
+          if (parsed && !result.deduplicatedInto) {
+            results[index] = processParsedOutcome(result.refno, parsed, undefined);
+          }
+        }
+      }
       const allRecords = results.flatMap(result => result.records);
       const sources: MbdDiagnosticsSourceSnapshot[] = results.map(
         ({ records: _records, subjectKey: _subjectKey, raw: _raw, ...source }) => source,
@@ -860,20 +918,53 @@ export function createMbdExternalSync(
         ...(loadError !== null ? { loadError } : {}),
       });
 
+      const present = results.map(r => r.records);
+      const shown = sources.slice();
+      if (!commitError) {
+        // 只替换 MBD 槽，保留排管间距和个人预览的绑定。诊断不重发装载提示。
+        redraw = () => {
+          if (cancelled()) return;
+          const next = results.map((result, i) => {
+            const parsed = activePackages.get(result.refno);
+            if (!parsed || result.deduplicatedInto) return { records: present[i]!, source: shown[i]! };
+            const { records, subjectKey: _key, raw: _raw, ...source } =
+              processParsedOutcome(result.refno, parsed, undefined, true);
+            return { records, source };
+          });
+          const problem = next.find((item, i) => !shown[i]?.loadError && item.source.loadError);
+          if (problem) {
+            toastFailure(problem.source.refno, problem.source.loadError!);
+            return;
+          }
+          try {
+            target.replaceExternalSource('mbd', next.flatMap(r => r.records));
+          } catch (error) {
+            toastFailure(sourceId, error instanceof Error ? error.message : String(error));
+            return;
+          }
+          for (const [i, item] of next.entries()) {
+            present[i] = item.records;
+            shown[i] = item.source;
+          }
+          const current = shown.slice();
+          const notes = current.flatMap(s => s.notes.map(note => multiRefnos ? s.refno + '：' + note : note));
+          deps.diagnostics.set({ ...deps.diagnostics.snapshot.value, sources: current,
+            notes: filterNotes(target, batchFallbackNote ? [...notes, batchFallbackNote] : notes) });
+        };
+      }
       if (deps.personal && !commitError) {
-        const present = results.map(r => r.records);
-        const shown = sources.slice();
         const subjects = results.flatMap((r, i) => {
           if (!r.raw || r.deduplicatedInto || r.loadError || r.skipped.length || r.deleted) return [];
           const raw = r.raw;
           return [{ raw, apply: (data: MbdV2PipeData) => {
             if (cancelled()) throw new Error('模型已切换，请等待重新加载。');
-            const rendered = data === raw ? r : processParsedOutcome(r.refno,
-              { ok: true, data, diagnostics: [] }, undefined, true);
+            const parsed = { ok: true as const, data, diagnostics: [] };
+            const rendered = processParsedOutcome(r.refno, parsed, undefined, true);
             if (rendered.loadError || rendered.skipped.length) throw new Error(rendered.loadError ?? '预览缺少图元');
             const next = present.slice();
             next[i] = rendered.records;
             target.replaceExternalSource('mbd', next.flat());
+            activePackages.set(r.refno, parsed);
             present[i] = rendered.records;
             const { records: _records, subjectKey: _subject, raw: _raw, ...source } = rendered;
             shown[i] = source;
@@ -931,7 +1022,7 @@ export function createMbdExternalSync(
       }
     },
     invalidate() {
-      lastQuery = undefined;
+      presentation = undefined;
       cachedOutcomes.clear();
       deps.personal?.detach();
       syncVersion += 1;

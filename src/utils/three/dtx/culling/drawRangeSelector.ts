@@ -168,6 +168,9 @@ export function selectDrawRanges(input: DrawRangeInput, out: DrawRangeOutput): D
   let lodSegStart = -1;
   let lodSegEnd = -1;
   let lodObjectCount = 0;
+  // 合并可以夹带隐藏对象，但不能跨过已经在另一档提交的可见几何。
+  let splitFine = false;
+  let splitCoarse = false;
 
   for (let i = 0; i < objectCount; i++) {
     const count = triCount[i]!;
@@ -209,10 +212,11 @@ export function selectDrawRanges(input: DrawRangeInput, out: DrawRangeOutput): D
     }
 
     if (useLod) {
+      splitFine = true;
       const lodStart = lod!.triStart[i]!;
       const lodEnd = lodStart + lod!.triCount[i]!;
       lodObjectCount++;
-      if (lodSegStart >= 0 && lodStart - lodSegEnd <= gap) {
+      if (!splitCoarse && lodSegStart >= 0 && lodStart - lodSegEnd <= gap) {
         triangleCount += lodEnd - lodSegEnd;
         lodSegEnd = lodEnd;
         continue;
@@ -222,15 +226,17 @@ export function selectDrawRanges(input: DrawRangeInput, out: DrawRangeOutput): D
         _lodCounts[lodSegmentCount] = (lodSegEnd - lodSegStart) * 3;
         lodSegmentCount++;
       }
+      splitCoarse = false;
       lodSegStart = lodStart;
       lodSegEnd = lodEnd;
       triangleCount += lodEnd - lodStart;
       continue;
     }
 
+    if (lod && lod.triCount[i]! > 0) splitCoarse = true;
     const start = triStart[i]!;
     const end = start + count;
-    if (segStart >= 0 && start - segEnd <= gap) {
+    if (!splitFine && segStart >= 0 && start - segEnd <= gap) {
       triangleCount += end - segEnd;
       segEnd = end;
       continue;
@@ -240,6 +246,7 @@ export function selectDrawRanges(input: DrawRangeInput, out: DrawRangeOutput): D
       counts[segmentCount] = (segEnd - segStart) * 3;
       segmentCount++;
     }
+    splitFine = false;
     segStart = start;
     segEnd = end;
     triangleCount += count;

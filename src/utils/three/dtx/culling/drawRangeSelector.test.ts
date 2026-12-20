@@ -271,3 +271,14 @@ describe('selectDrawRanges —— 粗网格补充', () => {
     expect(segments(out, 1)).toEqual([[630, 30]]);
   });
 });
+
+it('跨端直径序列的阈值与滞回一致', async () => {
+  const { mesh } = (await import('@/fixtures/lod.json')).default;
+  const { input, out } = build([{ x: 0, y: 0, z: -100, r: 1, tris: 300 }], perspective());
+  input.lod = { triStart: new Uint32Array([300]), triCount: new Uint32Array([12]),
+    minPx: mesh.enter, state: new Uint8Array(1) };
+  expect(mesh.diameters.map(d => {
+    input.viewportHeightPx = d * 100;
+    return selectDrawRanges(input, out).lodObjectCount;
+  })).toEqual(mesh.levels);
+});

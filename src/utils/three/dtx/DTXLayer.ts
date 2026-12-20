@@ -512,7 +512,7 @@ export class DTXLayer {
     const coarseIndexCount = indexAttr
       ? indexAttr.count
       : (geometry.getAttribute('position')?.count ?? 0);
-    if (coarseIndexCount >= l0.indexCount) return false;
+    if (!coarseIndexCount || coarseIndexCount >= l0.indexCount) return false;
     const handle = this._appendGeometryData(geoHash, geometry);
     this._lod1Geometries.set(geoHash, { handle, l0VertexBase: l0.vertexBase });
     return true;
@@ -522,16 +522,45 @@ export class DTXLayer {
     return this._lod1Geometries.has(geoHash);
   }
 
+  private readonly _lodInvalidated = new Set<(key?: string) => void>();
+  private _lodDisposed = false;
+
+  canUseLod1(): boolean {
+    return !this._lodDisposed && this._multiDrawSupported !== false;
+  }
+
+  lodOriginal(key: string): Readonly<GeometryHandle> | undefined {
+    return this._geometries.get(key);
+  }
+
+  onLodInvalidated(listener: (key?: string) => void): () => void {
+    this._lodInvalidated.add(listener);
+    return () => this._lodInvalidated.delete(listener);
+  }
+
   /** 原网格三角形数不少于 `minTriangles`、还没有粗网格、且有构件在用的几何 */
   listLod1Candidates(minTriangles: number): string[] {
-    const used = new Set<string>();
-    for (const obj of this._objectsArray) used.add(obj.geoHash);
-    const out: string[] = [];
-    for (const [geoHash, handle] of this._geometries) {
-      if (this._lod1Geometries.has(geoHash) || !used.has(geoHash)) continue;
-      if (Math.floor(handle.indexCount / 3) >= minTriangles) out.push(geoHash);
+    const scores = new Map<string, number>();
+    // 拾取会临时改写 _cullView，优先级只使用主绘制已经发布的矩阵。
+    const view = this._objSpheresDirty ? undefined : this._cullKeys.find(k => k.valid)?.view;
+    for (const [i, obj] of this._objectsArray.entries()) {
+      const key = obj.geoHash;
+      const handle = this._geometries.get(key);
+      if (!handle || handle.vertexBase !== obj.vertexBase || this._lod1Geometries.has(key)
+        || handle.indexCount < minTriangles * 3) continue;
+      let visible = !!this._colorsAndFlagsBuffer[i * 16 + 2];
+      if (visible && view) {
+        const x = this._objSpheres[i * 4]!;
+        const y = this._objSpheres[i * 4 + 1]!;
+        const z = this._objSpheres[i * 4 + 2]!;
+        const w = x * view[3]! + y * view[7]! + z * view[11]! + view[15]!;
+        const depth = x * view[2]! + y * view[6]! + z * view[10]! + view[14]!;
+        visible = w > 0 && Math.abs(depth) <= w && Math.abs(x * view[0]! + y * view[4]! + z * view[8]! + view[12]!) <= w
+          && Math.abs(x * view[1]! + y * view[5]! + z * view[9]! + view[13]!) <= w;
+      }
+      scores.set(key, (scores.get(key) ?? 0) + (visible ? handle.indexCount : 0));
     }
-    return out;
+    return [...scores.keys()].sort((a, b) => scores.get(b)! - scores.get(a)!);
   }
 
   /** 把几何的顶点 / 法线 / 索引追加进缓冲，返回句柄（不登记） */
@@ -641,6 +670,7 @@ export class DTXLayer {
     this._geometries.delete(geoHash);
     // 粗网格跟着旧的原网格走；新原网格的粗网格由调用方重新补
     this._lod1Geometries.delete(geoHash);
+    for (const notify of this._lodInvalidated) notify(geoHash);
     return this.addGeometry(geoHash, geometry);
   }
 
@@ -3461,6 +3491,9 @@ export class DTXLayer {
    * 释放资源
    */
   dispose(): void {
+    this._lodDisposed = true;
+    for (const notify of this._lodInvalidated) notify();
+    this._lodInvalidated.clear();
     this.removeFromScene();
 
     for (const [, geometry] of this._outlineGeometryCache) {
