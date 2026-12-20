@@ -111,3 +111,107 @@ test('四根同排只标三处相邻间隔', async ({ page }, testInfo) => {
   await expect.poll(() => readouts(page)).toHaveLength(6);
   await testInfo.attach('四管同排', { body: await page.screenshot(), contentType: 'image/png' });
 });
+
+test('排管间距与 MBD 可分别勾选，切换显隐不重测，重新打开沿用勾选', async ({ page }, testInfo) => {
+  let reads = 0;
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.endsWith('/spatial/centerline')) reads++;
+  });
+  const panel = await openRows(page, ['24383_66551', '24383_66735', '24383_66741', '24383_66534']);
+  await expect(panel).toContainText('1 排 · 3 处间隔', modelReady);
+  await panel.getByRole('button', { name: '定位', exact: true }).first().click();
+  const rows = panel.getByLabel('排管间距', { exact: true });
+  const mbd = panel.getByLabel('MBD 标注', { exact: true });
+  const layers = () => page.evaluate(() => {
+    const { viewport } = (window as Scene).__viewerContext.dimensionSystem.value;
+    const labels = viewport.getLayouts().filter(r => r.primitives.length && r.derived.formattedLabel && r.labelBounds?.width);
+    // 查询全部登记记录。visibleRecord 在切换时会立刻隐藏，画布却可能还停留在前一帧。
+    const records = new Map(viewport.externalRegistry.snapshot.records.map(record => [record.id, record]));
+    const source = (id: string) => records.get(id)?.source;
+    return {
+      hasMbd: labels.some(r => source(r.dimensionId) === 'mbd'),
+      gaps: labels.filter(r => records.get(r.dimensionId)?.pipeRow)
+        .map(r => r.derived.formattedLabel?.replace(/\s/g, '')).sort(),
+    };
+  });
+  const gaps = ['190mm', '286mm', '303mm'];
+  await expect(rows).toBeChecked();
+  await expect(mbd).toBeChecked();
+  await expect.poll(layers, modelReady).toEqual({ hasMbd: true, gaps });
+  // 定位飞行结束后再比较同一视角下的四种组合。
+  await expect.poll(async () => {
+    const before = await page.evaluate(() => {
+      const { viewport } = (window as Scene).__viewerContext.dimensionSystem.value;
+      return viewport.getLayouts().filter(x => x.dimensionId.startsWith('clearance:piperow:')).map(x => x.labelBounds);
+    });
+    return page.evaluate(async initial => {
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      const { viewport } = (window as Scene).__viewerContext.dimensionSystem.value;
+      const after = viewport.getLayouts().filter(x => x.dimensionId.startsWith('clearance:piperow:')).map(x => x.labelBounds);
+      return after.length === 3 && JSON.stringify(initial) === JSON.stringify(after);
+    }, before);
+  }, { intervals: [250, 350, 500] }).toBe(true);
+  const initial = reads;
+  const capture = async (name: string) => {
+    const clip = await page.evaluate(async () => {
+      const viewer = (window as Scene & { __dtxViewer: { canvas: HTMLCanvasElement } }).__dtxViewer;
+      // 布局更新后等待 WebGL 画布和面板提交到同一画面。
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      return viewer.canvas.getBoundingClientRect().toJSON();
+    });
+    await page.screenshot({ path: testInfo.outputPath(name + '.png'), clip, animations: 'disabled' });
+  };
+  await capture('both-visible');
+  await mbd.uncheck();
+  await expect.poll(layers).toEqual({ hasMbd: false, gaps });
+  await capture('rows-only');
+  await rows.uncheck();
+  await expect.poll(layers).toEqual({ hasMbd: false, gaps: [] });
+  await capture('both-off');
+  await expect(panel).toContainText('286 mm');
+  await mbd.check();
+  await expect.poll(layers).toEqual({ hasMbd: true, gaps: [] });
+  await capture('mbd-only');
+  await rows.check();
+  await panel.getByTestId('pipe-row-mbd-kinds').locator('summary').click();
+  const length = panel.locator('[data-mbd-kind="linear_dim"]');
+  const visibleLengths = () => page.evaluate(() => {
+    const { viewport } = (window as Scene).__viewerContext.dimensionSystem.value;
+    return viewport.getLayouts().filter(layout => {
+      const record = viewport.externalRegistry.visibleRecord(layout.dimensionId);
+      return record?.source === 'mbd' && layout.primitives.length && layout.labelBounds?.width
+        && ['989.2', '535', '450', '250', '150'].includes(String(layout.derived.formattedLabel).trim());
+    }).length;
+  });
+  await expect.poll(visibleLengths).toBeGreaterThan(0);
+  await length.uncheck();
+  await expect(length).not.toBeChecked();
+  // 长度尺寸关闭后，仍勾选的位号、引线等标注独立显示。
+  await expect.poll(visibleLengths, modelReady).toBe(0);
+  await expect.poll(layers, modelReady).toEqual({ hasMbd: true, gaps });
+  await capture('no-length');
+  await mbd.uncheck();
+  await expect.poll(layers).toEqual({ hasMbd: false, gaps });
+  await mbd.check();
+  await expect(length).not.toBeChecked();
+  await expect.poll(layers).toEqual({ hasMbd: true, gaps });
+  await expect.poll(visibleLengths).toBe(0);
+  await length.check();
+  await expect.poll(visibleLengths, modelReady).toBeGreaterThan(0);
+  await expect.poll(layers, modelReady).toEqual({ hasMbd: true, gaps });
+  await capture('mbd-kinds');
+  expect(reads).toBe(initial);
+  await panel.getByRole('button', { name: '保留此排', exact: true }).first().click();
+  await rows.uncheck();
+  await panel.getByTitle('关闭排管标注').click();
+  await expect.poll(layers).toEqual({ hasMbd: true, gaps: [] });
+  const reopen = page.locator('[data-command="panel.pipeRows"]:visible').first();
+  if (!await reopen.isVisible()) await page.locator('[data-ribbon-tab="measurement"]:visible').first().click();
+  await reopen.click({ timeout: 10_000 });
+  await expect(panel).toContainText('1 排 · 3 处间隔', modelReady);
+  await expect(rows).not.toBeChecked();
+  await expect(mbd).toBeChecked();
+  await rows.check();
+  await panel.getByRole('button', { name: '定位', exact: true }).first().click();
+  await expect.poll(layers).toEqual({ hasMbd: true, gaps });
+});

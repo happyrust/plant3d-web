@@ -44,13 +44,14 @@ import PipeInformationPanel from './PipeInformationPanel.vue';
 
 import type { DimensionBoundAction } from './dimensionBoundActions';
 import type { MbdDroppedPrimitive } from './mbdDroppedPrimitives';
-import type { MbdPrimitive } from '../adapters/mbdV2Contract';
 import type { ExternalDimensionRecord } from '../adapters/normalizeExternalDimensions';
 import type { UserDimensionRecord } from '../domain/types';
 import type { DimensionSessionStatus } from '../interaction/pointerController';
 import type { LayoutResult } from '../kernel/types';
 
 import { branchEntry } from '@/clearance/access/accessKind';
+import DimensionVisibility from '@/components/tools/DimensionVisibility.vue';
+import MbdKindFilter from '@/components/tools/MbdKindFilter.vue';
 import { activeMbdRefnos, hasMbdModelRoots } from '@/composables/mbdModelTargets';
 import { mbdPackages, mbdSourceState, mbdSubjectRefno } from '@/composables/mbdPackages';
 import {
@@ -629,71 +630,8 @@ function locateIssueRefno(refno: string): void {
   }));
 }
 
-/**
- * MBD 图元类别过滤（2026-09-12 长度尺寸显示优化 QW3）。真正的过滤在
- * `useMbdExternalSync` 读 URL `mbd_kinds`；这里只是把那个参数做成勾选框：
- * 改 URL → 派发 `popstate` → ViewerPanel 走同一条 `handleMbdLocationChange`
- * 重新同步。`Record` 钉住契约的全部 kind，契约新增 kind 时这里会编译失败。
- */
-const MBD_KIND_LABELS: Readonly<Record<MbdPrimitive['kind'], string>> = {
-  linear_dim: '长度尺寸',
-  angle_dim: '安装角',
-  slope_mark: '坡度',
-  weld_mark: '焊缝',
-  label: '位号标签',
-  leader_line: '引线',
-  aid_line: '辅助线',
-  aid_arc: '辅助弧',
-  aid_circle: '辅助圆',
-  aid_point: '辅助点',
-  aid_text: '辅助文字',
-};
-const MBD_KINDS = Object.keys(MBD_KIND_LABELS) as readonly MbdPrimitive['kind'][];
-
-function readMbdKindFilter(): ReadonlySet<string> | null {
-  if (typeof window === 'undefined') return null;
-  const kinds = (new URLSearchParams(window.location.search).get('mbd_kinds') ?? '')
-    .split(',')
-    .map(kind => kind.trim().toLowerCase())
-    .filter(kind => kind.length > 0);
-  return kinds.length > 0 ? new Set(kinds) : null;
-}
-
-const mbdKindFilter = ref<ReadonlySet<string> | null>(readMbdKindFilter());
 const mbdRecordCount = computed(() =>
   externalRecords.value.filter(record => record.source === 'mbd').length);
-const shownMbdKindCount = computed(() =>
-  MBD_KINDS.filter(kind => isMbdKindShown(kind)).length);
-
-function isMbdKindShown(kind: string): boolean {
-  return mbdKindFilter.value === null || mbdKindFilter.value.has(kind);
-}
-
-function writeMbdKinds(kinds: readonly string[] | null): void {
-  const url = new URL(window.location.href);
-  if (kinds === null) url.searchParams.delete('mbd_kinds');
-  else url.searchParams.set('mbd_kinds', kinds.join(','));
-  window.history.pushState({}, '', url);
-  window.dispatchEvent(new Event('popstate'));
-}
-
-function setMbdKindShown(kind: string, shown: boolean): void {
-  const next = new Set(mbdKindFilter.value ?? MBD_KINDS);
-  if (shown) next.add(kind);
-  else next.delete(kind);
-  if (next.size === 0) return;
-  writeMbdKinds(
-    next.size === MBD_KINDS.length ? null : MBD_KINDS.filter(item => next.has(item)),
-  );
-}
-
-function showOnlyMbdKind(kind: MbdPrimitive['kind']): void {
-  writeMbdKinds([kind]);
-}
-
-function showAllMbdKinds(): void {
-  writeMbdKinds(null);
-}
 
 /**
  * B2 + #137：装载失败常驻角标。
@@ -1046,7 +984,6 @@ function syncDisplayModeFromLocation(): void {
   // 后退 / 前进换了地址，草稿里那半个 BRAN 已经与任何来源无关，留着只会误导。
   mbdRefnoDraft.value = '';
   showRefnoDraft.value = '';
-  mbdKindFilter.value = readMbdKindFilter();
   mbdPartialEnabled.value = readMbdPartialEnabled();
   mbdObjectLimit.value = readMbdObjectLimit();
   mbdLodDisabled.value = readMbdLodDisabled();
@@ -1337,6 +1274,7 @@ function act(
       :can-redo="viewerContext.dimensionSystem.value?.document.canRedo ?? false"
       :session="sessionStatus"
       @export-svg="exportSvg" />
+    <DimensionVisibility class="mx-2 mt-2 shrink-0 rounded border border-slate-200 p-2" />
     <div class="max-h-[45%] shrink-0 overflow-auto"><PipeInformationPanel /></div>
     <MbdObjectInspection v-model:subject-id="inspectionSubject" :layouts="viewportLayouts" :records="externalRecords" :parent-hidden="hiddenByParentIds"
       :sources="mbdDiagnostics.sources" :hidden-ids="hiddenExternalIds" :selected-id="selectedId" @locate="locateExternal" />
@@ -1681,40 +1619,8 @@ function act(
     <div v-if="mbdDiagnostics.channel"
       class="m-2 rounded border border-slate-200 bg-slate-50 p-2 text-xs text-slate-700"
       data-testid="mbd-kind-filter">
-      <div class="flex items-center justify-between gap-2">
-        <span class="font-semibold">MBD 图元类别（显示 {{ mbdRecordCount }} 条）</span>
-        <span class="flex gap-1">
-          <button type="button"
-            class="rounded border px-1.5 py-0.5"
-            data-testid="mbd-kind-only-linear"
-            @click="showOnlyMbdKind('linear_dim')">
-            只看长度
-          </button>
-          <button type="button"
-            class="rounded border px-1.5 py-0.5 disabled:opacity-40"
-            data-testid="mbd-kind-all"
-            :disabled="mbdKindFilter === null"
-            @click="showAllMbdKinds()">
-            全部
-          </button>
-        </span>
-      </div>
-      <p v-if="mbdKindFilter && !mbdRecordCount && mbdDiagnostics.sources.some(s => s.empty === false && !s.loadError && !s.deleted && !s.deduplicatedInto && !s.skipped.length)"
-        role="status">
-        当前筛选没有匹配的标注，请更换类别或恢复全部。
-      </p>
-      <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1">
-        <label v-for="kind in MBD_KINDS"
-          :key="kind"
-          class="flex items-center gap-1">
-          <input type="checkbox"
-            :data-mbd-kind="kind"
-            :checked="isMbdKindShown(kind)"
-            :disabled="isMbdKindShown(kind) && shownMbdKindCount === 1"
-            @change="setMbdKindShown(kind, ($event.target as HTMLInputElement).checked)" />
-          <span>{{ MBD_KIND_LABELS[kind] }}</span>
-        </label>
-      </div>
+      <MbdKindFilter :mbd-record-count="mbdRecordCount"
+        :has-content="mbdDiagnostics.sources.some(s => s.empty === false && !s.loadError && !s.deleted && !s.deduplicatedInto && !s.skipped.length)" />
       <div class="mt-1 flex flex-wrap items-center justify-between gap-2"
         data-testid="mbd-lod">
         <label class="flex items-center gap-1">

@@ -19,7 +19,7 @@ export function shown(records: ClearanceRecord[], metric: Metric) {
 function note(id: string, text: string, at: Vec3, warning: boolean): ExternalDimensionRecord {
   const role = warning ? 'invalid' : 'external';
   return {
-    id, source: 'clearance', sourceLabel: text, role, category: 'annotation',
+    id, source: 'clearance', pipeRow: true, sourceLabel: text, role, category: 'annotation',
     layout: { id, role, labelPinned: true, textHalo: true, labelPresentation: 'above',
       formattedLabel: text, lines: [], labelAnchor: at, arrowLines: [],
       markers: [{ at, shape: 'circle', radiusPx: 4 }] },

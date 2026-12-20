@@ -151,7 +151,7 @@ function pipeRowKeyPointRecords(records: readonly ClearanceRecord[]): ExternalDi
       surface ? `外表面点 ${formatPointM(surface.sourcePoint)} / ${formatPointM(surface.targetPoint)}` : '',
       bottom ? `管底点 ${formatPointM(bottom[0])} / ${formatPointM(bottom[1])}` : '',
     ].filter(Boolean).join('；');
-    out.push({ id, source: CLEARANCE_EXTERNAL_SOURCE, sourceLabel: `连排关键点（m）: ${label}`, role: 'external', category: 'annotation', layout });
+    out.push({ id, source: CLEARANCE_EXTERNAL_SOURCE, pipeRow: true, sourceLabel: `连排关键点（m）: ${label}`, role: 'external', category: 'annotation', layout });
   }
   return out;
 }
@@ -294,6 +294,7 @@ export function clearanceRecordsToExternalDimensions(
     out.push({
       id,
       source: CLEARANCE_EXTERNAL_SOURCE,
+      ...(record.pipeRow ? { pipeRow: true } : {}),
       sourceLabel: `${clearanceSourceLabel(record)}${siblingSummary}`,
       role,
       layout: {

@@ -7,6 +7,8 @@ import type {
 
 export type { ExternalDimensionSource };
 
+export type DimensionLayer = 'mbd' | 'pipe-row';
+
 export type ExternalDimensionRegistrySnapshot = Readonly<{
   records: readonly ExternalDimensionRecord[];
   visibleRecords: readonly ExternalDimensionRecord[];
@@ -29,6 +31,20 @@ export type ExternalDimensionRegistryListener = (
 export class ExternalDimensionRegistry {
   private recordsBySource: ReadonlyMap<ExternalDimensionSource, readonly ExternalDimensionRecord[]> = new Map();
   private readonly explicitlyHidden = new Set<string>();
+  private readonly hiddenLayers = new Set<DimensionLayer>();
+
+  /** 只改变当前视口的呈现，不改逐项隐藏、来源数据或持久化偏好。 */
+  setLayerVisible(layer: DimensionLayer, visible: boolean): void {
+    if (this.isLayerVisible(layer) === visible) return;
+    if (visible) this.hiddenLayers.delete(layer);
+    else this.hiddenLayers.add(layer);
+    this.publish();
+  }
+
+  isLayerVisible(layer: DimensionLayer): boolean {
+    return !this.hiddenLayers.has(layer);
+  }
+
   private byId = new Map<string, ExternalDimensionRecord>();
   private pipeSubjects = new Set<string>();
   private isolatedPipe: string | null = null;
@@ -48,7 +64,7 @@ export class ExternalDimensionRegistry {
     }
     return {
       records,
-      visibleRecords: records.filter(record => !hiddenIds.has(record.id) && !this.outsideInspectionOrPipe(record)),
+      visibleRecords: records.filter(record => !hiddenIds.has(record.id) && !this.excludedFromView(record)),
       isolatedPipe: this.isolatedPipe,
       pipeSubjects: this.pipeSubjects,
       hiddenIds,
@@ -125,7 +141,9 @@ export class ExternalDimensionRegistry {
     this.publish();
   }
 
-  private outsideInspectionOrPipe(record: ExternalDimensionRecord): boolean {
+  private excludedFromView(record: ExternalDimensionRecord): boolean {
+    if (record.source === 'mbd' && !this.isLayerVisible('mbd')) return true;
+    if (record.source === 'clearance' && record.pipeRow && !this.isLayerVisible('pipe-row')) return true;
     if (this.inspection && record.source === 'mbd' && !this.inspection.has(record.id)) return true;
     return this.isolatedPipe !== null && record.source === 'mbd' && !!record.mbdSubjectRefno
       && record.mbdSubjectRefno !== this.isolatedPipe && this.pipeSubjects.has(record.mbdSubjectRefno);
@@ -158,7 +176,7 @@ export class ExternalDimensionRegistry {
 
   visibleRecord(id: string): ExternalDimensionRecord | undefined {
     const record = this.byId.get(id);
-    return record && !this.isHidden(id) && !this.outsideInspectionOrPipe(record) ? record : undefined;
+    return record && !this.isHidden(id) && !this.excludedFromView(record) ? record : undefined;
   }
 
   setHidden(dimensionId: string, hidden: boolean): void {
