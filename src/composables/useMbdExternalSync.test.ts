@@ -16,6 +16,8 @@ import type {
 import type { MbdExternalSyncDeps } from './useMbdExternalSync';
 import type { MbdV2ParseResult, MbdV2PipeData } from '@/dimension';
 
+import { ExternalDimensionRegistry } from '@/dimension';
+
 const IDENTITY = [
   1, 0, 0, 0,
   0, 1, 0, 0,
@@ -1761,5 +1763,34 @@ describe('自动识别管线', () => {
     await sync.sync(target);
     expect(fetchObjectsData.mock.calls[1]![0]).toEqual(ids.slice(0, 9));
     expect(diagnostics.set).toHaveBeenLastCalledWith(expect.objectContaining({ deferredRefnos: ids.slice(9) }));
+  });
+});
+
+describe('分类往返保留完整标注和逐条偏好', () => {
+  it('只改类别时保留同一归属的手动隐藏，不再取包', async () => {
+    const data = contractPayload();
+    const state = {
+      search: '?mbd_refno=A',
+      fetchPipeData: vi.fn(async () => ({
+        ok: true as const,
+        data: contractPayload({ primitives: [data.primitives[0]!, { ...data.primitives[0]!, id: 'dim-2' }] }),
+        diagnostics: [],
+      })),
+    };
+    const harness = createHarness(state);
+    const registry = new ExternalDimensionRegistry();
+    const target = { externalRegistry: registry, replaceExternalSource: registry.replaceSource.bind(registry) };
+    await harness.sync.sync(target);
+    const ids = () => registry.snapshot.visibleRecords.map(r => r.id);
+    expect(ids()).toEqual(['dim-1', 'dim-2']);
+    registry.setHidden('dim-1', true);
+    state.search += '&mbd_kinds=label';
+    await harness.sync.sync(target);
+    expect(ids()).toEqual([]);
+    expect(registry.snapshot.records).toHaveLength(2);
+    state.search = '?mbd_refno=A';
+    await harness.sync.sync(target);
+    expect(ids()).toEqual(['dim-2']);
+    expect(state.fetchPipeData).toHaveBeenCalledTimes(1);
   });
 });

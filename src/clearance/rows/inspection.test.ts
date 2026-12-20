@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { Box3, Vector3 } from 'three';
 
+import { clearanceRecordsToExternalDimensions } from '../adapters/clearanceExternalDimensions';
 import { buildPipeRowGroupRecords } from '../adapters/pipeRowRecords';
 
 import { inspectRows } from './inspection';
@@ -218,4 +219,28 @@ it('显式隔离外的管道不参加场景检查，普通半透明或镜头外�
     () => undefined, () => false, undefined, refno => refno === '1_2');
   expect(scope.branches.map(b => b.refno)).toEqual(['1_1', '1_3']);
   expect(scope.holes).toHaveLength(0);
+});
+
+describe('已保留管排与近景预览', () => {
+  it.each([[120, '60mm'], [60, '名义接触'], [40, '名义重叠 20 mm'], [187, '缺外径']] as const)(
+    '中心距 %i mm 保留后仍有两个可见读数', (spacing, expected) => {
+      const lines = [pipe(1, 0), pipe(2, spacing), pipe(3, spacing * 2)];
+      if (spacing === 187) {
+        const tube = lines[1]!.line.segments[0]!;
+        tube.diameter_evidence = { source: 'missing', catalogue_od_mm: null, arrive_bore_mm: null };
+        tube.outside_diameter_mm = null;
+      }
+      const group = ready(job(lines))[0]!.group;
+      const saved = buildPipeRowGroupRecords(group, { sesnoByBran: {}, computedAt: new Date(0) });
+      expect(saved).toHaveLength(4);
+      const result = clearanceRecordsToExternalDimensions(saved);
+      expect(result.records).toHaveLength(2);
+      for (const record of result.records) {
+        const label = 'lines' in record.layout ? record.layout.formattedLabel : record.layout.authoritativeText;
+        expect(label).toContain(expected);
+        expect(record.pipeRow).toBe(true);
+        expect(record.modelRefs?.length).toBeGreaterThan(1);
+        if (spacing === 187) expect(label).toContain('中心距');
+      }
+    });
 });
