@@ -1,11 +1,11 @@
-import type { Report, Row } from '@/clearance/branchStructure';
+import type { Reference, Report } from '@/clearance/branchStructure';
 import type { DtxCompatViewer } from '@/viewer/dtx/DtxCompatViewer';
 
 type Scene = Pick<DtxCompatViewer['scene'], 'objects' | 'getSubtreeRefnos' | 'getAABB' | 'setObjectsVisible' | 'setClearanceTargets' | 'setObjectsSelected'>;
 type Original = { visible: boolean };
 type Load = (ids: string[]) => Promise<{ fail: { refno: string }[] } | void>;
 
-export function routeScope(report: Report, rows: Row[]) {
+export function routeScope(report: Report, rows: { reading: Reference }[], transparency = 80) {
   const branch = report.branch.replace('/', '_');
   const sources = new Set([branch]);
   for (const segment of report.segments) {
@@ -17,7 +17,7 @@ export function routeScope(report: Report, rows: Row[]) {
     if (!sources.has(id)) roles.set(id, reading.kind === 'wall' ? 'wall'
       : reading.kind === 'above' || reading.kind === 'below' ? 'slab' : 'frame');
   }
-  return { sources, roles };
+  return { sources, roles, ...(transparency === 80 ? {} : { transparency }) };
 }
 
 /** 只恢复本轮临时改变的显示状态。 */
@@ -73,7 +73,7 @@ export class AlongRouteModels {
   update(scope: ReturnType<typeof routeScope>, selected = '') {
     this.sources = new Set(scope.sources);
     this.targets = new Set(scope.roles.keys());
-    this.scene.setClearanceTargets(scope.roles);
+    this.scene.setClearanceTargets(scope.roles, scope.transparency);
     this.selected = this.targets.has(selected) ? selected : '';
     this.revision++;
     const needed = [...this.sources, ...this.targets];

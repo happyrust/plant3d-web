@@ -155,6 +155,7 @@ import { useReviewStore } from '@/composables/useReviewStore';
 import { notifyRoomClipInstancesLoaded } from '@/composables/useRoomClip';
 import { openRoomInfo } from '@/composables/useRoomInfo';
 import { useSelectionStore } from '@/composables/useSelectionStore';
+import { routeIdentity, storageKey } from '@/clearance/routeSettings';
 import { useSpatialCompute } from '@/composables/useSpatialCompute';
 import { initializeSpatialQueryFromUrl, useSpatialQuery } from '@/composables/useSpatialQuery';
 import { useToolStore } from '@/composables/useToolStore';
@@ -1031,6 +1032,7 @@ const clearanceStorageContext = computed(() => {
 watch(clearanceStorageContext, (context) => {
   let storage: Storage | null = null;
   try { if (context.project) storage = window.localStorage; } catch { /* 本机存储不可用时保留内存记录 */ }
+  routeIdentity.value = storageKey(context.project ?? null, userStore.currentUser.value?.id || 'anonymous');
   clearanceStore.bindPersistence(context.key, storage, context.allowCalculations);
   pipeDistanceStore.bindPersistence(context.key, storage, context.allowCalculations);
   pipeInformationStore.bindPersistence(context.key, storage, context.allowCalculations);

@@ -1,3 +1,4 @@
+import type { QueryScope } from './routeSettings';
 import type { ExternalDimensionRecord } from '@/dimension';
 
 import { genModelV1Fetch, genModelV1Health } from '@/api/genModelV1Api';
@@ -11,18 +12,21 @@ export type Reading = {
   kind: Kind; target: string; noun: string; spec: number; pending: boolean;
   distance_mm: number; from: Point; to: Point; intersects: boolean; witness: string;
 };
+export type Reference = Pick<Reading, 'kind' | 'spec' | 'pending' | 'target'>;
 export type Segment = {
+  references?: Reference[];
   key: string; order: number; noun: string; start: Point; end: Point;
   warnings: string[]; readings: Reading[]; excluded: number;
 };
 export type Page = {
+  scope?: QueryScope; model_snapshot?: string;
   skipped_members?: string[];
   coverage?: { complete: boolean; measured_segments: number; unavailable_segments: number; clipped: boolean };
   unit: 'mm'; phase: 'preview' | 'exact'; branch: string; snapshot: string;
   offset: number; next: number | null; total: number; truncated: boolean;
   segments: Segment[]; warnings: string[];
 };
-export type Report = { skipped?: string[]; branch: string; segments: Segment[]; done: number; warnings: string[]; truncated: boolean };
+export type Report = { version?: string; skipped?: string[]; branch: string; segments: Segment[]; done: number; warnings: string[]; truncated: boolean };
 export type Row = { index: number; id: string; reading: Reading; exact: boolean };
 const point = (p: number[]) => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite);
 const validId = (s: string) => /^\d+[_/]\d+$/.test(s);
@@ -45,6 +49,9 @@ export function checkPage(p: Page, offset: number, preview?: Page) {
     if (!s.key || keys.has(s.key) || !point(s.start) || !point(s.end) || !Array.isArray(s.warnings)
         || (prev && (s.key !== prev.key || s.order !== prev.order))) throw Error('管段身份不一致');
     keys.add(s.key);
+    if (s.references && (!Array.isArray(s.references) || s.references.some(r => !validId(r.target)
+      || !Object.prototype.hasOwnProperty.call(categories, r.kind) || ![0, 5, 6].includes(r.spec)
+      || r.pending !== (r.spec === 0 || r.kind === 'unclassified')))) throw Error('沿线参照模型数据无效');
     for (const r of s.readings) {
       if (typeof r.intersects !== 'boolean' || !Object.prototype.hasOwnProperty.call(categories, r.kind) || !validId(r.target) || !point(r.from) || !point(r.to)
           || !Number.isFinite(r.distance_mm) || r.distance_mm < 0 || typeof r.pending !== 'boolean'
@@ -57,20 +64,30 @@ export function checkPage(p: Page, offset: number, preview?: Page) {
     }
   }
 }
-export async function calculate(source: string, radius: number, angle: number, signal: AbortSignal, publish: (v: Report) => void) {
+export async function calculate(source: string, radius: number, angle: number, signal: AbortSignal, publish: (v: Report) => void, scope?: QueryScope) {
   if (!validId(source) || !(radius > 0 && radius <= 100000) || !(angle >= 0 && angle <= 45)) {
     throw Error('请填写有效编号、0 至 100000 mm 的正半径和 0 至 45 度的容差');
   }
   const read = (offset: number, preview?: Page) => genModelV1Fetch<Page>('/api/v1/spatial/branch-structure-clearance', {
     method: 'POST', signal, timeoutMs: 90000, body: {
       source_refno: preview?.branch ?? source, radius_mm: radius, angle_deg: angle,
+      ...scope,
       phase: preview ? 'exact' : 'preview', offset, snapshot: preview?.snapshot,
     },
   });
+  const verify = (p: Page) => {
+    if (!scope) return;
+    if (!p.scope && scope.measure_kinds.length === 6 && scope.disciplines.length === 3) return;
+    if (!p.scope || p.scope.measure_kinds.join() !== scope.measure_kinds.join()
+      || p.scope.disciplines.join() !== scope.disciplines.join()) {
+      throw Error('模型服务未应用专业或测量范围，请升级服务后重算');
+    }
+  };
   const first = await read(0);
   signal.throwIfAborted();
   checkPage(first, 0);
-  let report: Report = { branch: key(first.branch), done: 0, segments: first.segments, skipped: first.skipped_members, warnings: first.warnings, truncated: first.truncated };
+  verify(first);
+  let report: Report = { version: first.model_snapshot ?? first.snapshot, branch: key(first.branch), done: 0, segments: first.segments, skipped: first.skipped_members, warnings: first.warnings, truncated: first.truncated };
   publish(report);
   let next = first.next;
   while (next !== null) {
@@ -78,6 +95,7 @@ export async function calculate(source: string, radius: number, angle: number, s
     const page = await read(next, first);
     signal.throwIfAborted();
     checkPage(page, next, first);
+    verify(page);
     const segments = report.segments.slice();
     segments.splice(next, page.segments.length, ...page.segments);
     report = { ...report, done: next + page.segments.length, segments, truncated: report.truncated || page.truncated,
