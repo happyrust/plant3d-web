@@ -57,7 +57,7 @@ export function useClearanceDimensionSync(
     });
     // 本轮预览和已保留记录共享一份外部尺寸源。显式统一偏移，连续尺寸不逐条交错。
     const temporary = preview ? clearanceRecordsToExternalDimensions(preview.records, {
-      pipeRowBothMetrics: true, offsetM: 0.24, showIntersectionMarkers: true,
+      pipeRowMetric: preview.metric, offsetM: 0.24, showIntersectionMarkers: true,
     }).records : [];
     system.replaceExternalSource(CLEARANCE_EXTERNAL_SOURCE, [...result.records, ...temporary, ...(preview?.notes ?? [])]);
     if (result.skipped.length !== lastSkipped) {

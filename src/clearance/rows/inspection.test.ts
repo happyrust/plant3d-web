@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { nextTick, ref, shallowRef } from 'vue';
 
 import { Box3, Vector3 } from 'three';
 
 import { clearanceRecordsToExternalDimensions } from '../adapters/clearanceExternalDimensions';
 import { buildPipeRowGroupRecords } from '../adapters/pipeRowRecords';
+import { useClearanceDimensionSync } from '../composables/useClearanceDimensionSync';
 
 import { inspectRows } from './inspection';
 import { previewRows } from './preview';
@@ -11,7 +13,11 @@ import { inspectionRunner } from './runInspection';
 import { selectedScope, tubeScope } from './scope';
 
 import type { Inspection } from './inspection';
+import type { RowPreview } from './preview';
+import type { ClearanceRecord } from '../domain/clearanceRecord';
 import type { SpatialCenterlineResponse } from '@/api/genModelV1Api';
+
+import { ExternalDimensionRegistry } from '@/dimension';
 
 function pipe(n: number, y: number, z = 0, od = 60, a = 0, b = 800, refno = '1_' + n) {
   const segment = 'Head~2_' + n;
@@ -98,8 +104,9 @@ describe('按检查范围识别排管', () => {
     expect(hidden.mask.size).toBe(4);
     expect(hidden.records).toHaveLength(0);
     const overlap=previewRows(make(job([pipe(1,0),pipe(2,40),pipe(3,200)])),()=>true,'gap',new Set());
-    expect(overlap.notes[0]!.sourceLabel).toContain('名义重叠');
-    expect(overlap.records).toHaveLength(1);
+    const rendered = clearanceRecordsToExternalDimensions(overlap.records, { pipeRowMetric: overlap.metric });
+    expect(rendered.records.some(r => r.sourceLabel.includes('名义重叠'))).toBe(true);
+    expect(rendered.records).toHaveLength(2);
   });
 });
 it('可见管身按身份去重，隔离外、手动隐藏和 HANG 排除，缺键有诊断', () => {
@@ -161,7 +168,9 @@ it('缺外径时仍量中心距，预览不伪造间隔', () => {
   const rows = ready(job(lines)).map(row => ({ ...row, records: buildPipeRowGroupRecords(row.group,
     { sesnoByBran: {}, computedAt: new Date(0) }) }));
   const display = previewRows(rows, () => true, 'gap', new Set());
-  expect(display.records.map(r => r.pipeRow?.metric)).toEqual(['center-distance','center-distance']);
+  const rendered = clearanceRecordsToExternalDimensions(display.records, { pipeRowMetric: display.metric });
+  expect(rendered.records.map(r => 'authoritativeText' in r.layout && r.layout.authoritativeText))
+    .toEqual(expect.arrayContaining(['缺外径 · 中心距 200mm', '缺外径 · 中心距 250mm']));
   expect(display.notes).toHaveLength(0);
 });
 
@@ -236,11 +245,56 @@ describe('已保留管排与近景预览', () => {
       const result = clearanceRecordsToExternalDimensions(saved);
       expect(result.records).toHaveLength(2);
       for (const record of result.records) {
-        const label = 'lines' in record.layout ? record.layout.formattedLabel : record.layout.authoritativeText;
+        const label = 'lines' in record.layout ? record.layout.formattedLabel
+          : 'authoritativeText' in record.layout ? record.layout.authoritativeText : '';
         expect(label).toContain(expected);
         expect(record.pipeRow).toBe(true);
         expect(record.modelRefs?.length).toBeGreaterThan(1);
         if (spacing === 187) expect(label).toContain('中心距');
       }
     });
+});
+
+it.each([60, 40, 187])('重开后异常读数与临时预览相同且不重复，中心距 %i mm', async spacing => {
+  const lines = [pipe(1, 0), pipe(2, spacing), pipe(3, 2 * spacing)];
+  if (spacing === 187) {
+    const seg = lines[1]!.line.segments[0]!;
+    seg.outside_diameter_mm = null;
+    seg.diameter_evidence = { source: 'missing', catalogue_od_mm: null, arrive_bore_mm: null };
+  }
+  const findings = ready(job(lines)).map(row => ({ ...row, records: buildPipeRowGroupRecords(row.group,
+    { sesnoByBran: {}, computedAt: new Date(0) }) }));
+  const records = findings.flatMap(f => f.records);
+  const hidden = new Set<string>();
+  const make = () => previewRows(findings, () => true, 'gap', new Set(), hidden);
+  const rowPreview = shallowRef<RowPreview | null>(make());
+  const visibleRecords = shallowRef<ClearanceRecord[]>([]);
+  const registry = new ExternalDimensionRegistry();
+  const sync = useClearanceDimensionSync(shallowRef({ replaceExternalSource: registry.replaceSource.bind(registry) }),
+    { visibleRecords, showAnnotations: ref(true) }, undefined, { rowPreview });
+  const labels = () => registry.snapshot.visibleRecords.map(({ id, layout }) => [id,
+    'lines' in layout ? layout.formattedLabel : 'authoritativeText' in layout ? layout.authoritativeText : '']);
+  try {
+    const before = labels();
+    expect(before).toHaveLength(2);
+    visibleRecords.value = records;
+    await nextTick();
+    expect(labels()).toEqual(before);
+    rowPreview.value = null;
+    await nextTick();
+    expect(labels()).toEqual(before);
+    registry.setLayerVisible('pipe-row', false);
+    expect(labels()).toEqual([]);
+    expect(registry.visibleRecord(before[0]![0]!)).toBeUndefined();
+    rowPreview.value = make();
+    await nextTick();
+    registry.setLayerVisible('pipe-row', true);
+    expect(labels()).toEqual(before);
+    registry.syncModelVisibility(ref => ref !== '1_2');
+    expect(labels()).toEqual([]);
+    registry.syncModelVisibility(() => true);
+    expect(labels()).toEqual(before);
+  } finally {
+    sync.stop();
+  }
 });

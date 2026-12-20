@@ -1,3 +1,4 @@
+import { pipeRowReadings, pipeRowWarning, readingStatus, type Metric } from './pipeRowPresentation';
 
 import type { ClearanceFaceKind, ClearanceRecord } from '@/clearance/domain/clearanceRecord';
 import type { ExternalDimensionMappingResult, ExternalDimensionRecord, Vec3 } from '@/dimension';
@@ -74,7 +75,7 @@ function formatMillimetres(distanceM: number): string {
 export function clearanceDimensionText(record: ClearanceRecord): string {
   const snapshot = record.snapshot;
   if (!snapshot) return '';
-  const stale = record.status === 'stale' ? '（过期）' : record.status === 'failed' ? '（重算失败，旧值）' : '';
+  const stale = readingStatus(record);
   if (snapshot.intersects) return `${stale}相交`;
   // 推导间隔的「推导」由来源标签与方法标签表达；`≈` 只留给外径本身是估算的情形（plan §4.2）。
   const approximate = (record.pipeRow?.metric === 'derived-gap'
@@ -94,10 +95,8 @@ export function clearanceSourceLabel(record: ClearanceRecord): string {
 export type ClearanceExternalDimensionOptions = Readonly<{
   /** 尺寸线离两点连线的偏移（米），缺省 0.5 */
   offsetM?: number;
-  /**
-   * 连排同一对的中心距也画。缺省只画名义间隔（推导间隔），中心距写进它的来源说明；名义接触 / 重叠 / 缺外径
-   * （推导间隔没有快照）时这一对不画尺寸线。
-   */
+  /** 预览可单独选中心距，已有测量继续使用原来的双读数开关。 */
+  pipeRowMetric?: Metric;
   pipeRowBothMetrics?: boolean;
   /** 连排每对加一组关键点标注：截面上两管中心（×）、推导间隔两端的外表面点（○）、管底对齐的管底点（○）与虚线支承线。 */
   pipeRowKeyPoints?: boolean;
@@ -216,14 +215,13 @@ export function clearanceRecordsToExternalDimensions(
   const skipped: { id: string; reason: string }[] = [];
   const explicitOffset = options.offsetM !== undefined;
   const offsetM = options.offsetM ?? 0.5;
-  const centerByPair = new Map<string, ClearanceRecord>();
-  const gapByPair = new Map<string, ClearanceRecord>();
+  const metric = options.pipeRowMetric ?? (options.pipeRowBothMetrics ? 'both' : 'gap');
+  const readings = pipeRowReadings(records, metric);
+  const { centers: centerByPair, gaps: gapByPair } = readings;
   const pairIndexByRow = new Map<string, Map<string, number>>();
   for (const record of records) {
     const pairKey = pipeRowPairKey(record);
     if (!pairKey) continue;
-    if (record.pipeRow!.metric === 'center-distance') centerByPair.set(pairKey, record);
-    else gapByPair.set(pairKey, record);
     const rowGroupId = record.pipeRow!.rowGroupId;
     let rowPairs = pairIndexByRow.get(rowGroupId);
     if (!rowPairs) {
@@ -238,11 +236,17 @@ export function clearanceRecordsToExternalDimensions(
     const id = `${CLEARANCE_EXTERNAL_SOURCE}:${record.id}`;
     const snapshot = record.snapshot;
     const pairKey = pipeRowPairKey(record);
-    if (!options.pipeRowBothMetrics && record.pipeRow?.metric === 'center-distance') {
+    if (!readings.included(record)) {
       skipped.push({ id, reason: 'Pipe-row center distance is drawn only when both metrics are shown' });
       continue;
     }
     if (!snapshot) {
+      const warning = pairKey && pipeRowWarning(record, centerByPair.get(pairKey), clearanceModelRefs(record));
+      if (warning) {
+        out.push(warning);
+        continue;
+      }
+      if (pairKey && readings.missing(pairKey) && centerByPair.get(pairKey)?.snapshot) continue;
       skipped.push({
         id,
         reason: record.pipeRow?.metric === 'derived-gap'
@@ -314,7 +318,9 @@ export function clearanceRecordsToExternalDimensions(
         role,
         labelPinned: false,
         textHalo: true,
-        authoritativeText: clearanceDimensionText(record),
+        authoritativeText: pairKey && metric !== 'center' && readings.missing(pairKey)
+          ? readingStatus(gapByPair.get(pairKey)!) + '缺外径 · 中心距 ' + clearanceDimensionText(record)
+          : clearanceDimensionText(record),
         a,
         b,
         // 连排双度量同连线：推导间隔画到另一侧，同一排内相邻对交错偏移，不互相叠字；非连排多条同样按序交错。
