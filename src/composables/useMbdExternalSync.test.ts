@@ -135,8 +135,10 @@ describe('createMbdExternalSync', () => {
       search: '?show_refno=A&mbd_kinds=linear_dim',
       fetchPipeData: async () => ({ ok: true as const, data, diagnostics: [] }),
     });
-    await h.sync.sync(h.target);
-    expect(h.target.replaceExternalSource).toHaveBeenCalledWith('mbd', []);
+    const registry = new ExternalDimensionRegistry();
+    await h.sync.sync({ externalRegistry: registry, replaceExternalSource: registry.replaceSource.bind(registry) });
+    expect(registry.snapshot.records.length).toBeGreaterThan(0);
+    expect(registry.snapshot.listedRecords).toEqual([]);
     expect(h.diagnostics.set).toHaveBeenCalledWith(expect.objectContaining({
       sources: [expect.objectContaining({ empty: false, pipeReference: { kind: 'chord', distanceMm: 12 } })],
     }));
@@ -339,13 +341,13 @@ describe('createMbdExternalSync', () => {
       fetchPipeData: vi.fn(async () => ({ ok: true as const, data: payload, diagnostics: [] })),
     });
 
-    await harness.sync.sync(harness.target);
-
-    const [, records] = (harness.target.replaceExternalSource as ReturnType<typeof vi.fn>)
-      .mock.calls[0]!;
-    expect(records.map((record: { id: string }) => record.id)).toEqual(['dim-1']);
-    expect(records[0].pipeFiltered).toBe(true);
-    expect(records[0].layout.lod?.tier).toBe('primary');
+    const registry = new ExternalDimensionRegistry();
+    await harness.sync.sync({ externalRegistry: registry, replaceExternalSource: registry.replaceSource.bind(registry) });
+    expect(registry.snapshot.records.map(record => record.id)).toEqual(['dim-1', 'tag-1']);
+    const records = registry.snapshot.visibleRecords;
+    expect(records.map(record => record.id)).toEqual(['dim-1']);
+    expect(records[0]?.pipeFiltered).toBe(true);
+    expect(records[0]?.layout.lod?.tier).toBe('primary');
     expect(harness.diagnostics.set).toHaveBeenCalledWith(expect.objectContaining({
       notes: [expect.stringContaining('mbd_kinds=linear_dim')],
     }));
@@ -1270,8 +1272,10 @@ describe('createMbdExternalSync', () => {
   it('does not call a package empty when a debug filter or a failure left it without records', async () => {
     // `mbd_kinds` 把记录滤光：负载里有图元，不是空包。
     const filtered = createHarness({ search: '?mbd_refno=A&mbd_kinds=weld_mark' });
-    await filtered.sync.sync(filtered.target);
-    expect(filtered.target.replaceExternalSource).toHaveBeenLastCalledWith('mbd', []);
+    const registry = new ExternalDimensionRegistry();
+    await filtered.sync.sync({ externalRegistry: registry, replaceExternalSource: registry.replaceSource.bind(registry) });
+    expect(registry.snapshot.records).toHaveLength(1);
+    expect(registry.snapshot.visibleRecords).toEqual([]);
     expect(filtered.emitToast).not.toHaveBeenCalled();
 
     // 取数失败：只有失败那一句。
@@ -1793,4 +1797,27 @@ describe('分类往返保留完整标注和逐条偏好', () => {
     expect(ids()).toEqual(['dim-2']);
     expect(state.fetchPipeData).toHaveBeenCalledTimes(1);
   });
+});
+
+it('在途包沿用最后的分类，切换筛选不取消或重取', async () => {
+  let finish!: (value: MbdV2ParseResult) => void;
+  const state = { search: '?mbd_refno=A', fetchPipeData: vi.fn(() => new Promise<MbdV2ParseResult>(r => { finish = r; })) };
+  const harness = createHarness(state);
+  const registry = new ExternalDimensionRegistry();
+  const target = { externalRegistry: registry, replaceExternalSource: registry.replaceSource.bind(registry) };
+  const first = harness.sync.sync(target);
+  state.search = '?mbd_refno=A&mbd_kinds=slope_mark';
+  const second = harness.sync.sync(target);
+  state.search = '?mbd_refno=A&mbd_kinds=label';
+  const third = harness.sync.sync(target);
+  expect(state.fetchPipeData).toHaveBeenCalledTimes(1);
+  finish({ ok: true, data: contractPayload({ primitives: [
+    contractPayload().primitives[0]!, { id: 'tag', kind: 'label', position: [1, 2, 3], text: '管道' },
+  ] }), diagnostics: [] });
+  await Promise.all([first, second, third]);
+  expect(registry.snapshot.records).toHaveLength(2);
+  expect(registry.snapshot.visibleRecords.map(r => r.id)).toEqual(['tag']);
+  expect(harness.diagnostics.set).toHaveBeenLastCalledWith(expect.objectContaining({
+    notes: [expect.stringContaining('mbd_kinds=label')],
+  }));
 });

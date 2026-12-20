@@ -397,7 +397,8 @@ describe('DimensionPanelDock：空包时在标题下写为什么没有标注', (
       getSearch: () => search,
       emitToast: vi.fn(),
     });
-    const target = { replaceExternalSource: vi.fn() };
+    const registry = mocks.dimensionSystem.value?.externalRegistry ?? new ExternalDimensionRegistry();
+    const target = { externalRegistry: registry, replaceExternalSource: registry.replaceSource.bind(registry) };
     const open = async (next: string): Promise<void> => {
       search = next;
       await sync.sync(target);
@@ -412,7 +413,8 @@ describe('DimensionPanelDock：空包时在标题下写为什么没有标注', (
 
     // `mbd_kinds` 把一个有图元的包滤到一条不剩：那不是空包，不写。
     await open('?mbd_refno=PIPE&mbd_kinds=weld_mark');
-    expect(target.replaceExternalSource).toHaveBeenLastCalledWith('mbd', []);
+    expect(registry.snapshot.records.length).toBeGreaterThan(0);
+    expect(registry.snapshot.listedRecords).toHaveLength(0);
     expect(reasons(host)).toBeNull();
 
     await open('?mbd_refno=SILENT');

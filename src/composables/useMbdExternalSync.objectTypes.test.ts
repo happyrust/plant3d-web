@@ -82,8 +82,7 @@ describe('createMbdExternalSync with object packages', () => {
           ...(subject ? { subject: { refno: subject, noun: 'BRAN' } } : {}),
         }),
       }));
-      await harness.sync.sync(harness.target);
-      registry.replaceSource('mbd', harness.committed());
+      await harness.sync.sync({ externalRegistry: registry, replaceExternalSource: registry.replaceSource.bind(registry) });
     };
     await load('2_11', '=2/10');
     registry.setHidden('dim-1', true);
@@ -115,8 +114,7 @@ describe('createMbdExternalSync with object packages', () => {
     const registry = new ExternalDimensionRegistry();
     const load = async (flags: string) => {
       const harness = createHarness('?mbd_refno=A,B' + flags, fetchPipeData);
-      await harness.sync.sync(harness.target);
-      registry.replaceSource('mbd', harness.committed());
+      await harness.sync.sync({ externalRegistry: registry, replaceExternalSource: registry.replaceSource.bind(registry) });
     };
     const visible = () => registry.snapshot.visibleRecords.map(record => record.id);
     await load('');
@@ -129,7 +127,8 @@ describe('createMbdExternalSync with object packages', () => {
     await load('&mbd_kinds=aid_text&mbd_3d=0');
     expect(visible()).toHaveLength(6);
     await load('');
-    expect(visible()).toHaveLength(10);
+    expect(visible()).toEqual(['A:angle', 'A:angle:dirtext1', 'A:loose', 'B:length', 'B:length:dirtext', 'B:loose']);
+    expect(registry.snapshot.hiddenIds.has('B:angle')).toBe(true);
   });
 
   it('carries annotation_type and subject onto the per-source diagnostics', async () => {

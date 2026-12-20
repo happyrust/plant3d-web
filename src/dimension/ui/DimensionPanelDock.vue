@@ -96,7 +96,7 @@ const documentState = shallowRef(
   viewerContext.dimensionSystem.value?.document.state ?? null,
 );
 const externalRecords = shallowRef<readonly ExternalDimensionRecord[]>(
-  viewerContext.dimensionSystem.value?.externalRegistry.snapshot.records ?? [],
+  viewerContext.dimensionSystem.value?.externalRegistry.snapshot.listedRecords ?? [],
 );
 const hiddenExternalIds = shallowRef<readonly string[]>(
   [...(viewerContext.dimensionSystem.value?.externalRegistry.snapshot.hiddenIds ?? [])],
@@ -168,7 +168,7 @@ watch(
     unsubscribeSession = null;
     sessionStatus.value = null;
     documentState.value = system?.document.state ?? null;
-    externalRecords.value = system?.externalRegistry.snapshot.records ?? [];
+    externalRecords.value = system?.externalRegistry.snapshot.listedRecords ?? [];
     hiddenExternalIds.value = [
       ...(system?.externalRegistry.snapshot.hiddenIds ?? []),
     ];
@@ -186,7 +186,7 @@ watch(
         selectedId.value = dimensionId;
       });
       unsubscribeExternal = system.externalRegistry.subscribe((snapshot) => {
-        externalRecords.value = snapshot.records;
+        externalRecords.value = snapshot.listedRecords;
         hiddenExternalIds.value = [...snapshot.hiddenIds];
         hiddenByParentIds.value = snapshot.hiddenByParentIds;
         isolatedPipe.value = snapshot.isolatedPipe;

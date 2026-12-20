@@ -11,6 +11,8 @@ export type DimensionLayer = 'mbd' | 'pipe-row';
 
 export type ExternalDimensionRegistrySnapshot = Readonly<{
   records: readonly ExternalDimensionRecord[];
+  /** 仅按图元类别筛选。手动隐藏和关闭整层的记录仍能在明细中查看。 */
+  listedRecords: readonly ExternalDimensionRecord[];
   visibleRecords: readonly ExternalDimensionRecord[];
   hiddenIds: ReadonlySet<string>;
   /** 临时隔离只改变投影清单，保留每个图元的显隐选择。 */
@@ -30,6 +32,40 @@ export type ExternalDimensionRegistryListener = (
 
 export class ExternalDimensionRegistry {
   private recordsBySource: ReadonlyMap<ExternalDimensionSource, readonly ExternalDimensionRecord[]> = new Map();
+  private kinds: ReadonlySet<string> | null = null;
+  private listedById = new Map<string, ExternalDimensionRecord>();
+
+  setMbdKinds(kinds: ReadonlySet<string> | null): void {
+    if (this.kinds === kinds || (kinds && this.kinds && this.kinds.size === kinds.size
+      && [...kinds].every(kind => this.kinds!.has(kind)))) return;
+    this.kinds = kinds && new Set(kinds);
+    this.projectKinds();
+    this.publish();
+  }
+
+  private projectKinds(): void {
+    if (!this.kinds) {
+      this.listedById = this.byId;
+      return;
+    }
+    const listed = new Map<string, ExternalDimensionRecord>();
+    for (const [id, record] of this.byId) {
+      if (record.source !== 'mbd') {
+        listed.set(id, record);
+        continue;
+      }
+      const parent = this.byId.get(this.parentIds.get(id) ?? '');
+      if (!this.kinds.has(record.mbdKind ?? '') || (parent?.mbdKind && !this.kinds.has(parent.mbdKind))) continue;
+      if (record.mbdPipe && !record.pipeUnrestricted) {
+        listed.set(id, { ...record, pipeFiltered: true });
+      } else if ('flatPipe' in record.layout && record.layout.flatPipe) {
+        const { flatPipe: _flat, ...layout } = record.layout;
+        listed.set(id, { ...record, layout });
+      } else listed.set(id, record);
+    }
+    this.listedById = listed;
+  }
+
   private readonly explicitlyHidden = new Set<string>();
   private readonly hiddenLayers = new Set<DimensionLayer>();
 
@@ -87,6 +123,7 @@ export class ExternalDimensionRegistry {
 
   get snapshot(): ExternalDimensionRegistrySnapshot {
     const records = [...this.byId.values()];
+    const listedRecords = this.listedById === this.byId ? records : [...this.listedById.values()];
     const hiddenIds = new Set(this.explicitlyHidden);
     const hiddenByParentIds = new Set<string>();
     for (const [id, parentId] of this.parentIds) {
@@ -97,7 +134,8 @@ export class ExternalDimensionRegistry {
     }
     return {
       records,
-      visibleRecords: records.filter(record => !hiddenIds.has(record.id) && !this.excludedFromView(record)),
+      listedRecords,
+      visibleRecords: listedRecords.filter(record => !hiddenIds.has(record.id) && !this.excludedFromView(record)),
       isolatedPipe: this.isolatedPipe,
       pipeSubjects: this.pipeSubjects,
       hiddenIds,
@@ -170,6 +208,7 @@ export class ExternalDimensionRegistry {
     if (this.isolatedPipe && !subjects.has(this.isolatedPipe)) this.isolatedPipe = null;
     this.byId = byId;
     this.parentIds = parentIds;
+    this.projectKinds();
     this.recordsBySource = groups;
     this.refreshModelVisibility();
     this.publish();
@@ -210,7 +249,7 @@ export class ExternalDimensionRegistry {
   }
 
   visibleRecord(id: string): ExternalDimensionRecord | undefined {
-    const record = this.byId.get(id);
+    const record = this.listedById.get(id);
     return record && !this.isHidden(id) && !this.excludedFromView(record) ? record : undefined;
   }
 
