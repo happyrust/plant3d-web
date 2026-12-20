@@ -41,6 +41,8 @@ import type {
   ModelVersionSource,
   AttributesAtSesnoRequest,
   HistoryGeometryQueryOptions,
+  HistoryManifest,
+  HistoryManifestRequest,
   HistoryGeometryRequest,
   HistoryGeometryResult,
   ResolveNodeTimeRequest,
@@ -55,6 +57,7 @@ import {
   genModelV1ElementVersions,
   genModelV1Health,
   genModelV1ModelHistoryDelete,
+  genModelV1HistoryManifest,
   genModelV1ModelHistoryGenerate,
   genModelV1ModelHistoryGeometry,
   genModelV1ModelHistoryQuery,
@@ -106,6 +109,7 @@ export type GenModelV1VersionApi = {
    * 拖动浏览的三条只读路由（spec §4.15）；返回原始回执，不判 2xx。
    * 可选：只注入一部分后端面的调用方（测试、别的工作线）不必实现它们；缺了按「路由不可用」处理。
    */
+  historyManifest?: typeof genModelV1HistoryManifest;
   historyGeometry?: typeof genModelV1ModelHistoryGeometry;
   attributesAt?: typeof genModelV1ElementAttributesAt;
   resolveNodeTime?: typeof genModelV1NodeVersionsResolve;
@@ -127,6 +131,7 @@ const defaultApi: GenModelV1VersionApi = {
   taskGet: genModelV1TaskGet,
   historyQuery: genModelV1ModelHistoryQuery,
   historyDelete: genModelV1ModelHistoryDelete,
+  historyManifest: genModelV1HistoryManifest,
   historyGeometry: genModelV1ModelHistoryGeometry,
   attributesAt: genModelV1ElementAttributesAt,
   resolveNodeTime: genModelV1NodeVersionsResolve,
@@ -837,6 +842,7 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
         dbnum: req.dbnum,
         unitRefno,
         ...('sesno' in req ? { sesno: req.sesno } : { time: req.time }),
+        ...(options.manifestRevision ? { manifestRevision: options.manifestRevision } : {}),
         ...(options.ifNoneMatch ? { ifNoneMatch: options.ifNoneMatch } : {}),
       },
       {
@@ -869,6 +875,10 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
         status: raw.status,
         message: 'model/history/geometry 的 200 回执缺 geometryKey',
       });
+    }
+    if (options.manifestRevision && (body.dbnum !== req.dbnum || fromV1Refno(body.unit_refno) !== unitRefno
+      || !('sesno' in req) || body.sesno !== req.sesno || !Array.isArray(body.instances) || !Array.isArray(body.tubes) || body.stats?.failed)) {
+      throw new Error('历史几何不完整或与所选版本不符');
     }
     const mapped = mapHistoryRows(unitRefno, {
       instances: Array.isArray(body.instances) ? body.instances : [],
@@ -984,7 +994,42 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
     }
   }
 
+  async function historyManifest(req: HistoryManifestRequest, signal: AbortSignal): Promise<HistoryManifest> {
+    const fetchPage = api.historyManifest ?? genModelV1HistoryManifest;
+    const units: HistoryManifest['units'] = [];
+    const seen = new Set<string>();
+    let revision = req.revision;
+    let total: number | undefined;
+    for (;;) {
+      signal.throwIfAborted();
+      const page = await fetchPage({ ...req, revision, offset: units.length }, { signal, timeoutMs: 90_000 }).catch(error => {
+        if (isMissingRoute(error)) throw new ModelVersionRouteUnavailableError('node/history-manifest');
+        throw error;
+      });
+      revision ??= page.revision;
+      total ??= page.total;
+      if (!revision || revision !== page.revision || page.dbnum !== req.dbnum || page.sesno !== req.sesno
+        || fromV1Refno(page.refno) !== req.refno || !page.complete || page.total !== total || !Number.isSafeInteger(total)
+        || total < 0 || total > 200_000 || page.base_sesno !== (req.baseSesno ?? null)
+        || typeof page.exists !== 'boolean' || (!page.exists && total !== 0)) throw new Error('历史清单不完整或版本已改变，请重新打开回放');
+      for (const item of page.units) {
+        const key = fromV1Refno(item.unit_refno);
+        if (!/^\d+_\d+$/.test(key) || seen.has(key)) throw new Error('历史清单包含无效或重复单元');
+        seen.add(key);
+        units.push({ unitRefno: key, noun: item.noun, owner: item.owner ? fromV1Refno(item.owner) : null,
+          reuseBase: req.baseSesno !== undefined && item.reuse_base === true });
+      }
+      if (page.next_offset === null) {
+        if (units.length !== total) throw new Error('历史清单数量不符');
+        return { ...req, revision, units, sessionTime: page.session_time, exists: page.exists,
+          user: page.user, comment: page.comment, confirmThreshold: page.confirm_threshold };
+      }
+      if (!page.units.length || page.next_offset !== units.length || units.length >= total) throw new Error('历史清单分页中断');
+    }
+  }
+
   return {
+    historyManifest,
     listVersions,
     listElementVersions,
     loadVersion,

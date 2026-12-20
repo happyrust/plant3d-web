@@ -461,7 +461,8 @@ export async function createDimensionSystem(
         if (disposed) throw new Error('Dimension system is disposed');
         const frame = viewport.getDisplayFrame();
         return layoutResultsToSvg(
-          frame?.layouts ?? [],
+          // 保持已发布帧的几何和样式，立即剔除用户刚从核对范围排除的标注。
+          frame?.layouts.filter(layout => !externalRegistry.excludedByMbdFilter(layout.dimensionId)) ?? [],
           font,
           frame?.theme ?? theme,
           {

@@ -923,16 +923,21 @@ function colorComponents(
 
 function createColorResolver(theme: DimensionTheme) {
   const cache = new Map<string, readonly [number, number, number]>();
+  let last: readonly [number, number, number] | undefined;
+  let lastRole: string | undefined;
+  let lastStroke: SegmentStroke | undefined;
   return (
     styleRole: string,
     stroke: SegmentStroke | undefined,
   ): readonly [number, number, number] => {
+    if (last && styleRole === lastRole && stroke === lastStroke) return last;
+    lastRole = styleRole;
+    lastStroke = stroke;
     const key = stroke ? `${styleRole}:${stroke}` : styleRole;
     const cached = cache.get(key);
-    if (cached) return cached;
-    const color = colorComponents(theme, styleRole, stroke);
-    cache.set(key, color);
-    return color;
+    last = cached ?? colorComponents(theme, styleRole, stroke);
+    if (!cached) cache.set(key, last);
+    return last;
   };
 }
 

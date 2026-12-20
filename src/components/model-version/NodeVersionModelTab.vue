@@ -321,7 +321,10 @@ function focusRow(refno: string): void { emit('focusRow', refno); }
         </label>
       </template>
 
-      <div v-if="compareRuntime.environment" class="model-environment" data-testid="model-unit-compare-environment">
+      <div v-if="compareRuntime.detail.replay" class="model-environment">
+        仅显示所选范围的历史模型。退出对比后返回暂停时的会话。
+      </div>
+      <div v-else-if="compareRuntime.environment" class="model-environment" data-testid="model-unit-compare-environment">
         <div class="history-line">
           <span>{{ compareRuntime.environment.error ? '环境刷新失败' : '最新环境 · ' + compareRuntime.environment.loadedRefnos + ' 个构件' }}</span>
           <button type="button" class="history-action" data-testid="model-unit-compare-refresh-environment"

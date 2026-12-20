@@ -12,6 +12,7 @@ import { LoaderCircle, RefreshCw, Search, X } from 'lucide-vue-next';
 
 import type { DtxCompatViewer } from '@/viewer/dtx/DtxCompatViewer';
 
+import { isMbdAnnotatableNoun } from '@/components/model-tree/mbdAnnotatableNouns';
 import ModelTreeRow from '@/components/model-tree/ModelTreeRow.vue';
 import { useConfirmDialogStore } from '@/composables/useConfirmDialogStore';
 import { ensurePanelAndActivate } from '@/composables/useDockApi';
@@ -22,7 +23,9 @@ import { setGlobalSelectedRefno, useSelectionStore } from '@/composables/useSele
 import { showModelByRefnosWithAck } from '@/composables/useViewerContext';
 import { cn } from '@/lib/utils';
 import { emitToast } from '@/ribbon/toastBus';
+import { appendMbdSelection } from '@/utils/mbdRefnoParam';
 import { modelOperationError } from '@/utils/modelOperationError';
+import { toRefnoKey } from '@/utils/refnoKey';
 
 const props = defineProps<{
   viewer: DtxCompatViewer | null;
@@ -146,6 +149,7 @@ function publishSelection(refno: string) {
 }
 
 function onSelect(index: number, ev: MouseEvent) {
+  if (ev.button === 2 && tree.selectedIds.value.size > 1 && tree.isRowSelected(rows.value[index]?.id ?? '')) return;
   const refno = tree.selectByRowIndex(index, ev);
   if (refno) publishSelection(refno);
 }
@@ -183,6 +187,27 @@ const contextRefnoCount = computed(() => contextNode.value?.count ?? null);
 const contextIsElementOrUnit = computed(() => contextNode.value?.kind === 'element' || contextNode.value?.kind === 'unit');
 const contextIsTube = computed(() => contextNode.value?.kind === 'tube');
 const contextIsGroupContainer = computed(() => contextNode.value?.kind === 'building' || contextNode.value?.kind === 'floor');
+
+// 房间、专业和直段行都没有独立标注身份。不要把它们展开成一批无法预期的对象。
+const roomMbdInputs = computed(() => {
+  const ids = new Set<string>();
+  for (const key of tree.selectedIds.value) {
+    const node = tree.nodesById.value[key];
+    if (!node || (node.kind !== 'unit' && node.kind !== 'element')) continue;
+    const refno = toRefnoKey(node.refno);
+    if (/^\d+_\d+$/.test(refno) && isMbdAnnotatableNoun(node.type)) ids.add(refno);
+  }
+  return [...ids];
+});
+
+function addRoomMbdSelection() {
+  if (!appendMbdSelection(roomMbdInputs.value)) {
+    emitToast({ level: 'warning', message: '选择集过大，请减少对象后重试。' });
+    return;
+  }
+  ensurePanelAndActivate('dimension');
+  closeContextMenu();
+}
 
 function isGroupContainerRow(id: string): boolean {
   const kind = tree.nodesById.value[id]?.kind;
@@ -486,6 +511,11 @@ defineExpose({ revealRoom });
               加载模型{{ contextRefnoCount !== null ? `（${contextRefnoCount} 个构件）` : '' }}
             </button>
           </template>
+          <button v-if="contextIsElementOrUnit && roomMbdInputs.length"
+            type="button" class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted"
+            data-testid="room-tree-add-mbd-selection" @click="addRoomMbdSelection">
+            加入已选标注对象（{{ roomMbdInputs.length }}）
+          </button>
           <template v-if="contextIsElementOrUnit || contextIsTube">
             <div class="my-1 h-px bg-border" />
             <button type="button"

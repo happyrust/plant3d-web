@@ -26,7 +26,7 @@ import {
 
 export function followsMbdModel(search: string): boolean {
   const params = new URLSearchParams(search);
-  return !params.has(MBD_REFNO_PARAM) && params.get('mbd_auto') !== '0';
+  return !params.has(MBD_REFNO_PARAM) && !params.has('mbd_list') && params.get('mbd_auto') !== '0';
 }
 
 /** 一个 BRAN 在 `mbd_refno` 里的写法，已归一化。 */
@@ -43,7 +43,18 @@ export type MbdRefno = RefnoList;
 export function parseMbdRefnos(search: string, modelRefnos?: readonly string[]): readonly MbdRefno[] {
   const params = new URLSearchParams(search);
   if (params.has(MBD_REFNO_PARAM)) return parseRefnoList(search, MBD_REFNO_PARAM);
-  return params.get('mbd_auto') === '0' ? [] : modelRefnos ?? parseRefnoList(search, SHOW_REFNO_PARAM);
+  if (!params.has('mbd_list')) {
+    return params.get('mbd_auto') === '0' ? [] : modelRefnos ?? parseRefnoList(search, SHOW_REFNO_PARAM);
+  }
+  const key = params.get('mbd_list');
+  if (!key || typeof window === 'undefined') return [];
+  try {
+    const stored: unknown = JSON.parse(window.sessionStorage.getItem('mbd-list:' + key) ?? 'null');
+    return Array.isArray(stored) && stored.every(id => typeof id === 'string')
+      ? normalizeRefnoList(stored) : [];
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -83,4 +94,42 @@ export function normalizeMbdRefnos(
   refnos: readonly (string | null | undefined)[],
 ): readonly MbdRefno[] {
   return normalizeRefnoList(refnos);
+}
+
+/** 大选择集仅在当前标签页持有，历史导航用独立键回放。 */
+export function setMbdInputs(url: URL, refnos: readonly string[]): boolean {
+  const ids = normalizeMbdRefnos(refnos);
+  const encoded = formatMbdRefnos(ids);
+  url.searchParams.delete('mbd_list');
+  url.searchParams.delete('mbd_refno');
+  if (!encoded) {
+    url.searchParams.set('mbd_auto', '0');
+    return true;
+  }
+  url.searchParams.delete('mbd_auto');
+  if (encoded.length <= 1500) {
+    url.searchParams.set('mbd_refno', encoded);
+    return true;
+  }
+  try {
+    const token = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+    window.sessionStorage.setItem('mbd-list:' + token, JSON.stringify(ids));
+    url.searchParams.set('mbd_list', token);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 两棵模型树共用的追加入口。相同选择不重置分批上限，也不触发重复取数。 */
+export function appendMbdSelection(refnos: readonly string[]): boolean {
+  const url = new URL(window.location.href);
+  const existing = parseMbdRefnos(url.search);
+  const inputs = normalizeMbdRefnos([...existing, ...refnos]);
+  if (inputs.length === existing.length) return true;
+  if (!setMbdInputs(url, inputs)) return false;
+  url.searchParams.delete('mbd_limit');
+  window.history.pushState({}, '', url);
+  window.dispatchEvent(new Event('popstate'));
+  return true;
 }

@@ -26,6 +26,7 @@ import type { CheckState, FlatRow } from '@/composables/useModelTree';
 import { forgetGetWorkRoot, noteGetWorkRoot, resetGetWorkRegistry } from '@/composables/modelGetWorkRegistry';
 import { queryTreeHiddenScope, type TreeHiddenScope } from '@/composables/treeHiddenScope';
 import { dtxLoaderRevision } from '@/composables/useDbnoInstancesDtxLoader';
+import { parseMbdRefnos } from '@/utils/mbdRefnoParam';
 
 const fake = vi.hoisted(() => ({
   /** 树上有哪几行：每个用例挂面板之前填 */
@@ -71,7 +72,7 @@ vi.mock('@/composables/usePdmsOwnerTree', async () => {
   return {
     NOUN_TYPES: ['PIPE', 'FTUB'],
     usePdmsOwnerTree: () => ({
-      nodesById: ref({}),
+      nodesById: ref(Object.fromEntries(fake.rows.map(row => [row.id, row]))),
       rootIds: ref([]),
       expandedIds: ref(new Set()),
       flatRows: ref(fake.rows),
@@ -83,7 +84,10 @@ vi.mock('@/composables/usePdmsOwnerTree', async () => {
       searchItems: ref([]),
       treeLoadError: ref(null),
       selectedIds,
-      selectByRowIndex: (index: number) => { selectedIds.value = new Set([fake.rows[index]!.id]); },
+      selectByRowIndex: (index: number, ev?: MouseEvent) => {
+        const row = fake.rows[index]!.id;
+        selectedIds.value = new Set(ev?.ctrlKey ? [...selectedIds.value, row] : [row]);
+      },
       selectedTypes: ref(new Set()),
       customTypes: ref(new Set()),
       getCheckState: (id: string) => fake.checkStates.get(id) ?? 'checked',
@@ -558,5 +562,45 @@ describe('重载定新增的构件显不显示时，装载流程问的那句「�
     mounted = null;
     expect(await queryTreeHiddenScope(ZONE.id)).toBeNull();
     expect(fake.hiddenScopeUnder).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('模型树批量加入 MBD', () => {
+  it('跨专业追加时保留原顺序，跳过隐式直段和非候选，右键保留多选', async () => {
+    const next = { ...BRAN, id: '14207_328', type: 'EQUI' };
+    const tube = { ...ELBO, id: '14207_300:tube:2', type: 'TUBI' };
+    const more = Array.from({ length: 33 }, (_, i) => ({ ...BRAN, id: '14207_' + (700 + i) }));
+    fake.rows = [BRAN, next, tube, PIPE, ...more];
+    const previous = window.location.href;
+    const changed = vi.fn();
+    window.addEventListener('popstate', changed);
+    try {
+      history.replaceState({}, '', '?mbd_refno=14207_400,14207_300&mbd_limit=64');
+      const host = await mountPanel();
+      const rows = host.querySelectorAll('[data-testid="model-tree-row"]');
+      for (const [i, row] of [...rows].entries()) {
+        row.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, ctrlKey: i > 0 }));
+      }
+      const context = async () => {
+        rows[0]!.dispatchEvent(new MouseEvent('mousedown', { button: 2, bubbles: true }));
+        rows[0]!.dispatchEvent(new MouseEvent('contextmenu', { button: 2, bubbles: true }));
+        await nextTick();
+        return document.querySelector<HTMLButtonElement>('[data-testid="model-tree-add-mbd-selection"]');
+      };
+      const button = await context();
+      expect(button?.textContent).toContain('35');
+      button!.click();
+      await nextTick();
+      expect(parseMbdRefnos(window.location.search)).toEqual([ELBO.id, BRAN.id, next.id, ...more.map(r => r.id)]);
+      expect(window.location.search).not.toContain('mbd_limit');
+      expect(changed).toHaveBeenCalledTimes(1);
+      const again = await context();
+      again?.click();
+      await nextTick();
+      expect(changed).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('popstate', changed);
+      history.replaceState({}, '', previous);
+    }
   });
 });

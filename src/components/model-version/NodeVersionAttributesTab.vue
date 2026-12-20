@@ -5,7 +5,7 @@ import HistoryAttributeTable from './HistoryAttributeTable.vue';
 import NodeAttributeComparison from './NodeAttributeComparison.vue';
 import { impactLabel, STATUS_CLASS, STATUS_LABEL, type ChangedElementRow } from './nodeVersionPanelFormat';
 
-import type { ModelNodeDiffScope, ModelNodeDiffStatus, ModelNodeDiffSummary } from '@/model-source';
+import type { ModelNodeDiffScope, ModelNodeDiffSummary } from '@/model-source';
 import type { ModelUnitCompareAttributesAt } from '@/utils/modelUnitVersionCompare';
 import type { AttributeNetDiffView } from '@/utils/nodeVersionTimeline';
 
@@ -32,31 +32,38 @@ const props = defineProps<{
   expandedElement: string | null;
   /** 展开的构件 → 它的净差；还在算是 'loading'，失败是一句话 */
   elementDiffs: Map<string, AttributeNetDiffView | 'loading' | string>;
-  /** 三维里装着 A / B 时，B 侧已删的构件也能「定位」 */
-  compareActive: boolean;
+  comparedInViewer: string[];
+  missingLocation: string | null;
 }>();
 
 const emit = defineEmits<{
   toggleElement: [refno: string];
   retryDiff: [refno: string];
   retrySummary: [];
-  locate: [row: { refno: string; status: ModelNodeDiffStatus }];
+  locate: [row: ChangedElementRow, target?: 'unit'];
 }>();
 
-/**
- * 每行的「定位」（设计稿 S3）：三维里装着 A / B 时飞到隔离图层里的它（幽灵也找得到），没装时回落到主图层里的同一 refno。
- * B 侧已删且三维里没装 A / B 时置灰：当前会话里已经没有它，环境模型里找不到。
- */
-function canLocateElement(row: { status: ModelNodeDiffStatus }): boolean {
-  return props.compareActive || row.status !== 'deleted';
+function inComparison(row: ChangedElementRow): boolean {
+  return !!row.unitRefno && props.comparedInViewer.includes(row.unitRefno);
 }
 
-function locateElementTitle(row: { status: ModelNodeDiffStatus }): string {
-  if (!canLocateElement(row)) return 'B 版已删除，请先在三维中对比再定位';
-  return props.compareActive ? '在对比模型中定位' : '在当前模型中定位已加载的构件';
+function canLocateElement(row: ChangedElementRow): boolean {
+  return row.status !== 'deleted' || inComparison(row);
 }
 
-function locateElement(row: { refno: string; status: ModelNodeDiffStatus }): void {
+function locateElementTitle(row: ChangedElementRow): string {
+  if (!canLocateElement(row)) {
+    return row.unitRefno
+      ? `B 版已删除，请先在三维中对比单元 ${row.unitRefno} 再定位`
+      : 'B 版已删除，没有可对比的所属单元';
+  }
+  if (!inComparison(row)) return '在当前模型中定位已加载的构件';
+  if (row.status === 'deleted') return '在 A 版中定位已删除的构件';
+  if (row.status === 'added') return '在 B 版中定位新增的构件';
+  return '在对比模型中定位';
+}
+
+function locateElement(row: ChangedElementRow): void {
   if (!canLocateElement(row)) return;
   emit('locate', row);
 }
@@ -100,6 +107,13 @@ function locateElement(row: { refno: string; status: ModelNodeDiffStatus }): voi
               </button>
             </div>
             <div v-if="expandedElement === row.refno" class="element-detail" :data-testid="`model-unit-compare-element-diff-${row.refno}`">
+              <div v-if="missingLocation === row.refno" class="history-message history-line" role="status">
+                <span>该构件没有可定位的历史几何，已保留原视角。</span>
+                <button v-if="inComparison(row) && row.refno !== row.unitRefno" type="button" class="history-action"
+                  :data-testid="`model-unit-compare-locate-unit-${row.refno}`" @click="emit('locate', row, 'unit')">
+                  <LocateFixed aria-hidden="true" />定位{{ row.status === 'deleted' ? ' A 版' : row.status === 'added' ? ' B 版' : '' }}所属单元
+                </button>
+              </div>
               <NodeAttributeComparison :refno="row.refno" :before="beforeSesno" :after="afterSesno"
                 :net="elementDiffs.get(row.refno) ?? null" :attributes-at="attributesAt" @retry="emit('retryDiff', row.refno)" />
             </div>

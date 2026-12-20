@@ -1353,11 +1353,11 @@ describe('createMbdExternalSync', () => {
       const oneRecords = target.replaceExternalSource.mock.calls.at(-1)?.[1] as readonly { id: string }[];
       expect(oneRecords.map(r => r.id)).toEqual([initialIds[0]]);
 
-      // 3) 再加载 → ?mbd_limit=64：拉前 64 个，前 32 个记录 id 原封不动
+      // 3) 再加载 → ?mbd_limit=64：只拉尚未请求的 32 个，最初的 32 个记录 id 原封不动
       requestedCalls.length = 0;
       currentSearch = `?mbd_refno=${refnos.join(',')}&mbd_limit=64`;
       await sync.sync(target);
-      expect(requestedCalls).toHaveLength(64);
+      expect(requestedCalls).toEqual(refnos.slice(32, 64));
       const records64 = target.replaceExternalSource.mock.calls.at(-1)?.[1] as readonly { id: string }[];
       expect(records64).toHaveLength(64);
       expect(records64.slice(0, 32).map(r => r.id)).toEqual(initialIds);
@@ -1368,7 +1368,7 @@ describe('createMbdExternalSync', () => {
       requestedCalls.length = 0;
       currentSearch = `?mbd_refno=${refnos.join(',')}&mbd_limit=all`;
       await sync.sync(target);
-      expect(requestedCalls).toHaveLength(310);
+      expect(requestedCalls).toEqual(refnos.slice(64));
       const recordsAll = target.replaceExternalSource.mock.calls.at(-1)?.[1] as readonly { id: string }[];
       expect(recordsAll).toHaveLength(310);
       expect(recordsAll.slice(0, 32).map(r => r.id)).toEqual(initialIds);
@@ -1954,4 +1954,112 @@ it('分类与 LOD 交替切换只读一次，保留完整记录、手动隐藏�
     expect(notes.some(note => note.includes('mbd_lod=0'))).toBe(flags.includes('mbd_lod=0'));
   }
   expect(state.fetchPipeData).toHaveBeenCalledTimes(1);
+});
+
+it('does not cache a partial batch abandoned after its first result', async () => {
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  let blocked = true;
+  const fetchPipeData = vi.fn(async (refno: string) => {
+    if (blocked && refno === 'B') await waiting;
+    return { ok: true as const, diagnostics: [], data: contractPayload({ input_refno: refno }) };
+  });
+  const { sync, target } = createHarness({ search: '?mbd_refno=A,B', fetchPipeData });
+  const old = sync.sync(target);
+  await Promise.resolve();
+  blocked = false;
+  await sync.sync(target, { retryFailed: true });
+  release();
+  await old;
+  expect(fetchPipeData.mock.calls.filter(([id]) => id === 'A')).toHaveLength(2);
+  expect(target.replaceExternalSource).toHaveBeenCalledTimes(1);
+});
+
+it('refreshes related databases and drops a deleted cached subject without showing a load error', async () => {
+  let deleted = false;
+  const fetchPipeData = vi.fn(async (refno: string): Promise<MbdV2ParseResult> => {
+    if (deleted && refno === 'A') return { ok: false, error: '对象已删除', notFound: true };
+    return { ok: true, diagnostics: [], data: contractPayload({
+      input_refno: refno,
+      meta: { geometry_space: 'design_m', notes: [], source_version: {
+        dbnum: 4, sesno: 20, databases: [{ dbnum: refno === 'A' ? 5 : 6, sesno: 30, db_type: 'CATA' }],
+      } },
+    }) };
+  });
+  const { sync, target, diagnostics } = createHarness({ search: '?mbd_refno=A,B', fetchPipeData });
+  await sync.sync(target);
+  deleted = true;
+  await sync.sync(target, { latestRefresh: { affectedDbnums: [5] } });
+  expect(fetchPipeData.mock.calls.map(([id]) => id)).toEqual(['A', 'B', 'A']);
+  expect(target.replaceExternalSource.mock.calls.at(-1)?.[1]).toHaveLength(1);
+  expect(diagnostics.set).toHaveBeenLastCalledWith(expect.objectContaining({
+    sources: [expect.objectContaining({ deleted: true, loadError: null }), expect.objectContaining({ refno: 'B' })],
+  }));
+});
+
+it('loads just the new suffix when increasing the first 32 inputs, but never reuses another project', async () => {
+  const ids = Array.from({ length: 33 }, (_, i) => '42_' + i);
+  const input = { search: '?output_project=A&mbd_refno=' + ids.join(',') };
+  const { sync, target, fetchPipeData } = createHarness(input);
+  await sync.sync(target);
+  expect(fetchPipeData).toHaveBeenCalledTimes(32);
+  input.search += '&mbd_limit=all';
+  await sync.sync(target);
+  expect(fetchPipeData).toHaveBeenCalledTimes(33);
+  expect(target.replaceExternalSource.mock.calls.at(-1)?.[1]).toHaveLength(33);
+  input.search = input.search.replace('project=A', 'project=B');
+  await sync.sync(target, { retryFailed: true });
+  expect(fetchPipeData).toHaveBeenCalledTimes(66);
+});
+
+it('refetches an affected deferred object when the user expands the list again', async () => {
+  const calls: string[] = [];
+  const input = {
+    search: '?mbd_refno=A,B,C&mbd_limit=all',
+    fetchPipeData: async (refno: string): Promise<MbdV2ParseResult> => {
+      calls.push(refno);
+      return { ok: true, diagnostics: [], data: contractPayload({ input_refno: refno }) };
+    },
+  };
+  const { sync, target } = createHarness(input);
+  await sync.sync(target);
+  input.search = '?mbd_refno=A,B,C&mbd_limit=1';
+  await sync.sync(target);
+  calls.length = 0;
+  await sync.sync(target, { latestRefresh: { affectedRefnos: ['B'] } });
+  expect(calls).toEqual([]);
+  input.search = '?mbd_refno=A,B,C&mbd_limit=all';
+  await sync.sync(target);
+  expect(calls).toEqual(['B']);
+  expect(target.replaceExternalSource.mock.calls.at(-1)?.[1]).toHaveLength(3);
+});
+
+it('drops an old project response after the same refno has been loaded in a new project', async () => {
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const input = {
+    search: '?output_project=A&mbd_refno=3_1',
+    fetchPipeData: vi.fn(async (id: string): Promise<MbdV2ParseResult> => {
+      const project = new URLSearchParams(input.search).get('output_project');
+      if (project === 'A') await wait;
+      const payload = contractPayload({ input_refno: id, subject: { refno: id, noun: 'BRAN' } });
+      return { ok: true, diagnostics: [], data: {
+        ...payload, primitives: payload.primitives.map(p => ({ ...p, id: project + '-' + p.id })),
+      } };
+    }),
+  };
+  const { sync, target, diagnostics } = createHarness(input);
+  const first = sync.sync(target);
+  await Promise.resolve();
+  expect(input.fetchPipeData).toHaveBeenCalledTimes(1);
+  input.search = '?output_project=B&mbd_refno=3_1';
+  await sync.sync(target);
+  release();
+  await first;
+  expect(target.replaceExternalSource).toHaveBeenCalledTimes(1);
+  expect(target.replaceExternalSource.mock.calls[0]?.[1]).toMatchObject([{ id: 'B-dim-1' }]);
+  expect(diagnostics.set).toHaveBeenCalledTimes(1);
+  await sync.sync(target, { retryFailed: true });
+  expect(input.fetchPipeData).toHaveBeenCalledTimes(2);
+  expect(target.replaceExternalSource.mock.calls.at(-1)?.[1]).toMatchObject([{ id: 'B-dim-1' }]);
 });

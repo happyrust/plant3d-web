@@ -103,7 +103,7 @@ export function buildHitIndex(
     throw new RangeError('Hit-index cell size must be positive');
   }
 
-  const cells = new Map<string, IndexedRegion[]>();
+  const cells = new Map<string | number, IndexedRegion[]>();
   let nextKey = 0;
   const rawCellRange = (rect: ScreenRect): CellRange => ({
     minX: Math.floor(rect.x / cellSizePx),
@@ -121,6 +121,13 @@ export function buildHitIndex(
     : null;
   const cellRange = (rect: ScreenRect): CellRange => clampCellRange(rawCellRange(rect), clip);
 
+  // A clipped viewport has a known stride. Avoid a string allocation
+  // per region and cell while retaining exact keys on unbounded grids.
+  const stride = clip ? clip.maxX - clip.minX + 1 : 0;
+  const cellKey = clip && Number.isSafeInteger(stride * (clip.maxY - clip.minY + 1))
+    ? (x: number, y: number) => (y - clip.minY) * stride + (x - clip.minX)
+    : (x: number, y: number) => `${x}:${y}`;
+
   for (const layout of layouts) {
     for (const region of layout.hitRegions) {
       const indexed: IndexedRegion = {
@@ -132,7 +139,7 @@ export function buildHitIndex(
       const range = cellRange(boundsOf(region));
       for (let y = range.minY; y <= range.maxY; y += 1) {
         for (let x = range.minX; x <= range.maxX; x += 1) {
-          const key = `${x}:${y}`;
+          const key = cellKey(x, y);
           const entries = cells.get(key);
           if (entries) entries.push(indexed);
           else cells.set(key, [indexed]);
@@ -159,7 +166,7 @@ export function buildHitIndex(
 
       for (let y = range.minY; y <= range.maxY; y += 1) {
         for (let x = range.minX; x <= range.maxX; x += 1) {
-          for (const indexed of cells.get(`${x}:${y}`) ?? []) {
+          for (const indexed of cells.get(cellKey(x, y)) ?? []) {
             if (seen.has(indexed.key)) continue;
             seen.add(indexed.key);
             if (!isHitRegionWithinTolerance(point, indexed.region, tolerance)) continue;

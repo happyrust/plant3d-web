@@ -74,6 +74,8 @@ export type MbdExternalSyncOptions = Readonly<{
   isCancelled?: () => boolean;
   /** 仅 URL 呈现参数变化。主动刷新与换项目不走这里。 */
   locationChanged?: boolean;
+  /** 仅重取失败项，保留同一轮已成功的对象。 */
+  retryFailed?: boolean;
   /** 「取最新」增量刷新上下文（#142）；常规地址栏同步时省略。 */
   latestRefresh?: MbdLatestRefreshInput;
   /** 仅模型树显隐发生变化，可复用仍在场景内且来源与解析条件一致的包。 */
@@ -321,6 +323,8 @@ export function createMbdExternalSync(
     cancelled(): boolean;
     update(params: URLSearchParams): void;
   } | undefined;
+  let lastSelectedInputs = '';
+  let lastLoadedCount = 0;
 
   const isAbortError = (error: unknown): boolean =>
     error instanceof Error && error.name === 'AbortError';
@@ -463,7 +467,7 @@ export function createMbdExternalSync(
       sourceParams.sort();
       const identity = JSON.stringify([sourceParams.toString(), requestedRefnos, scope]);
       if (presentation?.target === target && presentation.identity === identity
-        && !presentation.cancelled() && !options.latestRefresh && !options.modelVisibilityChanged
+        && !presentation.cancelled() && !options.latestRefresh && !options.modelVisibilityChanged && !options.retryFailed
         && (options.locationChanged || presentation.kinds !== kinds)) {
         if (presentation.kinds !== kinds) {
           presentation.kinds = kinds;
@@ -495,8 +499,10 @@ export function createMbdExternalSync(
         return;
       }
       const activeSet = new Set(requestedRefnos);
+      // 在本轮全部完成后再提交缓存，避免被后续轮次取消时留下部分结果。
+      const staged = new Map(cachedOutcomes);
       for (const key of cachedOutcomes.keys()) {
-        if (!activeSet.has(key)) cachedOutcomes.delete(key);
+        if (!activeSet.has(key)) staged.delete(key);
       }
 
       const objectLimit = mbdObjectLimitForSearch(search);
@@ -506,6 +512,9 @@ export function createMbdExternalSync(
       const deferredRefnos = Number.isFinite(objectLimit)
         ? requestedRefnos.slice(objectLimit)
         : [];
+
+      const currentInputs = JSON.stringify([requestedRefnos, params.get('output_project'), params.get('mbdBackend'), params.get('mbdBackendPort')]);
+      const extending = currentInputs === lastSelectedInputs && refnos.length > lastLoadedCount;
 
       const channel = 'api' as const;
       const partialEnabled = isMbdPartialEnabled(params.get('mbd_partial'));
@@ -536,13 +545,31 @@ export function createMbdExternalSync(
        * 前后已有记录的 `id` 不变。单对象保持裸 id，与旧行为一致。
        */
       const multiRefnos = requestedRefnos.length > 1;
-      // 缓存的是已校验的源数据，呈现选项只影响派生结果。
-      const optionsSignature = JSON.stringify([scope, partialEnabled]);
+      // 缓存已校验的源数据；呈现和归属数量变化只重排，换项目或契约条件才重取。
+      const optionsSignature = JSON.stringify([
+        scope,
+        params.get('output_project') ?? '',
+        params.get('mbdBackend') ?? '',
+        params.get('mbdBackendPort') ?? '',
+        partialEnabled,
+      ]);
       const latestRefresh = options.latestRefresh;
       const affectedRefnoSet = toNormalizedRefnoSet(latestRefresh?.affectedRefnos);
       const affectedDbnumSet = toDbnumSet(latestRefresh?.affectedDbnums);
       const fileLatestSessionsByDbnum = normalizeModelSessions(latestRefresh?.fileLatestSessionsByDbnum);
-      const modelSessionsByDbnum = normalizeModelSessions(latestRefresh?.modelSessionsByDbnum);
+      const modelSessionsByDbnum = normalizeModelSessions(latestRefresh?.modelSessionsByDbnum)
+        ?? (options.retryFailed || extending ? deps.diagnostics.snapshot.value.modelSessionsByDbnum : undefined);
+
+      // A collapsed page can still have cached records. A change while it is
+      // deferred must not resurrect those records on the next "load more".
+      if (latestRefresh) {
+        for (const refno of deferredRefnos) {
+          const cached = staged.get(refno);
+          if (cached && isSourceAffectedByRefresh(
+            refno, cached.outcome, affectedRefnoSet, affectedDbnumSet, fileLatestSessionsByDbnum,
+          )) staged.delete(refno);
+        }
+      }
 
       const discoveredPipes: string[] = [];
       const mappedPackages = new WeakMap<MbdV2PipeData, {
@@ -575,7 +602,7 @@ export function createMbdExternalSync(
               && previousCached !== undefined
               && isNotFoundParseFailure(parsed)
             ) {
-              cachedOutcomes.delete(refno);
+              staged.delete(refno);
               failureToasts.delete(refno);
               return {
                 refno,
@@ -661,6 +688,11 @@ export function createMbdExternalSync(
               ...(record.adjustmentParent ? { adjustmentParent: qualify(record.adjustmentParent) } : {}),
               ...(record.mbdInspection?.roomPoint
                 ? { mbdInspection: { ...record.mbdInspection, roomPoint: qualify(record.mbdInspection.roomPoint) } } : {}),
+              ...(record.mbd ? { mbd: {
+                ...record.mbd,
+                input: refno,
+                companionOf: record.mbd.companionOf ? qualify(record.mbd.companionOf) : undefined,
+              } } : {}),
               sourceLabel: `MBD: ${qualify(record.id)}`,
               ...(record.chainId !== undefined ? { chainId: qualify(record.chainId) } : {}),
               layout: qualifyGroups({ ...record.layout, id: qualify(record.id) }, qualify),
@@ -720,11 +752,11 @@ export function createMbdExternalSync(
           };
           if (!preview) {
             activePackages.set(refno, parsed);
-            cachedOutcomes.set(refno, { optionsSignature, outcome: okOutcome, parsed });
+            staged.set(refno, { optionsSignature, outcome: okOutcome, parsed });
           }
           return okOutcome;
         } catch (error) {
-          if (!preview) cachedOutcomes.delete(refno);
+          if (!preview) staged.delete(refno);
           const rejection = error instanceof MbdAtomicRejectionError ? error : null;
           return {
             refno,
@@ -742,7 +774,7 @@ export function createMbdExternalSync(
       };
 
       const errorToOutcome = (refno: string, error: unknown): MbdSourceLoadOutcome => {
-        cachedOutcomes.delete(refno);
+        staged.delete(refno);
         const rejection = error instanceof MbdAtomicRejectionError ? error : null;
         return {
           refno,
@@ -770,7 +802,7 @@ export function createMbdExternalSync(
           previousCached !== undefined
           && previousCached.optionsSignature === optionsSignature
           && (latestRefresh === undefined
-            ? options.modelVisibilityChanged === true
+            ? options.modelVisibilityChanged === true || options.retryFailed === true || extending
             : !isSourceAffectedByRefresh(
               refno,
               previousCached.outcome,
@@ -837,7 +869,16 @@ export function createMbdExternalSync(
       // 中途被顶替 / 宿主作废 / 任一包因取消而中途收手：整体放弃，不提交半批。
       if (cancelled() || outcomes.includes(null)) return;
       // 先确认整批仍属当前模型。只有自动模式可以把直接装载的 PIPE 换成 BRAN。
-      if (discoveredPipes.length && followsMbdModel(search) && deps.discoverPipes?.(discoveredPipes)) return;
+      if (discoveredPipes.length && followsMbdModel(search) && deps.discoverPipes?.(discoveredPipes)) {
+        // 整批已经结束。管线展开后，复用仍在清单内的成功项。
+        if (!cancelled()) {
+          cachedOutcomes.clear();
+          for (const [refno, entry] of staged) {
+            if (!discoveredPipes.includes(refno)) cachedOutcomes.set(refno, entry);
+          }
+        }
+        return;
+      }
 
       // 归属对象去重：多个子构件（例如同一台设备下的多个 NOZZ，或同一支架下的多根 SCTN）
       // 解析到同一个 `subjectKey` 时，只保留首次出现的记录，后续包归并说明而不重复提交图元。
@@ -887,6 +928,13 @@ export function createMbdExternalSync(
       } catch (error) {
         commitError = error instanceof Error ? error.message : String(error);
         target.replaceExternalSource('mbd', []);
+      }
+
+      cachedOutcomes.clear();
+      if (!commitError) {
+        lastSelectedInputs = currentInputs;
+        lastLoadedCount = refnos.length;
+        staged.forEach((value, refno) => cachedOutcomes.set(refno, value));
       }
 
       // 聚合写诊断：顶层字段保留给现有面板读取点（`DimensionPanelDock` 不改
@@ -1026,7 +1074,11 @@ export function createMbdExternalSync(
       cachedOutcomes.clear();
       deps.personal?.detach();
       syncVersion += 1;
+      failureToasts.clear();
+      lastEmptyToast = null;
       activeAbortController?.abort();
+      lastSelectedInputs = '';
+      lastLoadedCount = 0;
       activeAbortController = null;
     },
   };

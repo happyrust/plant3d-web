@@ -53,6 +53,7 @@ export type VersionScrubberDeps = {
   source: ModelVersionSource;
   /** 轴宽（像素）。界面用 `ResizeObserver` 喂进来；视口与簇都按它算 x。 */
   width: Ref<number>;
+  includeAttributes?: Ref<boolean>;
 };
 
 export type VersionScrubberState = {
@@ -100,14 +101,14 @@ export type VersionScrubberState = {
  * `self` 范围里 `attributeOnly` 一律排除；`subtree` 范围里只有「自身只改了属性、子树也没动几何」才排除
  * （子树动了几何时它仍是一版）。照 `countNodeTimeline` 抄，两边不会各算一套。
  */
-function toScrubVersions(timeline: NodeVersionTimelineState): ScrubVersion[] {
+function toScrubVersions(timeline: NodeVersionTimelineState, includeAttributes = false): ScrubVersion[] {
   const rows: NodeTimelineRow[] = timeline.rows.value;
   const scope = timeline.scope.value;
   const kept: ScrubVersion[] = [];
   for (const row of rows) {
     if (!row.inScope) continue;
     const onlyAttributes = scope === 'self' ? row.attributeOnly : row.attributeOnly && row.unitImpact === null;
-    if (onlyAttributes) continue;
+    if (onlyAttributes && !includeAttributes) continue;
     kept.push({
       sesno: row.sesno,
       sessionTime: row.sessionTime,
@@ -124,7 +125,7 @@ export function useVersionScrubber(
   timeline: NodeVersionTimelineState,
   deps: VersionScrubberDeps,
 ): VersionScrubberState {
-  const versions = computed<ScrubVersion[]>(() => toScrubVersions(timeline));
+  const versions = computed<ScrubVersion[]>(() => toScrubVersions(timeline, deps.includeAttributes?.value));
   const orderedSesnos = computed<number[]>(() => versions.value.map((v) => v.sesno));
   const bySesno = computed<ReadonlyMap<number, ScrubVersion>>(
     () => new Map(versions.value.map((v) => [v.sesno, v])),
@@ -395,7 +396,7 @@ export function useVersionScrubber(
     }
     const node = timeline.elementTimeline.value;
     const resolveNodeTime = deps.source.resolveNodeTime;
-    if (legacyResolve.value || !node || !resolveNodeTime) {
+    if (deps.includeAttributes?.value || legacyResolve.value || !node || !resolveNodeTime) {
       resolveLocally(text);
       return;
     }

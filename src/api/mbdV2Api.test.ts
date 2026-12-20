@@ -404,9 +404,9 @@ describe('fetchMbdV2ObjectsData', () => {
     vi.useFakeTimers();
     const refs = Array.from({ length: MBD_BATCH_MAX_SIZE + 2 }, (_, i) => '1_' + (i + 1));
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(Response.json({ items: refs.slice(0, MBD_BATCH_MAX_SIZE).map(success) }))
+      .mockResolvedValueOnce(Response.json({ items: refs.slice(0, MBD_BATCH_MAX_SIZE).map(refno => ({ refno, ...success(refno) })) }))
       .mockImplementationOnce(() => new Promise(() => {}))
-      .mockResolvedValueOnce(Response.json({ items: refs.slice(-2).map(success) }));
+      .mockResolvedValueOnce(Response.json({ items: refs.slice(-2).map(refno => ({ refno, ...success(refno) })) }));
     vi.stubGlobal('fetch', fetchMock);
     const pending = fetchMbdV2ObjectsData(refs, { retryOnTimeout: true });
     await vi.runAllTimersAsync();
@@ -442,9 +442,9 @@ describe('fetchMbdV2ObjectsData', () => {
   it('中间一批网络中断时，保留前后成功支管及失败项的输入位置', async () => {
     const refs = Array.from({ length: 2 * MBD_BATCH_MAX_SIZE + 1 }, (_, i) => '2_' + (i + 1));
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(Response.json({ items: refs.slice(0, MBD_BATCH_MAX_SIZE).map(success) }))
+      .mockResolvedValueOnce(Response.json({ items: refs.slice(0, MBD_BATCH_MAX_SIZE).map(refno => ({ refno, ...success(refno) })) }))
       .mockRejectedValueOnce(new TypeError('连接中断'))
-      .mockResolvedValueOnce(Response.json({ items: [success(refs.at(-1)!)] }));
+      .mockResolvedValueOnce(Response.json({ items: [{ refno: refs.at(-1), ...success(refs.at(-1)!) }] }));
     vi.stubGlobal('fetch', fetchMock);
 
     const { results } = await fetchMbdV2ObjectsData(refs);
@@ -473,7 +473,7 @@ describe('fetchMbdV2ObjectsData', () => {
     vi.useFakeTimers();
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(Response.json({ items: [
-        success('1_1'), { status: 503, code: 'SOURCE_CHANGED' }, success('1_3'),
+        { refno: '1_1', ...success('1_1') }, { refno: '1_2', status: 503, code: 'SOURCE_CHANGED' }, { refno: '1_3', ...success('1_3') },
       ] }))
       .mockRejectedValueOnce(new TypeError('重取失败'));
     vi.stubGlobal('fetch', fetchMock);
@@ -494,6 +494,50 @@ describe('fetchMbdV2ObjectsData', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  function subjectSuccess(refno: string, input = refno) {
+    return { refno, ok: true, data: {
+      version: 'v2', input_refno: input, branch_refno: '99_1',
+      subject: { refno: '99_1', noun: 'EQUI' }, annotation_type: 'em4_equi',
+      primitives: [], meta: { geometry_space: 'design_m', notes: [] }, issues: [],
+    } };
+  }
+  const json = (data: unknown) => new Response(JSON.stringify(data), { status: 200 });
+
+  it('rejects reordered, duplicate and misidentified envelopes, allowing two inputs for one subject', async () => {
+    const items = [subjectSuccess('1_2'), subjectSuccess('1_1'), subjectSuccess('1_3', '2_3'), subjectSuccess('1_3'),
+      subjectSuccess('=1/5'), subjectSuccess('1_6'), { ok: false, status: 404, message: 'gone' }];
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json({ items })));
+    const out = await fetchMbdV2ObjectsData(items.map((_, i) => '1_' + (i + 1)));
+    expect(out.results.map(r => r.ok)).toEqual([false, false, false, false, true, true, false]);
+    expect(out.results[6]).toMatchObject({ error: expect.stringContaining('不匹配') });
+  });
+
+  it('splits 129 requests without losing order and rejects a missing item', async () => {
+    const sizes: number[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+      const ids = JSON.parse(init.body).refnos as string[];
+      sizes.push(ids.length);
+      return json({ items: ids.length === 1 ? [] : ids.map(id => subjectSuccess(id)) });
+    }));
+    const out = await fetchMbdV2ObjectsData(Array.from({ length: 129 }, (_, i) => '1_' + i));
+    expect(sizes).toEqual([128, 1]);
+    expect(out.results.filter(r => r.ok)).toHaveLength(128);
+    expect(out.results[128]?.ok).toBe(false);
+  });
+
+  it('retries only a changed source and keeps terminal errors', async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn().mockResolvedValueOnce(json({ items: [
+      { refno: '1_1', ok: false, status: 503, code: 'SOURCE_CHANGED' },
+      { refno: '1_2', ok: false, status: 422, code: 'precondition', message: 'invalid' },
+    ] })).mockResolvedValueOnce(json(subjectSuccess('1_1').data));
+    vi.stubGlobal('fetch', fetch);
+    const pending = fetchMbdV2ObjectsData(['1_1', '1_2']);
+    await vi.advanceTimersByTimeAsync(1100);
+    expect((await pending).results.map(r => r.ok)).toEqual([true, false]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   afterEach(() => {
     resetMbdBatchFallbackCacheForTests();
     vi.unstubAllGlobals();
@@ -506,7 +550,7 @@ describe('fetchMbdV2ObjectsData', () => {
       JSON.stringify({
         items: [
           {
-            input_refno: 'A',
+            refno: 'A',
             ok: true,
             data: {
               version: 'v2',
@@ -518,7 +562,7 @@ describe('fetchMbdV2ObjectsData', () => {
             },
           },
           {
-            input_refno: 'B',
+            refno: 'B',
             ok: false,
             status: 422,
             code: 'not_annotatable',
@@ -540,6 +584,34 @@ describe('fetchMbdV2ObjectsData', () => {
     expect(out.results).toHaveLength(2);
     expect(out.results[0]?.ok).toBe(true);
     expect(out.results[1]).toEqual({ ok: false, error: 'PIPE B 没有 MBD 标注', pipeContainerRefno: 'B' });
+  });
+
+  it('checks the identity of fallback GETs and preserves independent successes', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response('', { status: 405 }))
+      .mockResolvedValueOnce(json(success('1_3').data))
+      .mockRejectedValueOnce(new Error('network failure'))
+      .mockResolvedValueOnce(json(success('1_3').data));
+    vi.stubGlobal('fetch', fetch);
+    const out = await fetchMbdV2ObjectsData(['1_1', '1_2', '1_3']);
+    expect(out.results.map(x => x.ok)).toEqual([false, false, true]);
+    expect(out.results[0]).toMatchObject({ error: expect.stringContaining('不匹配') });
+  });
+
+  it('cancels a whole group of pending SOURCE_CHANGED retries', async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn().mockResolvedValue(json({ items: ['A', 'B'].map(refno => ({
+      refno, ok: false, code: 'SOURCE_CHANGED', status: 503,
+    })) }));
+    vi.stubGlobal('fetch', fetch);
+    const controller = new AbortController();
+    const pending = fetchMbdV2ObjectsData(['A', 'B'], { signal: controller.signal });
+    const check = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.advanceTimersByTimeAsync(20);
+    controller.abort();
+    await check;
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it('老后端批量端点回裸 404 时透明回退到逐对象 GET /object/{refno} 并记住降级', async () => {

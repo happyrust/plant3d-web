@@ -369,6 +369,28 @@ describe('layoutResultsToSvg', () => {
     expect(svg).not.toContain('-1000000');
   });
 
+  it('keeps the authored geometry and dash pattern when the document display unit changes', () => {
+    const line: LayoutResult = {
+      dimensionId: 'mbd:line',
+      scenePrimitives: [],
+      primitives: [{ kind: 'line', from: [20, 40], to: [270, 40],
+        part: 'dimension', styleRole: 'external', lineStyle: 'dashed' }],
+      hitRegions: [],
+      labelBounds: { x: 0, y: 0, width: 0, height: 0 },
+      labelPinned: true,
+      derived: { formattedLabel: '250' },
+    };
+    const render = (lengthUnit: 'mm' | 'in') => layoutResultsToSvg([line], FONT, SOLVESPACE_DIMENSION_THEME,
+      { ...METADATA, formatPolicy: { ...METADATA.formatPolicy, lengthUnit } });
+    const mm = render('mm');
+    const inches = render('in');
+    expect(mm).toContain('&quot;lengthUnit&quot;:&quot;mm&quot;');
+    expect(inches).toContain('&quot;lengthUnit&quot;:&quot;in&quot;');
+    expect(mm).toContain('data-dimension-id="mbd:line"');
+    expect(mm).toContain('stroke-dasharray=');
+    expect(mm.slice(mm.indexOf('</metadata>'))).toBe(inches.slice(inches.indexOf('</metadata>')));
+  });
+
   it('rejects invalid viewport dimensions', () => {
     expect(() => layoutResultsToSvg([], FONT, SOLVESPACE_DIMENSION_THEME, {
       formatPolicy: {

@@ -130,3 +130,20 @@ describe('createDimensionViewerBindings', () => {
     expect(dispose).toHaveBeenCalledTimes(1);
   });
 });
+
+it('clears the pending click on blur and releases that listener on disposal', () => {
+  const cancel = vi.fn(() => ({ consumed: false as const }));
+  const pass = () => ({ consumed: false as const });
+  const bindings = createDimensionViewerBindings({
+    enabled: true, mainCanvas: document.createElement('canvas'),
+    viewport: { setProjector: vi.fn(), setDesignToWorld: vi.fn() },
+    pointer: { pointerDown: pass, pointerMove: pass, pointerUp: pass, pointerCancel: cancel },
+    getCamera: () => null, getDesignToWorld: () => new Matrix4(),
+    getSize: () => ({ widthCssPx: 100, heightCssPx: 100, dpr: 1 }),
+  });
+  window.dispatchEvent(new Event('blur'));
+  expect(cancel).toHaveBeenCalledTimes(1);
+  bindings?.dispose();
+  window.dispatchEvent(new Event('blur'));
+  expect(cancel).toHaveBeenCalledTimes(1);
+});

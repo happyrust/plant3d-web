@@ -31,6 +31,7 @@ export * from './ports/snapPort';
 export * from './services/commandJournal';
 export * from './services/dimensionDocumentSession';
 export * from './services/externalDimensionRegistry';
+export * from './services/mbdReview';
 export * from './services/localDimensionDocumentRepository';
 export * from './services/replayPendingCommands';
 export * from './services/reviewDimensionRepository';

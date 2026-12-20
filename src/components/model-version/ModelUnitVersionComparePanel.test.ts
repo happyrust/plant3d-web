@@ -1116,7 +1116,7 @@ describe('ModelUnitVersionComparePanel', () => {
     await flushUi();
     expect(locate('1_2').disabled).toBe(false);
     locate('1_2').click();
-    expect(events.at(-1)?.detail).toEqual({ action: 'focus', refno: '1_2' });
+    expect(events.at(-1)?.detail).toMatchObject({ action: 'focus', refno: '1_2', unitRefno: '24381_145018', side: 'before' });
 
     window.removeEventListener('plant3d:model-unit-version-compare', listener);
     app.unmount();
@@ -1394,6 +1394,48 @@ describe('ModelUnitVersionComparePanel', () => {
     await flushUi();
     return { host, app, events, listener };
   }
+
+  it('只开放已加载单元的删除行定位，换组和退出时同步更新', async () => {
+    containerSummaryFixture();
+    const { host, app, events, listener } = await mountContainerModelTab();
+    const button = (id: string) => host.querySelector<HTMLButtonElement>(`[data-testid="model-unit-compare-${id}"]`)!;
+    const locate = (refno: string) => button('element-locate-' + refno);
+    async function click(id: string) {
+      button(id).click();
+      await flushUi();
+    }
+    try {
+      await click('run-group-24381_145018');
+      await click('tab-attributes');
+      expect(locate('24381_201').disabled).toBe(true);
+      expect(locate('24381_201').title).toContain('24381_200');
+      locate('24381_201').click();
+      expect(events.some(({ detail }) => detail.action === 'focus')).toBe(false);
+      await click('tab-model');
+      await click('run-group-24381_200');
+      await click('tab-attributes');
+      expect(locate('1_2').disabled).toBe(true);
+      expect(locate('24381_200').disabled).toBe(false);
+      expect(locate('24381_201').disabled).toBe(false);
+      expect(locate('24381_201').title).toContain('A 版');
+      locate('24381_201').click();
+      expect(events.at(-1)?.detail).toMatchObject({ action: 'focus', refno: '24381_201', unitRefno: '24381_200', side: 'before' });
+      events.at(-1)!.detail.onMissingGeometry();
+      await flushUi();
+      expect(button('element-24381_201').getAttribute('aria-expanded')).toBe('true');
+      expect(button('locate-unit-24381_201').textContent).toContain('A 版');
+      await click('locate-unit-24381_201');
+      expect(events.at(-1)?.detail).toMatchObject({ action: 'focus', refno: '24381_200', unitRefno: '24381_200', side: 'before' });
+      expect(button('locate-unit-24381_201')).toBeNull();
+      await click('tab-model');
+      await click('close');
+      await click('tab-attributes');
+      expect(locate('24381_201').disabled).toBe(true);
+    } finally {
+      window.removeEventListener('plant3d:model-unit-version-compare', listener);
+      app.unmount();
+    }
+  });
 
   it('多单元一次装载（P2-a）：总按钮把变了的单元一起进三维——按份并发 ≤ 2 取几何、进度「n / m」、一发 open 带 units、两侧并起来、A / B 卡列出不存在的单元', async () => {
     containerSummaryFixture();

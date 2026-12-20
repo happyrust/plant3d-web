@@ -1268,9 +1268,9 @@ describe('mbdV2ToExternalRecords', () => {
           expect(result.records.every(record => record.chainId?.startsWith('24381_145018:chain:'))).toBe(true);
           expect(result.records.some(record => 'mbdFunction' in record)).toBe(false);
           expect(
-            result.records.map(({ chainId: _chainId, chainSeq: _chainSeq, ...record }) => record),
+            result.records.map(({ chainId: _chainId, chainSeq: _chainSeq, mbd: _mbd, ...record }) => record),
             `${base === tabled ? 'tabled' : 'live'} / ${annotationType}`,
-          ).toStrictEqual(bare.records);
+          ).toStrictEqual(bare.records.map(({ mbd: _mbd, ...record }) => record));
         }
       }
 

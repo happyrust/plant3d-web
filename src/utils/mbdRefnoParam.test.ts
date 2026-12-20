@@ -5,6 +5,8 @@ import {
   formatMbdRefnos,
   parseMbdRefnos,
   removeMbdRefno,
+  followsMbdModel,
+  setMbdInputs,
 } from './mbdRefnoParam';
 
 describe('parseMbdRefnos', () => {
@@ -96,4 +98,32 @@ describe('removeMbdRefno', () => {
     expect(removeMbdRefno(['A'], 'Z')).toEqual(['A']);
     expect(removeMbdRefno(['A'], '')).toEqual(['A']);
   });
+});
+
+it('keeps long input lists local and replaces the token for short lists', () => {
+  const ids = Array.from({ length: 200 }, (_, i) => '24381_' + (100000 + i));
+  const url = new URL(window.location.href);
+  expect(setMbdInputs(url, [...ids, ids[0]!])).toBe(true);
+  const token = url.searchParams.get('mbd_list');
+  expect(token).toBeTruthy();
+  expect(url.searchParams.has('mbd_refno')).toBe(false);
+  expect(parseMbdRefnos(url.search)).toEqual(ids);
+  window.sessionStorage.removeItem('mbd-list:' + token);
+  expect(parseMbdRefnos(url.search)).toEqual([]);
+  expect(setMbdInputs(url, ['=1/2'])).toBe(true);
+  expect(url.searchParams.has('mbd_list')).toBe(false);
+  expect(parseMbdRefnos(url.search)).toEqual(['1_2']);
+});
+
+it('treats a tab-local list as explicit and keeps a cleared list empty when a model is loaded', () => {
+  const url = new URL('https://example.test/?show_refno=1_9');
+  const ids = Array.from({ length: 200 }, (_, i) => '24381_' + (100000 + i));
+  expect(setMbdInputs(url, ids)).toBe(true);
+  expect(followsMbdModel(url.search)).toBe(false);
+  expect(parseMbdRefnos(url.search, ['1_9'])).toEqual(ids);
+  window.sessionStorage.removeItem('mbd-list:' + url.searchParams.get('mbd_list'));
+  expect(parseMbdRefnos(url.search, ['1_9'])).toEqual([]);
+  expect(setMbdInputs(url, [])).toBe(true);
+  expect(followsMbdModel(url.search)).toBe(false);
+  expect(parseMbdRefnos(url.search, ['1_9'])).toEqual([]);
 });

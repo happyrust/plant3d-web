@@ -412,6 +412,7 @@ export type ModelVersionLoadOptions = {
 export type HistoryGeometryRequest = { dbnum: number; unitRefno: string } & ({ sesno: number } | { time: string });
 
 export type HistoryGeometryQueryOptions = {
+  manifestRevision?: string;
   signal: AbortSignal;
   /** 已装入帧的 `geometryKey`；服务端摘要相同回 304 → `not-modified` */
   ifNoneMatch?: string;
@@ -641,7 +642,17 @@ export type ModelNodeDiffSummary = {
  * 面板与 ViewerPanel 只认 `ModelVersion` / `ModelVersionGeometry`。「最新环境模型」= 打开对比时视口里已加载的该 dbnum
  * 模型（CONTEXT，Q12），刷新环境走页面级开关下的 records + forceRefresh，不经这里。
  */
+export type HistoryManifestRequest = {
+  dbnum: number; refno: string; sesno: number; baseSesno?: number; revision?: string;
+};
+export type HistoryManifest = {
+  dbnum: number; refno: string; sesno: number; sessionTime: string | null;
+  user: string; comment: string; revision: string; exists: boolean; confirmThreshold: number;
+  units: { unitRefno: string; noun: string; owner: string | null; reuseBase: boolean }[];
+};
+
 export type ModelVersionSource = {
+  historyManifest?(req: HistoryManifestRequest, signal: AbortSignal): Promise<HistoryManifest>;
   /**
    * 该最小交付单元的全部模型版本，按 sesno 升序。
    * 服务端没有这条路由（ADR-081 之前的旧构建）→ 抛 `ModelVersionRouteUnavailableError('model/versions')`：版本表都取不到，面板照实说要新版服务端。

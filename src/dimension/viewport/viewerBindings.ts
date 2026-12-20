@@ -65,6 +65,9 @@ export function createDimensionViewerBindings(input: Readonly<{
   const onPointerLeave = (): void => input.pointer.cancelPendingClick?.();
 
   input.mainCanvas.addEventListener('pointerleave', onPointerLeave, true);
+  const ownerWindow = input.mainCanvas.ownerDocument?.defaultView;
+  const onBlur = () => input.pointer.pointerCancel();
+  ownerWindow?.addEventListener('blur', onBlur);
   input.mainCanvas.addEventListener('pointerdown', onPointerDown, true);
   input.mainCanvas.addEventListener('pointermove', onPointerMove, true);
   input.mainCanvas.addEventListener('pointerup', onPointerUp, true);
@@ -102,6 +105,7 @@ export function createDimensionViewerBindings(input: Readonly<{
       input.mainCanvas.removeEventListener('pointermove', onPointerMove, true);
       input.mainCanvas.removeEventListener('pointerup', onPointerUp, true);
       input.mainCanvas.removeEventListener('pointercancel', onPointerCancel, true);
+      ownerWindow?.removeEventListener('blur', onBlur);
       input.pointer.dispose?.();
       disposed = true;
     },

@@ -48,6 +48,7 @@ import { useClearanceDimensionSync } from '@/clearance/composables/useClearanceD
 import { useClearanceXraySync } from '@/clearance/composables/useClearanceXraySync';
 import { useComponentToWallClearance } from '@/clearance/composables/useComponentToWallClearance';
 import { type ClearanceRecord } from '@/clearance/domain/clearanceRecord';
+import { routeIdentity, storageKey } from '@/clearance/routeSettings';
 import PipeRowPanel from '@/clearance/rows/PipeRowPanel.vue';
 import { useClearanceStore } from '@/clearance/stores/useClearanceStore';
 import {
@@ -95,6 +96,8 @@ import { ensureDbMetaInfoLoaded, getDbnumByRefno } from '@/composables/useDbMeta
 import {
   loadDbnoInstancesForVisibleRefnosDtx,
   applyMaterialConfigToLoadedDtx,
+  dtxLoaderRevision,
+  listDtxTubeObjects,
   evictDtxRefnos,
   configureDtxLod1Backfill,
   invalidateDtxLoaderCaches,
@@ -155,7 +158,6 @@ import { useReviewStore } from '@/composables/useReviewStore';
 import { notifyRoomClipInstancesLoaded } from '@/composables/useRoomClip';
 import { openRoomInfo } from '@/composables/useRoomInfo';
 import { useSelectionStore } from '@/composables/useSelectionStore';
-import { routeIdentity, storageKey } from '@/clearance/routeSettings';
 import { useSpatialCompute } from '@/composables/useSpatialCompute';
 import { initializeSpatialQueryFromUrl, useSpatialQuery } from '@/composables/useSpatialQuery';
 import { useToolStore } from '@/composables/useToolStore';
@@ -193,10 +195,13 @@ import {
   LocalStorageDimensionCommandJournal,
   LocalStorageDimensionDocumentRepository,
   migrateLegacyDimensionArchives,
+  resolveMbdGeometry,
+  resolveMbdTube,
   ReviewDimensionRepository,
   shouldFrameExternalDimensions,
   type DimensionDocumentState,
   type DimensionSystem,
+  type ExternalDimensionRecord,
 } from '@/dimension';
 import { getOutputProjectFromUrl, onCurrentProjectPathChange } from '@/lib/currentProject';
 import {
@@ -274,7 +279,7 @@ import {
   type SglDowngradeLevel,
   type SglLookPresetId,
 } from '@/viewer/e3dLook';
-import { createModelUnitCompareController } from '@/viewer/modelUnitCompareController';
+import { createModelUnitCompareController, fitComparisonOverview } from '@/viewer/modelUnitCompareController';
 import {
   isVersionBrowseAttach,
   MODEL_VERSION_BROWSE_EVENT,
@@ -919,7 +924,23 @@ const attachedShowDbnumExtraDtxLayers = new WeakSet<DTXLayer>();
 const modelUnitCompare = createModelUnitCompareController({
   viewer: () => dtxViewerRef.value,
   primaryLayer: () => dtxLayerRef.value,
-  createLayer: (viewer, primary) => createShowDbnumDtxLayer(viewer, primary),
+  createLayer: (viewer, primary, detached) => createShowDbnumDtxLayer(viewer, primary, detached),
+  isolateEnvironment: () => {
+    const primary = dtxLayerRef.value;
+    if (!primary) return () => {};
+    const active = selectionStore.selectedRefno.value;
+    const selection = [...selectionStore.selectedRefnos.value];
+    const deleted = selectionStore.selectedIsDeleted.value;
+    const visible = getShowDbnumAllLayers(primary).map(layer => ({ layer, ids: layer.getVisibleObjectIds() }));
+    for (const { layer } of visible) layer.setAllVisible(false);
+    selectionStore.clearSelection();
+    return () => {
+      for (const { layer, ids } of visible) layer.setObjectsVisible(ids, true);
+      if (deleted && active) selectionStore.setSelectedDeletedRefno(active);
+      else selectionStore.setSelectedRefnos(selection, active);
+      requestRender();
+    };
+  },
   attachLayer: (layer, viewer) => ensureShowDbnumExtraLayerAttached(layer, viewer),
   forgetLayer: (layer) => {
     const index = showDbnumExtraDtxLayers.indexOf(layer);
@@ -946,7 +967,7 @@ const modelUnitCompare = createModelUnitCompareController({
     if (dtxViewerRef.value) dtxViewerRef.value.controls.enabled = true;
   },
   fitToBox: (viewer, box) => {
-    fitDtxViewerToBox(viewer, box, 0);
+    fitComparisonOverview(viewer, box);
     try {
       cadGridRef.value?.fitToBoundingBox(box);
     } catch {
@@ -1735,14 +1756,14 @@ function fitDimensionBox(viewer: DtxViewer, box: Box3): void {
   }
 }
 
-function fitDtxViewerToBox(dtxViewer: DtxViewer, box: Box3, duration = 0): void {
+function fitDtxViewerToBox(dtxViewer: DtxViewer, box: Box3, duration = 0, minimumDistance = 5): void {
   if (!box || box.isEmpty()) return;
   const center = new Vector3();
   const size = new Vector3();
   box.getCenter(center);
   box.getSize(size);
   const maxDim = Math.max(size.x, size.y, size.z);
-  const distance = Math.max(maxDim * 2.5, 5);
+  const distance = Math.max(maxDim * 2.5, minimumDistance);
   const position = new Vector3(
     center.x + distance * 0.8,
     center.y + distance * 0.6,
@@ -1823,9 +1844,9 @@ function fitToDtxLayerBBoxOnce(
   dtxLoadViewportState.markAutoFitApplied(dbno, config);
 }
 
-function computeMbdWorldBoundsBox(system: DimensionSystem | null): Box3 | null {
+function computeMbdWorldBoundsBox(system: DimensionSystem | null, id?: string): Box3 | null {
   if (!system) return null;
-  const records = system.externalRegistry.snapshot.records.filter(record => record.source === 'mbd');
+  const records = system.externalRegistry.snapshot.records.filter(record => record.source === 'mbd' && (!id || record.id === id));
   if (records.length === 0) return null;
   const bounds = externalDimensionBounds(records);
   if (!bounds) return null;
@@ -2732,7 +2753,7 @@ function ensureLayerAttached() {
   requestRender();
 }
 
-function createShowDbnumDtxLayer(dtxViewer: DtxViewer, sourceLayer: DTXLayer): DTXLayer {
+function createShowDbnumDtxLayer(dtxViewer: DtxViewer, sourceLayer: DTXLayer, detached = false): DTXLayer {
   const layer = new DTXLayer({
     renderer: dtxViewer.renderer,
     debug: isDev,
@@ -2743,7 +2764,7 @@ function createShowDbnumDtxLayer(dtxViewer: DtxViewer, sourceLayer: DTXLayer): D
   // 新层跟主层同一套 E3D 外观口径（光照常量 + 环境立方体贴图）
   layer.setSglLighting(sglLookEnabled.value, SGL_LOOK_PRESETS[sglLookPreset.value].light);
   layer.setSglEnvMap(sglEnvCubeRef.value);
-  showDbnumExtraDtxLayers.push(layer);
+  if (!detached) showDbnumExtraDtxLayers.push(layer);
   if (typeof window !== 'undefined') {
     (window as any).__dtxShowDbnumExtraLayers = showDbnumExtraDtxLayers;
   }
@@ -2753,6 +2774,7 @@ function createShowDbnumDtxLayer(dtxViewer: DtxViewer, sourceLayer: DTXLayer): D
 function ensureShowDbnumExtraLayerAttached(layer: DTXLayer, dtxViewer: DtxViewer): void {
   if (!layer.getStats().compiled) return;
   if (attachedShowDbnumExtraDtxLayers.has(layer)) return;
+  if (!showDbnumExtraDtxLayers.includes(layer)) showDbnumExtraDtxLayers.push(layer);
   layer.addToScene(dtxViewer.scene);
   attachedShowDbnumExtraDtxLayers.add(layer);
 }
@@ -3217,6 +3239,7 @@ const personalScope = () => ({
   project: getOutputProjectFromUrl() || new URLSearchParams(window.location.search).get('project_id') || '',
   user: userStore.currentUser.value?.id ?? '',
 });
+const mbdHistoryActive = computed(() => historyBrowse.value.active || modelUnitCompareState.value !== null);
 const mbdExternalSync = createMbdExternalSync({
   personal: personalMbd,
   scope: personalScope,
@@ -3250,10 +3273,17 @@ onUnmounted(() => {
 
 function syncMbdExternalDimensions(
   system: DimensionSystem,
-  options?: Readonly<{ latestRefresh?: MbdLatestRefreshInput; modelVisibilityChanged?: boolean; locationChanged?: boolean }>,
+  options?: Readonly<{
+    latestRefresh?: MbdLatestRefreshInput;
+    modelVisibilityChanged?: boolean;
+    locationChanged?: boolean;
+    retryFailed?: boolean;
+  }>,
 ): Promise<void> {
+  if (mbdHistoryActive.value) return Promise.resolve();
   return mbdExternalSync.sync(system, {
-    isCancelled: () => dimensionSystem !== system || dimensionMountDisposed,
+    retryFailed: options?.retryFailed,
+    isCancelled: () => dimensionSystem !== system || dimensionMountDisposed || mbdHistoryActive.value,
     ...options,
   }).then(() => {
     if (dimensionSystem !== system || dimensionMountDisposed) return;
@@ -3329,6 +3359,39 @@ const stopMbdGenerationWatch = subscribeGenModelV1GenerationChange(() => {
   lastMbdTargets = modelTargets.active.value;
   if (dimensionSystem && !dimensionMountDisposed) void syncMbdExternalDimensions(dimensionSystem);
 });
+watch([mbdHistoryActive, clearanceProject], ([historical, project], [, previousProject]) => {
+  mbdExternalSync.invalidate();
+  mbdDiagnosticsStore.clear();
+  const system = dimensionSystem;
+  if (!system) return;
+  system.replaceExternalSource('mbd', []);
+  framedMbdSourceKey = null;
+  if (historical) {
+    if (new URLSearchParams(window.location.search).has('mbd_refno') || new URLSearchParams(window.location.search).has('mbd_list')) {
+      emitToast({ level: 'warning', message: '历史视图未提供同会话标注，已暂时撤下当前 MBD。' });
+    }
+  } else if (project === previousProject) {
+    void syncMbdExternalDimensions(system);
+  }
+}, { flush: 'sync' });
+
+function retryMbdFailures() {
+  if (dimensionSystem) void syncMbdExternalDimensions(dimensionSystem, { retryFailed: true });
+}
+
+function focusMbdRecord(e: Event) {
+  const id = (e as CustomEvent<string>).detail;
+  const viewer = dtxViewerRef.value;
+  if (!viewer || !dimensionSystem || !id || mbdHistoryActive.value) return;
+  const box = computeMbdWorldBoundsBox(dimensionSystem, id);
+  if (!box) return;
+  // 整体取景的 5 m 下限会让小坡度符号对焦后仍被视距规则隐藏。只缩短单条细节的取景距离。
+  const record = dimensionSystem.externalRegistry.snapshot.records.find(item => item.id === id);
+  const detail = record && 'lod' in record.layout && record.layout.lod?.tier === 'detail';
+  fitDtxViewerToBox(viewer, box, 0, detail ? 0.35 : 5);
+  dimensionSystem.notifyViewerChanged();
+  requestRender();
+}
 
 function handleMbdLocationChange(): void {
   modelTargets.setLocation(window.location.search);
@@ -3493,7 +3556,82 @@ async function initializeDimensionViewport(): Promise<void> {
   );
   // 反向选择绑定：场景中点选尺寸图形 → 选中对应 xeokit 测量记录；
   // BRAN 净距标注（external，不挂测量记录）点中 = 拾取目标构件，跟点模型本体同一套选中路径。
-  offDimensionSelectionBinding = result.system.viewport.subscribeSelection((id) => {
+  const viewport = result.system.viewport;
+  let marked: string[] = [];
+  let markedId: string | null = null;
+  let markedInfo: ExternalDimensionRecord['mbd'];
+  let markedTube: string | undefined;
+  function updateMbdTube(info?: ExternalDimensionRecord['mbd']) {
+    const scene = compatViewerRef.value?.scene;
+    const tubes = info?.tubeEndpoints ? listDtxTubeObjects() : [];
+    const key = info?.tubeEndpoints ? resolveMbdTube(info, tubes)?.key : null;
+    const tube = key && tubes.find(item => item.key === key);
+    if (markedTube && markedTube !== key) {
+      // A BRAN selection also selects its tube objects. Do not remove that selection.
+      if (!scene?.selectedObjectIds.includes(markedTube.split('#')[0]!)) {
+        scene?.setTubeSegmentsSelected([markedTube], false);
+      }
+      markedTube = undefined;
+    }
+    if (tube && scene && !selectionControllerRef.value?.isSelected(tube.objectId)) {
+      [markedTube] = scene.setTubeSegmentsSelected([tube.key], true);
+    }
+  }
+  function updateMbdHighlight(targets: readonly string[]) {
+    const scene = compatViewerRef.value?.scene;
+    if (!scene) {
+      marked = [];
+      return;
+    }
+    // 只撤销本次标注添加的选择，保留原选择及用户随后主动选中的构件。
+    const desired = new Set(targets);
+    const keep = new Set(getSelectionStoreRefnos());
+    const removed = marked.filter(id => !desired.has(id) && !keep.has(id));
+    marked = marked.filter(id => desired.has(id));
+    if (removed.length) scene.setObjectsSelected(removed, false);
+    const previous = new Set(scene.selectedObjectIds);
+    const added = targets.filter(id => !previous.has(id));
+    if (added.length) {
+      scene.setObjectsSelected(added, true);
+      marked = [...new Set([...marked, ...added])];
+    }
+    if (added.length || removed.length) requestRender();
+  }
+  function clearMbdHighlight() {
+    if (marked.length) updateMbdHighlight([]);
+    if (markedTube) updateMbdTube();
+    markedInfo = undefined;
+    markedId = null;
+  }
+  const stopMbdGeometry = watch(dtxLoaderRevision, () => {
+    if (!markedId || mbdHistoryActive.value) return;
+    if (markedInfo) {
+      updateMbdHighlight(resolveMbdGeometry(markedInfo, compatViewerRef.value?.scene).targets);
+      updateMbdTube(markedInfo);
+    }
+  });
+  const stopMbdSelection = result.system.externalRegistry.subscribe(snapshot => {
+    if (!markedId) return;
+    const record = snapshot.visibleRecords.find(r => r.id === markedId);
+    if (!record?.mbd || !markedInfo || record.mbd.object !== markedInfo.object || record.mbd.subject !== markedInfo.subject
+      || record.mbd.input !== markedInfo.input || record.mbd.members.join(',') !== markedInfo.members.join(',')) {
+      clearMbdHighlight();
+      viewport.setSelection(null);
+    }
+  });
+  const stopSelection = viewport.subscribeSelection((id) => {
+    clearMbdHighlight();
+    const info = id && result.system.externalRegistry.snapshot.visibleRecords.find(r => r.id === id)?.mbd;
+    const scene = compatViewerRef.value?.scene;
+    if (info && scene && !mbdHistoryActive.value) {
+      markedId = id;
+      markedInfo = info;
+      const { targets, missing } = resolveMbdGeometry(info, scene);
+      updateMbdHighlight(targets);
+      updateMbdTube(info);
+      if (missing.length) emitToast({ level: 'info', message: '关联构件未加载：' + missing.join('、') });
+      requestRender();
+    }
     if (!id) {
       clearanceStore.setActive(null);
     } else if (id.startsWith('clearance:')) {
@@ -3582,6 +3720,12 @@ async function initializeDimensionViewport(): Promise<void> {
     stopPipePreview();
     stopRegistry();
     tintedScene?.setPipeFocus(null);
+  };
+  offDimensionSelectionBinding = () => {
+    stopMbdGeometry();
+    stopMbdSelection();
+    stopSelection();
+    clearMbdHighlight();
   };
   const hoverViewport = result.system.viewport;
   const stopHover = hoverViewport.subscribeHover(updateDimensionHoverTooltip);
@@ -5380,10 +5524,15 @@ onMounted(async () => {
         totalObjects += result.loadedObjects;
         totalLoadedRefnos += result.loadedRefnos;
         totalSkippedRefnos += result.skippedRefnos;
+        // 兜底请求包含容器根。自身无几何、但本组确实装入了子件时，不误报整件缺失。
+        const loaded = new Set(rememberableDirectLoadedRefnos(outcome.refnos, result));
+        const containers = new Set(result.missingBreakdown.noGeoRowsRefnos.filter(root =>
+          loadRefnos.includes(root) && compat.scene.getSubtreeRefnos([root]).some(id => id !== root && loaded.has(id)),
+        ));
         for (const refno of result.missingBreakdown.mesh404Refnos) missingMesh404.add(refno);
-        for (const refno of result.missingBreakdown.noGeoRowsRefnos) missingNoGeo.add(refno);
+        for (const refno of result.missingBreakdown.noGeoRowsRefnos) if (!containers.has(refno)) missingNoGeo.add(refno);
         for (const hash of result.missingBreakdown.mesh404GeoHashes) missingMesh404Hashes.add(hash);
-        for (const refno of result.missingRefnos ?? []) missingRefnos.add(refno);
+        for (const refno of result.missingRefnos ?? []) if (!containers.has(refno)) missingRefnos.add(refno);
         if (result.loadedObjects === 0 && firstNoGeometryReason === null) {
           firstNoGeometryReason =
             prepared.find(group => group.dbno === dbno)?.noGeometryReason ?? null;
@@ -6332,6 +6481,8 @@ onMounted(async () => {
   canvas.addEventListener('pointercancel', onDimensionHoverPointerLeave, true);
   window.addEventListener('blur', onDimensionHoverPointerLeave);
   window.addEventListener('popstate', handleMbdLocationChange);
+  window.addEventListener('mbd-focus', focusMbdRecord);
+  window.addEventListener('mbd-retry-failed', retryMbdFailures);
   await initializeDimensionViewport();
   requestRender();
 });
@@ -6340,6 +6491,8 @@ onUnmounted(() => {
   viewerContext.viewerError.value = null;
   dimensionMountDisposed = true;
   window.removeEventListener('popstate', handleMbdLocationChange);
+  window.removeEventListener('mbd-focus', focusMbdRecord);
+  window.removeEventListener('mbd-retry-failed', retryMbdFailures);
   showRefnoLocationHandler.value = null;
   showRefnoLoadVersion += 1;
   stopMbdGenerationWatch();
@@ -6895,6 +7048,7 @@ onUnmounted(() => {
     </div>
     <div ref="containerRef" class="viewer-panel-container">
       <canvas ref="mainCanvas" class="viewer" />
+      <div id="history-playback-host" class="pointer-events-none absolute inset-x-2 bottom-2 z-30" />
       <div v-show="modelUnitCompareState?.viewMode !== 'split'" ref="overlayContainer" class="xeokitOverlay" />
       <RoomViewHudBar v-if="modelUnitCompareState?.viewMode !== 'split'" />
 
@@ -6902,7 +7056,7 @@ onUnmounted(() => {
       <div v-if="historyBrowse.active" data-testid="viewer-history-browse"
         class="pointer-events-none absolute left-3 top-3 z-20 max-w-[80%] rounded-md border border-slate-600 bg-slate-900/90 px-3 py-2 text-xs text-white shadow-sm">
         {{ historyBrowse.badge || '正在装载历史模型…' }}
-        <div class="mt-0.5 text-[11px] text-slate-300">周边环境为当前模型</div>
+        <div v-if="!historyBrowse.badge.startsWith('历史回放')" class="mt-0.5 text-[11px] text-slate-300">周边环境为当前模型</div>
       </div>
       <div v-if="modelUnitCompareState?.status === 'ready'"
         class="pointer-events-none absolute inset-0"

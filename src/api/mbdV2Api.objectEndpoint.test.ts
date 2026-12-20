@@ -102,10 +102,10 @@ describe('fetchMbdV2ObjectData', () => {
       code: 'not_annotatable', message: '请选支管', detail: { noun: 'PIPE', refno: '1_2' },
     };
     const batch = [
-      { ...error, status: 422 },
-      { ...error, status: 400 },
-      { ...error, status: 422, code: 'other' },
-      { ...error, status: 422, detail: { noun: 'BRAN', refno: '1_2' } },
+      { ...error, refno: '1_2', status: 422 },
+      { ...error, refno: '1_3', status: 400 },
+      { ...error, refno: '1_4', status: 422, code: 'other' },
+      { ...error, refno: '1_5', status: 422, detail: { noun: 'BRAN', refno: '1_5' } },
     ];
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json(error, 422))
       .mockResolvedValueOnce(json({ items: batch })));

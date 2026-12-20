@@ -48,7 +48,7 @@ import {
 import { requestUpdateToLatest } from '@/composables/useUpdateToLatest';
 import { cn } from '@/lib/utils';
 import { emitToast } from '@/ribbon/toastBus';
-import { appendMbdRefno, formatMbdRefnos } from '@/utils/mbdRefnoParam';
+import { appendMbdRefno, appendMbdSelection, setMbdInputs } from '@/utils/mbdRefnoParam';
 import { MODEL_UNIT_VERSION_COMPARE_EVENT, requestModelVersionInspect } from '@/utils/modelUnitVersionCompare';
 import { nounLabel } from '@/utils/propertyDisplay';
 import { parseTreeSearchRefno } from '@/utils/refnoKey';
@@ -381,6 +381,9 @@ async function setVisible(id: string, visible: boolean) {
 function selectByRowIndex(index: number, ev: MouseEvent) {
   cancelPendingSearchFocus();
   activeRow.value = index;
+  // 选中集合中的行上打开菜单时，保留 Ctrl / Shift 多选。
+  if (ev.button === 2 && pdmsTree.selectedIds.value.size > 1
+    && pdmsTree.selectedIds.value.has(displayRows.value[index]?.id ?? '')) return;
   if (treeDiff.isActive.value) {
     const row = displayRows.value[index];
     if (!row) return;
@@ -1478,11 +1481,11 @@ function openRvmStatus(refno: string) {
  * 「查看历史版本」：把这个构件交给版本对比面板。面板自己解它所属的最小交付单元——树里点的多半是
  * 单元里的某个构件（FTUB / BOX…），不是单元根。
  */
-function viewVersionHistory() {
+function viewVersionHistory(replay = false) {
   if (!contextNodeId.value) return;
   const refno = treeNodeRefno(contextNodeId.value);
   if (refno) {
-    requestModelVersionInspect(refno);
+    requestModelVersionInspect(refno, replay);
     ensurePanelAndActivate('modelVersionCompare');
   }
   closeContextMenu();
@@ -1500,13 +1503,27 @@ const contextNodeIsMbdAnnotatable = computed(() => {
   return isMbdAnnotatableNoun(node?.type);
 });
 
+const selectedMbdNodes = computed(() => [...pdmsTree.selectedIds.value].filter(id =>
+  /^\d+_-?\d+$/.test(treeNodeRefno(id)) &&
+  isMbdAnnotatableNoun(pdmsTree.nodesById.value[normalizeRefnoKeyLike(id)]?.type),
+).map(treeNodeRefno));
+
+function addSelectedMbdNodes() {
+  if (!appendMbdSelection(selectedMbdNodes.value)) {
+    emitToast({ level: 'warning', message: '选择集过大，请减少对象后重试。' });
+    return;
+  }
+  ensurePanelAndActivate('dimension');
+  closeContextMenu();
+}
+
 function viewMbdDimensions() {
   if (!contextNodeId.value) return;
   const refno = treeNodeRefno(contextNodeId.value);
   if (refno) {
     selection.setSelectedRefno(refno);
     const url = new URL(window.location.href);
-    url.searchParams.set('mbd_refno', normalizeRefnoKeyLike(refno));
+    setMbdInputs(url, [normalizeRefnoKeyLike(refno)]);
     // #136：右键切换查看对象时复位分批上限，地址栏不再保留旧的 mbd_limit。
     url.searchParams.delete('mbd_limit');
     window.history.replaceState({}, '', url);
@@ -1551,11 +1568,12 @@ function addMbdDimensionsToView() {
   const refno = treeNodeRefno(contextNodeId.value);
   if (!refno) return;
   const next = appendMbdRefno(activeMbdRefnos(window.location.search), normalizeRefnoKeyLike(refno));
-  const encoded = formatMbdRefnos(next);
-  selection.setSelectedRefno(refno);
   const url = new URL(window.location.href);
-  if (encoded) url.searchParams.set('mbd_refno', encoded);
-  else url.searchParams.delete('mbd_refno');
+  if (!setMbdInputs(url, next)) {
+    emitToast({ level: 'warning', message: '选择集过大，无法在当前标签页保存，请减少对象。' });
+    return;
+  }
+  selection.setSelectedRefno(refno);
   // #136：右键把新对象加入视图时同样复位分批上限，重新从前 32 个对象起算。
   url.searchParams.delete('mbd_limit');
   window.history.replaceState({}, '', url);
@@ -1936,8 +1954,13 @@ function onSearchEnter(value: string) {
         <button type="button"
           class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted"
           data-testid="model-tree-view-version-history"
-          @click="viewVersionHistory">
+          @click="viewVersionHistory()">
           查看历史版本
+        </button>
+        <button v-if="contextNodeId && isRefnoLike(contextNodeId)" type="button"
+          class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted"
+          data-testid="model-tree-history-playback" @click="viewVersionHistory(true)">
+          历史回放
         </button>
         <button v-if="contextNodeId && isRefnoLike(contextNodeId)" type="button"
           class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted"
@@ -1947,6 +1970,11 @@ function onSearchEnter(value: string) {
           <span v-if="contextRvmPending"
             class="ml-2 rounded border border-blue-200 bg-blue-50 px-1 text-[10px] text-blue-700"
             data-testid="model-tree-check-rvm-pending">增量待校验</span>
+        </button>
+        <button v-if="selectedMbdNodes.length > 1" type="button"
+          class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted"
+          data-testid="model-tree-add-mbd-selection" @click="addSelectedMbdNodes">
+          加入已选标注对象（{{ selectedMbdNodes.length }}）
         </button>
         <button v-if="contextNodeIsMbdAnnotatable" type="button"
           class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted"

@@ -14,78 +14,64 @@ import type {
 } from '../types';
 
 type LayoutInput = NormalizedDimensionInput | ExplicitLayoutInput;
-type FormatCache = Map<InteractionState, LayoutResult>;
-type ThemeCache = WeakMap<LayoutContext['format'], FormatCache>;
-type FontCache = WeakMap<LayoutContext['theme'], ThemeCache>;
-type ProjectorCache = WeakMap<LayoutContext['font'], FontCache>;
-type InputCache = WeakMap<LayoutContext['projector'], ProjectorCache>;
+// All records in a frame share a projector, font, theme and format.
+// Keep those caches outside the per-input map.
+type ByInput = WeakMap<LayoutInput, Partial<Record<InteractionState, LayoutResult>>>;
+type ByFormat = WeakMap<LayoutContext['format'], ByInput>;
+type ByTheme = WeakMap<LayoutContext['theme'], ByFormat>;
+type ByFont = WeakMap<LayoutContext['font'], ByTheme>;
+const cache = new WeakMap<object, ByFont>();
 
-const cache = new WeakMap<LayoutInput, InputCache>();
-
-function cachedLayout(input: LayoutInput, context: LayoutContext): LayoutResult | null {
-  return cache
-    .get(input)
-    ?.get(context.projector)
-    ?.get(context.font)
-    ?.get(context.theme)
-    ?.get(context.format)
-    ?.get(context.interaction) ?? null;
-}
-
-function rememberLayout(
-  input: LayoutInput,
-  context: LayoutContext,
-  result: LayoutResult,
-): LayoutResult {
-  let inputCache = cache.get(input);
-  if (!inputCache) {
-    inputCache = new WeakMap();
-    cache.set(input, inputCache);
+function forContext(context: LayoutContext): ByInput {
+  const projection = context.projector.layoutCacheKey ?? context.projector;
+  let fonts = cache.get(projection);
+  if (!fonts) {
+    fonts = new WeakMap();
+    cache.set(projection, fonts);
   }
-  let projectorCache = inputCache.get(context.projector);
-  if (!projectorCache) {
-    projectorCache = new WeakMap();
-    inputCache.set(context.projector, projectorCache);
+  let themes = fonts.get(context.font);
+  if (!themes) {
+    themes = new WeakMap();
+    fonts.set(context.font, themes);
   }
-  let fontCache = projectorCache.get(context.font);
-  if (!fontCache) {
-    fontCache = new WeakMap();
-    projectorCache.set(context.font, fontCache);
+  let formats = themes.get(context.theme);
+  if (!formats) {
+    formats = new WeakMap();
+    themes.set(context.theme, formats);
   }
-  let themeCache = fontCache.get(context.theme);
-  if (!themeCache) {
-    themeCache = new WeakMap();
-    fontCache.set(context.theme, themeCache);
+  let inputs = formats.get(context.format);
+  if (!inputs) {
+    inputs = new WeakMap();
+    formats.set(context.format, inputs);
   }
-  let formatCache = themeCache.get(context.format);
-  if (!formatCache) {
-    formatCache = new Map();
-    themeCache.set(context.format, formatCache);
-  }
-  formatCache.set(context.interaction, result);
-  return result;
+  return inputs;
 }
 
 export function layoutDimension(
   input: LayoutInput,
   context: LayoutContext,
 ): LayoutResult {
-  const cached = cachedLayout(input, context);
-  if (cached) return cached;
-  if ('lines' in input) return rememberLayout(input, context, layoutExplicit(input, context));
-  const result = (() => {
-    switch (input.kind) {
-      case 'linear':
-        return layoutLinear(input, context);
-      case 'projected':
-        return layoutProjected(input, context);
-      case 'angular':
-        return layoutAngular(input, context);
-      case 'radial':
-        return layoutRadial(input, context);
-      case 'chain':
-        return layoutChain(input, context);
-    }
-  })();
-  return rememberLayout(input, context, result);
+  const inputs = forContext(context);
+  let states = inputs.get(input);
+  if (!states) {
+    states = {};
+    inputs.set(input, states);
+  }
+  return states[context.interaction] ??= computeLayout(input, context);
+}
+
+function computeLayout(input: LayoutInput, context: LayoutContext): LayoutResult {
+  if ('lines' in input) return layoutExplicit(input, context);
+  switch (input.kind) {
+    case 'linear':
+      return layoutLinear(input, context);
+    case 'projected':
+      return layoutProjected(input, context);
+    case 'angular':
+      return layoutAngular(input, context);
+    case 'radial':
+      return layoutRadial(input, context);
+    case 'chain':
+      return layoutChain(input, context);
+  }
 }

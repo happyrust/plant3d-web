@@ -1,6 +1,7 @@
 import type { Vec3 } from './types';
 
 export type ViewportProjector = {
+  readonly layoutCacheKey?: object;
   readonly widthCssPx: number;
   readonly heightCssPx: number;
   readonly dpr: number;
