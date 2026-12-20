@@ -1,3 +1,5 @@
+import { pathPose, pathSteps, type RotationPath } from './rigidMotion';
+
 import type { XYZ } from '../access/envelopes';
 
 export type PositionReading = {
@@ -5,10 +7,11 @@ export type PositionReading = {
   intersects:boolean; sessions:number[]; points_mm?:[XYZ,XYZ]|null;
 };
 export type PathPoint=PositionReading & {
-  travel_mm:number; delta_mm:XYZ; segment:number; fraction:number;
+  travel_mm:number; angle_deg?:number; delta_mm:XYZ; segment:number; fraction:number;
 };
 export type TranslationPath={
-  method:'mesh-translation-bounds'; status:'contact'|'unresolved'|'separated';
+  method:'mesh-translation-bounds'|'mesh-rigid-bounds';
+  rotation?: RotationPath; radius_bound_mm?:number; translation_mm?:number; travel_metric?:string; status:'contact'|'unresolved'|'separated';
   lower_mm:number; length_mm:number; tolerance_mm:number; samples:number;
   unresolved:number; budget_exhausted:boolean; minimum:PathPoint;
   first_hit:PathPoint|null; first_possible_mm:number|null; waypoints_mm:XYZ[];
@@ -24,7 +27,7 @@ function validVector(p:unknown):p is XYZ {
 function distance(a:XYZ,b:XYZ){
   return Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
 }
-export function pathInputs(raw:string,end:XYZ){
+export function pathInputs(raw:string,end:XYZ,rotating=false){
   const lines=raw.split(/[;；\n]/).map(s=>s.trim()).filter(Boolean);
   if(lines.length>16)throw new Error('最多 16 个中间点，请拆分检查。');
   const via=lines.map((s,i)=>{
@@ -35,13 +38,13 @@ export function pathInputs(raw:string,end:XYZ){
   });
   let prev:XYZ=[0,0,0];
   for(const p of [...via,end]){
-    if(!validVector(p)||p.some(n=>Math.abs(n)>1e6)||distance(prev,p)<0.001)throw new Error('每轴位移不超过 1000000 mm，相邻点不可重复。');
+    if(!validVector(p)||p.some(n=>Math.abs(n)>1e6)||(!rotating && distance(prev,p)<0.001))throw new Error('每轴位移不超过 1000000 mm，相邻点不可重复。');
     prev=p;
   }
   return via;
 }
 
-export function validatePreview(data:Comparison,end:XYZ,layer:number[],via?:XYZ[]){
+export function validatePreview(data:Comparison,end:XYZ,layer:number[],via?:XYZ[],rotation?:RotationPath){
   if (!validVector(end) || layer.length !== 2 || !layer.every(v=>Number.isFinite(v) && v>=0 && v<=1000)) {
     throw new Error('位移或保温输入不合法。');
   }
@@ -67,23 +70,41 @@ export function validatePreview(data:Comparison,end:XYZ,layer:number[],via?:XYZ[
   if(data?.trial!==true || data.unit!=='mm'||!validVector(data.delta_mm)||distance(data.delta_mm,end)>0.15||
     !valid(data.before)||!valid(data.after))throw new Error('试算结果与位移、测点或版本不一致。');
   if(!via) {
-    if(data.path != null)throw new Error('终点请求收到未请求的路径。');
+    if(data.path != null || rotation)throw new Error('终点请求收到未请求的路径。');
     return data;
   }
   const r=data.path;
   if(!r)throw new Error('该服务只支持终点试算，请升级后再核实全程。');
   const expected:XYZ[]=[[0,0,0],...via,end];
-  const at=[0];
-  for(let i=1;i<expected.length;i++)at.push(at[i-1]!+distance(expected[i-1]!,expected[i]!));
+  if (rotation) {
+    const got = r.rotation;
+    if (r.method !== 'mesh-rigid-bounds' || r.travel_metric !== 'point-travel-upper-bound'
+      || !got || !validVector(got.pivot_mm) || !validVector(got.axis)
+      || distance(got.pivot_mm, rotation.pivot_mm)>1e-6 || distance(got.axis,rotation.axis)>1e-8
+      || !Array.isArray(got.angles_deg) || got.angles_deg.length !== expected.length-1
+      || got.angles_deg.some((a,i)=>!Number.isFinite(a) || Math.abs(a-rotation.angles_deg[i]!)>1e-7)
+      || !Number.isFinite(r.radius_bound_mm) || !(r.radius_bound_mm!>0)
+      || !Number.isFinite(r.translation_mm)
+      || Math.abs(r.translation_mm!-pathSteps(expected).at(-1)!)>0.15*expected.length) {
+      throw new Error('服务未核实旋转中心、方向及角度，已撤下结果。');
+    }
+  } else if (r.rotation || r.method !== 'mesh-translation-bounds') {
+    throw new Error('返回的运动类型与请求不符。');
+  }
+  const at=pathSteps(expected,rotation,r.radius_bound_mm);
   const length=at[at.length-1]!;
   function onPath(p:PathPoint){
     if(!valid(p)||!validVector(p.delta_mm)||!Number.isInteger(p.segment)||p.segment<0||p.segment>=expected.length-1||
       !Number.isFinite(p.fraction)||p.fraction<0||p.fraction>1||!Number.isFinite(p.travel_mm))return false;
     const i=p.segment,x=expected[i]!,y=expected[i+1]!;
     const position=x.map((v,k)=>v+(y[k]!-v)*p.fraction) as XYZ;
-    return distance(position,p.delta_mm)<=0.15&&Math.abs(p.travel_mm-at[i]!-distance(x,y)*p.fraction)<=0.15*expected.length;
+    if(!rotation && p.angle_deg!=null && p.angle_deg!==0)return false;
+    const start=rotation?.angles_deg[i-1]??0;
+    const end=rotation?.angles_deg[i]??0;
+    if(rotation && (!Number.isFinite(p.angle_deg)||Math.abs(p.angle_deg!-start-(end-start)*p.fraction)>1e-6))return false;
+    return distance(position,p.delta_mm)<=0.15&&Math.abs(p.travel_mm-at[i]!-(at[i+1]!-at[i]!)*p.fraction)<=0.15*expected.length;
   }
-  if(r.method!=='mesh-translation-bounds'||!['contact','unresolved','separated'].includes(r.status)||
+  if(!['contact','unresolved','separated'].includes(r.status)||
     !Array.isArray(r.waypoints_mm)||r.waypoints_mm.length!==expected.length||
     r.waypoints_mm.some((p,i)=>!validVector(p)||distance(p,expected[i]!)>0.15)||
     !Number.isFinite(r.length_mm)||r.length_mm<=0||Math.abs(r.length_mm-length)>0.15*expected.length||
@@ -105,12 +126,5 @@ export function validatePreview(data:Comparison,end:XYZ,layer:number[],via?:XYZ[
 
 /** 以三维累计行程定位，跨折点时沿对应线段插值。 */
 export function routeOffset(nodes:XYZ[],travel:number):XYZ {
-  if(!nodes.length||!Number.isFinite(travel))throw new Error('无效行程。');
-  let rest=Math.max(0,travel);
-  for(let i=1;i<nodes.length;i++){
-    const a=nodes[i-1]!,b=nodes[i]!,length=distance(a,b);
-    if(length && rest<=length)return a.map((v,k)=>v+(b[k]!-v)*rest/length) as XYZ;
-    rest-=length;
-  }
-  return [...nodes[nodes.length-1]!];
+  return pathPose(nodes,travel).offset;
 }

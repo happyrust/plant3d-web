@@ -8,11 +8,12 @@ import { readRun, refKey } from './insulatedPairs';
 import InsulatedResults from './InsulatedResults.vue';
 import { evidence, manualThickness, metres, sameSessions, type InsulatedReading, type LineVersion } from './insulation';
 import { sharedOpening, sharedSleeve, type Aperture, type SleeveInterval } from './sharedOpening';
+import { checkExtensions, type VerifiedPeer } from './sleeveExtension';
 
 import { measurementSceneRevision } from '@/clearance/stores/measurementSceneState';
 import { subscribeGenModelV1GenerationChange } from '@/model-source/genModelV1/serviceLifecycle';
 
-type Sleeve = SleeveInterval & { id: string; fit: string; segment: string; pipeOd: number; sleeveId: number; eccentricity: number; cosine: number; center: readonly number[] };
+type Sleeve = SleeveInterval & { fitSession?: number; id: string; fit: string; segment: string; pipeOd: number; sleeveId: number; eccentricity: number; cosine: number; center: readonly number[] };
 type Passage = { id: string; kind: '弧墙' } | Aperture & {
   id: string; kind: '矩形孔' | '圆孔'; wall: string; segment: string; od: number; gap: number;
   pipe: readonly number[]; rim: readonly number[]; center: readonly number[];
@@ -29,13 +30,43 @@ const reserve = computed(()=>{
   return a===undefined || b===undefined ? undefined : a+b;
 });
 const rows = shallowRef<InsulatedReading[]>([]);
+const verifiedPeers = shallowRef<VerifiedPeer[]>([]);
+const extensions = shallowRef<InsulatedReading[]>([]);
+const extensionMessage = shallowRef('');
+const extensionRequest = shallowRef<AbortController>();
+const displayedRows = computed(() => [...rows.value, ...extensions.value]);
+function cancelExtensions() {
+  extensionRequest.value?.abort();
+  extensionRequest.value=undefined;
+  extensionMessage.value='';
+  extensions.value=[];
+}
+onBeforeUnmount(cancelExtensions);
+async function probeExtensions(){
+  cancelExtensions();
+  if(!verifiedPeers.value.length)return;
+  const token=new AbortController();
+  extensionRequest.value=token;
+  try{
+    const batch=await checkExtensions(props.branch,props.version.sesno,verifiedPeers.value,selected.value,props.manual,token.signal);
+    if(token.signal.aborted)return;
+    extensions.value=batch.rows;
+    extensionMessage.value=batch.notes.join(' ') || '已按整根支管和套管网格复核，包括外伸段、弯头及附件。';
+    insulationHistory.save(JSON.stringify(['extensions',props.branch,props.version.sesno,selected.value,props.manual,
+      verifiedPeers.value.map(p=>[p.id,p.sleeve.fit])]),'套管外伸段与弯头',batch.rows,batch.notes);
+  }catch(e){
+    if(!token.signal.aborted)extensionMessage.value=e instanceof Error?e.message:'外伸复核失败。';
+  }finally{
+    if(extensionRequest.value===token)extensionRequest.value=undefined;
+  }
+}
 const message = shallowRef('');
 const busy = shallowRef(false);
 const kind = computed(() => props.sleeves.length ? '套管' : '孔壁');
 const source = computed(() => props.sleeves.length ? props.sleeves : props.passages);
 const selected = computed(() => props.sleeves.length && props.manual.trim() ? 'manual' : mode.value);
 onBeforeUnmount(subscribeGenModelV1GenerationChange(() => {
-  mode.value='bare';peers.value='';allowance.value=seal.value='0';rows.value=[];
+  mode.value='bare';peers.value='';allowance.value=seal.value='0';rows.value=[];cancelExtensions();verifiedPeers.value=[];
 }));
 watch([source, () => props.branch, () => props.version, measurementSceneRevision, insulationHistory.revision], () => {
   mode.value = 'bare';
@@ -43,7 +74,9 @@ watch([source, () => props.branch, () => props.version, measurementSceneRevision
   peers.value='';allowance.value=seal.value='0';
 }, { flush: 'sync' });
 
-watch([source, selected, input, allowance, seal, peers, () => props.manual], async (_, __, cleanup) => {
+watch([source, selected, input, allowance, seal, peers, () => props.manual, () => props.branch, () => props.version], async (_, __, cleanup) => {
+  cancelExtensions();
+  verifiedPeers.value=[];
   rows.value = [];
   busy.value = false;
   message.value = '';
@@ -67,6 +100,7 @@ watch([source, selected, input, allowance, seal, peers, () => props.manual], asy
     if (!props.version.databases?.length || run.version.dbnum !== props.version.dbnum || run.version.sesno !== props.version.sesno
       || !sameSessions({ ...props.version, databases: [...props.version.databases] }, run.version)) throw new Error('保温与穿墙核验版本不一致。');
     const readings: InsulatedReading[] = [];
+    const verified: VerifiedPeer[] = [];
     for (const item of source.value) {
       if ('kind' in item && item.kind === '弧墙') continue;
       const tube = run.tubes.filter(t => t.segment.refno === item.segment);
@@ -107,9 +141,10 @@ watch([source, selected, input, allowance, seal, peers, () => props.manual], asy
         for(const t of neighbour.tubes){
           const gap='fit' in item ? sharedSleeve(item,t,own.insulation.mm) : sharedOpening(item,t,own.insulation.mm);
           if(!gap)continue;
+          if('fit' in item)verified.push({id:peer,session:neighbour.version.sesno,sleeve:item});
           const location='fit' in item?'套管 '+item.fit:'孔 '+item.wall;
           const partial='full' in gap && !gap.full;
-          if(partial)message.value+=' '+peer+' 仅核实墙内轴段，未贯穿套管全长，需复核外伸部分。';
+          if(partial)message.value+=' '+peer+' 只按墙内直段算管间下界，未贯穿套管全长。外伸段需结合整件网格复核。';
           readings.push({id:['peer',item.id,peer,t.segment.order].join(':'),label:props.branch+' ↔ '+peer+' · '+location,
             source:props.branch,target:peer,trial:true,basis:'共孔管间下界',gapMm:gap.gap,bareMm:gap.bare,from:gap.from,to:gap.to,
             evidence:evidence(run,own)+' · '+evidence(neighbour,t)+' · '+location+' · 仅按墙内有限轴段核算'+(partial?' · 外伸部分待核实':'')});
@@ -124,7 +159,9 @@ watch([source, selected, input, allowance, seal, peers, () => props.manual], asy
         evidence:row.evidence+' · 扣减前 '+row.gapMm.toFixed(2)+' mm · 安装公差 '+allowance.value+' mm · 封堵 '+seal.value+' mm'};
     }
     if (wallCount !== source.value.length) message.value += '部分管段的厚度、外径或身份无法核实，已跳过。';
+    if(controller.signal.aborted)return;
     rows.value = readings;
+    verifiedPeers.value=verified;
     insulationHistory.save(JSON.stringify(['passages', props.branch, choice, mm, allowance.value, seal.value, peers.value, source.value.map(i => i.id)]),
       kind.value + (manual || deduct>0 ? ' · 手填试算' : ' · 按管段读取'), readings, message.value ? [message.value] : []);
   } catch (error) {
@@ -158,11 +195,18 @@ watch([source, selected, input, allowance, seal, peers, () => props.manual], asy
     </details>
     <div v-if="busy">正在核对管段…</div>
     <div v-if="message" role="status">{{ message }}</div>
-    <InsulatedResults v-if="rows.length" :rows="rows" source="insulated-passages" :displayed="true" />
+    <div v-if="verifiedPeers.length" class="extension">
+      <button v-if="extensionRequest" type="button" @click="cancelExtensions">取消外伸复核</button>
+      <button v-else type="button" data-testid="check-extensions" @click="probeExtensions">复核套管外伸段与弯头</button>
+      <p>按整件网格测量。手填时双管各外扩一次，管件保温不明时保留网格原值。</p>
+      <p v-if="extensionMessage" role="status">{{ extensionMessage }}</p>
+    </div>
+    <InsulatedResults v-if="rows.length" :rows="displayedRows" source="insulated-passages" :displayed="true" />
   </section>
 </template>
 
 <style scoped>
+.extension{padding:6px 0;line-height:1.5}.extension button{border:1px solid #93b4c9;border-radius:4px;padding:4px;color:#125582}
 .choice,.peers{display:block;margin-bottom:8px}
 .peers input{display:block;box-sizing:border-box;width:100%;margin:4px 0;padding:5px 7px;border:1px solid #b8cadb;border-radius:4px}
 .peers small{display:block;color:#47647d;line-height:1.5}

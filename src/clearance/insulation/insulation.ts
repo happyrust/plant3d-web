@@ -17,7 +17,7 @@ export type InsulatedReading = Readonly<{
   to: Position;
   bareMm: number | null;
   gapMm: number;
-  basis: '直管名义间隔' | '连排截面' | '结构名义间隔' | '管端下界' | '指定实体净距' | '管件外扩下界' | '孔壁名义间隔' | '共孔管间下界' | '套管余量下界';
+  basis: '直管名义间隔' | '连排截面' | '结构名义间隔' | '管端下界' | '指定实体净距' | '管件外扩下界' | '孔壁名义间隔' | '共孔管间下界' | '套管余量下界' | '整件网格净距' | '外伸复核外扩下界';
   trial: boolean;
   evidence: string;
   mesh?: { source:string; target:string; sourceSession:number; targetSession:number };

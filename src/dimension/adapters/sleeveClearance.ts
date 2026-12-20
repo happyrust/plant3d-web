@@ -16,6 +16,7 @@ export type SleeveClearance = Readonly<{
   id: string;
   fit: string;
   host?: string;
+  fitSession?: number;
   wallInterval?: { axis: Vec3; low: number; high: number; entry: Vec3; exit: Vec3 };
   wall: string;
   segment: string;
@@ -110,7 +111,7 @@ export async function sleeveClearances(branch: string, version: MbdV2SourceVersi
             const inner = sleeve.pass(xyz(s.start), xyz(s.end), true);
             if (!inner) { skipped++; continue; }
             const wallInterval = { axis: sleeve.axis, low: sleeve.low, high: sleeve.high, entry: inner.entry, exit: inner.exit };
-            found.push({ ...pass, host, wallInterval, center: sleeve.center, pipeOd, sleeveId: size.sleeveId, length: size.length,
+            found.push({ ...pass, host, fitSession:db.sesno, wallInterval, center: sleeve.center, pipeOd, sleeveId: size.sleeveId, length: size.length,
               fit, wall: w.refno, segment: s.refno, id: 'sleeve:' + branch + ':' + fit + ':' + s.order });
           }
           if (!found.length) continue;

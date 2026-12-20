@@ -1,5 +1,7 @@
 import { BufferGeometry, Group, Line, LineBasicMaterial, Mesh, MeshBasicMaterial, SphereGeometry, Vector3 } from 'three';
 
+import { motionMatrix, tracedCenter } from './rigidMotion';
+
 import type { TranslationPath } from './translationPath';
 import type { DtxCompatViewer } from '@/viewer/dtx/DtxCompatViewer';
 
@@ -7,7 +9,7 @@ export function routeOverlay(viewer:DtxCompatViewer, path:TranslationPath, cente
   const group=new Group();
   group.matrixAutoUpdate=false;
   group.matrix.copy(viewer.__dtxLayer.getGlobalModelMatrix());
-  const nodes=path.waypoints_mm.map(v=>new Vector3(...v).add(center));
+  const nodes=tracedCenter(center,path.waypoints_mm,path.rotation);
   const geometry=new BufferGeometry().setFromPoints(nodes);
   const mat=new LineBasicMaterial({color:'#125582',depthTest:false,transparent:true});
   const line=new Line(geometry,mat);
@@ -19,8 +21,9 @@ export function routeOverlay(viewer:DtxCompatViewer, path:TranslationPath, cente
     const dot=new Mesh(markerGeometry,highlight?warning:base);
     dot.position.copy(pos);dot.renderOrder=highlight?112:111;dot.raycast=()=>undefined;group.add(dot);
   };
-  nodes.forEach(pos=>marker(pos,false));
-  marker(new Vector3(...(path.first_hit??path.minimum).delta_mm).add(center),true);
+  path.waypoints_mm.forEach((p,i)=>marker(center.clone().applyMatrix4(motionMatrix(p,path.rotation,path.rotation?.angles_deg[i-1]??0)),false));
+  const limit=path.first_hit??path.minimum;
+  marker(center.clone().applyMatrix4(motionMatrix(limit.delta_mm,path.rotation,limit.angle_deg??0)),true);
   viewer.__dtxViewer.scene.add(group);viewer.requestRender?.();
   return ()=>{group.removeFromParent();geometry.dispose();markerGeometry.dispose();mat.dispose();base.dispose();warning.dispose();viewer.requestRender?.();};
 }

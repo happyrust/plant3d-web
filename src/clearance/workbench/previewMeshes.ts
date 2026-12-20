@@ -2,6 +2,8 @@ import {
   Box3, BufferAttribute, BufferGeometry, DoubleSide, Group, Matrix4, Mesh, MeshBasicMaterial, Vector3,
 } from 'three';
 
+import { motionMatrix, type RotationPath } from './rigidMotion';
+
 import type { XYZ } from '../access/envelopes';
 import type { DtxCompatViewer } from '@/viewer/dtx/DtxCompatViewer';
 
@@ -72,8 +74,9 @@ export async function previewMeshes(viewer: DtxCompatViewer, ids: string[], sign
     signal.throwIfAborted();
     if (bounds.isEmpty() || ![...bounds.min.toArray(),...bounds.max.toArray()].every(Number.isFinite)) throw new Error('未取得实体边界');
     viewer.__dtxViewer.scene.add(root);
-    const move = (offset: XYZ) => {
-      moving.position.fromArray(offset);
+    const move = (offset: XYZ, rotation?: RotationPath, degrees=0) => {
+      moving.matrixAutoUpdate=false;
+      moving.matrix.copy(motionMatrix(offset,rotation,degrees));
       moving.updateMatrixWorld(true);
       viewer.requestRender?.();
     };
