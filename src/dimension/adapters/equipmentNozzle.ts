@@ -78,7 +78,7 @@ export function nozzleDimension(n: EquipmentNozzle): ExternalDimensionRecord {
   const position = n.point.map((v, i) => 'XYZ'[i] + ' ' + Number(v.toFixed(2))).join('  ') + ' mm';
   const direction = '轴向 ' + n.direction.map(v => Number(v.toFixed(4))).join(' / ');
   return {
-    id: n.id, source: 'equipment-nozzle', sourceLabel: label, role: 'external-reference', category: 'annotation',
+    id: n.id, source: 'equipment-nozzle', modelRefs: [n.component], sourceLabel: label, role: 'external-reference', category: 'annotation',
     layout: {
       id: n.id, role: 'external-reference', labelPinned: false, formattedLabel: label,
       lines: [], arrowLines: [], labelAnchor: target,

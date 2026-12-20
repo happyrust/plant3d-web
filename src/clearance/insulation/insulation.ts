@@ -6,7 +6,7 @@ import type { ExternalDimensionRecord } from '@/dimension';
 import { toRefnoKey } from '@/utils/refnoKey';
 
 export type Thickness = Readonly<{ mm: number; source: string }>;
-export type Mode = 'bare' | 'auto' | 'manual' | 'mesh';
+export type Mode = 'bare' | 'auto' | 'manual' | 'mesh' | 'coating';
 export type Position = [number, number, number];
 export type InsulatedReading = Readonly<{
   id: string;
@@ -17,9 +17,11 @@ export type InsulatedReading = Readonly<{
   to: Position;
   bareMm: number | null;
   gapMm: number;
-  basis: '直管名义间隔' | '连排截面' | '结构名义间隔' | '管端下界' | '指定实体净距' | '孔壁名义间隔' | '套管余量下界';
+  basis: '直管名义间隔' | '连排截面' | '结构名义间隔' | '管端下界' | '指定实体净距' | '管件外扩下界' | '孔壁名义间隔' | '共孔管间下界' | '套管余量下界' | '整件网格净距' | '外伸复核外扩下界';
   trial: boolean;
   evidence: string;
+  modelRefs?: readonly string[];
+  mesh?: { source:string; target:string; sourceSession:number; targetSession:number };
 }>;
 
 export type Input = { mode: 'bare' | 'auto' } | { mode: 'manual'; mm: number };
@@ -137,6 +139,7 @@ export function pairReading(a: Run, b: Run, trial: boolean, section?: {
       const dir = y.clone().sub(x).normalize();
       best = {
         id: [a.branch, b.branch, ta.segment.order, tb.segment.order, section?.key ?? 'segments'].join(':'),
+        modelRefs: [ta.segment.refno, tb.segment.refno],
         source: a.branch, target: b.branch, label: a.branch + ' ↔ ' + b.branch, trial,
         from: metres(x.clone().addScaledVector(dir, ta.radius + ta.insulation.mm)),
         to: metres(y.clone().addScaledVector(dir, -tb.radius - tb.insulation.mm)),
@@ -148,9 +151,12 @@ export function pairReading(a: Run, b: Run, trial: boolean, section?: {
   return best;
 }
 
+export function displayReading(row: InsulatedReading, mm: number) {
+  return row.basis.endsWith('下界') ? Math.floor(mm * 100) / 100 : mm;
+}
+
 export function readingText(row: InsulatedReading) {
-  const value = row.basis === '套管余量下界' || row.basis === '管端下界'
-    ? Math.floor(row.gapMm * 100) / 100 : row.gapMm;
+  const value = displayReading(row, row.gapMm);
   return (row.trial ? '试算 · ' : '') + row.basis + ' ' + value.toFixed(2) + ' mm' + (value < 0.01 ? ' · 需复核' : '');
 }
 
@@ -158,7 +164,7 @@ export function readingDimension(row: InsulatedReading, source: ExternalDimensio
   const label = readingText(row);
   const target: Position = [(row.from[0] + row.to[0]) / 2, (row.from[1] + row.to[1]) / 2, (row.from[2] + row.to[2]) / 2];
   return {
-    id: row.id, source, sourceLabel: row.label + ' · ' + label, role: 'external-reference', category: 'annotation',
+    id: row.id, source, modelRefs: [row.source, row.target, ...(row.modelRefs ?? []), ...(row.mesh ? [row.mesh.source, row.mesh.target] : [])], sourceLabel: row.label + ' · ' + label, role: 'external-reference', category: 'annotation',
     layout: {
       id: row.id, role: 'external-reference', labelPinned: false, formattedLabel: label, labelAnchor: target,
       lines: row.gapMm > 0 && row.from.some((v, i) => v !== row.to[i]) ? [{ from: row.from, to: row.to, part: 'dimension' }] : [], arrowLines: [],

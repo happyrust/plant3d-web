@@ -1,3 +1,4 @@
+import { clearanceModelRefs } from '../adapters/clearanceExternalDimensions';
 import { pipeRowPairKey, pipeRowValueText } from '../adapters/pipeRowRecords';
 
 import type { RowFinding } from './inspection';
@@ -16,10 +17,10 @@ export function shown(records: ClearanceRecord[], metric: Metric) {
     : r.pipeRow?.metric === 'derived-gap' || missing.has(pipeRowPairKey(r))));
 }
 
-function note(id: string, text: string, at: Vec3, warning: boolean): ExternalDimensionRecord {
+function note(id: string, text: string, at: Vec3, warning: boolean, modelRefs: string[]): ExternalDimensionRecord {
   const role = warning ? 'invalid' : 'external';
   return {
-    id, source: 'clearance', pipeRow: true, sourceLabel: text, role, category: 'annotation',
+    id, source: 'clearance', pipeRow: true, modelRefs, sourceLabel: text, role, category: 'annotation',
     layout: { id, role, labelPinned: true, textHalo: true, labelPresentation: 'above',
       formattedLabel: text, lines: [], labelAnchor: at, arrowLines: [],
       markers: [{ at, shape: 'circle', radiusPx: 4 }] },
@@ -43,13 +44,13 @@ export function previewRows(
       const prefix = row.group.commonSection?.estimated ? '≈' : '';
       const suffix = metric === 'center' || min == null ? '' : ' · 最小间隔 ' + prefix + Math.round(min) + 'mm';
       notes.push(note('clearance:summary:' + row.group.key, row.group.members.length + ' 根' + suffix,
-        [p.x / 1000, p.y / 1000, p.z / 1000], false));
+        [p.x / 1000, p.y / 1000, p.z / 1000], false, row.records.flatMap(clearanceModelRefs)));
       continue;
     }
     for (const record of selected) {
       if (record.snapshot) records.push(record);
       else if (record.pipeRow?.signedGapM != null) {
-        notes.push(note('clearance:' + record.id, pipeRowValueText(record), record.pipeRow.section.point, true));
+        notes.push(note('clearance:' + record.id, pipeRowValueText(record), record.pipeRow.section.point, true, clearanceModelRefs(record)));
       }
     }
   }

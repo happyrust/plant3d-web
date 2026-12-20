@@ -45,7 +45,7 @@ export async function readBase(id: string, mode: Mode, signal: AbortSignal) {
   const axis = new Vector3(1,0,0).transformDirection(m);
   const result = { origin: at.toArray(), axis: axis.toArray(), version: v, hint: '构件原点和本地 X 轴。请核对基准面与方向。',
     path: [] as XYZ[], width: undefined as number | undefined, height: undefined as number | undefined,
-    length: undefined as number | undefined, travel: undefined as number | undefined, exclude: [] as string[] };
+    length: undefined as number | undefined, travel: undefined as number | undefined, exclude: [] as string[], parts: [] as string[] };
   if (mode === 'wheel' || mode === 'stem' || mode === 'handle') {
     if (p.noun !== 'VALV') throw new Error('请选择具有目录 P3 的直通阀');
     const owner = key(String(attr(a, 'OWNER')?.value ?? ''));
@@ -83,10 +83,11 @@ export async function readBase(id: string, mode: Mode, signal: AbortSignal) {
     }
     if (p.noun==='EQUI') {
       const rec=await collectRecordsByAncestor(id,{signal});
-      if (rec.pending.length || rec.truncatedRoots.length || Object.keys(rec.errors).length) throw new Error('设备子件读取不全，暂不能自动排除');
-      result.exclude = [...new Set(rec.items.map(i=>key(i.refno)).filter(r=>r!==id))];
-      if (result.exclude.length>128) throw new Error('设备子件超过 128 个，请按需要拆分随动件试算');
-      result.hint += ' 已排除本设备子件，固定件可从排除列表移除。';
+      result.parts = [...new Set(rec.items.map(i=>key(i.refno)).filter(r=>r!==id))];
+      result.hint += ' 子件默认保留为障碍，勾选经确认的随动件后再排除。';
+      if (rec.pending.length || rec.truncatedRoots.length || Object.keys(rec.errors).length) {
+        result.hint += ' 子件清单不完整，请核查模型。';
+      }
     }
   }
   return result;

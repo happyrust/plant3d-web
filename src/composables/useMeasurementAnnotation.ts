@@ -12,6 +12,8 @@ import type {
 } from './useToolStore';
 import type { DimensionSystem, ExternalDimensionRecord } from '@/dimension';
 
+import { measurementModelRefs } from '@/measurement/modelRefs';
+
 /** 测量标注 ID 前缀 */
 const DIMENSION_MEASUREMENT_PREFIX = 'measurement:';
 
@@ -69,7 +71,7 @@ function measurementToExternalRecord(
     const b = toDesignPoint(rec.target, sceneWorldToDesignMetres);
     return {
       id,
-      source: 'measurement',
+      source: 'measurement', modelRefs: measurementModelRefs(rec),
       sourceLabel: 'Measurement',
       role: 'external',
       layout: {
@@ -87,7 +89,7 @@ function measurementToExternalRecord(
   if (rec.kind === 'angle') {
     return {
       id,
-      source: 'measurement',
+      source: 'measurement', modelRefs: measurementModelRefs(rec),
       sourceLabel: 'Measurement',
       role: 'external',
       layout: {
@@ -107,7 +109,7 @@ function measurementToExternalRecord(
     const b = toDesignPoint(rec.target, sceneWorldToDesignMetres);
     return {
       id,
-      source: 'measurement',
+      source: 'measurement', modelRefs: measurementModelRefs(rec),
       sourceLabel: 'Measurement',
       role: 'external',
       layout: {
@@ -125,7 +127,7 @@ function measurementToExternalRecord(
   const at = toDesignPoint(rec.point, sceneWorldToDesignMetres);
   return {
     id,
-    source: 'measurement',
+    source: 'measurement', modelRefs: measurementModelRefs(rec),
     sourceLabel: 'Measurement',
     role: 'external',
     category: 'annotation',

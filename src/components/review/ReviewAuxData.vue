@@ -75,6 +75,9 @@ function clearViewerHighlight(): void {
 }
 
 const currentTask = reviewStore.currentTask;
+const recheckLabels: Record<string,string> = {
+  pending:'复核中', persistent:'仍有违规', pending_confirmation:'未再检出，请校审人确认', uncheckable:'证据不足，无法复核',
+};
 const sessionProjectId = computed(() => readProjectIdFromSession());
 const currentTaskRefnos = computed(() =>
   (currentTask.value?.components || [])
@@ -265,6 +268,11 @@ watch(currentTask, () => {
 
 <template>
   <div class="min-w-0">
+    <p v-if="currentTask?.clearanceRecheckRun" class="my-2 break-all rounded border bg-sky-50 p-2 text-xs text-sky-900">
+      净空复核 · {{ currentTask.status === 'approved' && currentTask.clearanceRecheckState === 'pending_confirmation'
+        ? '未再检出，校审已批准' : recheckLabels[currentTask.clearanceRecheckState ?? ''] ?? '待核对' }}<br />
+      批次 {{ currentTask.clearanceRecheckRun }}
+    </p>
     <div class="text-sm font-semibold">辅助校审数据</div>
     <div class="mt-2 space-y-3">
       <!-- 碰撞数据查询 -->

@@ -730,6 +730,7 @@ export type ElementAttribute = {
 };
 
 export type ElementAttributesResponse = {
+  db_type?: string;
   refno?: string;
   noun?: string;
   dbnum?: number;

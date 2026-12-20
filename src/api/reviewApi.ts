@@ -2226,6 +2226,8 @@ export function normalizeReviewTask(raw: Record<string, unknown>): ReviewTask {
     updatedAt: normalizeTimestamp(raw.updated_at || raw.updatedAt) || Date.now(),
     dueDate: raw.due_date ? normalizeTimestamp(raw.due_date) : undefined,
     // 多级审批流程字段
+    clearanceRecheckRun: typeof raw.clearanceRecheckRun==='string'?raw.clearanceRecheckRun:undefined,
+    clearanceRecheckState: typeof raw.clearanceRecheckState==='string'?raw.clearanceRecheckState:undefined,
     currentNode: normalizeWorkflowNode(raw.current_node || raw.currentNode),
     workflowHistory: Array.isArray(raw.workflow_history || raw.workflowHistory)
       ? normalizeWorkflowSteps(raw.workflow_history || raw.workflowHistory)
@@ -2864,4 +2866,12 @@ export async function reviewGetAuxDataFromPms(
   });
   if (!resp.ok) throw new Error(`PMS 接口返回 ${resp.status}`);
   return await resp.json() as PmsAuxDataResponse;
+}
+
+type FavoriteRevision = { revision: number; payload: string };
+export function readClearanceFavorites(scope: string) {
+  return fetchJson<FavoriteRevision>('/api/review/clearance-favorites?scope=' + encodeURIComponent(scope),{cache:'no-store'});
+}
+export function saveClearanceFavorites(scope:string,revision:number,payload:string){
+  return fetchJson<FavoriteRevision>('/api/review/clearance-favorites',{method:'POST',body:JSON.stringify({scope,revision,payload})});
 }

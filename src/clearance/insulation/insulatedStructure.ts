@@ -6,7 +6,7 @@ import { evidence, metres, segmentPoints, type Input, type InsulatedReading, typ
 import type { GeomInstQuery, SpatialClearanceCandidate, V1Transform } from '@/api/genModelV1Api';
 import type { ParsedMeshGeometry } from '@/utils/parseMeshGeometry';
 
-import { genModelV1PointToSurface, genModelV1SpatialNearestClearance } from '@/api/genModelV1Api';
+import { genModelV1ModelBounds, genModelV1PointToSurface, genModelV1SpatialNearestClearance } from '@/api/genModelV1Api';
 import { assertNearestClearanceResponse, assertPointToSurfaceResponse } from '@/clearance/services/clearanceContract';
 import { getModelSource } from '@/model-source';
 import { composeInstanceMatrix } from '@/model-source/genModelV1/instanceMapping';
@@ -67,6 +67,7 @@ export function structureReading(run: Run, target: string, trial: boolean, mesh:
       if (best && (gapMm > best.gapMm || (gapMm === best.gapMm && (end || best.basis !== '管端下界')))) continue;
       const from = x.clone().addScaledVector(y.clone().sub(x).normalize(), r);
       best = {
+        modelRefs: [tube.segment.refno],
         id: [run.branch, tube.segment.order, target].join(':'), source: run.branch, target, label: run.branch + ' ↔ ' + target,
         from: metres(from), to: metres(y), gapMm, bareMm: d - tube.radius,
         basis: end ? '管端下界' : '结构名义间隔', trial, evidence: evidence(run, tube),
@@ -84,8 +85,14 @@ function rigid(t: V1Transform) {
 
 async function targetReading(run: Run, candidate: SpatialClearanceCandidate, trial: boolean, signal: AbortSignal) {
   const target = refKey(candidate.refno);
-  const session = run.version.databases.find(d => d.dbnum === candidate.dbnum && d.db_type === 'DESI');
-  if (!session) throw new Error('目标库会话未知');
+  let session = run.version.databases.find(d => d.dbnum === candidate.dbnum && d.db_type === 'DESI');
+  if (!session) {
+    const bounds=await genModelV1ModelBounds(target,{signal});
+    const rows=bounds.record_source_sessions?.filter(d=>d.dbnum===candidate.dbnum);
+    if(toRefnoKey(bounds.refno)!==target || bounds.publication_status!=='current' || bounds.stale!==false ||
+      rows?.length!==1 || !Number.isSafeInteger(rows[0]!.sesno) || rows[0]!.sesno<0) throw new Error('跨库目标会话未知');
+    session={...rows[0]!,db_type:'DESI'};
+  }
   const data = await collectRecordsByAncestor(target, { signal });
   if (data.pending.length || data.truncatedRoots.length || Object.keys(data.errors).length) throw new Error('模型记录不完整');
   const bodies: GeomInstQuery[] = data.items.filter(item => toRefnoKey(item.refno) === target && item.generic === candidate.noun);

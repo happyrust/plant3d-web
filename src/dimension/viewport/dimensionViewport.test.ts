@@ -1172,3 +1172,25 @@ describe('DimensionViewport', () => {
     });
   });
 });
+
+it('用户尺寸随关联构件隐藏和恢复，保留文档与不关联的自由尺寸', () => {
+  const { viewport, flush } = createViewport();
+  const linked = linearRecord({ id: 'linked', a: exactAnchor([0, 0, 0], { source: 'model-surface', refno: '21_1' }) });
+  const doc = emptyDimensionDocument([linked, linearRecord({ id: 'free' })]);
+  const saved = JSON.stringify(doc);
+  viewport.setProjector(createTestProjector());
+  viewport.setDocument(doc);
+  flush();
+  viewport.setSelection('linked');
+  viewport.setHover('linked');
+  viewport.syncModelVisibility(ref => ref !== '21_1');
+  flush();
+  expect(viewport.getLayouts().map(layout => layout.dimensionId)).toEqual(['free']);
+  expect(viewport.getSelection()).toBeNull();
+  expect(viewport.getHover()).toBeNull();
+  viewport.syncModelVisibility(() => true);
+  flush();
+  expect(viewport.getLayouts().map(layout => layout.dimensionId).sort()).toEqual(['free', 'linked']);
+  expect(JSON.stringify(doc)).toEqual(saved);
+  viewport.dispose();
+});

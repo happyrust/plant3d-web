@@ -130,7 +130,7 @@ export function passageDimension(row: WallReading): ExternalDimensionRecord {
   const gap = row.kind !== '弧墙' && row.gap >= 0.01;
   const target = metres(gap ? row.rim : row.center);
   return {
-    id: row.id, source: 'branch-port', sourceLabel: label + ' · ' + row.segment, category: 'annotation', role: 'external-reference',
+    id: row.id, source: 'branch-port', modelRefs: [row.wall, row.segment], sourceLabel: label + ' · ' + row.segment, category: 'annotation', role: 'external-reference',
     layout: {
       id: row.id, role: 'external-reference', labelPinned: false, formattedLabel: label, labelAnchor: target,
       lines: [{ from: metres(gap ? row.pipe : row.entry), to: metres(gap ? row.rim : row.exit), part: 'dimension' }],

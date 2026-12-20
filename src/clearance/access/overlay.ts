@@ -7,7 +7,7 @@ import { poseMatrix, type Pose } from './envelopes';
 
 import type { DtxCompatViewer } from '@/viewer/dtx/DtxCompatViewer';
 
-export function showEnvelope(viewer: DtxCompatViewer, poses: Pose[], selected: number | null, conflict: boolean) {
+export function showEnvelope(viewer: DtxCompatViewer, poses: Pose[], selected: number | null, conflict: boolean, refs: readonly string[] = []) {
   const root = new Group();
   root.name = '工程净空试算';
   const global = viewer.__dtxLayer.getGlobalModelMatrix();
@@ -37,9 +37,11 @@ export function showEnvelope(viewer: DtxCompatViewer, poses: Pose[], selected: n
       resources.push(line, edges);
     }
   }
+  const release = viewer.scene?.followMeasurementVisibility?.(refs, show => { root.visible = show; });
   viewer.__dtxViewer.scene.add(root);
   viewer.requestRender?.();
   return () => {
+    release?.();
     root.removeFromParent();
     for (const item of resources) item.dispose();
     viewer.requestRender?.();

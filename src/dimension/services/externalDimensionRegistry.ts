@@ -50,6 +50,39 @@ export class ExternalDimensionRegistry {
   private isolatedPipe: string | null = null;
   private inspection: ReadonlySet<string> | null = null;
   private parentIds = new Map<string, string>();
+  private hiddenByModel = new Set<string>();
+  private modelVisible?: (ref: string) => boolean;
+
+  /** 场景显隐与用户的逐条隐藏、隔离相互独立。相机变化无需重算。 */
+  syncModelVisibility(visible?: (ref: string) => boolean): void {
+    this.modelVisible = visible;
+    if (this.refreshModelVisibility()) this.publish();
+  }
+
+  private refreshModelVisibility(): boolean {
+    const hidden = new Set<string>();
+    const visible = this.modelVisible;
+    if (visible) {
+      for (const record of this.byId.values()) {
+        if (record.modelRefs?.some(key => !visible(key)) ||
+          (record.source === 'mbd' && record.pipeNodes?.some(key => !visible(key))) ||
+          (record.mbdSubjectRefno && !visible(record.mbdSubjectRefno)) ||
+          ('lines' in record.layout && record.layout.tag?.subject &&
+            !visible(record.layout.tag.subject))) hidden.add(record.id);
+      }
+      for (const [id, parent] of this.parentIds) {
+        if (hidden.has(parent)) hidden.add(id);
+      }
+    }
+    if (hidden.size === this.hiddenByModel.size && [...hidden].every(id => this.hiddenByModel.has(id))) return false;
+    this.hiddenByModel = hidden;
+    return true;
+  }
+
+  isHiddenByModel(id: string): boolean {
+    return this.hiddenByModel.has(id);
+  }
+
   private readonly listeners = new Set<ExternalDimensionRegistryListener>();
 
   get snapshot(): ExternalDimensionRegistrySnapshot {
@@ -138,10 +171,12 @@ export class ExternalDimensionRegistry {
     this.byId = byId;
     this.parentIds = parentIds;
     this.recordsBySource = groups;
+    this.refreshModelVisibility();
     this.publish();
   }
 
   private excludedFromView(record: ExternalDimensionRecord): boolean {
+    if (this.hiddenByModel.has(record.id)) return true;
     if (record.source === 'mbd' && !this.isLayerVisible('mbd')) return true;
     if (record.source === 'clearance' && record.pipeRow && !this.isLayerVisible('pipe-row')) return true;
     if (this.inspection && record.source === 'mbd' && !this.inspection.has(record.id)) return true;

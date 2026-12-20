@@ -17,6 +17,7 @@ export type SupportReading = {
   id: string;
   kind: string;
   target: string;
+  modelRefs?: readonly string[];
   from: Vec3;
   to: Vec3;
   value: number;
@@ -47,7 +48,8 @@ export function tubeAtStation(station: SupportStation, iso: MbdV2Isoline, tubes:
 
 function reading(station: SupportPoint, kind: string, target: string, method: SupportReading['method'],
   from: Vec3, to: Vec3, value: number): SupportReading {
-  return { id: ['support-clearance',station.attachment,kind,target].join(':'), kind, target, method, from, to, value };
+  return { modelRefs: [station.hanger, station.attachment, target, station.tube?.refno].filter((ref): ref is string => !!ref),
+    id: ['support-clearance',station.attachment,kind,target].join(':'), kind, target, method, from, to, value };
 }
 
 export function axisDistances(station: SupportPoint, nouns: ReadonlyMap<string, string>, welds: { key: string; point: Vec3 }[]) {
@@ -147,7 +149,7 @@ export function supportDimension(row: SupportReading): ExternalDimensionRecord {
   const label = clearanceLabel(row);
   const from = metres(row.from), to = metres(row.to);
   return {
-    id: row.id, source: 'support-clearance', sourceLabel: label + ' · ' + row.target,
+    id: row.id, source: 'support-clearance', modelRefs: row.modelRefs ?? [row.target], sourceLabel: label + ' · ' + row.target,
     category: 'annotation', role: 'external-reference',
     layout: { id: row.id, role: 'external-reference', labelPinned: false, formattedLabel: label,
       lines: Math.abs(row.value) < 1e-6 ? [] : [{ from, to, part: 'dimension' }], arrowLines: [], labelAnchor: to,

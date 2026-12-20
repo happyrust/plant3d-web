@@ -171,6 +171,8 @@ export const WORKFLOW_NODE_NAMES: Record<WorkflowNode, string> = {
 };
 
 export type ReviewTask = {
+  clearanceRecheckRun?: string;
+  clearanceRecheckState?: string;
   id: string;
   /** 三维校审/外部系统对齐用的单据号（后端返回 formId） */
   formId?: string;

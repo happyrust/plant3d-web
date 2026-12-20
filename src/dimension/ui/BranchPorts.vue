@@ -11,6 +11,8 @@ import { passageDimension, passageLabel, wallPassages, type WallReading } from '
 
 import SupportClearance from './SupportClearance.vue';
 
+import type { ExternalDimensionRecord } from '../adapters/normalizeExternalDimensions';
+
 import { genModelV1ElementAttributes, genModelV1ElementPtset } from '@/api/genModelV1Api';
 import PassageInsulation from '@/clearance/insulation/PassageInsulation.vue';
 import { useMbdDiagnosticsStore } from '@/composables/useMbdDiagnosticsStore';
@@ -33,12 +35,15 @@ const sleeves = computed(() => check.value?.kind === 'sleeves' ? check.value.row
 const passages = computed(() => check.value?.kind === 'arcs' || check.value?.kind === 'openings' ? check.value.rows : []);
 const thickness = shallowRef('');
 const insulation = computed(() => insulationInput(thickness.value));
+function forBranch(record: ExternalDimensionRecord): ExternalDimensionRecord {
+  return { ...record, modelRefs: [props.branch, ...(record.modelRefs ?? [])] };
+}
 function drawSleeves() {
   const system = dimensionSystem.value;
   if (!system || !sleeves.value.length) return;
   const mm = insulation.value;
   if (mm === undefined && sleeves.value.some(row => row.id === system.viewport.getSelection())) system.viewport.setSelection(null);
-  system.replaceExternalSource('branch-port', mm === undefined ? [] : sleeves.value.map(row => sleeveDimension(row, mm)));
+  system.replaceExternalSource('branch-port', mm === undefined ? [] : sleeves.value.map(row => forBranch(sleeveDimension(row, mm))));
 }
 watch(thickness, drawSleeves, { flush: 'sync' });
 const coordinates = (v: readonly number[]) => v.map(value => value.toFixed(2)).join(' / ');
@@ -83,9 +88,9 @@ async function load(mode: keyof Checks) {
       const { rows, skipped, unavailable } = await wallPassages(mode, props.branch, version, source.value?.isolines ?? [], controller.signal);
       if (controller.signal.aborted) return;
       check.value = { kind: mode, rows };
-      system.replaceExternalSource('branch-port', rows.map(passageDimension));
+      system.replaceExternalSource('branch-port', rows.map(passageDimension).map(forBranch));
       status.value = [
-        !rows.length && (mode === 'arcs' ? '未核实弧墙双面穿越。' : '未核实无套管通孔。'),
+        !rows.length && (mode === 'arcs' ? '未核实弧墙双面穿越。' : '未核实无套管通孔。有附件时请用套管复核。'),
         skipped && skipped + ' 面候选墙未核实，已跳过。',
         unavailable && unavailable + ' 面墙读取失败，请重试。',
       ].filter(Boolean).join('');
@@ -107,7 +112,7 @@ async function load(mode: keyof Checks) {
       const { crossings: rows, skipped, unavailable } = await wallCrossings(props.branch, version, controller.signal);
       if (controller.signal.aborted) return;
       check.value = { kind: mode, rows };
-      system.replaceExternalSource('branch-port', rows.map(crossingDimension));
+      system.replaceExternalSource('branch-port', rows.map(crossingDimension).map(forBranch));
       const messages = [];
       if (!rows.length) messages.push('没有可核实的直墙双面交点。');
       if (skipped > unavailable) messages.push((skipped - unavailable) + ' 个墙体候选未核实双面或版本，已跳过。');
@@ -122,7 +127,7 @@ async function load(mode: keyof Checks) {
         key => genModelV1ElementAttributes(key, { signal: controller.signal }), controller.signal);
       if (controller.signal.aborted || system !== dimensionSystem.value || version !== source.value?.sourceVersion) return;
       check.value = { kind: mode, rows: result.spans };
-      system.replaceExternalSource('branch-port', result.spans.map(spacingDimension));
+      system.replaceExternalSource('branch-port', result.spans.map(spacingDimension).map(forBranch));
       if (result.skipped) status.value = result.skipped + ' 个直段无法核实支吊点归属或坐标，已跳过。';
       else if (!result.spans.length) status.value = '没有同一直段内可核实的成对支吊点。';
       return;
@@ -130,14 +135,14 @@ async function load(mode: keyof Checks) {
     if (mode === 'valves') {
       const { directions, skipped } = valveDirections(props.branch, version, data);
       check.value = { kind: mode, rows: directions };
-      system.replaceExternalSource('branch-port', directions.map(valveDimension));
+      system.replaceExternalSource('branch-port', directions.map(valveDimension).map(forBranch));
       if (skipped) status.value = skipped + ' 个阀门的主管轴或 P3 用途无法核实，已跳过。';
       else if (!directions.length) status.value = '这支管道没有阀门。';
       return;
     }
     const result = branchPorts(props.branch, version, data);
     check.value = { kind: mode, rows: result.ports };
-    system.replaceExternalSource('branch-port', result.ports.map(portDimension));
+    system.replaceExternalSource('branch-port', result.ports.map(portDimension).map(forBranch));
     status.value = result.skipped ? result.skipped + ' 个支口缺少可靠的轴线或目录点，已跳过。'
       : !ports.value.length ? '没有三通或支管座。' : '';
   } catch (error) {
@@ -205,6 +210,7 @@ function locate(port: { id: string }) {
       <template v-else>
         <small v-if="row.kind === '矩形孔'">孔宽 × 高 {{ row.width.toFixed(2) }} × {{ row.height.toFixed(2) }} mm</small>
         <small v-else>孔径约 {{ row.width.toFixed(2) }} mm</small>
+        <small v-if="row.clearances">墙面局部左 / 右 / 上 / 下投影余量（mm） {{ row.clearances.map(v=>v.toFixed(2)).join(' / ') }}</small>
         <small>管外径 {{ row.od }} mm</small>
       </template>
       <small>入口 XYZ {{ coordinates(row.entry) }} mm</small>
@@ -223,6 +229,7 @@ function locate(port: { id: string }) {
         :disabled="insulation === undefined" @click="locate(row)">
         <strong>套管 {{ row.fit }} · {{ allowanceText(row, 0) }}</strong>
         <small>墙 {{ row.wall }} · 管段 {{ row.segment }}</small>
+        <small v-if="row.host">组合套管 {{ row.host }} · 套管实体 {{ row.fit }}</small>
         <small>套管内径 {{ row.sleeveId }} mm · 管外径 {{ row.pipeOd }} mm</small>
         <small>套管长 {{ row.length }} mm · 最大偏心 {{ row.eccentricity.toFixed(2) }} mm</small>
         <small>套管中心 XYZ {{ coordinates(row.center) }} mm</small>

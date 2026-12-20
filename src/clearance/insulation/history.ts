@@ -18,6 +18,7 @@ function restore(raw: unknown) {
     || !snapshot.data.every(item => item && typeof item.title === 'string' && typeof item.key === 'string'
       && typeof item.time === 'string' && Array.isArray(item.notes) && item.notes.every(note => typeof note === 'string')
       && Array.isArray(item.rows) && item.rows.every(r => r && [r.id, r.source, r.target, r.label, r.evidence, r.basis].every(s => typeof s === 'string')
+        && (r.modelRefs === undefined || Array.isArray(r.modelRefs) && r.modelRefs.every((key: unknown) => typeof key === 'string'))
         && typeof r.trial === 'boolean' && Number.isFinite(r.gapMm) && (r.bareMm === null || Number.isFinite(r.bareMm))
         && [r.from, r.to].every(p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite))))) {
     throw new Error('保温复核历史记录无效。');

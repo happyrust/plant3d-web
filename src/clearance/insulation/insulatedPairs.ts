@@ -46,6 +46,10 @@ export async function meshReading(rawSource: string, rawTarget: string, signal: 
   if (toRefnoKey(response.source.refno) !== source || toRefnoKey(response.target.refno) !== target
     || !r || r.witness !== 'closest-points' || r.intersects || r.distance_mm < 0
     || !Number.isSafeInteger(response.model.source_sesno) || !Number.isSafeInteger(response.model.target_sesno)
+    || response.model.source_sesno! < 0 || response.model.target_sesno! < 0
+    || !Number.isFinite(r.distance_mm) || !Number.isFinite(response.error_bound_mm) || response.error_bound_mm < 0
+    || ![r.source_point,r.target_point].every(v => v && [v.x,v.y,v.z].every(Number.isFinite))
+    || refKey(r.source_leaf_refno) === refKey(r.target_leaf_refno)
     || response.warnings.length || response.error_bound_mm > 0.5
     || Math.abs(point(r.target_point).distanceTo(point(r.source_point)) - r.distance_mm) > 0.5) {
     throw new Error('实体相交、网格不全或版本未核实，不能给出有效净距。');
@@ -53,6 +57,8 @@ export async function meshReading(rawSource: string, rawTarget: string, signal: 
   return {
     id: [source, target, 'mesh'].join(':'), source, target, label: source + ' ↔ ' + target, trial: false, bareMm: null,
     gapMm: r.distance_mm, basis: '指定实体净距',
+    mesh: { source: refKey(r.source_leaf_refno), target: refKey(r.target_leaf_refno),
+      sourceSession: response.model.source_sesno!, targetSession: response.model.target_sesno! },
     from: point(r.source_point).multiplyScalar(0.001).toArray(),
     to: point(r.target_point).multiplyScalar(0.001).toArray(),
     evidence: '指定实体表面 ' + r.source_leaf_refno + '@' + response.model.source_sesno + ' ↔ '

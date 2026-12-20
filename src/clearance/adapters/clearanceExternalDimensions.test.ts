@@ -237,8 +237,19 @@ describe('clearanceExternalDimensions', () => {
         formattedLabel: '相交',
       },
     });
-    const endPointRecord = withMarkers.records.find(r => r.id === 'clearance:surface-end-points');
+    const endPointRecord = withMarkers.records.find(r => r.id.startsWith('clearance:surface-end-points:'));
     expect(endPointRecord).toBeDefined();
     expect((endPointRecord!.layout as ExplicitLayout).markers).toHaveLength(2);
   });
+});
+
+it('每条净距的表面落点跟随本对构件，隐藏一对不会影响其他管对', () => {
+  const first = surfaceClearanceToRecord(boxToStraightWallResponse(), { sourceRefno: '24384_24830', targetRefno: '17496_105812' }, AT);
+  const second = { ...first, id: 'independent', inputs: { ...first.inputs, targetRefno: '222_333' } };
+  const result = clearanceRecordsToExternalDimensions([first, second], { surfaceEndMarkers: true });
+  const markers = result.records.filter(row => row.id.startsWith('clearance:surface-end-points:'));
+  expect(markers).toHaveLength(2);
+  expect(markers[0]?.modelRefs).not.toContain('222_333');
+  expect(markers[1]?.modelRefs).toContain('222_333');
+  expect(markers[0]?.id).not.toBe(markers[1]?.id);
 });

@@ -124,7 +124,7 @@ export function portDimension(p: BranchPort): ExternalDimensionRecord {
   const target = metres(p.port);
   const text = portLabel(p);
   return {
-    id: p.id, source: 'branch-port', sourceLabel: p.component + ' ' + text,
+    id: p.id, source: 'branch-port', modelRefs: [p.component], sourceLabel: p.component + ' ' + text,
     role: 'external-reference', category: 'annotation',
     layout: {
       id: p.id, role: 'external-reference', labelPinned: false, formattedLabel: text,
@@ -172,7 +172,7 @@ export function valveDimension(v: ValveDirection): ExternalDimensionRecord {
   const target: Vec3 = [v.p3[0] / 1000, v.p3[1] / 1000, v.p3[2] / 1000];
   const label = '阀门 P3 轴向';
   return {
-    id: v.id, source: 'branch-port', sourceLabel: v.component + ' ' + label,
+    id: v.id, source: 'branch-port', modelRefs: [v.component], sourceLabel: v.component + ' ' + label,
     role: 'external-reference', category: 'annotation',
     layout: {
       id: v.id, role: 'external-reference', labelPinned: false, formattedLabel: label,

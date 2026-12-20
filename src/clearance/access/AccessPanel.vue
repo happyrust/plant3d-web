@@ -4,9 +4,11 @@ import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue
 import { Plane, Raycaster, Vector2, Vector3 } from 'three';
 
 import { checkAccess, walkwayCandidates } from './accessQuery';
+import { checkRotation } from './continuous';
 import { accessRecord, modes, sweep, type Mode, type Outcome, type Plan, type Sweep, type XYZ } from './envelopes';
 import { faceEnvelope, showEnvelope } from './overlay';
-import { pathSpace, type Bottleneck } from './pathSpace';
+import PathProfile from './PathProfile.vue';
+import { pathSpace, type Bottleneck, type PathLimit } from './pathSpace';
 import { key, readBase } from './presets';
 
 import { measurementSceneRevision } from '@/clearance/stores/measurementSceneState';
@@ -21,8 +23,31 @@ const choices: Record<'valve' | 'equipment' | 'path', Mode[]> = { valve:['wheel'
 const plan = reactive<Plan>({ mode:choices[props.kind][0]!, origin:[0,0,0], axis: props.kind === 'valve' ? [0,0,1] : [1,0,0],
   width:props.kind === 'path' ? 600 : 200, height:props.kind === 'path' ? 2200 : 300, length:300, travel:600, angle:90, start:0, extra:0, reach:250, path:[] });
 const source=ref(getGlobalSelectedRefno() ?? ''), exclude=ref(''), pathText=ref('');
+const equipmentParts=ref<string[]>([]);
+const movingParts=computed({
+  get:()=>exclude.value.split(/[,，\s]+/).filter(Boolean),
+  set:(ids:string[])=>{exclude.value=ids.join(', ');},
+});
 const pathKind=ref('普通通行');
 const pathUses=['普通通行','检修通行','疏散通道'];
+const templates: {name:string;mode:Mode;note:string}[]=[
+  {name:'泵或电机抽出',mode:'extract',note:'选联轴器拆卸后的抽出端面。固定机座、地脚与管线必须保留。'},
+  {name:'换热器抽芯',mode:'extract',note:'以管板外侧为基准。行程计入管束抽出长度和检修余量。'},
+  {name:'滤芯上拆',mode:'lift',note:'从滤芯底面起算，核对盖板、上方管线和吊点。'},
+  {name:'执行机构拆卸',mode:'lift',note:'先核对阀杆方向，固定阀体与相邻手轮应保留。'},
+  {name:'仪表柜开门',mode:'cabinet',note:'选择铰链下端，核对门宽、门厚、开启方向和摆角。'},
+  {name:'正面操作区',mode:'box',note:'核对目录 P80 及朝向，按项目规则填写人员操作空间。'},
+  {name:'圆柱抽出区',mode:'cylinder',note:'从底面中心起算，长度填检查区域总长。'},
+];
+const templateId=ref(-1);
+function applyTemplate(){
+  const template=templates[templateId.value];
+  if(!template)return;
+  clear();equipmentParts.value=[];exclude.value='';
+  plan.mode=template.mode;
+  plan.axis=template.mode==='lift'||template.mode==='cabinet'?[0,0,1]:[1,0,0];
+  originHint.value='请核实基准和尺寸。数值未从设备规格推断。';
+}
 const operationHint=computed(()=>({
   extract:'泵、电机或换热器沿轴抽出。以设备端面中心为基准，长度不含行程。',
   lift:'滤芯、执行机构向上拆卸。以底面中心为基准，长度不含行程。',
@@ -42,7 +67,8 @@ const round=computed(()=>['stem','wheel','cylinder'].includes(plan.mode));
 const swinging=computed(()=>['handle','cabinet'].includes(plan.mode));
 const path=computed(()=>plan.mode==='path');
 const moving=computed(()=>['lift','extract','stem'].includes(plan.mode));
-const rules = computed(()=>props.kind==='valve'?['layout-003','layout-007','hyd-003-1']:path.value?['layout-020','layout-027','layout-028']:['inst-020']);
+const rules = computed(()=>props.kind==='valve'?['layout-003','layout-007','layout-008','hyd-003-1']:path.value?['layout-020','layout-027','layout-028']:['inst-020']);
+const pathTargets=shallowRef<string[]>([]);
 let request:AbortController|undefined, removePreview:(()=>void)|undefined, restore:(()=>void)|undefined;
 let activeId: string | undefined;
 function clear(system=dimensionSystem.value) {
@@ -55,12 +81,12 @@ function clear(system=dimensionSystem.value) {
     system.replaceExternalSource('access-envelope',[]);
   }
   activeId=undefined;
-  restore=undefined;
+  restore?.();restore=undefined;
   hasRestore.value=false;
   preview.value=undefined;
   selected.value=undefined;
   result.value=undefined;
-  widths.value=[];
+  widths.value=[];pathTargets.value=[];
   message.value='';
   focusIndex.value=0;
 }
@@ -111,8 +137,9 @@ const unsubscribe=subscribeGenModelV1GenerationChange(()=>{finishDrawing();clear
 onBeforeUnmount(()=>{unsubscribe();finishDrawing();clear();});
 watch([dimensionSystem, viewerRef, modelUnitCompareActive, measurementSceneRevision],(_, [old])=>{finishDrawing();clear(old);},{flush:'sync'});
 watch([source,exclude,pathText,plan,pathKind],()=>clear(),{deep:true,flush:'sync'});
-watch(source,()=>{exclude.value='';originHint.value='构件已变化，请重新读取，或按手动基准试算。';});
+watch(source,()=>{equipmentParts.value=[];exclude.value='';originHint.value='构件已变化，请重新读取，或按手动基准试算。';});
 watch(()=>plan.mode,mode=>{
+  equipmentParts.value=[];exclude.value='';
   if (mode==='lift'||mode==='cabinet') plan.axis=[0,0,1];
   originHint.value='请重新核对起点、方向和尺寸。';
 });
@@ -137,6 +164,7 @@ async function load() {
     if(data.height)plan.height=data.height;
     if(data.travel)plan.travel=data.travel;
     if(data.path.length)pathText.value=data.path.map(p=>p.join(', ')).join('\n');
+    equipmentParts.value=data.parts;
     exclude.value=data.exclude.join(', ');
     originHint.value=data.hint+' 库 '+data.version.dbnum+'@'+data.version.sesno;
   }catch(e){if(!token.signal.aborted)message.value=error(e);}
@@ -151,7 +179,8 @@ function pathPoints():XYZ[]{
 }
 function draw(index: number | null, conflict=false) {
   removePreview?.();
-  if(viewerRef.value && preview.value) removePreview=showEnvelope(viewerRef.value,preview.value.poses,index,conflict);
+  if(viewerRef.value && preview.value) removePreview=showEnvelope(viewerRef.value,preview.value.poses,index,conflict,
+    [source.value, result.value?.hits[selected.value ?? -1]?.refno ?? '']);
 }
 async function run() {
   const token=begin();
@@ -162,12 +191,23 @@ async function run() {
     const batch=sweep({...plan,path:path.value?pathPoints():[]});
     preview.value=batch;
     draw(null);
-    const answer=await checkAccess(batch.poses,plan.reach,id,omitted,token.signal);
+    const motion=batch.sampled?await checkRotation({...plan,origin:[...plan.origin],axis:[...plan.axis]},id,omitted,token.signal):undefined;
+    const answer=motion?.result??await checkAccess(batch.poses,plan.reach,id,omitted,token.signal);
+    if(token.signal.aborted)return;
+    if(motion){
+      preview.value=motion.batch;
+      message.value=motion.first?'最早已检出干涉姿态 '+motion.first:
+        motion.unresolved?'仍有 '+motion.unresolved+' 个运动区间待复核。':'已按姿态间最大位移逐区间排查接触。';
+    }
     if(token.signal.aborted)return;
     if(path.value){
       const scan=await walkwayCandidates(batch.poses,new Set([...omitted,id]),token.signal);
       if(token.signal.aborted)return;
-      widths.value=pathSpace(batch.poses,scan.items);
+      const tubeBoxes=(answer.tube_bounds??[]).map(({refno,min,max})=>({refno,aabb:{min,max}}));
+      const candidates=[...tubeBoxes,...scan.items];
+      widths.value=pathSpace(batch.poses,candidates);
+      pathTargets.value=[...new Set([...answer.hits.map(h=>h.refno),...candidates.map(i=>key(i.refno))])];
+      if(scan.truncated)answer.complete=false;
       if(scan.truncated)message.value='通道候选未取全，截面仅供参考。';
     }
     result.value=answer;
@@ -183,20 +223,20 @@ function locate(i:number,focus=true) {
   focusIndex.value=hit.pose;
   draw(hit.pose,hit.intersects);
   const record=accessRecord(answer,hit,batch.poses,batch.labels[hit.pose]!);
-  system.replaceExternalSource('access-envelope',[record]);
+  system.replaceExternalSource('access-envelope',[{ ...record, modelRefs: [source.value, hit.refno].filter(Boolean) }]);
   activeId=record.id;
   if(focus){
     system.viewport.setSelection(record.id);
     system.focusExternalDimension(record.id);
   }
 }
-function section(index:number){
+function section(index:number,limit:PathLimit){
   const viewer=viewerRef.value, p=preview.value?.poses[index];
   if(!viewer||!p)return;
   if(restore)restore();
   focusIndex.value=index;
   draw(index);
-  restore=faceEnvelope(viewer,p);
+  restore=faceEnvelope(viewer,{...p,center_mm:limit.at,size_mm:[1,p.size_mm[1],p.size_mm[2]]});
   hasRestore.value=true;
 }
 function face(){
@@ -210,6 +250,15 @@ function save(){
   if(!data)return;
   const rows=[['试算类型','来源构件','限制构件','距离 mm','状态','姿态','计算方式','覆盖','目标会话','操作余量 mm','检查参数（设计 mm）'],
     ...data.hits.map(h=>[path.value?pathKind.value:modes[plan.mode],source.value,h.refno,String(h.distance_mm),h.intersects?'可能侵入':'试算',preview.value!.labels[h.pose]!,data.method,data.complete?'已查索引候选':'不完整',String(h.model_sesno ?? ''),String(plan.extra),JSON.stringify(preview.value!.poses[h.pose])])];
+  rows.push(['检查摘要',source.value,'','',data.hits.length?'已列命中':'未命中，不能直接判定通过','',data.method,
+    data.complete?'已查索引候选':'不完整','',String(plan.extra),JSON.stringify({plan,path:path.value?pathPoints():[],exclude:exclude.value,
+      skipped:data.skipped,truncated:data.truncated,reasons:data.reasons,motionBoundMm:preview.value?.motionBoundMm,message:message.value})]);
+  for(const w of widths.value){
+    for(const [label,gap,limit] of [['截面净宽',w.width,w],['中心线净高',w.height,w.heightLimit]] as const){
+      rows.push([label,source.value,limit?.obstacle??'',String(gap),'截面估算',preview.value!.labels[w.index]!,'包围盒投影','仅供复核','','',
+        JSON.stringify({offsetMm:limit?.offset,pointMm:limit?.at,connected:w.connected})]);
+    }
+  }
   const content=rows.map(row=>row.map(v=>'"'+v.replace(/"/g,'""')+'"').join(',')).join('\r\n');
   const url=URL.createObjectURL(new Blob(['\uFEFF'+content],{type:'text/csv;charset=utf-8'}));
   const a=document.createElement('a');a.href=url;a.download='空间试算.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -221,7 +270,14 @@ function save(){
     <h3>{{ kind==='valve'?'阀门操作':kind==='path'?'通道净空':'设备检修' }} <small>试验 · 设计坐标 mm</small></h3>
     <p v-if="modelUnitCompareActive">请先退出历史版本对比。</p>
     <template v-else>
-      <label v-if="!path">检查类型<select v-model="plan.mode" data-testid="access-mode">
+      <template v-if="kind==='equipment'">
+        <label>检修场景<select v-model.number="templateId" @change="applyTemplate">
+          <option :value="-1">自定义</option>
+          <option v-for="(item,i) in templates" :key="item.name" :value="i">{{ item.name }}</option>
+        </select></label>
+        <p v-if="templates[templateId]">{{ templates[templateId]?.note }}</p>
+      </template>
+      <label v-if="!path">检查类型<select v-model="plan.mode" data-testid="access-mode" @change="templateId=-1">
         <option v-for="m in choices[kind]" :key="m" :value="m">{{ modes[m] }}</option>
       </select></label>
       <label v-else>用途<select v-model="pathKind"><option v-for="usage in pathUses" :key="usage">{{ usage }}</option></select></label>
@@ -242,7 +298,7 @@ function save(){
         </div>
         <p v-if="drawing">在三维视图点选路径。地面标高取基准点 Z，按 Esc 结束。</p>
         <button @click="pathText+=(pathText.trim()?'\n':'')+plan.origin.join(', ')">追加下方基准点</button>
-        <p>宽高为假设值，请按项目和通行用途调整。转角单独检查。</p>
+        <p>宽高按通行用途调整。可输入坡道或踏步行走线。斜段按外包盒初筛，竖向净高请复核网格截面。</p>
       </template>
       <div v-for="field in coordinateFields" :key="field" class="coords">
         <span>{{ field==='origin'?(plan.mode==='wheel'?'手轮中心':'基准点'):'轴方向' }}</span>
@@ -263,6 +319,11 @@ function save(){
       <details>
         <summary>排除来源与随动件</summary>
         <p>已排除来源编号。其他编号用逗号分隔，固定障碍物请勿排除。</p>
+        <div v-if="equipmentParts.length" class="max-h-32 overflow-auto">
+          <label v-for="part in equipmentParts" :key="part">
+            <input v-model="movingParts" type="checkbox" :value="part" />随动 {{ part }}
+          </label>
+        </div>
         <textarea v-model="exclude" rows="2" aria-label="随动件编号" />
       </details>
       <div class="actions">
@@ -277,24 +338,36 @@ function save(){
           <strong>{{ result.method==='aabb-screen'?'旧服务 · 包围盒初筛':'实体网格试算' }}</strong>
           <p>检查 {{ result.checked }} 项，命中 {{ result.hits.length }} 项。{{ result.skipped }} 项不可核实。</p>
           <p v-if="!result.complete" class="warn">覆盖不完整{{ result.truncated?'，候选已截断':'' }}。请复核。</p>
-          <p v-if="preview.sampled">每步不大于 3°，姿态之间可能存在遗漏。</p>
+          <p v-for="reason in result.reasons" :key="reason">{{ reason }}</p>
+          <p v-if="preview.sampled">运动采样最大偏差 {{ preview.motionBoundMm?.toFixed(2) }} mm，低于此余量的间隙需连续复核。</p>
+          <label v-if="preview.sampled">姿态 {{ preview.labels[focusIndex] }}
+            <input v-model.number="focusIndex" type="range" min="0" :max="preview.poses.length-1" @input="draw(Number(($event.target as HTMLInputElement).value))" />
+          </label>
           <p>手动参数仅供试算。未命中不能判定符合规范。</p>
         </div>
         <div v-for="w in widths" :key="w.index" class="section-result">
           <strong>{{ preview.labels[w.index] }} · 截面估算</strong>
           <p>最窄连续宽 {{ w.width.toFixed(1) }} mm，中心线净高 {{ w.height.toFixed(1) }} mm</p>
-          <p v-if="w.obstacle">距段首 {{ w.offset.toFixed(1) }} mm · {{ w.obstacle }}</p>
-          <button @click="section(w.index)">查看截面</button>
+          <p v-if="!w.connected" class="warn">本段未找到贯通全高的连续间隙。</p>
+          <p v-if="w.obstacle">最窄处距段首 {{ w.offset.toFixed(1) }} mm · {{ w.obstacle }}</p>
+          <button @click="section(w.index,w)">查看净宽截面</button>
+          <PathProfile :pose="preview.poses[w.index]!" :limit="w" :targets="pathTargets" @locate="section(w.index,$event)" />
+          <template v-if="w.heightLimit">
+            <p>最低处距段首 {{ w.heightLimit.offset.toFixed(1) }} mm · {{ w.heightLimit.obstacle }}</p>
+            <button @click="section(w.index,w.heightLimit)">查看净高截面</button>
+          </template>
         </div>
         <button v-for="(hit,i) in result.hits" :key="hit.refno" class="hit" :aria-pressed="selected===i"
           :class="hit.intersects ? 'risk' : ''" data-testid="access-hit" @click="locate(i)">
           {{ hit.refno }} · {{ hit.noun }} · {{ hit.intersects?'可能侵入':hit.distance_mm.toFixed(2)+' mm' }}
           <span>{{ preview.labels[hit.pose] }}</span>
+          <span v-if="!hit.intersects && hit.distance_mm <= (preview.motionBoundMm??0)" class="warn">姿态间可能干涉</span>
         </button>
         <ClearanceRuleActions v-if="source && selected!==undefined && result.hits[selected]"
           :source="source" :target="result.hits[selected]?.refno" :basis="'trial'" :label="modes[plan.mode]"
+          :measured-mm="path ? undefined : result.hits[selected]?.distance_mm"
           :point-mm="result.hits[selected]?.target_point_mm ?? undefined" :rule-ids="rules" />
-        <button :disabled="!result.hits.length" @click="save">导出试算 CSV</button>
+        <button @click="save">导出试算 CSV</button>
       </template>
     </template>
   </section>

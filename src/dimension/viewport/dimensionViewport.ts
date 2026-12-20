@@ -261,6 +261,9 @@ export class DimensionViewport {
   readonly overlayScene = new Scene();
   private readonly scenePainter: ThreeSceneDimensionPainter;
   private readonly scheduler: DimensionViewportScheduler;
+  private modelVisible?: (key: string) => boolean;
+  private userDocument?: DimensionDocumentState;
+  private hiddenUsers = new Set<string>();
   private normalizedUsers: readonly NormalizedDimensionInput[] = [];
   private normalizedExternal: readonly (
     | NormalizedDimensionInput
@@ -338,6 +341,8 @@ export class DimensionViewport {
     });
     this.unsubscribeExternal = this.externalRegistry.subscribe(snapshot => {
       const { visibleRecords } = snapshot;
+      if (this.selectionId && this.externalRegistry.isHiddenByModel(this.selectionId)) this.setSelection(null);
+      if (this.hoverId && this.externalRegistry.isHiddenByModel(this.hoverId)) this.setHover(null);
       const previous = this.focus.subject(this.selectionId);
       this.focus.update(snapshot);
       if (previous && previous !== this.focus.subject(this.selectionId)) this.setSelection(null);
@@ -371,8 +376,36 @@ export class DimensionViewport {
     }
   }
 
+  syncModelVisibility(visible: (key: string) => boolean): void {
+    if (this.disposed) return;
+    this.modelVisible = visible;
+    this.externalRegistry.syncModelVisibility(visible);
+    if (this.userDocument && this.userDocument.records.some(record =>
+      this.hiddenUsers.has(record.id) !== this.hiddenByScene(record))) this.setDocument(this.userDocument);
+  }
+
+  private hiddenByScene(record: DimensionDocumentState['records'][number]): boolean {
+    const visible = this.modelVisible;
+    if (!visible) return false;
+    const anchors = record.kind === 'chain' ? record.anchors :
+      record.kind === 'angular' ? [record.vertex, record.rayA, record.rayB] :
+        record.kind === 'radial' ? [record.center, record.rim] : [record.a, record.b];
+    const direction = record.kind === 'projected' ? record.axis : record.kind === 'radial' ? record.normal : undefined;
+    const keys = anchors.flatMap(({ semanticRef }) => [
+      semanticRef?.refno,
+      semanticRef?.candidateId?.startsWith('mesh:o:') ? semanticRef.candidateId.slice(5) : undefined,
+    ]);
+    if (direction?.kind === 'semantic-direction') keys.push(direction.semanticRef.refno);
+    return keys.some(key => key && !visible(key));
+  }
+
   setDocument(state: DimensionDocumentState): void {
+    this.userDocument = state;
+    this.hiddenUsers = new Set(state.records.filter(record => this.hiddenByScene(record)).map(record => record.id));
+    if (this.selectionId && this.hiddenUsers.has(this.selectionId)) this.setSelection(null);
+    if (this.hoverId && this.hiddenUsers.has(this.hoverId)) this.setHover(null);
     this.normalizedUsers = state.records
+      .filter(record => !this.hiddenUsers.has(record.id))
       .map(normalizeUserDimension)
       .filter((record): record is NormalizedDimensionInput => record !== null);
     this.invalidate('document');
@@ -523,6 +556,7 @@ export class DimensionViewport {
   }
 
   setSelection(id: string | null): void {
+    if (id && (this.hiddenUsers.has(id) || this.externalRegistry.isHiddenByModel(id))) return;
     if (this.selectionId === id) return;
     const subject = this.focus.subject(id);
     if (subject) this.focus.pin(subject);
@@ -568,6 +602,7 @@ export class DimensionViewport {
   }
 
   setHover(id: string | null): void {
+    if (id && (this.hiddenUsers.has(id) || this.externalRegistry.isHiddenByModel(id))) return;
     if (this.hoverId === id) return;
     if (this.hoverId) this.pendingStyleIds.add(this.hoverId);
     if (id) this.pendingStyleIds.add(id);
@@ -618,7 +653,9 @@ export class DimensionViewport {
   }
 
   hitTest(point: Vec2, tolerancePx: number): HitTarget | null {
-    return this.getDisplayFrame()?.hitIndex.hitTest(point, tolerancePx) ?? null;
+    const hit = this.getDisplayFrame()?.hitIndex.hitTest(point, tolerancePx);
+    if (!hit || this.hiddenUsers.has(hit.dimensionId) || this.externalRegistry.isHiddenByModel(hit.dimensionId)) return null;
+    return hit;
   }
 
   private routeLabels?: import('../kernel/collision/routeLabels').RouteLabels;
@@ -786,6 +823,9 @@ export class DimensionViewport {
     this.cancelSwitch();
     this.scenePainter.dispose();
     this.frame = null;
+    this.userDocument = undefined;
+    this.modelVisible = undefined;
+    this.hiddenUsers.clear();
     this.normalizedUsers = [];
     this.normalizedExternal = [];
     this.selectionListeners.clear();

@@ -35,6 +35,8 @@ describe('无套管通孔的最短净距', () => {
     const front = openingPass(holes[0]!, [90, -500, 10], [90, 500, 10], 100)!;
     const back = openingPass(holes[0]!, [90, 500, 10], [90, -500, 10], 100)!;
     expect(front).toMatchObject({ kind: '矩形孔', width: 500, height: 400, gap: 110 });
+    expect(front.clearances?.slice(0,2).sort((a,b)=>a-b)).toEqual([110,290]);
+    expect(front.clearances?.slice(2)).toEqual([140,160]);
     expect(front.pipe[0]).toBeCloseTo(140);
     expect(front.rim[0]).toBeCloseTo(250);
     expect(front.entry).toEqual(back.exit);

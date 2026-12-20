@@ -41,10 +41,12 @@ export async function checkAccess(poses: Pose[], reach: number, source: string, 
         body: { source_refno: source || null, exclude_refnos: excluded, poses, search_mm: reach },
       });
       guard.assertCurrent();
-      return checkedOutcome(raw, poses.length, reach, omit);
+      const checked = checkedOutcome(raw, poses.length, reach, omit);
+      return checked.coverage === 'tree-tubes-projection' ? checked
+        : { ...checked, complete:false, reasons:['服务未提供直管和投影覆盖证据'] };
     } catch (e) {
       guard.assertCurrent();
-      if (![404, 405, 501].includes((e as { status?: number })?.status ?? 0)) throw e;
+      if ((e as { hasEnvelope?: boolean })?.hasEnvelope || ![404, 405, 501].includes((e as { status?: number })?.status ?? 0)) throw e;
     }
     const all = new Box3();
     for (const p of poses) all.union(poseBounds(p));

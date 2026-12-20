@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 
+import { parseSpanTable, spanLimit } from '../adapters/spanRules';
 import { clearanceLabel, manualGap, supportDimension, type SupportReading } from '../adapters/supportClearance';
+import { pickPlane } from '../adapters/supportPlane';
 import { matchesModelSessions } from '../adapters/verifiedDependencies';
 
 import type { inspectSupportFaces, inspectSupports } from '../adapters/supportInspection';
@@ -12,7 +14,7 @@ import { showModelByRefnosWithAck, useViewerContext } from '@/composables/useVie
 import { toRefnoKey } from '@/utils/refnoKey';
 
 const props = defineProps<{ branch: string }>();
-const { dimensionSystem, modelUnitCompareActive } = useViewerContext();
+const { viewerRef, dimensionSystem, modelUnitCompareActive } = useViewerContext();
 const { snapshot } = useMbdDiagnosticsStore();
 const source = computed(() => snapshot.value.sources.find(s => !s.loadError && !s.deleted && !s.deduplicatedInto
   && toRefnoKey(s.subject?.refno ?? s.refno) === props.branch));
@@ -30,6 +32,45 @@ const partNames: Record<string, string> = {
 const selectedPart = ref('');
 const leaves = shallowRef<{ key: string; noun: string }[]>([]);
 const elevation = ref('');
+const layer = ref('0');
+const layerMm=computed(()=>parseMm(layer.value));
+const adjusted=computed<SupportReading[]>(()=>{
+  const t=layerMm.value, tube=current.value?.station.tube;
+  if(t===undefined || t<=0 || t>1000 || !tube || !faces.value)return [];
+  const dx=tube.end.x-tube.start.x,dy=tube.end.y-tube.start.y;
+  const cos=Math.hypot(dx,dy)/tube.length_mm;
+  return faces.value.rows.flatMap(r=>{
+    if(r.method!=='mesh'||r.kind.includes('最近点'))return [];
+    const vertical=r.kind.includes('管底')||r.kind.includes('管顶');
+    if(vertical && !(cos>0.01))return [];
+    const delta=t/(vertical?cos:1);
+    if(Math.abs(r.value)<1e-8)return [{...r,id:r.id+':layer',method:'trial' as const,kind:'含保温 · '+r.kind,value:r.value-delta}];
+    const from=r.from.map((x,i)=>x+(r.to[i]!-x)*delta/r.value) as [number,number,number];
+    return [{...r,from,id:r.id+':layer',method:'trial' as const,kind:'含保温 · '+r.kind,value:r.value-delta}];
+  });
+});
+const spanTableText = ref('');
+const spanConditions = ref({material:'', medium:'', condition:''});
+const spanTable = computed(() => {
+  try {
+    return {rows:parseSpanTable(spanTableText.value), error:''};
+  } catch(e) {
+    return {rows:[], error:e instanceof Error ? e.message : '跨度表无法读取'};
+  }
+});
+const spanStations=computed(()=>(data.value?.points??[]).map(({station})=>{
+  const d=station.tube?.diameter_evidence;
+  return {segment:station.segment,od:d?.source === 'catalogue' && d.catalogue_od_mm === station.tube?.outside_diameter_mm ? (d.catalogue_od_mm ?? undefined) : undefined};
+}));
+const spanLimits = computed(() => (data.value?.spans ?? []).map(span => {
+  const ods = spanStations.value.filter(p => p.segment === span.segment).map(p => p.od);
+  const rule = spanLimit(spanTable.value.rows, spanConditions.value, ods);
+  const diff = rule ? rule.maxSpan - span.distanceMm : undefined;
+  const summary = rule && diff !== undefined
+    ? '版本 ' + rule.revision + ' · 允许 ' + rule.maxSpan + ' mm · ' + (diff < 0 ? '超出 ' : '剩余 ') + Math.abs(diff).toFixed(2) + ' mm'
+    : '外径、工况或规则未唯一匹配，待核对。';
+  return {id:span.id, segment:span.segment, distanceMm:span.distanceMm, summary, risk:diff !== undefined && diff < 0};
+}));
 const current = computed(() => data.value?.points.find(p => p.station.attachment === selected.value));
 
 function parseMm(text: string) {
@@ -46,8 +87,27 @@ const manual = computed(() => {
   const z = parseMm(elevation.value);
   return current.value && z !== undefined ? manualGap(current.value.station, z) : undefined;
 });
+const picked=shallowRef<SupportReading>();
+const stop=shallowRef<()=>void>();
+function endPick(){
+  stop.value?.();
+  stop.value=undefined;
+}
+function startPick(){
+  if(stop.value){endPick();notice.value='';return;}
+  if(!viewerRef.value||!current.value||!faces.value?.parts?.length)return;
+  notice.value='仅拾取当前核对的支架零件，请点击吊点正下方的水平面，Esc 取消。';
+  stop.value=pickPlane(viewerRef.value,current.value.station,faces.value.parts,row=>{
+    stop.value=undefined;
+    if(!row){notice.value='已取消或未核实吊点下方的有限水平面。';return;}
+    picked.value=row;
+    notice.value='点选面标高 '+row.to[2].toFixed(2)+' mm，支承关系需确认。';
+    show(row,false);
+  });
+}
 const readings = computed(() => [
-  ...(manual.value ? [manual.value] : []), ...(faces.value?.rows ?? []), ...(current.value?.axial ?? []),
+  ...(picked.value ? [picked.value] : []),
+  ...adjusted.value, ...(manual.value ? [manual.value] : []), ...(faces.value?.rows ?? []), ...(current.value?.axial ?? []),
 ]);
 
 function erase(system = dimensionSystem.value) {
@@ -59,12 +119,14 @@ function erase(system = dimensionSystem.value) {
 }
 
 function clearReadings(system = dimensionSystem.value) {
+  endPick();picked.value=undefined;
   busy.value?.abort();
   busy.value = undefined;
   erase(system);
   faces.value = undefined;
   showing.value = false;
   elevation.value = '';
+  layer.value='0';
   notice.value = '';
 }
 function leaveStation(system = dimensionSystem.value) {
@@ -77,17 +139,21 @@ function reset(system = dimensionSystem.value) {
   data.value = undefined;
   selected.value = '';
   limit.value = '';
+  spanTableText.value='';
+  spanConditions.value={material:'',medium:'',condition:''};
 }
 watch([source, dimensionSystem, () => props.branch, () => modelUnitCompareActive?.value, () => snapshot.value.modelSessionsByDbnum],
   (_, [, previous]) => reset(previous), { flush: 'sync' });
+if(viewerRef)watch(viewerRef,()=>{endPick();picked.value=undefined;erase();},{flush:'sync'});
 onBeforeUnmount(() => reset());
-watch(elevation, () => { if (active.value?.method === 'trial') erase(); }, { flush: 'sync' });
+watch([elevation,layer], () => { if (active.value?.method === 'trial') erase(); }, { flush: 'sync' });
 
 function show(row: SupportReading, focus = true) {
   const system = dimensionSystem.value;
   if (!system) return;
   erase();
-  system.replaceExternalSource('support-clearance', [supportDimension(row)]);
+  const record = supportDimension(row);
+  system.replaceExternalSource('support-clearance', [{ ...record, modelRefs: [props.branch, ...(record.modelRefs ?? [])] }]);
   active.value = row;
   if (!focus) return;
   system.viewport.setSelection(row.id);
@@ -159,6 +225,22 @@ async function inspect() {
     <p v-if="notice" role="status">{{ notice }}</p>
     <p v-if="data?.skipped">有 {{ data.skipped }} 个直段归属或坐标未核实，已跳过。</p>
     <template v-if="data && current">
+      <details v-if="data.spans.length" class="span-table">
+        <summary>项目跨度表试算</summary>
+        <p>每行依次粘贴版本、材质、介质、工况、最小外径、最大外径和允许跨度。使用逗号或制表符，尺寸为 mm，范围含两端。</p>
+        <textarea v-model="spanTableText" rows="3" aria-label="项目允许跨度表" />
+        <label>材质 <input v-model="spanConditions.material" /></label>
+        <label>介质 <input v-model="spanConditions.medium" /></label>
+        <label>工况 <input v-model="spanConditions.condition" /></label>
+        <p v-if="spanTable.error" role="alert">{{ spanTable.error }}</p>
+        <template v-else-if="spanTable.rows.length">
+          <p v-for="r in spanLimits" :key="r.id">
+            直段 {{ r.segment }} · {{ r.distanceMm.toFixed(2) }} mm
+            <strong :class="r.risk ? 'risk' : ''">{{ r.summary }}</strong>
+          </p>
+        </template>
+        <small>按同一直段已核实吊点的目录外径取最小适用跨度，只用于本次试算。</small>
+      </details>
       <label v-if="data.spans.length">间距上限试算（mm）
         <input v-model="limit" placeholder="按项目规定填写" inputmode="decimal" data-testid="support-limit" />
       </label>
@@ -196,8 +278,16 @@ async function inspect() {
           {{ showing ? '加载中…' : selectedPart ? '显示指定零件' : '显示支架模型' }}
         </button>
         <p v-if="faces">支架 {{ faces.structure }} · 上下及侧向按吊点位置测量，最近点按整段管身测量。未计保温，承重关系需复核。接触范围为 ±0.5 mm。</p>
+        <label v-if="faces">管身外加保温试算（径向 mm）
+          <input v-model="layer" inputmode="decimal" data-testid="support-layer" />
+          <small>仅适用于未建保温的直管，按吊点截面外扩，不能代替承重核验。</small>
+        </label>
+        <p v-if="faces && (layerMm===undefined || layerMm<0 || layerMm>1000)" role="alert">保温厚度应在 0 至 1000 mm 内。</p>
         <p v-if="faces?.capped">网格对数过多，未核实整段最近点。请指定零件复核。</p>
         <p v-if="faces?.skipped">有 {{ faces.skipped }} 项测点或版本未核实，已跳过。</p>
+        <button v-if="faces?.parts?.length" type="button" :disabled="!!busy" @click="startPick">
+          {{ stop?'取消点选':'点选支承面' }}
+        </button>
         <label>支承面设计标高试算（mm）
           <input v-model="elevation" :disabled="!!busy" inputmode="decimal" placeholder="输入标高 Z" data-testid="support-level" />
         </label>
@@ -205,7 +295,7 @@ async function inspect() {
         <button v-for="row in readings" :key="row.id" class="reading" type="button" :aria-pressed="active?.id === row.id"
           :data-support-reading="row.id" :disabled="!!busy" @click="show(row)">
           <span :class="row.value < -0.5 ? 'risk' : ''">{{ clearanceLabel(row) }}</span>
-          <small>{{ row.method === 'trial' ? '目录外径推算，支承面待核实' : row.method === 'mesh' ? '零件' : '管件' }} {{ row.target }}</small>
+          <small>{{ row.id.includes(':picked:') ? '点选水平面 · 试算' : row.id.endsWith(':layer') ? '外加保温试算，支承面待核实' : row.method === 'trial' ? '目录外径推算，支承面待核实' : row.method === 'mesh' ? '零件' : '管件' }} {{ row.target }}</small>
         </button>
       </template>
       <p v-else>未找到唯一包含吊点的直管管身，仅显示已核实的吊点间距。</p>
@@ -223,4 +313,6 @@ input, select, label, .reading { display: block; width: 100%; margin-top: 4px; t
 small { display: block; overflow-wrap: anywhere; }
 p { margin: 4px 0; }
 .risk, [role="alert"] { color: #9a3412; }
+.span-table textarea { display:block; width:100%; border:1px solid #bacfdb; border-radius:4px; padding:5px; }
+.span-table strong { display:block; }
 </style>

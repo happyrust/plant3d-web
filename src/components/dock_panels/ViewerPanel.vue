@@ -415,6 +415,37 @@ function clampFocusDimOpacityPercent(value: number): number {
   return Math.max(5, Math.min(100, Math.round(value)));
 }
 
+let lastMeasurementScene: unknown;
+let lastMeasurementViewport: unknown;
+let lastMeasurementRevision = -1;
+let lastMeasurementCount = -1;
+let lastSceneVisibilityRevision = -1;
+
+function syncMeasurementVisibility(): void {
+  const scene = compatViewerRef.value?.scene;
+  const layer = dtxLayerRef.value;
+  const viewport = dimensionSystem?.viewport;
+  if (!scene || !layer || !viewport) return;
+  if (scene === lastMeasurementScene && viewport === lastMeasurementViewport &&
+    lastSceneVisibilityRevision === scene.measurementVisibilityRevision &&
+    lastMeasurementRevision === layer.visibilityRevision && lastMeasurementCount === layer.objectCount) return;
+  lastSceneVisibilityRevision = scene.measurementVisibilityRevision;
+  lastMeasurementScene = scene;
+  lastMeasurementViewport = viewport;
+  lastMeasurementRevision = layer.visibilityRevision;
+  lastMeasurementCount = layer.objectCount;
+  const cache = new Map<string, boolean>();
+  const isVisible = (key: string) => {
+    const known = cache.get(key);
+    if (known !== undefined) return known;
+    const visible = scene.isMeasurementRefVisible(key);
+    cache.set(key, visible);
+    return visible;
+  };
+  viewport.syncModelVisibility(isVisible);
+  scene.syncMeasurementFollowers(isVisible);
+}
+
 function syncGlobalEdgeOverlay(force = false): void {
   const dtxLayer = dtxLayerRef.value;
   const overlay = globalEdgeOverlayRef.value;
@@ -2478,7 +2509,10 @@ function syncBranClearanceDimensions(): void {
     return;
   }
   const result = branClearanceToExternalDimensions(candidates, undefined, { showConfirmedIntersectionMarkers: true });
-  system.replaceExternalSource('bran-clearance', result.records);
+  const branch = spatialComputeStore.scenarios.branNearestClearance.queriedSourceRefno;
+  system.replaceExternalSource('bran-clearance', result.records.map(row => ({
+    ...row, modelRefs: [branch, ...(row.modelRefs ?? [])].filter((id): id is string => !!id),
+  })));
   if (result.skipped.length > 0) {
     console.warn(
       '[bran-clearance] skipped dimension candidates（缺端点 / 精算确认相交，无可画净距线）',
@@ -3407,6 +3441,7 @@ async function initializeDimensionViewport(): Promise<void> {
   const container = containerRef.value;
   if (!inputCanvas || !container) return;
 
+  lastMeasurementScene = lastMeasurementViewport = undefined;
   dimensionSystem?.dispose();
   dimensionSystem = null;
   stopLocalDimensionAutosave();
@@ -3496,6 +3531,7 @@ async function initializeDimensionViewport(): Promise<void> {
   }
 
   dimensionSystem = result.system;
+  syncMeasurementVisibility();
   if (dimensionFrameRecorder) {
     dimensionFrameRecorder.reset();
     (window as any).__dimensionFrameStats = dimensionFrameRecorder;
@@ -3920,6 +3956,7 @@ function renderFrameImmediate() {
   // 更新动态 pivot 控制器
   pivotControllerRef.value?.update();
 
+  syncMeasurementVisibility();
   compatViewerRef.value?.scene.syncCivilTranslucencyOnVisibilityChange();
   syncGlobalEdgeOverlay();
 
@@ -4172,6 +4209,7 @@ function renderFrame() {
       dimensionSystem?.notifyViewerChanged();
     }
 
+    syncMeasurementVisibility();
     compatViewerRef.value?.scene.syncCivilTranslucencyOnVisibilityChange();
     syncGlobalEdgeOverlay();
 
@@ -6435,6 +6473,7 @@ onUnmounted(() => {
   stopMbdGenerationWatch();
   mbdExternalSync.invalidate();
   dimensionInitializationVersion += 1;
+  lastMeasurementScene = lastMeasurementViewport = undefined;
   dimensionSystem?.dispose();
   dimensionSystem = null;
   delete (window as any).__dimensionFrameStats;
