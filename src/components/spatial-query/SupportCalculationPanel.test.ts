@@ -103,6 +103,8 @@ describe('支吊架面板', () => {
     });
     mount = document.createElement('div');
     document.body.append(mount);
+    // 等待实际的异步组件加载。冷启动编译时间不计入界面就绪的轮询超时。
+    await import('./SupportCalculationPanel.vue');
     app = createApp(SupportCalculationPanel);
     app.mount(mount);
     await vi.waitFor(() => expect(mount.querySelector('[data-testid=support-run]')).not.toBeNull());

@@ -376,20 +376,28 @@ export async function createDimensionSystem(
         externalRegistry.replaceSource(source, records);
       },
       focusExternalDimension(id): boolean {
-        const record = externalRegistry.visibleRecord(id);
+        const candidates = externalRegistry.locationTargets(id);
+        const record = candidates.find(item => item.id === id);
         if (!record) return false;
+        const focus = (records: readonly ExternalDimensionRecord[]) => {
+          if (!focusRecords(records, 'measurement')) return false;
+          if (record.source === 'mbd' && record.mbdSubjectRefno && externalRegistry.snapshot.isolatedPipe) {
+            externalRegistry.isolatePipe(record.mbdSubjectRefno);
+          }
+          return true;
+        };
         const tag = record.mbdInspection;
         if (tag?.roomPoint || tag?.coordinateGroup) {
-          const group = externalRegistry.snapshot.visibleRecords.filter(r =>
+          const group = candidates.filter(r =>
             r.source === 'mbd' && r.mbdSubjectRefno === record.mbdSubjectRefno &&
             ((tag.roomPoint && tag.roomPoint === r.mbdInspection?.roomPoint)
             || (tag.coordinateGroup && tag.coordinateGroup === r.mbdInspection?.coordinateGroup)));
-          return focusRecords(group, 'measurement');
+          return focus(group);
         }
         const group = record.pipeInfo?.group;
-        const related = group ? externalRegistry.snapshot.visibleRecords.filter(r =>
+        const related = group ? candidates.filter(r =>
           r.mbdSubjectRefno === record.mbdSubjectRefno && r.pipeInfo?.group === group) : [record];
-        return focusRecords(related, 'measurement');
+        return focus(related);
       },
       focusMbdSubject(subject) {
         return focusRecords(externalRegistry.snapshot.visibleRecords.filter(r =>

@@ -319,7 +319,7 @@ const preview = computed(() => {
     && (!isolated.value || key === isolated.value)
     && (!only.value || key === (active.value || firstReady.value));
   const distant = new Set([...compact.value].filter(key => active.value !== key));
-  const result = previewRows(rows.value, visible, metric.value, distant);
+  const result = previewRows(rows.value, visible, metric.value, distant, store.hiddenIds.value);
   for (const id of retained.value) result.mask.add(id);
   return result;
 });

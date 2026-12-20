@@ -2049,3 +2049,48 @@ describe('DimensionPanelDock', () => {
     expect(mismatches).toEqual(['标注 8001@12 ≠ 模型 8001@10']);
   });
 });
+
+it('支管明细在 MBD 关闭时禁用定位，失败不改变选择', async () => {
+  const system = createSystem();
+  const origin = system.externalRegistry.snapshot.records[0]!;
+  const record: ExternalDimensionRecord = {
+    ...origin, mbdSubjectRefno: '1_1', layout: {
+      id: origin.id, role: 'external', pipe3d: 'dimension', labelPinned: true, formattedLabel: '150',
+      lines: [], labelAnchor: [0, 0, 0], arrowLines: [],
+    },
+  };
+  system.externalRegistry.replaceSource('mbd', [record]);
+  mocks.dimensionSystem.value = system;
+  const host = mountPanel();
+  await nextTick();
+  host.querySelector<HTMLButtonElement>('[data-testid="mbd-pipes-toggle"]')?.click();
+  await nextTick();
+  if (!host.querySelector('[data-pipe-item]')) {
+    host.querySelector<HTMLButtonElement>('[data-pipe="1_1"] .branch button.summary')?.click();
+    await nextTick();
+  }
+  const item = () => host.querySelector<HTMLButtonElement>('[data-pipe-item]');
+  expect(item()).not.toBeNull();
+  system.externalRegistry.setLayerVisible('mbd', false);
+  await nextTick();
+  expect(item()!.disabled).toBe(true);
+  expect(item()!.title).toContain('MBD');
+  system.setSelection.mockClear();
+  item()!.click();
+  item()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  expect(system.focusExternalDimension).not.toHaveBeenCalled();
+  expect(system.setSelection).not.toHaveBeenCalled();
+  system.externalRegistry.syncModelVisibility(() => false);
+  system.externalRegistry.setLayerVisible('mbd', true);
+  await nextTick();
+  expect(item()!.disabled).toBe(true);
+  expect(item()!.title).toContain('模型已隐藏');
+  system.externalRegistry.syncModelVisibility(() => true);
+  await nextTick();
+  expect(item()!.disabled).toBe(false);
+  system.focusExternalDimension.mockReturnValue(false);
+  system.setSelection.mockClear();
+  item()!.click();
+  expect(system.focusExternalDimension).toHaveBeenCalledWith(record.id);
+  expect(system.setSelection).not.toHaveBeenCalled();
+});

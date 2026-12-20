@@ -16,14 +16,16 @@ import type {
 } from '@/dimension';
 import type { ToastPayload } from '@/ribbon/toastBus';
 
-import { isPipePackage, mbdCompanionParentId, mbdV2ToExternalRecords, pipeAnnotations } from '@/dimension';
+import { isPipePackage, mbdV2ToExternalRecords, pipeAnnotations } from '@/dimension';
+import { readMbdKinds } from '@/utils/mbdKindFilter';
 import { followsMbdModel, parseMbdRefnos } from '@/utils/mbdRefnoParam';
 import { toRefnoKey } from '@/utils/refnoKey';
 
 export type MbdExternalSyncTarget = Pick<
   DimensionSystem,
   'replaceExternalSource'
-> & { externalRegistry?: Pick<DimensionSystem['externalRegistry'], 'isolatePipe'> };
+> & { externalRegistry?: Pick<DimensionSystem['externalRegistry'], 'isolatePipe'>
+  & Partial<Pick<DimensionSystem['externalRegistry'], 'setMbdKinds' | 'snapshot'>> };
 
 export type MbdExternalSyncDeps = Readonly<{
   /** 实时通道：按 refno 拉取契约数据（HTTP 层错误以 ok:false 或 reject 表达）。 */
@@ -158,21 +160,6 @@ type MbdSourceLoadOutcome = MbdDiagnosticsSourceSnapshot & Readonly<{
 }>;
 
 /**
- * 调试过滤 `?mbd_kinds=linear_dim[,slope_mark,…]`：只把这些 kind 的图元送进画家
- * （例如只看长度尺寸）。缺省 / 空值 = 不过滤。它作用在契约校验与原子拒绝之后，
- * 所以既不掩盖负载问题，也不改变求解器输出本身；过滤事实写进诊断 notes。
- * 已配对进标签记录的 `leader_line`（见 mapper `pairLeaders`）随 `label` 一起过滤；
- * `leader_line` 单独勾选只剩没有标签可配的引线。
- */
-function parseMbdKindFilter(raw: string | null): ReadonlySet<string> | null {
-  const kinds = (raw ?? '')
-    .split(',')
-    .map(kind => kind.trim().toLowerCase())
-    .filter(kind => kind.length > 0);
-  return kinds.length > 0 ? new Set(kinds) : null;
-}
-
-/**
  * 调试开关 `?mbd_lod=0`：关掉分级显示（S3）。mapper 给 `linear_dim` 打的 `lod` 提示在这里
  * 被剥掉，内核就对每条尺寸照常出图；缺省 / 其它值 = 保留提示。
  */
@@ -297,7 +284,22 @@ export function createMbdExternalSync(
   deps: MbdExternalSyncDeps,
 ): MbdExternalSync {
   let syncVersion = 0;
+  // 只有类别改变时直接投影，正在飞行的完整请求继续使用最新筛选。
+  let lastQuery: { target: MbdExternalSyncTarget; key: string; kinds: string; cancelled: () => boolean } | undefined;
   let lastSource: string | null = null;
+  let sourceScope: string | undefined;
+  const filterNotes = (target: MbdExternalSyncTarget, notes: readonly string[]): string[] => {
+    const plain = notes.filter(note => !note.startsWith('mbd_kinds='));
+    const filter = readMbdKinds(deps.getSearch());
+    if (!filter) return plain;
+    const snapshot = target.externalRegistry?.snapshot;
+    if (snapshot) {
+      const total = snapshot.records.filter(r => r.source === 'mbd').length;
+      const shown = snapshot.listedRecords.filter(r => r.source === 'mbd').length;
+      plain.push(`mbd_kinds=${[...filter].join(',')}：类别筛选匹配 ${shown}/${total} 个图元`);
+    }
+    return plain;
+  };
   let activeAbortController: AbortController | null = null;
 
   const isAbortError = (error: unknown): boolean =>
@@ -418,6 +420,31 @@ export function createMbdExternalSync(
 
   return {
     async sync(target, options = {}) {
+      if (options.isCancelled?.()) return;
+      const search = deps.getSearch();
+      const params = new URLSearchParams(search);
+      const requestedRefnos = parseMbdRefnos(search, deps.getModelRefnos?.());
+      const filter = readMbdKinds(search);
+      const kinds = params.get('mbd_kinds') ?? '';
+      params.delete('mbd_kinds');
+      const scope = JSON.stringify(deps.scope?.() ?? null);
+      const key = JSON.stringify([params.toString(), requestedRefnos, scope]);
+      if (sourceScope !== undefined && sourceScope !== scope) {
+        cachedOutcomes.clear();
+        deps.personal?.detach();
+        target.replaceExternalSource('mbd', []);
+        lastSource = null;
+      }
+      sourceScope = scope;
+      const registry = target.externalRegistry;
+      registry?.setMbdKinds?.(filter);
+      if (lastQuery?.target === target && lastQuery.key === key && lastQuery.kinds !== kinds
+        && !lastQuery.cancelled() && !options.latestRefresh && !options.modelVisibilityChanged) {
+        lastQuery.kinds = kinds;
+        const current = deps.diagnostics.snapshot.value;
+        if (current.channel) deps.diagnostics.set({ ...current, notes: filterNotes(target, current.notes) });
+        return;
+      }
       const version = ++syncVersion;
       activeAbortController?.abort();
       const abortController = new AbortController();
@@ -427,9 +454,7 @@ export function createMbdExternalSync(
         || abortController.signal.aborted
         || (options.isCancelled?.() ?? false);
 
-      const search = deps.getSearch();
-      const params = new URLSearchParams(search);
-      const requestedRefnos = parseMbdRefnos(search, deps.getModelRefnos?.());
+      lastQuery = { target, key, kinds, cancelled };
 
       if (requestedRefnos.length === 0) {
         if (cancelled()) return;
@@ -458,7 +483,6 @@ export function createMbdExternalSync(
       const channel = 'api' as const;
       const partialEnabled = isMbdPartialEnabled(params.get('mbd_partial'));
       const labelPresentation = parseLabelPresentation(params.get('mbd_label'));
-      const kindFilter = parseMbdKindFilter(params.get('mbd_kinds'));
       const lodDisabled = isMbdLodDisabled(params.get('mbd_lod'));
       const presentation3dDisabled = isMbd3dDisabled(params.get('mbd_3d'));
       const polarEnabled = isMbdPolarEnabled(params.get('mbd_polar'));
@@ -474,7 +498,6 @@ export function createMbdExternalSync(
       const optionsSignature = [
         partialEnabled ? '1' : '0',
         labelPresentation,
-        kindFilter ? [...kindFilter].sort().join(',') : '',
         lodDisabled ? '0' : '1',
         presentation3dDisabled ? '0' : '1',
         polarEnabled ? '1' : '0',
@@ -539,22 +562,18 @@ export function createMbdExternalSync(
           }
           const primitiveById = new Map(payload.primitives.map(primitive => [primitive.id, primitive]));
           const pipe = isPipePackage(payload.annotation_type) && !presentation3dDisabled;
-          const flatPipe = presentation3dDisabled && !lodDisabled && !kindFilter
+          const flatPipe = presentation3dDisabled && !lodDisabled
             && (payload.annotation_type === 'em4_pipe' || payload.annotation_type === 'em9_pipe');
           const info = pipe || flatPipe ? pipeAnnotations(payload.primitives) : undefined;
-          const filtered = kindFilter
-            ? mapped.records.filter(record => {
-              if (!kindFilter.has(primitiveById.get(record.id)?.kind ?? '')) return false;
-              const parentId = presentation3dDisabled ? record.adjustmentParent : mbdCompanionParentId(record);
-              const parentKind = parentId && primitiveById.get(parentId)?.kind;
-              return !parentKind || kindFilter.has(parentKind);
-            })
-            : mapped.records;
-          const auxiliaryOnly = pipe && !filtered.some(r => 'pipe3d' in r.layout && r.layout.pipe3d)
-            && (mapped.records.some(r => 'pipe3d' in r.layout && r.layout.pipe3d)
-              || (payload.annotation_type !== undefined && filtered.every(r => r.category === 'annotation')));
-          const stripped = filtered.map(record => {
-            const item = lodDisabled ? withoutLod(record) : record;
+          const auxiliaryOnly = pipe && payload.annotation_type !== undefined
+            && !mapped.records.some(r => 'pipe3d' in r.layout && r.layout.pipe3d)
+            && mapped.records.every(r => r.category === 'annotation');
+          const stripped = mapped.records.map(record => {
+            const item = {
+              ...(lodDisabled ? withoutLod(record) : record),
+              mbdKind: primitiveById.get(record.id)?.kind,
+              ...(pipe ? { mbdPipe: true } : {}),
+            };
             if (presentation3dDisabled) {
               const flat = withoutPresentation3d(item);
               const primitive = primitiveById.get(item.id);
@@ -574,7 +593,6 @@ export function createMbdExternalSync(
               ...item,
               ...(pipeInfo ? { pipeInfo } : {}),
               ...(auxiliaryOnly ? { pipeAuxiliary: true } : {}),
-              ...(kindFilter ? { pipeFiltered: true } : {}),
             };
             const source = primitiveById.get(record.id);
             if (!source) return scoped;
@@ -627,12 +645,6 @@ export function createMbdExternalSync(
                 ? [
                   '本对象没有可显示的标注：后端返回 0 个图元'
                     + (payload.issues.length > 0 ? '，原因见上面的诊断' : '，也没有给出原因'),
-                ]
-                : []),
-              ...(kindFilter
-                ? [
-                  `mbd_kinds=${[...kindFilter].join(',')}：调试过滤，仅显示 `
-                    + `${stripped.length}/${mapped.records.length} 个图元`,
                 ]
                 : []),
               ...(lodDisabled ? ['mbd_lod=0：已关闭分级显示（LOD），每条尺寸照常出图'] : []),
@@ -841,7 +853,7 @@ export function createMbdExternalSync(
         issues: packages.flatMap(source => source.issues),
         skipped: packages.flatMap(source => source.skipped),
         layoutMode: packages.find(source => source.layoutMode !== null)?.layoutMode ?? null,
-        notes: batchFallbackNote ? [...sourceNotes, batchFallbackNote] : sourceNotes,
+        notes: filterNotes(target, batchFallbackNote ? [...sourceNotes, batchFallbackNote] : sourceNotes),
         sourceVersion: packages.find(source => source.sourceVersion !== null)?.sourceVersion ?? null,
         isolines: packages.flatMap(source => source.isolines),
         ...(modelSessionsByDbnum !== undefined ? { modelSessionsByDbnum } : {}),
@@ -868,7 +880,7 @@ export function createMbdExternalSync(
             const updated = shown.slice();
             const visible = mbdPackages(updated).packages;
             deps.diagnostics.set({ ...deps.diagnostics.snapshot.value, sources: updated,
-              issues: visible.flatMap(s => s.issues), notes: visible.flatMap(s => s.notes) });
+              issues: visible.flatMap(s => s.issues), notes: filterNotes(target, visible.flatMap(s => s.notes)) });
           } }];
         });
         deps.personal.bind(subjects, deps.scope?.() ?? { project: '', user: '' });
@@ -919,6 +931,8 @@ export function createMbdExternalSync(
       }
     },
     invalidate() {
+      lastQuery = undefined;
+      cachedOutcomes.clear();
       deps.personal?.detach();
       syncVersion += 1;
       activeAbortController?.abort();

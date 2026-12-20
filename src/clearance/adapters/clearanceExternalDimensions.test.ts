@@ -142,11 +142,12 @@ describe('clearanceExternalDimensions', () => {
       '连排外径推导间隔: a~0_1 → b~0_1；中心距 300mm',
     ]);
 
-    // 推导间隔画不出（名义接触 / 重叠 / 缺外径时没有快照）或被隐藏：缺省这一对不画尺寸线，勾了两种都画才有中心距
-    const contact = { ...gap, snapshot: null } as ClearanceRecord;
-    expect(clearanceRecordsToExternalDimensions([center, contact]).records).toEqual([]);
+    // 接触和重叠没有实体表面间距，仍能画截面提示。
+    const contact = { ...gap, snapshot: null, pipeRow: { ...gap.pipeRow!, signedGapM: 0 } } as ClearanceRecord;
+    expect(clearanceRecordsToExternalDimensions([center, contact]).records.map(r => r.sourceLabel)).toEqual(['名义接触']);
     expect(clearanceRecordsToExternalDimensions([center]).records).toEqual([]);
-    expect(clearanceRecordsToExternalDimensions([center, contact], { pipeRowBothMetrics: true }).records.map(d => d.id)).toEqual([`clearance:${center.id}`]);
+    expect(clearanceRecordsToExternalDimensions([center, contact], { pipeRowBothMetrics: true }).records.map(d => d.id))
+      .toEqual([`clearance:${center.id}`, `clearance:${gap.id}`]);
 
     // 同一排内多对相邻管交错 offsetM 与 labelT，避免并排尺寸线和文字互相叠压
     const secondGap = {
@@ -252,4 +253,37 @@ it('每条净距的表面落点跟随本对构件，隐藏一对不会影响其�
   expect(markers[0]?.modelRefs).not.toContain('222_333');
   expect(markers[1]?.modelRefs).toContain('222_333');
   expect(markers[0]?.id).not.toBe(markers[1]?.id);
+});
+
+describe('保留记录的异常提示', () => {
+  const badGap = (signedGapM: number | null): ClearanceRecord => {
+    const base = pipeRowRecord('derived-gap', 0);
+    return { ...base, snapshot: null, pipeRow: { ...base.pipeRow!, signedGapM } };
+  };
+  it.each([[0, '名义接触'], [0.0005, '名义接触'], [-0.0005, '名义接触'], [-0.02, '名义重叠 20 mm']] as const)(
+    '无快照的 %s m 只绘制警示，过期与双读数仍明确', (value, label) => {
+      const gap = withClearanceStatus(badGap(value), 'stale');
+      const center = pipeRowRecord('center-distance', 100);
+      const result = clearanceRecordsToExternalDimensions([center, gap], { pipeRowMetric: 'both' });
+      expect(result.records).toHaveLength(2);
+      const note = result.records[1]!;
+      expect(note.sourceLabel).toBe('（过期）' + label);
+      expect(note.sourceLabel).not.toContain('相交');
+      expect(note.layout).toMatchObject({ lines: [], formattedLabel: '（过期）' + label });
+      expect(note.modelRefs).toEqual(expect.arrayContaining(['a', 'b']));
+      expect(clearanceRecordsToExternalDimensions([center, gap], { pipeRowMetric: 'center' }).records)
+        .toHaveLength(1);
+    });
+  it('中心距被隐藏时不还原它，缺外径仍给出原因', () => {
+    const gap = badGap(null);
+    const [note] = clearanceRecordsToExternalDimensions([gap]).records;
+    expect(note?.sourceLabel).toBe('缺外径');
+    expect(note?.layout).toMatchObject({ lines: [] });
+    const center = pipeRowRecord('center-distance', 187);
+    const both = clearanceRecordsToExternalDimensions([gap, center], { pipeRowMetric: 'both' });
+    expect(both.records).toHaveLength(1);
+    expect(both.records[0]!.layout).toMatchObject({ authoritativeText: '缺外径 · 中心距 187mm' });
+    expect(both.records[0]!.id).toBe('clearance:' + center.id);
+    expect(gap.snapshot).toBeNull();
+  });
 });

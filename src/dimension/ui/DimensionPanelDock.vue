@@ -96,7 +96,7 @@ const documentState = shallowRef(
   viewerContext.dimensionSystem.value?.document.state ?? null,
 );
 const externalRecords = shallowRef<readonly ExternalDimensionRecord[]>(
-  viewerContext.dimensionSystem.value?.externalRegistry.snapshot.records ?? [],
+  viewerContext.dimensionSystem.value?.externalRegistry.snapshot.listedRecords ?? [],
 );
 const hiddenExternalIds = shallowRef<readonly string[]>(
   [...(viewerContext.dimensionSystem.value?.externalRegistry.snapshot.hiddenIds ?? [])],
@@ -104,12 +104,13 @@ const hiddenExternalIds = shallowRef<readonly string[]>(
 const pipeFocus = shallowRef<import('../viewport/pipeDisplayPolicy').PipeFocusState | null>(null);
 const isolatedPipe = ref<string | null>(null);
 const pipeSubjects = shallowRef<ReadonlySet<string>>(new Set());
+const locationBlocks = shallowRef<ReadonlyMap<string, string>>(new Map());
 const hiddenByParentIds = shallowRef<ReadonlySet<string>>(new Set());
 const selectedId = ref<string | null>(null);
 const inspectionSubject = ref('');
 const selectedAngle = computed(() => {
   const id = selectedId.value;
-  if (!id || hiddenExternalIds.value.includes(id)) return null;
+  if (!id || locationBlocks.value.has(id)) return null;
   const record = externalRecords.value.find(item => item.id === id);
   if (record?.source !== 'mbd' || !('lines' in record.layout) || record.layout.pipe3d !== 'angle') return null;
   if (isolatedPipe.value && record.mbdSubjectRefno !== isolatedPipe.value) return null;
@@ -168,11 +169,12 @@ watch(
     unsubscribeSession = null;
     sessionStatus.value = null;
     documentState.value = system?.document.state ?? null;
-    externalRecords.value = system?.externalRegistry.snapshot.records ?? [];
+    externalRecords.value = system?.externalRegistry.snapshot.listedRecords ?? [];
     hiddenExternalIds.value = [
       ...(system?.externalRegistry.snapshot.hiddenIds ?? []),
     ];
     selectedId.value = system?.viewport.getSelection() ?? null;
+    locationBlocks.value = new Map();
     hiddenByParentIds.value = new Set();
     isolatedPipe.value = null;
     pipeSubjects.value = new Set();
@@ -186,7 +188,8 @@ watch(
         selectedId.value = dimensionId;
       });
       unsubscribeExternal = system.externalRegistry.subscribe((snapshot) => {
-        externalRecords.value = snapshot.records;
+        locationBlocks.value = snapshot.locationBlocks;
+        externalRecords.value = snapshot.listedRecords;
         hiddenExternalIds.value = [...snapshot.hiddenIds];
         hiddenByParentIds.value = snapshot.hiddenByParentIds;
         isolatedPipe.value = snapshot.isolatedPipe;
@@ -1078,6 +1081,7 @@ function isolatePipe(refno: string | null): void {
 }
 
 function select(item: DimensionListItem): void {
+  if (isExternalDimensionRecord(item) && locationBlocks.value.has(item.id)) return;
   if (isolatedPipe.value && isExternalDimensionRecord(item) && item.source === 'mbd'
     && item.mbdSubjectRefno && pipeSubjects.value.has(item.mbdSubjectRefno)) {
     viewerContext.dimensionSystem.value?.externalRegistry.isolatePipe(item.mbdSubjectRefno);
@@ -1101,11 +1105,16 @@ watch(() => mbdDiagnostics.value.sourceId, () => {
 });
 
 function locateExternal(record: ExternalDimensionRecord): void {
+  const system = viewerContext.dimensionSystem.value;
+  if (!system) return;
+  const reason = system.externalRegistry.locationBlock(record.id);
+  const current = system.externalRegistry.snapshot.listedRecords.find(r => r.id === record.id);
+  if (reason || current !== record || !system.focusExternalDimension(record.id)) {
+    emitToast({ level: 'warning', message: reason ?? '当前视口无法定位该标注' });
+    return;
+  }
   restoreAngleView.value = null;
   select(record);
-  if (!viewerContext.dimensionSystem.value?.focusExternalDimension(record.id)) {
-    emitToast({ level: 'warning', message: '当前视口无法定位该标注' });
-  }
 }
 
 function toggleChain(records: readonly ExternalDimensionRecord[]): void {
@@ -1128,6 +1137,7 @@ function act(
 ): void {
   if (isExternalDimensionRecord(item)) {
     if (action === 'view-mbd-chain' && isMbdChainSegment(item)) {
+      if (locationBlocks.value.has(item.id)) return;
       chainAnchor.value = item;
       select(item);
       void nextTick(() => chainPanel.value?.reveal());
@@ -1277,7 +1287,7 @@ function act(
     <DimensionVisibility class="mx-2 mt-2 shrink-0 rounded border border-slate-200 p-2" />
     <div class="max-h-[45%] shrink-0 overflow-auto"><PipeInformationPanel /></div>
     <MbdObjectInspection v-model:subject-id="inspectionSubject" :layouts="viewportLayouts" :records="externalRecords" :parent-hidden="hiddenByParentIds"
-      :sources="mbdDiagnostics.sources" :hidden-ids="hiddenExternalIds" :selected-id="selectedId" @locate="locateExternal" />
+      :sources="mbdDiagnostics.sources" :location-blocks="locationBlocks" :hidden-ids="hiddenExternalIds" :selected-id="selectedId" @locate="locateExternal" />
     <MbdPersonalPanel v-model:subject-id="inspectionSubject" :selected-id="selectedId" />
     <div v-if="recoveryPreview"
       class="m-2 rounded border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
@@ -1352,7 +1362,7 @@ function act(
       <EquipmentNozzles v-if="!isolatedPipe" />
       <MbdPipePanel v-if="pipeSubjects.size"
         :records="externalRecords" :subjects="pipeSubjects" :isolated="isolatedPipe" :focus="pipeFocus"
-        :hidden-ids="hiddenExternalIds"
+        :location-blocks="locationBlocks" :hidden-ids="hiddenExternalIds"
         :selected-id="selectedId" :layouts="viewportLayouts" @back="viewerContext.dimensionSystem.value?.viewport.leavePipeSegment()"
         @preview="item => viewerContext.dimensionSystem.value?.viewport.setHover(item?.id ?? null)"
         @fit="viewerContext.dimensionSystem.value?.focusVisiblePipes()"
@@ -1839,7 +1849,7 @@ function act(
     <MbdChainPanel v-if="chainAnchor" ref="chainPanel" :key="chainAnchor.id"
       :anchor="chainAnchor"
       :records="externalRecords"
-      :hidden-ids="hiddenExternalIds"
+      :location-blocks="locationBlocks" :hidden-ids="hiddenExternalIds"
       :selected-id="selectedId"
       @locate="locateExternal"
       @toggle="toggleChain"
@@ -1849,7 +1859,7 @@ function act(
         :selected-id="selectedId"
         :user="currentUser"
         :format-policy="DEFAULT_DIMENSION_FORMAT"
-        :hidden-external-ids="hiddenExternalIds"
+        :location-blocks="locationBlocks" :hidden-external-ids="hiddenExternalIds"
         :hidden-by-parent-ids="hiddenByParentIds"
         :group-label="listGroupLabel"
         :group-visibility="mbdFunctionGroupToggle.visibility"

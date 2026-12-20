@@ -16,6 +16,7 @@ const props = defineProps<{
   focus?: import('../viewport/pipeDisplayPolicy').PipeFocusState | null;
   selectedId: string | null;
   hiddenIds: readonly string[];
+  locationBlocks?: ReadonlyMap<string, string>;
   layouts: readonly LayoutResult[];
 }>();
 const emit = defineEmits<{
@@ -33,7 +34,7 @@ const hidden = computed(() => new Set(props.hiddenIds));
 const allHidden = computed(() => {
   const items = props.records.filter(r => r.source === 'mbd' && r.mbdSubjectRefno
     && props.subjects.has(r.mbdSubjectRefno) && (!props.isolated || props.isolated === r.mbdSubjectRefno));
-  return items.length > 0 && items.every(r => hidden.value.has(r.id));
+  return items.length > 0 && items.every(r => !!blocked(r.id));
 });
 const reasons = computed(() => new Map(props.layouts.map(item => [item.dimensionId, item.derived.lodHidden])));
 const searchKey = (text: string) => text.trim().replace(/\//g, '_').toLowerCase();
@@ -62,7 +63,7 @@ function rowFor(record: ExternalDimensionRecord): Row | null {
 }
 let previewed: ExternalDimensionRecord | null = null;
 function preview(row: Row | null) {
-  const record = row && !hidden.value.has(row.record.id) ? row.record : null;
+  const record = row && !blocked(row.record.id) ? row.record : null;
   if (record === previewed) return;
   previewed = record;
   emit('preview', record);
@@ -128,7 +129,13 @@ const matches = computed(() => {
   });
 });
 
+function blocked(id: string) {
+  return props.locationBlocks?.get(id) ?? (hidden.value.has(id) ? '已手动隐藏' : undefined);
+}
+
 function state(record: ExternalDimensionRecord) {
+  const reasonText = blocked(record.id);
+  if (reasonText && reasonText !== '已手动隐藏') return reasonText;
   if (hidden.value.has(record.id)) return '已隐藏';
   if (props.isolated && props.isolated !== record.mbdSubjectRefno) return '切换定位';
   const reason = reasons.value.get(record.id);
@@ -222,7 +229,7 @@ const folded = computed(() => {
                 </span>
               </span>
             </button>
-            <button v-if="subjects.size > 1" type="button" :data-isolate="pipe.refno" :disabled="isolated === pipe.refno"
+            <button v-if="subjects.size > 1" type="button" :data-isolate="pipe.refno" :disabled="isolated === pipe.refno || !pipe.rows.some(row => !blocked(row.record.id))"
               @click="emit('isolate', pipe.refno)">
               {{ isolated === pipe.refno ? '当前支管' : '只看这支' }}
             </button>
@@ -232,9 +239,9 @@ const folded = computed(() => {
           <ul v-if="opened === pipe.refno" :aria-label="pipe.refno + ' 标注'">
             <li v-for="row in pipe.rows" :key="row.record.id">
               <button type="button" class="row" :data-pipe-item="row.record.id"
-                :disabled="hidden.has(row.record.id)"
-                :title="hidden.has(row.record.id) ? '已手动隐藏' : '定位 ' + row.text"
-                :aria-label="[row.kind, row.text, row.location, state(row.record), hidden.has(row.record.id) ? '' : '点击定位'].join(' ')"
+                :disabled="!!blocked(row.record.id)"
+                :title="blocked(row.record.id) ?? ('定位 ' + row.text)"
+                :aria-label="[row.kind, row.text, row.location, state(row.record), blocked(row.record.id) ? '' : '点击定位'].join(' ')"
                 :aria-current="selectedId === row.record.id ? 'true' : undefined" @mouseenter="preview(row)" @mouseleave="preview(null)" @focus="preview(row)"
                 @blur="preview(null)" @click="emit('locate', row.record)">
                 <span>{{ row.kind }}</span>

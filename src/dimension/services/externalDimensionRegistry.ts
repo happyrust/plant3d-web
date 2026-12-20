@@ -8,11 +8,16 @@ import type {
 export type { ExternalDimensionSource };
 
 export type DimensionLayer = 'mbd' | 'pipe-row';
+export type LocationBlocks = ReadonlyMap<string, string>;
 
 export type ExternalDimensionRegistrySnapshot = Readonly<{
   records: readonly ExternalDimensionRecord[];
+  /** 仅按图元类别筛选。手动隐藏和关闭整层的记录仍能在明细中查看。 */
+  listedRecords: readonly ExternalDimensionRecord[];
   visibleRecords: readonly ExternalDimensionRecord[];
   hiddenIds: ReadonlySet<string>;
+  /** 定位受限的原因。当前支管隔离可切换，远景收纳也允许定位。 */
+  locationBlocks: LocationBlocks;
   /** 临时隔离只改变投影清单，保留每个图元的显隐选择。 */
   isolatedPipe: string | null;
   pipeSubjects: ReadonlySet<string>;
@@ -30,6 +35,50 @@ export type ExternalDimensionRegistryListener = (
 
 export class ExternalDimensionRegistry {
   private recordsBySource: ReadonlyMap<ExternalDimensionSource, readonly ExternalDimensionRecord[]> = new Map();
+  private kinds: ReadonlySet<string> | null = null;
+  private listedById = new Map<string, ExternalDimensionRecord>();
+
+  setMbdKinds(kinds: ReadonlySet<string> | null): void {
+    if (this.kinds === kinds || (kinds && this.kinds && this.kinds.size === kinds.size
+      && [...kinds].every(kind => this.kinds!.has(kind)))) return;
+    this.kinds = kinds && new Set(kinds);
+    this.projectKinds();
+    this.publish();
+  }
+
+  private projectKinds(): void {
+    if (!this.kinds) {
+      this.listedById = this.byId;
+      return;
+    }
+    const listed = new Map<string, ExternalDimensionRecord>();
+    const subjectsWithGeometry = new Set<string>();
+    for (const [id, record] of this.byId) {
+      if (record.source !== 'mbd') {
+        listed.set(id, record);
+        continue;
+      }
+      const parent = this.byId.get(this.parentIds.get(id) ?? '');
+      if (!this.kinds.has(record.mbdKind ?? '') || (parent?.mbdKind && !this.kinds.has(parent.mbdKind))) continue;
+      if (record.mbdPipe && !record.pipeUnrestricted) {
+        if (record.mbdSubjectRefno && 'pipe3d' in record.layout && record.layout.pipe3d) {
+          subjectsWithGeometry.add(record.mbdSubjectRefno);
+        }
+        listed.set(id, { ...record, pipeFiltered: true });
+      } else if ('flatPipe' in record.layout && record.layout.flatPipe) {
+        const { flatPipe: _flat, ...layout } = record.layout;
+        listed.set(id, { ...record, layout });
+      } else listed.set(id, record);
+    }
+    // 只剩辅助图元的管道包仍属于原支管，不能随类别切换丢掉隔离与聚焦。
+    for (const [id, record] of listed) {
+      if (record.pipeFiltered && record.mbdSubjectRefno && !subjectsWithGeometry.has(record.mbdSubjectRefno)) {
+        listed.set(id, { ...record, pipeAuxiliary: true });
+      }
+    }
+    this.listedById = listed;
+  }
+
   private readonly explicitlyHidden = new Set<string>();
   private readonly hiddenLayers = new Set<DimensionLayer>();
 
@@ -87,7 +136,13 @@ export class ExternalDimensionRegistry {
 
   get snapshot(): ExternalDimensionRegistrySnapshot {
     const records = [...this.byId.values()];
+    const listedRecords = this.listedById === this.byId ? records : [...this.listedById.values()];
     const hiddenIds = new Set(this.explicitlyHidden);
+    const locationBlocks = new Map<string, string>();
+    for (const record of records) {
+      const reason = this.locationBlock(record.id);
+      if (reason) locationBlocks.set(record.id, reason);
+    }
     const hiddenByParentIds = new Set<string>();
     for (const [id, parentId] of this.parentIds) {
       if (this.explicitlyHidden.has(parentId)) {
@@ -97,7 +152,9 @@ export class ExternalDimensionRegistry {
     }
     return {
       records,
-      visibleRecords: records.filter(record => !hiddenIds.has(record.id) && !this.excludedFromView(record)),
+      listedRecords,
+      locationBlocks,
+      visibleRecords: listedRecords.filter(record => !locationBlocks.has(record.id) && !this.outsidePipe(record)),
       isolatedPipe: this.isolatedPipe,
       pipeSubjects: this.pipeSubjects,
       hiddenIds,
@@ -170,16 +227,27 @@ export class ExternalDimensionRegistry {
     if (this.isolatedPipe && !subjects.has(this.isolatedPipe)) this.isolatedPipe = null;
     this.byId = byId;
     this.parentIds = parentIds;
+    this.projectKinds();
     this.recordsBySource = groups;
     this.refreshModelVisibility();
     this.publish();
   }
 
-  private excludedFromView(record: ExternalDimensionRecord): boolean {
-    if (this.hiddenByModel.has(record.id)) return true;
-    if (record.source === 'mbd' && !this.isLayerVisible('mbd')) return true;
-    if (record.source === 'clearance' && record.pipeRow && !this.isLayerVisible('pipe-row')) return true;
-    if (this.inspection && record.source === 'mbd' && !this.inspection.has(record.id)) return true;
+  /** 屏幕外、视距收起与布局避让不阻止定位。 */
+  locationBlock(id: string): string | undefined {
+    const record = this.byId.get(id);
+    if (!record) return '标注已失效';
+    if (this.hiddenByModel.has(id)) return '模型已隐藏';
+    if (record.source === 'mbd' && !this.isLayerVisible('mbd')) return '请先开启 MBD 标注';
+    if (record.source === 'clearance' && record.pipeRow && !this.isLayerVisible('pipe-row')) return '请先开启排管间距';
+    if (!this.listedById.has(id)) return '类别已关闭';
+    if (this.explicitlyHidden.has(id)) return '已手动隐藏';
+    if (this.isHidden(id)) return '主尺寸已隐藏';
+    if (this.inspection && record.source === 'mbd' && !this.inspection.has(id)) return '请先退出单独查看';
+    return undefined;
+  }
+
+  private outsidePipe(record: ExternalDimensionRecord): boolean {
     return this.isolatedPipe !== null && record.source === 'mbd' && !!record.mbdSubjectRefno
       && record.mbdSubjectRefno !== this.isolatedPipe && this.pipeSubjects.has(record.mbdSubjectRefno);
   }
@@ -210,8 +278,17 @@ export class ExternalDimensionRegistry {
   }
 
   visibleRecord(id: string): ExternalDimensionRecord | undefined {
-    const record = this.byId.get(id);
-    return record && !this.isHidden(id) && !this.excludedFromView(record) ? record : undefined;
+    const record = this.listedById.get(id);
+    return record && !this.locationBlock(id) && !this.outsidePipe(record) ? record : undefined;
+  }
+
+  /** 预判切换隔离后的可定位范围，定位成功前不发布中间状态。 */
+  locationTargets(id: string): readonly ExternalDimensionRecord[] {
+    const target = this.listedById.get(id);
+    if (!target || this.locationBlock(id)) return [];
+    if (!this.outsidePipe(target)) return this.snapshot.visibleRecords;
+    return [...this.listedById.values()].filter(record =>
+      record.mbdSubjectRefno === target.mbdSubjectRefno && !this.locationBlock(record.id));
   }
 
   setHidden(dimensionId: string, hidden: boolean): void {

@@ -1,7 +1,7 @@
 import { watch, type Ref, type WatchStopHandle } from 'vue';
 
 import type { RowPreview } from '../rows/preview';
-import type { useClearanceStore } from '@/clearance/stores/useClearanceStore';
+import type { ClearanceRecord } from '@/clearance/domain/clearanceRecord';
 import type { ExternalDimensionRecord } from '@/dimension';
 
 import {
@@ -24,7 +24,9 @@ export type ClearanceDimensionSink = Readonly<{
  */
 export function useClearanceDimensionSync(
   dimensionSystemRef: Ref<ClearanceDimensionSink | null>,
-  clearanceStore: Pick<ReturnType<typeof useClearanceStore>, 'visibleRecords' | 'showAnnotations'> & {
+  clearanceStore: {
+    visibleRecords: Readonly<Ref<readonly ClearanceRecord[]>>;
+    showAnnotations: Readonly<Ref<boolean>>;
     activeId?: Ref<string | null>;
   },
   requestRender?: () => void,
@@ -57,9 +59,12 @@ export function useClearanceDimensionSync(
     });
     // 本轮预览和已保留记录共享一份外部尺寸源。显式统一偏移，连续尺寸不逐条交错。
     const temporary = preview ? clearanceRecordsToExternalDimensions(preview.records, {
-      pipeRowBothMetrics: true, offsetM: 0.24, showIntersectionMarkers: true,
+      pipeRowMetric: preview.metric, offsetM: 0.24, showIntersectionMarkers: true,
     }).records : [];
-    system.replaceExternalSource(CLEARANCE_EXTERNAL_SOURCE, [...result.records, ...temporary, ...(preview?.notes ?? [])]);
+    const projected = new Map(result.records.map(item => [item.id, item]));
+    for (const item of temporary) projected.set(item.id, item);
+    for (const note of preview?.notes ?? []) projected.set(note.id, note);
+    system.replaceExternalSource(CLEARANCE_EXTERNAL_SOURCE, [...projected.values()]);
     if (result.skipped.length !== lastSkipped) {
       lastSkipped = result.skipped.length;
       if (result.skipped.length > 0 && import.meta.env.DEV) {

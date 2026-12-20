@@ -3,31 +3,12 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 
 import type { MbdPrimitive } from '@/dimension';
 
+import { MBD_KINDS, MBD_KIND_LABELS, readMbdKinds, writeMbdKinds } from '@/utils/mbdKindFilter';
+
 defineProps<{ mbdRecordCount?: number; hasContent?: boolean }>();
 
-// 两处面板共用原有 mbd_kinds 筛选。主开关独立控制呈现，保留类别选择。
-const MBD_KIND_LABELS: Readonly<Record<MbdPrimitive['kind'], string>> = {
-  linear_dim: '长度尺寸',
-  angle_dim: '安装角',
-  slope_mark: '坡度',
-  weld_mark: '焊缝',
-  label: '位号标签',
-  leader_line: '引线',
-  aid_line: '辅助线',
-  aid_arc: '辅助弧',
-  aid_circle: '辅助圆',
-  aid_point: '辅助点',
-  aid_text: '辅助文字',
-};
-const MBD_KINDS = Object.keys(MBD_KIND_LABELS) as readonly MbdPrimitive['kind'][];
-
-function readMbdKindFilter(): ReadonlySet<string> | null {
-  if (typeof window === 'undefined') return null;
-  const kinds = (new URLSearchParams(window.location.search).get('mbd_kinds') ?? '')
-    .split(',')
-    .map(kind => kind.trim().toLowerCase())
-    .filter(kind => kind.length > 0);
-  return kinds.length > 0 ? new Set(kinds) : null;
+function readMbdKindFilter() {
+  return typeof window === 'undefined' ? null : readMbdKinds(window.location.search);
 }
 
 const mbdKindFilter = ref<ReadonlySet<string> | null>(readMbdKindFilter());
@@ -36,14 +17,6 @@ const shownMbdKindCount = computed(() =>
 
 function isMbdKindShown(kind: string): boolean {
   return mbdKindFilter.value === null || mbdKindFilter.value.has(kind);
-}
-
-function writeMbdKinds(kinds: readonly string[] | null): void {
-  const url = new URL(window.location.href);
-  if (kinds === null) url.searchParams.delete('mbd_kinds');
-  else url.searchParams.set('mbd_kinds', kinds.join(','));
-  window.history.pushState({}, '', url);
-  window.dispatchEvent(new Event('popstate'));
 }
 
 function setMbdKindShown(kind: string, shown: boolean): void {
@@ -57,6 +30,7 @@ function setMbdKindShown(kind: string, shown: boolean): void {
 }
 
 function showOnlyMbdKind(kind: MbdPrimitive['kind']): void {
+  if (mbdKindFilter.value?.size === 1 && mbdKindFilter.value.has(kind)) return;
   writeMbdKinds([kind]);
 }
 

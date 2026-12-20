@@ -60,6 +60,9 @@ export type ExternalDimensionRecord = Readonly<{
   isolineIndex?: number;
   /** 标注包归属键，旧包回退到输入对象。单包保留原始图元 ID，换源时仍需区分归属。 */
   mbdSubjectRefno?: string;
+  /** 映射时保存原始图元类别和三维管道包身份，切换筛选不重新读包。 */
+  mbdKind?: import('./mbdV2Contract').MbdPrimitive['kind'];
+  mbdPipe?: boolean;
   /** 构件、直段或拾取实例。任一明确隐藏时仅撤下本次投影，不改测量记录。 */
   modelRefs?: readonly string[];
   mbdInspection?: import('./mbdInspection').MbdInspection;
