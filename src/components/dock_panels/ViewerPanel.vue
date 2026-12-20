@@ -83,6 +83,7 @@ import MeasurementContextMenu from '@/components/tools/MeasurementContextMenu.vu
 import MeasurementOverlayBar from '@/components/tools/MeasurementOverlayBar.vue';
 import MeasurementWizard from '@/components/tools/MeasurementWizard.vue';
 import ObjectMeasureDrawer from '@/components/tools/ObjectMeasureDrawer.vue';
+import { resetDtxLod1, scheduleLod1Backfill } from '@/composables/dtxLodBackfill';
 import { modelMbdRefnos, useMbdModelTargets } from '@/composables/mbdModelTargets';
 import { modelLoadSessionView, requestStopModelLoad } from '@/composables/modelLoadSession';
 import { useAnnotationBindingResolve } from '@/composables/useAnnotationBindingResolve';
@@ -246,7 +247,6 @@ import {
 import { CadGrid } from '@/viewer/dtx/dtxCadGrid';
 import { DtxCompatViewer } from '@/viewer/dtx/DtxCompatViewer';
 import { loadDtxPrimitiveDemo } from '@/viewer/dtx/dtxPrimitiveDemo';
-import { DTXTileLodController } from '@/viewer/dtx/DTXTileLodController';
 import { clampViewerPixelRatio, DtxViewer, type BackgroundMode } from '@/viewer/dtx/DtxViewer';
 import { appendUniqueRefnos } from '@/viewer/dtx/loadedRefnoList';
 import { shouldStopShowDbnumLoad } from '@/viewer/dtx/showDbnumLoadPolicy';
@@ -711,20 +711,6 @@ function onCivilTranslucentOpacityInput(value: number | string): void {
   applyCivilTranslucencyConfigToScene();
 }
 
-type DtxTileLodUiConfig = {
-    l1Px: number;
-    l2Px: number;
-    hysteresis: number;
-    settleMs: number;
-};
-
-type DtxLodPrewarmUiConfig = {
-    enabled: boolean;
-    topK: number;
-    minCount: number;
-    concurrency: number;
-};
-
 function safeLsGet(key: string): string | null {
   try {
     return localStorage.getItem(key);
@@ -758,86 +744,35 @@ function closeLodDebugPanel(): void {
   setDtxLodDebugEnabled(false);
 }
 
-function readDtxLodPrewarmConfigFromUrl(): DtxLodPrewarmUiConfig {
-  if (typeof window === 'undefined') {
-    return { enabled: false, topK: 80, minCount: 5, concurrency: 8 };
+const lodSettings = ref(readViewCullOptions(new URLSearchParams(window.location.search), { getItem: safeLsGet }));
+const multiDrawSupported = ref(false);
+function applyLodSettings(reschedule = false) {
+  const options = lodSettings.value;
+  viewCullControllerRef.value?.setOptions({ ...options, lod: options.lod && multiDrawSupported.value });
+  const enabled = options.enabled && options.lod && options.lodPx > 0;
+  configureDtxLod1Backfill({
+    enabled,
+    supported: multiDrawSupported.value,
+    project: getOutputProjectFromUrl() || new URLSearchParams(window.location.search).get('project_id') || undefined,
+    onApplied: () => requestRender(),
+  });
+  if (reschedule && enabled && multiDrawSupported.value && dtxLayerRef.value) {
+    for (const layer of [dtxLayerRef.value, ...showDbnumExtraDtxLayers]) scheduleLod1Backfill(layer);
   }
-  const q = new URLSearchParams(window.location.search);
-  const enabledRaw =
-        q.get('dtx_lod_prewarm') ?? safeLsGet('dtx_lod_prewarm') ?? '0';
-  const topRaw =
-        q.get('dtx_lod_prewarm_top') ??
-        safeLsGet('dtx_lod_prewarm_top') ??
-        '80';
-  const minRaw =
-        q.get('dtx_lod_prewarm_min') ??
-        safeLsGet('dtx_lod_prewarm_min') ??
-        '5';
-  const concRaw =
-        q.get('dtx_lod_prewarm_conc') ??
-        safeLsGet('dtx_lod_prewarm_conc') ??
-        '8';
-
-  const topK0 = Number(topRaw);
-  const minCount0 = Number(minRaw);
-  const conc0 = Number(concRaw);
-
-  return {
-    enabled: String(enabledRaw).trim() !== '0',
-    topK: Number.isFinite(topK0) && topK0 > 0 ? Math.floor(topK0) : 80,
-    minCount:
-            Number.isFinite(minCount0) && minCount0 > 0
-              ? Math.floor(minCount0)
-              : 5,
-    concurrency:
-            Number.isFinite(conc0) && conc0 > 0 ? Math.floor(conc0) : 8,
-  };
 }
 
-const lodUiConfig = ref<DtxTileLodUiConfig>(readDtxTileLodConfigFromUrl());
-const lodPrewarmUiConfig = ref<DtxLodPrewarmUiConfig>(
-  readDtxLodPrewarmConfigFromUrl(),
-);
-
-let lodCfgPersistTimer: ReturnType<typeof setTimeout> | null = null;
-watch(
-  lodUiConfig,
-  (cfg) => {
-    const ctl = tileLodControllerRef.value;
-    if (ctl) {
-      ctl.setConfig(cfg);
-      const viewer = dtxViewerRef.value;
-      if (viewer) ctl.requestUpdate(viewer.camera);
-      requestRender();
-    }
-
-    if (lodCfgPersistTimer) clearTimeout(lodCfgPersistTimer);
-    lodCfgPersistTimer = setTimeout(() => {
-      safeLsSet('dtx_lod_l1px', String(cfg.l1Px));
-      safeLsSet('dtx_lod_l2px', String(cfg.l2Px));
-      safeLsSet('dtx_lod_hys', String(cfg.hysteresis));
-      safeLsSet('dtx_lod_settle', String(cfg.settleMs));
-    }, 200);
-  },
-  { deep: true },
-);
-
-let prewarmCfgPersistTimer: ReturnType<typeof setTimeout> | null = null;
-watch(
-  lodPrewarmUiConfig,
-  (cfg) => {
-    if (prewarmCfgPersistTimer) clearTimeout(prewarmCfgPersistTimer);
-    prewarmCfgPersistTimer = setTimeout(() => {
-      safeLsSet('dtx_lod_prewarm', cfg.enabled ? '1' : '0');
-      safeLsSet('dtx_lod_prewarm_top', String(cfg.topK));
-      safeLsSet('dtx_lod_prewarm_min', String(cfg.minCount));
-      safeLsSet('dtx_lod_prewarm_conc', String(cfg.concurrency));
-      // 约定：本项目当前策略为只预热 L2
-      safeLsSet('dtx_lod_prewarm_lods', 'L2');
-    }, 200);
-  },
-  { deep: true },
-);
+function changeLodSettings() {
+  const options = lodSettings.value;
+  if (!Number.isFinite(options.lodPx)) options.lodPx = 48;
+  if (!Number.isFinite(options.dragMinPx)) options.dragMinPx = 8;
+  options.lodPx = Math.max(0, options.lodPx);
+  options.dragMinPx = Math.max(0, options.dragMinPx);
+  safeLsSet('dtx_lod', options.lod ? '1' : '0');
+  safeLsSet('dtx_lod_px', String(options.lodPx));
+  safeLsSet('dtx_cull_drag_px', String(options.dragMinPx));
+  applyLodSettings(true);
+  requestRender();
+}
 
 const toolbarRef = ref<HTMLDivElement | null>(null);
 const measureTrigger = ref<HTMLButtonElement | null>(null);
@@ -1204,7 +1139,7 @@ watch(
 );
 const cadGridRef = shallowRef<CadGrid | null>(null);
 const compatViewerRef = shallowRef<DtxCompatViewer | null>(null);
-const tileLodControllerRef = shallowRef<DTXTileLodController | null>(null);
+
 const toolsRef = shallowRef<ReturnType<typeof useDtxTools> | null>(null);
 const xeokitMeasurementToolsRef = shallowRef<ReturnType<typeof useXeokitMeasurementTools> | null>(null);
 const ptsetVisRef = shallowRef<ReturnType<
@@ -1558,7 +1493,6 @@ let annotationVectorTextRebuildCount = 0;
 
 const dtxLoadViewportState = createDtxLoadViewportState();
 let activeDbno: number | null = null;
-let tileLodInitializedDbno: number | null = null;
 
 const SHOW_DBNUM_DTX_LAYER_OPTIONS = {
   maxVertices: 2000000,
@@ -1631,39 +1565,6 @@ function readDtxScaleConfigFromUrl(): {
   const autoFitOnLoad = unitSettings.autoFitOnLoad.value;
 
   return { scale, recenter, clip, autoFitOnLoad };
-}
-
-function readDtxTileLodConfigFromUrl(): {
-    l1Px: number;
-    l2Px: number;
-    hysteresis: number;
-    settleMs: number;
-    } {
-  const urlParams = new URLSearchParams(window.location.search);
-  const ls = (k: string) => {
-    try {
-      return localStorage.getItem(k);
-    } catch {
-      return null;
-    }
-  };
-
-  const l1Raw = urlParams.get('dtx_lod_l1px') ?? ls('dtx_lod_l1px') ?? '200';
-  const l2Raw = urlParams.get('dtx_lod_l2px') ?? ls('dtx_lod_l2px') ?? '80';
-  const hRaw = urlParams.get('dtx_lod_hys') ?? ls('dtx_lod_hys') ?? '0.15';
-  const sRaw = urlParams.get('dtx_lod_settle') ?? ls('dtx_lod_settle') ?? '250';
-
-  const l1 = Number(l1Raw);
-  const l2 = Number(l2Raw);
-  const h = Number(hRaw);
-  const s = Number(sRaw);
-
-  return {
-    l1Px: Number.isFinite(l1) && l1 > 0 ? Math.floor(l1) : 200,
-    l2Px: Number.isFinite(l2) && l2 > 0 ? Math.floor(l2) : 80,
-    hysteresis: Number.isFinite(h) && h >= 0 && h < 0.9 ? h : 0.15,
-    settleMs: Number.isFinite(s) && s >= 0 ? Math.floor(s) : 250,
-  };
 }
 
 function getDefaultCadGridSizeByUnit(modelUnit: string): number {
@@ -1969,11 +1870,6 @@ watch(
       // ignore
     }
 
-    try {
-      tileLodControllerRef.value?.onGlobalModelMatrixChanged();
-    } catch {
-      // ignore
-    }
     try {
       // 单位 / 重定位 / 裁剪变了只是全局矩阵变了，没有新实例：不带 refno 列表，只让房间视图同步矩阵、重隐面板。
       notifyRoomClipInstancesLoaded();
@@ -3302,7 +3198,11 @@ function refreshPersonalScope() {
   if (dimensionSystem && !dimensionMountDisposed) void syncMbdExternalDimensions(dimensionSystem);
 }
 watch(() => userStore.currentUser.value?.id, refreshPersonalScope, { flush: 'sync' });
-const stopMbdProject = onCurrentProjectPathChange(refreshPersonalScope);
+const stopMbdProject = onCurrentProjectPathChange(() => {
+  resetDtxLod1();
+  applyLodSettings();
+  refreshPersonalScope();
+});
 onUnmounted(() => {
   stopMbdProject();
   personalMbd.detach();
@@ -3387,6 +3287,8 @@ watch(modelTargets.active, ids => {
 });
 
 const stopMbdGenerationWatch = subscribeGenModelV1GenerationChange(() => {
+  resetDtxLod1();
+  applyLodSettings(true);
   modelTargets.reset();
   lastMbdTargets = modelTargets.active.value;
   if (dimensionSystem && !dimensionMountDisposed) void syncMbdExternalDimensions(dimensionSystem);
@@ -3879,7 +3781,6 @@ function handleResize() {
   dtxViewer.setSize(rect.width, rect.height);
   sglPipelineRef.value?.setSize(rect.width, rect.height);
   selectionControllerRef.value?.resize(rect.width, rect.height);
-  tileLodControllerRef.value?.setViewportSize(rect.width, rect.height);
   dimensionSystem?.notifyViewerChanged();
 
   // 更新三维标注系统的分辨率（LineMaterial 需要）
@@ -3915,7 +3816,7 @@ function renderFrameImmediate() {
   // resize 会改变 aspect/projectionMatrix，需更新视锥裁剪与 LOD（避免“旧裁剪状态”）
   dtxViewer.camera.updateMatrixWorld();
   viewCullControllerRef.value?.update(dtxViewer.camera, viewportCssHeight());
-  tileLodControllerRef.value?.requestUpdate(dtxViewer.camera);
+  requestRender();
 
   // 更新动态 pivot 控制器
   pivotControllerRef.value?.update();
@@ -4168,7 +4069,6 @@ function renderFrame() {
     dtxViewer.camera.updateMatrixWorld();
     viewCullControllerRef.value?.update(dtxViewer.camera, viewportCssHeight());
     if (cameraChanged) {
-      tileLodControllerRef.value?.requestUpdate(dtxViewer.camera);
       dimensionSystem?.notifyViewerChanged();
     }
 
@@ -4639,30 +4539,14 @@ onMounted(async () => {
   }
 
   // 显示加速：按构件选段绘制（视锥外 / 隐藏 / 拖动中的小构件不画）；?dtx_cull=0 关闭、?dtx_cull_drag_px= 调拖动阈值
-  const viewCullOptions = readViewCullOptions(new URLSearchParams(window.location.search), { getItem: safeLsGet });
+  const viewCullOptions = lodSettings.value;
   viewCullControllerRef.value = new DTXViewCullController({
     dtxLayer,
     getExtraLayers: () => showDbnumExtraDtxLayers,
     options: viewCullOptions,
   });
-  // 粗网格：装载停下后补拉 ?lod=1，补完 recompile 一次；?dtx_lod=0 关闭
-  configureDtxLod1Backfill({
-    enabled: viewCullOptions.enabled && viewCullOptions.lod && viewCullOptions.lodPx > 0,
-    onApplied: () => requestRender(),
-  });
-
-  // 显示加速：Tile LOD（manifest.groups）
-  tileLodControllerRef.value = new DTXTileLodController({
-    dtxLayer,
-    debug: isDev,
-    requestRender,
-  });
-  try {
-    const cfg = readDtxTileLodConfigFromUrl();
-    tileLodControllerRef.value.setConfig(cfg);
-  } catch {
-    // ignore
-  }
+  multiDrawSupported.value = dtxViewer.renderer.extensions.has('WEBGL_multi_draw');
+  applyLodSettings();
 
   const selectionController = new DTXSelectionController({
     dtxLayer,
@@ -4912,26 +4796,12 @@ onMounted(async () => {
       // ignore
     }
     try {
-      tileLodControllerRef.value?.onGlobalModelMatrixChanged();
-    } catch {
-      // ignore
-    }
-    try {
       notifyRoomClipInstancesLoaded(loadedRefnos);
     } catch {
       // ignore
     }
 
-    // Tile LOD：仅在首次切换到该 dbno 时初始化（Parquet 模式下不再读取 instances_*.json）
-    if (tileLodInitializedDbno !== _dbno) {
-      tileLodInitializedDbno = _dbno;
-      tileLodControllerRef.value?.setManifest(_dbno, {
-        dbno: _dbno,
-        source: 'parquet',
-      });
-      tileLodControllerRef.value?.requestUpdate(dtxViewer.camera);
-      requestRender();
-    }
+    requestRender();
     if (dimensionSystem) {
       void dimensionSystem.refreshAnchors().then((report) => {
         if (report.invalidated > 0) {
@@ -6571,12 +6441,7 @@ onUnmounted(() => {
   }
   globalEdgeOverlayRef.value = null;
 
-  try {
-    tileLodControllerRef.value?.dispose();
-  } catch {
-    // ignore
-  }
-  tileLodControllerRef.value = null;
+  configureDtxLod1Backfill({ enabled: false });
   viewCullControllerRef.value = null;
 
   try {
@@ -7043,7 +6908,7 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- DEV：LOD 调参面板（屏幕相关阈值 + L2 预热） -->
+      <!-- DEV：这里的选项直接下发给选段与补拉。 -->
       <div v-if="lodDebugVisible"
         class="pointer-events-auto absolute left-3 top-3 w-[260px] rounded-md border border-border bg-background/90 p-2 text-foreground shadow-lg backdrop-blur"
         style="z-index: 950"
@@ -7059,76 +6924,19 @@ onUnmounted(() => {
           </button>
         </div>
 
-        <div class="mt-2 grid grid-cols-2 gap-2 text-xs">
-          <label class="flex flex-col gap-1">
-            <span class="text-muted-foreground">一级阈值（像素）</span>
-            <input v-model.number="lodUiConfig.l1Px"
-              type="number"
-              min="1"
-              step="1"
-              class="h-8 rounded border border-input bg-background px-2" />
+        <div class="mt-2 grid gap-2 text-xs">
+          <p v-if="!multiDrawSupported">当前设备不支持多段绘制，使用原网格。</p>
+          <p v-else-if="!lodSettings.enabled">选段已关闭，使用原网格。</p>
+          <label><input v-model="lodSettings.lod" type="checkbox" @change="changeLodSettings" /> 使用显示粗网格</label>
+          <label>进入粗网格的投影直径（px）
+            <input v-model.number="lodSettings.lodPx" type="number" min="0"
+              class="w-full rounded border bg-background px-2" @change="changeLodSettings" />
           </label>
-          <label class="flex flex-col gap-1">
-            <span class="text-muted-foreground">二级阈值（像素）</span>
-            <input v-model.number="lodUiConfig.l2Px"
-              type="number"
-              min="1"
-              step="1"
-              class="h-8 rounded border border-input bg-background px-2" />
+          <span>回到原网格 ≥ {{ (lodSettings.lodPx * 1.15).toFixed(1) }} px（滞回 15%）</span>
+          <label>拖动时剔除小件（px）
+            <input v-model.number="lodSettings.dragMinPx" type="number" min="0"
+              class="w-full rounded border bg-background px-2" @change="changeLodSettings" />
           </label>
-          <label class="flex flex-col gap-1">
-            <span class="text-muted-foreground">滞回</span>
-            <input v-model.number="lodUiConfig.hysteresis"
-              type="number"
-              min="0"
-              max="0.89"
-              step="0.01"
-              class="h-8 rounded border border-input bg-background px-2" />
-          </label>
-          <label class="flex flex-col gap-1">
-            <span class="text-muted-foreground">稳定时间（毫秒）</span>
-            <input v-model.number="lodUiConfig.settleMs"
-              type="number"
-              min="0"
-              step="10"
-              class="h-8 rounded border border-input bg-background px-2" />
-          </label>
-        </div>
-
-        <div class="mt-2 border-t border-border pt-2">
-          <div class="text-xs font-medium">预加载二级模型（下次加载生效）</div>
-          <div class="mt-2 grid grid-cols-2 gap-2 text-xs">
-            <label class="col-span-2 flex items-center gap-2">
-              <input v-model="lodPrewarmUiConfig.enabled"
-                type="checkbox"
-                class="h-4 w-4" />
-              <span>启用</span>
-            </label>
-            <label class="flex flex-col gap-1">
-              <span class="text-muted-foreground">预加载上限</span>
-              <input v-model.number="lodPrewarmUiConfig.topK"
-                type="number"
-                min="1"
-                step="1"
-                class="h-8 rounded border border-input bg-background px-2" />
-            </label>
-            <label class="flex flex-col gap-1">
-              <span class="text-muted-foreground">最少构件数</span>
-              <input v-model.number="lodPrewarmUiConfig.minCount"
-                type="number"
-                min="1"
-                step="1"
-                class="h-8 rounded border border-input bg-background px-2" />
-            </label>
-            <label class="flex flex-col gap-1">
-              <span class="text-muted-foreground">并发</span>
-              <input v-model.number="lodPrewarmUiConfig.concurrency"
-                type="number"
-                min="1"
-                step="1"
-                class="h-8 rounded border border-input bg-background px-2" />
-            </label>
-          </div>
         </div>
       </div>
 

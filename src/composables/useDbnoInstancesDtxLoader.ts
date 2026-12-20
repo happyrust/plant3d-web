@@ -2,6 +2,8 @@ import { ref, shallowRef } from 'vue';
 
 import { Box3, BufferAttribute, BufferGeometry, Color, CylinderGeometry, Matrix4, SphereGeometry } from 'three';
 
+import { noteDtxOriginal, resetDtxLod1, scheduleLod1Backfill } from './dtxLodBackfill';
+
 import { parseTubeKey, tubeKey } from '@/composables/spatialTree';
 import { useDisplayThemeStore, type DisplayTheme } from '@/composables/useDisplayThemeStore';
 import { getModelSource, type MeshSource } from '@/model-source';
@@ -512,221 +514,10 @@ function installTimeoutBox(dtxLayer: DTXLayer, geoHash: string): void {
   boxes.add(geoHash);
 }
 
-// ========== 显示用粗网格（L1）补拉 ==========
-
-/** 原网格少于这么多三角形不拉粗网格（与 gen-model 的 LOD1_MIN_SOURCE_TRIANGLES 同值：服务端也不产） */
-export const DTX_LOD1_MIN_SOURCE_TRIANGLES = 256;
-const LOD1_FETCH_CONCURRENCY = 6;
-/** 装载停下来这么久才补拉：装载是一批批来的，每批都补会让图层反复 recompile */
-const LOD1_BACKFILL_IDLE_MS = 300;
-
-/** 粗网格按内容键跨图层共用；null = 服务端没有（404 / 解析失败 / 不比原网格小），负缓存到下次 invalidate */
-const lod1GeometryByGeoHash = new Map<string, BufferGeometry | null>();
-const lod1Loading = new Map<string, Promise<Lod1FetchOutcome>>();
-const lod1Backfill = new WeakMap<DTXLayer, { timer: ReturnType<typeof setTimeout> | null; running: boolean; again: boolean }>();
-let lod1Config: { enabled: boolean; onApplied?: (layer: DTXLayer, stats: DtxLod1BackfillStats) => void } = { enabled: false };
-
-/** 原网格的体积（取回时记下），粗网格回来时据此判断是不是真的更小；内容键，跨库 / 跨图层共用 */
-const originalMeshSizeByGeoHash = new Map<string, { bytes: number; indexCount: number }>();
-
-/**
- * 不认 `?lod=1` 的服务端照样 200 回原网格：一块都没装上、却已有这么多块与原网格逐字节等大时，
- * 本会话不再补拉（直到 `invalidateDtxLoaderCaches`），免得把场景里每块大网格再下载一遍。
- */
-const LOD1_SAME_AS_ORIGINAL_LIMIT = 4;
-const LOD1_NOT_FOUND_LIMIT = 6;
-let lod1ServedAsOriginal = false;
-let lod1UnsupportedBy404 = false;
-
-type Lod1FetchOutcome = { geometry: BufferGeometry | null; sameAsOriginal: boolean; notFound: boolean };
-
-export type DtxLod1BackfillStats = {
-  candidates: number;
-  installed: number;
-  missing: number;
-  fetchMs: number;
-  recompileMs: number;
-};
-
-/** 开关粗网格补拉（默认关）；`onApplied` 在某个图层补完并 recompile 后调用，调用方据此重绘 */
-export function configureDtxLod1Backfill(config: {
-  enabled: boolean;
-  onApplied?: (layer: DTXLayer, stats: DtxLod1BackfillStats) => void;
-}): void {
-  lod1Config = { ...config };
-}
-
-function fetchLod1Geometry(geoHash: string, url: string): Promise<Lod1FetchOutcome> {
-  if (lod1GeometryByGeoHash.has(geoHash)) {
-    return Promise.resolve({ geometry: lod1GeometryByGeoHash.get(geoHash)!, sameAsOriginal: false, notFound: false });
-  }
-  const pending = lod1Loading.get(geoHash);
-  if (pending) return pending;
-  const task = (async (): Promise<Lod1FetchOutcome> => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), MESH_FETCH_TIMEOUT_MS);
-    const original = originalMeshSizeByGeoHash.get(geoHash);
-    const absent = (sameAsOriginal = false, notFound = false): Lod1FetchOutcome => {
-      lod1GeometryByGeoHash.set(geoHash, null);
-      return { geometry: null, sameAsOriginal, notFound };
-    };
-    try {
-      const resp = await fetch(url, { signal: controller.signal });
-      // 404 = 这个键没有粗网格（太小或省不够）；其他错误同样回落原网格，不重试
-      if (!resp.ok) return absent(false, resp.status === 404);
-      const declaredBytes = Number(resp.headers?.get?.('content-length') ?? Number.NaN);
-      if (original && Number.isFinite(declaredBytes) && declaredBytes >= original.bytes) {
-        // 响应头已经说明不比原网格小：正文不下载
-        controller.abort();
-        return absent(declaredBytes === original.bytes);
-      }
-      const buffer = await resp.arrayBuffer();
-      const parsed = parseMeshGeometryResult(buffer, url);
-      if (!parsed.ok) return absent();
-      if (original && parsed.data.indices.length >= original.indexCount) {
-        return absent(buffer.byteLength === original.bytes);
-      }
-      const g = new BufferGeometry();
-      g.setAttribute('position', new BufferAttribute(parsed.data.positions, 3));
-      if (parsed.data.normals && parsed.data.normals.length > 0) {
-        g.setAttribute('normal', new BufferAttribute(parsed.data.normals, 3));
-      }
-      g.setIndex(new BufferAttribute(parsed.data.indices, 1));
-      lod1GeometryByGeoHash.set(geoHash, g);
-      return { geometry: g, sameAsOriginal: false, notFound: false };
-    } catch {
-      // 超时 / 网络错误：不记负缓存，下次补拉再试
-      return { geometry: null, sameAsOriginal: false, notFound: false };
-    } finally {
-      clearTimeout(timer);
-      lod1Loading.delete(geoHash);
-    }
-  })();
-  lod1Loading.set(geoHash, task);
-  return task;
-}
-
-/**
- * 给图层里够大的原网格补拉粗网格，全部到齐后 recompile 一次。没有粗网格接口的源、或开关关着时什么都不做。
- * 返回 null 表示没跑（关着 / 没候选）。
- */
-export async function backfillDtxLod1Geometries(dtxLayer: DTXLayer): Promise<DtxLod1BackfillStats | null> {
-  const urlOf = getModelSource().meshes.lod1MeshUrl;
-  if (!lod1Config.enabled || !urlOf || lod1ServedAsOriginal || lod1UnsupportedBy404) return null;
-  const candidates = dtxLayer.listLod1Candidates(DTX_LOD1_MIN_SOURCE_TRIANGLES)
-    .filter((h) => lod1GeometryByGeoHash.get(h) !== null);
-  if (candidates.length === 0) return null;
-
-  const t0 = performance.now();
-  const queue = candidates.slice();
-  const fetched = new Map<string, BufferGeometry>();
-  let missing = 0;
-  let sameAsOriginal = 0;
-  let notFound404 = 0;
-  await Promise.all(Array.from({ length: Math.min(LOD1_FETCH_CONCURRENCY, queue.length) }, async () => {
-    while (queue.length > 0 && !lod1ServedAsOriginal && !lod1UnsupportedBy404) {
-      const geoHash = queue.pop()!;
-      let url: string;
-      try {
-        url = urlOf(geoHash);
-      } catch {
-        lod1GeometryByGeoHash.set(geoHash, null);
-        missing++;
-        continue;
-      }
-      const outcome = await fetchLod1Geometry(geoHash, url);
-      if (outcome.geometry) {
-        fetched.set(geoHash, outcome.geometry);
-        continue;
-      }
-      missing++;
-      if (outcome.sameAsOriginal) sameAsOriginal++;
-      if (outcome.notFound) notFound404++;
-      if (!lod1ServedAsOriginal && fetched.size === 0 && sameAsOriginal >= LOD1_SAME_AS_ORIGINAL_LIMIT) {
-        lod1ServedAsOriginal = true;
-        console.info(`[dtx][lod1] 服务端对 ?lod=1 回的是原网格（${sameAsOriginal} 块逐字节等大），本会话不再补拉粗网格`);
-      }
-      if (!lod1UnsupportedBy404 && fetched.size === 0 && notFound404 >= LOD1_NOT_FOUND_LIMIT) {
-        lod1UnsupportedBy404 = true;
-        console.info(`[dtx][lod1] 服务端对 ?lod=1 连续返回 404（${notFound404} 块均缺失），本会话不再补拉粗网格`);
-      }
-    }
-  }));
-  const fetchMs = performance.now() - t0;
-
-  let installed = 0;
-  for (const [geoHash, g] of fetched) {
-    // 拉的这段时间里原网格可能被替换 / 图层被清：addLod1Geometry 自己会拒
-    if (dtxLayer.addLod1Geometry(geoHash, g)) installed++;
-  }
-  let recompileMs = 0;
-  if (installed > 0) {
-    const t1 = performance.now();
-    dtxLayer.recompile();
-    recompileMs = performance.now() - t1;
-  }
-  const stats = { candidates: candidates.length, installed, missing, fetchMs, recompileMs };
-  if (installed > 0) lod1Config.onApplied?.(dtxLayer, stats);
-  return stats;
-}
-
-let lod1HoldCount = 0;
-const lod1DeferredLayers = new Set<DTXLayer>();
-
-/**
- * 一段连续装载（如整库显示）期间暂停补拉，返回的函数解除。补拉的请求与 recompile 会和装载抢网络与主线程，
- * 批与批之间的空闲又常常超过 {@link LOD1_BACKFILL_IDLE_MS}；整段装完再补一次更省。可嵌套，最后一个解除时补拉。
- */
-export function holdDtxLod1Backfill(): () => void {
-  lod1HoldCount++;
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    lod1HoldCount--;
-    if (lod1HoldCount > 0) return;
-    const layers = Array.from(lod1DeferredLayers);
-    lod1DeferredLayers.clear();
-    for (const layer of layers) scheduleLod1Backfill(layer);
-  };
-}
-
-/** 装载停下 {@link LOD1_BACKFILL_IDLE_MS} 后补拉；补拉进行中又来了新装载，补完再跑一轮 */
-function scheduleLod1Backfill(dtxLayer: DTXLayer): void {
-  if (!lod1Config.enabled || lod1ServedAsOriginal || lod1UnsupportedBy404 || !getModelSource().meshes.lod1MeshUrl) return;
-  if (lod1HoldCount > 0) {
-    lod1DeferredLayers.add(dtxLayer);
-    return;
-  }
-  let state = lod1Backfill.get(dtxLayer);
-  if (!state) {
-    state = { timer: null, running: false, again: false };
-    lod1Backfill.set(dtxLayer, state);
-  }
-  const s = state;
-  if (s.running) {
-    s.again = true;
-    return;
-  }
-  if (s.timer) clearTimeout(s.timer);
-  s.timer = setTimeout(() => {
-    s.timer = null;
-    if (lod1HoldCount > 0) {
-      lod1DeferredLayers.add(dtxLayer);
-      return;
-    }
-    s.running = true;
-    backfillDtxLod1Geometries(dtxLayer)
-      .catch((error) => console.warn('[dtx][lod1] 粗网格补拉失败，继续用原网格', error))
-      .finally(() => {
-        s.running = false;
-        if (s.again) {
-          s.again = false;
-          scheduleLod1Backfill(dtxLayer);
-        }
-      });
-  }, LOD1_BACKFILL_IDLE_MS);
-}
+export {
+  DTX_LOD1_MIN_SOURCE_TRIANGLES, backfillDtxLod1Geometries, configureDtxLod1Backfill,
+  holdDtxLod1Backfill, type DtxLod1BackfillStats,
+} from './dtxLodBackfill';
 
 /** 装入取到的几何；强制刷新、或图层里挂着超时盒子时替换 */
 function installGeometry(dtxLayer: DTXLayer, geoHash: string, geometry: BufferGeometry, replace = false): void {
@@ -871,11 +662,7 @@ export function isDtxRefnoKnownAcrossAllDbnos(refno: string): boolean {
  */
 export function invalidateDtxLoaderCaches(): void {
   cachesByDbno.clear();
-  lod1GeometryByGeoHash.clear();
-  lod1DeferredLayers.clear();
-  originalMeshSizeByGeoHash.clear();
-  lod1ServedAsOriginal = false;
-  lod1UnsupportedBy404 = false;
+  resetDtxLod1();
   hiddenTubeKeys.value = new Set();
   bumpDtxLoaderRevision();
 }
@@ -1132,7 +919,7 @@ async function ensureGeometryForGeoHash(
         return null;
       }
       const parsed = parseResult.data;
-      originalMeshSizeByGeoHash.set(geoHash, { bytes: meshData.byteLength, indexCount: parsed.indices.length });
+      noteDtxOriginal(geoHash, meshData.byteLength, parsed.indices.length);
       const g = new BufferGeometry();
       g.setAttribute('position', new BufferAttribute(parsed.positions, 3));
       if (parsed.normals && parsed.normals.length > 0) {

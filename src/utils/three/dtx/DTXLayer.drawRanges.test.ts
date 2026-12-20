@@ -130,9 +130,10 @@ describe('DTXLayer 粗网格（L1）', () => {
     layer.setCullOptions({ lodPx: 48 });
     layer.updateDrawRanges(camera(), 800, 0);
     expect(layer.getCullStats().lodObjects).toBe(1);
-    // 近处 quad [0,2) + 远处 tri 原网格 [4,5) 夹带间隙并一段；远处 quad 粗网格 [6,7) 另起一段
-    expect(mesh._multiDrawCount).toBe(2);
-    expect([mesh._multiDrawStarts[1], mesh._multiDrawCounts[1]]).toEqual([18, 3]);
+    // 不允许原网格越过正在用粗网格的 quad，否则会重复提交两档。
+    expect(mesh._multiDrawCount).toBe(3);
+    expect(Array.from(mesh._multiDrawStarts.slice(0, 3))).toEqual([0, 12, 18]);
+    expect(Array.from(mesh._multiDrawCounts.slice(0, 3))).toEqual([6, 3, 3]);
 
     layer.setCullOptions({ lodPx: 0 });
     layer.updateDrawRanges(camera(), 800, 0);
@@ -451,4 +452,27 @@ describe('DTXLayer 拾取段表', () => {
     layer.updatePickRanges(pickCamera(400, 400));
     expect([picking._multiDrawStarts[0], picking._multiDrawCounts[0], picking._multiDrawCount]).toEqual([0, 9, 1]);
   });
+});
+
+it('同一几何的远近远实例每件只提交一档，拾取仍只含原网格', () => {
+  const layer = new DTXLayer({ maxVertices: 4096, maxIndices: 4096, maxObjects: 8 });
+  const repeated = (tris: number) => {
+    const geometry = tri();
+    geometry.setIndex(Array.from({ length: tris * 3 }, (_, i) => i % 3));
+    return geometry;
+  };
+  layer.addGeometry('shared', repeated(300));
+  [-200, -2, -200].forEach((z, i) => layer.addObject('k' + i, 'shared', new Matrix4().makeTranslation(0, 0, z)));
+  expect(layer.listLod1Candidates(256)).toEqual(['shared']);
+  expect(layer.addLod1Geometry('shared', repeated(12))).toBe(true);
+  layer.compile();
+  layer.setCullOptions({ lodPx: 48 });
+  layer.updateDrawRanges(camera(), 800, 0);
+  const mesh = (layer as unknown as { _mesh: DTXMultiDrawMesh })._mesh;
+  const ranges = Array.from({ length: mesh._multiDrawCount }, (_, j) =>
+    [mesh._multiDrawStarts[j]! / 3, (mesh._multiDrawStarts[j]! + mesh._multiDrawCounts[j]!) / 3]);
+  expect(layer.getCullStats()).toMatchObject({ lodObjects: 2, triangles: 324 });
+  expect(ranges).toEqual([[300, 600], [900, 912], [924, 936]]);
+  layer.updatePickRanges(camera());
+  expect(layer.getPickCullStats().triangles).toBe(900);
 });
