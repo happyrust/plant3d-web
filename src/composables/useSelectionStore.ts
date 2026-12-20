@@ -106,6 +106,10 @@ export function getGlobalSelectedVersionPin(): Pick<SelectedVersionPin, 'sesno' 
 }
 
 /** Read the current element without creating a TanStack Query observer. */
+export function getSelectedModelRefnos(): readonly string[] {
+  return selectedIsDeleted.value || selectedVersionPin.value ? [] : [...selectedRefnos.value];
+}
+
 export function getGlobalSelectedRefno(): string | null {
   return selectedRefno.value;
 }

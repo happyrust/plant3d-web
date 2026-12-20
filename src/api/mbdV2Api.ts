@@ -7,6 +7,7 @@ import {
 } from '@/dimension';
 import { buildBackendUrl } from '@/utils/apiBase';
 import { parseJsonText } from '@/utils/fileValidation';
+import { toRefnoKey } from '@/utils/refnoKey';
 
 export type ResolveMbdApiBaseUrlOptions = Readonly<{
   search: string;
@@ -594,8 +595,11 @@ function batchReadFailure(error: unknown, signal?: AbortSignal): MbdV2ParseResul
   return { ok: false, error: (error instanceof Error ? error.message : String(error)).trim() || '标注读取失败' };
 }
 
-function fetchBatchMember(refno: string, options: MbdV2FetchOptions) {
-  return fetchMbdV2ObjectData(refno, options).catch(error => batchReadFailure(error, options.signal));
+async function fetchBatchMember(refno: string, options: MbdV2FetchOptions): Promise<MbdV2ParseResult> {
+  const result = await fetchMbdV2ObjectData(refno, options).catch(error => batchReadFailure(error, options.signal));
+  return result.ok && toRefnoKey(result.data.input_refno) !== toRefnoKey(refno)
+    ? { ok: false, error: 'MBD 单条响应与请求对象 ' + refno + ' 不匹配' }
+    : result;
 }
 
 async function fetchObjectsFallbackPool(
@@ -729,8 +733,10 @@ export async function fetchMbdV2ObjectsData(
       continue;
     }
 
+    const retries: { position: number; refno: string }[] = [];
     for (let i = 0; i < chunk.length; i += 1) {
       const item = body.items[i] as {
+        refno?: unknown;
         ok?: unknown;
         data?: unknown;
         status?: unknown;
@@ -742,15 +748,22 @@ export async function fetchMbdV2ObjectsData(
         results.push({ ok: false, error: 'MBD V2 批量响应条目格式无效' });
         continue;
       }
+      const expected = toRefnoKey(chunk[i]!);
+      const mismatch = { ok: false as const, error: `MBD 批量响应第 ${offset + i + 1} 项与请求对象 ${expected} 不匹配` };
+      if (typeof item.refno !== 'string' || !expected || toRefnoKey(item.refno) !== expected) {
+        results.push(mismatch);
+        continue;
+      }
       if (item.ok === true) {
-        results.push(parseMbdV2PipeData(item.data, { partial: options.partial === true }));
+        const parsed = parseMbdV2PipeData(item.data, { partial: options.partial === true });
+        results.push(parsed.ok && toRefnoKey(parsed.data.input_refno) !== expected ? mismatch : parsed);
         continue;
       }
       const status = typeof item.status === 'number' ? item.status : 500;
       const code = typeof item.code === 'string' ? item.code : undefined;
       if (status === 503 && code === 'SOURCE_CHANGED') {
-        await waitWithAbort(MBD_SOURCE_CHANGED_DEFAULT_RETRY_MS, options.signal);
-        results.push(await fetchBatchMember(chunk[i]!, options));
+        retries.push({ position: results.length, refno: chunk[i]! });
+        results.push({ ok: false, error: '源库正在变化' });
         continue;
       }
       results.push(batchErrorItemToParseResult(
@@ -759,6 +772,11 @@ export async function fetchMbdV2ObjectsData(
         typeof item.message === 'string' ? item.message : undefined,
         item.detail,
       ));
+    }
+    if (retries.length) {
+      await waitWithAbort(MBD_SOURCE_CHANGED_DEFAULT_RETRY_MS, options.signal);
+      const retried = await fetchObjectsFallbackPool(retries.map(item => item.refno), options);
+      retries.forEach(({ position }, i) => { results[position] = retried[i]!; });
     }
   }
 

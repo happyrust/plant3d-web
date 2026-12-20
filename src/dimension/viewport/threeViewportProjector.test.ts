@@ -35,6 +35,29 @@ describe('ThreeViewportProjector', () => {
     expectVecClose(projector.unproject(before), [0, 0, 0]);
   });
 
+  it('reuses raw layout only while the camera, design matrix and viewport still match', () => {
+    const camera = new PerspectiveCamera(45, 1, 0.1, 200);
+    const design = new Matrix4();
+    const key = (widthCssPx = 800, dpr = 1) => new ThreeViewportProjector({
+      camera, designToWorld: design, widthCssPx, heightCssPx: 600, dpr,
+    }).layoutCacheKey;
+    let previous = key();
+    expect(key()).toBe(previous);
+    for (const mutate of [
+      () => { camera.position.x += 0.01; },
+      () => { camera.zoom = 2; camera.updateProjectionMatrix(); },
+      () => { design.makeTranslation(1, 0, 0); },
+    ]) {
+      mutate();
+      const current = key();
+      expect(current).not.toBe(previous);
+      expect(key()).toBe(current);
+      previous = current;
+    }
+    expect(key(801)).not.toBe(previous);
+    expect(key(800, 2)).not.toBe(key(800, 1));
+  });
+
   it('projects design coordinates through designToWorld in CSS pixels', () => {
     const camera = new OrthographicCamera(-2, 2, 1, -1, 0.1, 100);
     camera.position.set(10, 20, 10);

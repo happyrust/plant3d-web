@@ -25,6 +25,8 @@ import { expect, test, type Page } from '@playwright/test';
 
 import { formatModelUnitVersionTime } from '../src/utils/modelUnitVersionCompare';
 
+import { readProjectedRefnos } from './helpers/modelVersionProjection';
+
 const GEN_MODEL_BASE = process.env.GEN_MODEL_V1_BASE_URL || 'http://127.0.0.1:8022';
 const DBNUM = Number(process.env.NODE_VERSION_E2E_DBNUM || '8000');
 const PROJECT = process.env.NODE_VERSION_E2E_PROJECT || 'AvevaMarineSample';
@@ -34,6 +36,9 @@ const CONTAINER = process.env.NODE_VERSION_E2E_CONTAINER || '24384_22399';
 const MULTI_CONTAINER = process.env.NODE_VERSION_E2E_MULTI_CONTAINER || '24384_23225';
 const MULTI_A = Number(process.env.NODE_VERSION_E2E_MULTI_A || '300');
 const MULTI_B = Number(process.env.NODE_VERSION_E2E_MULTI_B || '380');
+// 可重放已知的容器会话，例如 643 → 645。不指定时仍覆盖最近一次单元变更。
+const CONTAINER_A = process.env.NODE_VERSION_E2E_CONTAINER_A;
+const CONTAINER_B = process.env.NODE_VERSION_E2E_CONTAINER_B;
 const EVIDENCE_DIR = process.env.NODE_VERSION_E2E_EVIDENCE || '';
 
 type ElementVersionRow = { sesno: number; element_impact: string | null; unit_impact: string | null };
@@ -151,6 +156,8 @@ async function parkCamera(page: Page): Promise<void> {
   await page.evaluate((parked) => {
     const viewer = (window as unknown as { __dtxViewer?: { camera: { position: { set(x: number, y: number, z: number): void } }; controls: { target: { set(x: number, y: number, z: number): void }; update(): void } } }).__dtxViewer;
     if (!viewer) throw new Error('__dtxViewer 不在 window 上（只有 dev 构建才挂）');
+    // 连续验证多个定位入口时，上一段动画不能推动停靠后的相机。
+    (viewer as { cancelFlyTo?: () => void }).cancelFlyTo?.();
     viewer.camera.position.set(parked.x, parked.y, parked.z);
     viewer.controls.target.set(0, 0, 0);
     viewer.controls.update();
@@ -331,13 +338,17 @@ test('容器节点：子树时间线来自 node/versions（不再手填会话号
   if (subtreeAttributeOnly.length > 0) await expect(page.getByTestId('model-unit-compare-timeline-head')).toContainText(`仅属性 ${subtreeAttributeOnly.length}`);
   const withUnits = subtree.versions.filter((row) => row.units_changed > 0);
   await expect(page.getByTestId('model-unit-compare-units-changed')).toHaveCount(withUnits.length);
+  expect(withUnits.length, '容器时间线没有单元变更，请检查夹具').toBeGreaterThan(0);
   const sample = withUnits.at(-1)!;
   await expect(timelineRow(page, sample.sesno)).toContainText(`单元 ${sample.units_changed}`);
 
-  // 挑一段服务端说「变了 ≥ 1 个单元」的 A → B：从最新往回找第一版 units_changed > 0 当 B，它的上一版当 A
   const pickIndex = subtree.versions.findLastIndex((row) => row.units_changed > 0);
-  const bRow = subtree.versions[pickIndex]!;
-  const aRow = subtree.versions[pickIndex - 1]!;
+  const pinned = CONTAINER_A !== undefined || CONTAINER_B !== undefined;
+  const aRow = pinned ? subtree.versions.find(row => row.sesno === Number(CONTAINER_A)) : subtree.versions[pickIndex - 1];
+  const bRow = pinned ? subtree.versions.find(row => row.sesno === Number(CONTAINER_B)) : subtree.versions[pickIndex];
+  if (!aRow || !bRow || aRow.sesno >= bRow.sesno) {
+    throw new Error(`容器 ${CONTAINER} 未找到有效的 A/B 会话，请同时指定 NODE_VERSION_E2E_CONTAINER_A 和 NODE_VERSION_E2E_CONTAINER_B，且 A 早于 B`);
+  }
   const summary = (await getJson<DiffSummaryResponse>(`node/diff-summary?dbnum=${DBNUM}&refno=${slash(CONTAINER)}&a=${aRow.sesno}&b=${bRow.sesno}&scope=subtree`)).body!;
   await page.getByTestId(`model-unit-compare-pick-b-${bRow.sesno}`).click();
   await page.getByTestId(`model-unit-compare-pick-a-${aRow.sesno}`).click();
@@ -389,11 +400,12 @@ test('容器节点：子树时间线来自 node/versions（不再手填会话号
   // 这里挑一个不是单元根的被删构件走成员那条路（2026-10-09 本机 ams8000 643 → 645 整条 BRAN 24384/26496 被删，首行正是单元根）；
   // 单元根自己走下面「退一步飞到那个单元在 A / B 层的整体包围盒」那条
   const unitRoots = new Set(summary.groups.map((group) => group.unit_root).filter((root): root is string => !!root));
-  const deletedRow = summaryRows.find((row) => row.status === 'deleted' && !unitRoots.has(row.refno));
+  const deletedRow = summary.groups.filter(group => group.unit_root).flatMap(group => group.rows)
+    .find((row) => row.status === 'deleted' && !unitRoots.has(row.refno));
   if (modifiedRow) await expect(locateButton(modifiedRow.refno)).toBeEnabled();
   if (deletedRow) {
     await expect(locateButton(deletedRow.refno)).toBeDisabled();
-    await expect(locateButton(deletedRow.refno)).toHaveAttribute('title', /先在三维中对比再定位/);
+    await expect(locateButton(deletedRow.refno)).toHaveAttribute('title', /先在三维中对比.*再定位/);
   }
   await evidence(page, 'container-subtree-attr-compare', { a: aRow.sesno, b: bRow.sesno, rows: summaryRows });
 
@@ -405,19 +417,48 @@ test('容器节点：子树时间线来自 node/versions（不再手填会话号
   await expect(page.locator('[data-testid="model-unit-compare-groups"] > div')).toHaveCount(geometryGroups.length);
   await evidence(page, 'container-subtree-diff-summary', { a: aRow.sesno, b: bRow.sesno, units: summary.units, groups: geometryGroups.map((g) => g.unit_root) });
 
-  const first = geometryGroups[0]!;
-  await page.getByTestId(`model-unit-compare-run-group-${underscore(first.unit_root!)}`).click();
-  const compareText = await waitForCompareSummary(page);
+  // 优先验证确实包含已删除成员的单元，避免摘要顺序改变时漏测。
+  expect(geometryGroups.length, `容器 ${CONTAINER} 在 ${aRow.sesno} → ${bRow.sesno} 没有可对比的单元`).toBeGreaterThan(0);
+  const first = geometryGroups.find(group => group.rows.some(row => row.status === 'deleted' && row.refno !== group.unit_root))
+    ?? geometryGroups[0]!;
+  const { result: compareText, projected } = await readProjectedRefnos(page, async () => {
+    await page.getByTestId(`model-unit-compare-run-group-${underscore(first.unit_root!)}`).click();
+    return waitForCompareSummary(page);
+  });
   await expect(page.getByTestId('model-unit-compare-summary')).toContainText(underscore(first.unit_root!));
   await expect(page.getByTestId(`model-unit-compare-run-group-${underscore(first.unit_root!)}`)).toContainText('三维中');
   await evidence(page, 'container-subtree-group-3d-compare', { unit: first.unit_root, a: aRow.sesno, b: bRow.sesno, compareText });
 
   // P1-b 的另一半：装好这组的 A / B 后，属性对比 tab 里 B 版已删的构件也能「定位」——它在 A 那一层里，相机飞过去（找不到时相机不动）
-  const deletedInFirst = deletedRow && first.rows.some((row) => row.refno === deletedRow.refno) ? deletedRow : null;
+  const deletedMembers = first.rows.filter(row => row.status === 'deleted' && row.refno !== first.unit_root);
+  const deletedInFirst = deletedMembers.find(row => projected.has(underscore(row.refno)));
+  const withoutMesh = deletedMembers.find(row => !projected.has(underscore(row.refno)));
+  const deletedElsewhere = geometryGroups.find(group => group !== first && group.rows.some(row => row.status === 'deleted'))
+    ?.rows.find(row => row.status === 'deleted' && !first.rows.some(item => item.refno === row.refno));
+  if (deletedElsewhere) {
+    await page.getByTestId('model-unit-compare-tab-attributes').click();
+    await expect(locateButton(deletedElsewhere.refno)).toBeDisabled();
+    await page.getByTestId('model-unit-compare-tab-model').click();
+  }
+  if (withoutMesh) {
+    await page.getByTestId('model-unit-compare-tab-attributes').click();
+    await parkCamera(page);
+    const refno = underscore(withoutMesh.refno);
+    const before = apiRequests.filter(r => r.method === 'POST' && /element\/attributes(\?|$)/.test(r.url)).length;
+    await locateButton(refno).click();
+    await expect(page.getByTestId(`model-unit-compare-element-diff-${refno}`)).toContainText('没有可定位的历史几何');
+    expect(await cameraDistanceFromParked(page)).toBeLessThan(0.01);
+    await page.getByTestId(`model-unit-compare-locate-unit-${refno}`).click();
+    await expect.poll(() => cameraDistanceFromParked(page), { timeout: 15_000 }).toBeGreaterThan(1);
+    await expect(page.getByTestId('properties-version-pin-notice')).toHaveAttribute('data-sesno', String(aRow.sesno));
+    expect(apiRequests.filter(r => r.method === 'POST' && /element\/attributes(\?|$)/.test(r.url)).length).toBe(before);
+    await evidence(page, 'container-subtree-locate-owning-unit', { refno, unit: first.unit_root, sesno: aRow.sesno });
+    await page.getByTestId('model-unit-compare-tab-model').click();
+  }
   if (deletedInFirst) {
     await page.getByTestId('model-unit-compare-tab-attributes').click();
     await expect(locateButton(deletedInFirst.refno)).toBeEnabled();
-    await expect(locateButton(deletedInFirst.refno)).toHaveAttribute('title', /A \/ B 那一版/);
+    await expect(locateButton(deletedInFirst.refno)).toHaveAttribute('title', /在 A 版中定位/);
     await parkCamera(page);
     const attributeFetchesBefore = apiRequests.filter((r) => r.method === 'POST' && /element\/attributes(\?|$)/.test(r.url)).length;
     await locateButton(deletedInFirst.refno).click();

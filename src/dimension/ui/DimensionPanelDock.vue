@@ -40,6 +40,7 @@ import {
 import MbdObjectInspection from './MbdObjectInspection.vue';
 import MbdPersonalPanel from './MbdPersonalPanel.vue';
 import MbdPipePanel from './MbdPipePanel.vue';
+import MbdReviewPanel from './MbdReviewPanel.vue';
 import PipeInformationPanel from './PipeInformationPanel.vue';
 
 import type { DimensionBoundAction } from './dimensionBoundActions';
@@ -69,7 +70,7 @@ import { emitToast } from '@/ribbon/toastBus';
 import {
   appendMbdRefno,
   followsMbdModel,
-  formatMbdRefnos,
+  setMbdInputs,
   removeMbdRefno,
 } from '@/utils/mbdRefnoParam';
 import {
@@ -256,7 +257,10 @@ function byCategory(
  * 整组临时显隐（`mbdFunctionGroups.ts`）；下面原有的分组只排其余记录，没有类别的负载列表一行不变。
  * 管道包的记录不带类别（适配层不写，ADR 0071），所以管道照旧按直段分组。
  */
-const mbdFunctionGrouping = computed(() => groupMbdRecordsByFunction(externalRecords.value));
+const includedMbdIds = shallowRef<ReadonlySet<string> | null>(null);
+const mbdFunctionGrouping = computed(() => groupMbdRecordsByFunction(
+  externalRecords.value.filter(r => r.source !== 'mbd' || !includedMbdIds.value || includedMbdIds.value.has(r.id)),
+));
 const mbdFunctionGroupToggle = mbdFunctionGroupVisibility(
   () => hiddenExternalIds.value,
   () => viewerContext.dimensionSystem.value?.externalRegistry,
@@ -286,6 +290,7 @@ const isolineSources = computed(() => {
 function sourceRefnoOf(record: ExternalDimensionRecord): string {
   if (mbdDiagnostics.value.sources.length <= 1) return '';
   if (record.mbdSubjectRefno) return record.mbdSubjectRefno;
+  if (record.mbd?.input) return record.mbd.input;
   const prefix = record.id.split(':', 1)[0]!;
   return isolineSources.value.has(prefix) ? prefix : '';
 }
@@ -758,11 +763,10 @@ const mbdRefnoDraft = ref('');
 /** 唯一的 URL 写入口：列表 → `mbd_refno`，空列表则删参数（= 不再显示任何标注）。 */
 function writeMbdRefnos(refnos: readonly string[]): void {
   const url = new URL(window.location.href);
-  const value = formatMbdRefnos(refnos);
-  if (value === null) {
-    url.searchParams.delete('mbd_refno');
-    url.searchParams.set('mbd_auto', '0');
-  } else url.searchParams.set('mbd_refno', value);
+  if (!setMbdInputs(url, refnos)) {
+    emitToast({ level: 'warning', message: '选择集过大，请减少对象后重试。' });
+    return;
+  }
   // #136：面板增删或清空列表属于切换对象集合，分批上限复位回默认前 32 个对象。
   url.searchParams.delete('mbd_limit');
   window.history.pushState({}, '', url);
@@ -862,7 +866,7 @@ const showRefnoDraft = ref('');
 
 function followShowRefnos(): void {
   const url = new URL(window.location.href);
-  for (const key of ['mbd_refno', 'mbd_auto', 'mbd_limit']) url.searchParams.delete(key);
+  for (const key of ['mbd_refno', 'mbd_list', 'mbd_auto', 'mbd_limit']) url.searchParams.delete(key);
   window.history.pushState({}, '', url);
   window.dispatchEvent(new Event('popstate'));
 }
@@ -1289,6 +1293,10 @@ function act(
     <MbdObjectInspection v-model:subject-id="inspectionSubject" :layouts="viewportLayouts" :records="externalRecords" :parent-hidden="hiddenByParentIds"
       :sources="mbdDiagnostics.sources" :location-blocks="locationBlocks" :hidden-ids="hiddenExternalIds" :selected-id="selectedId" @locate="locateExternal" />
     <MbdPersonalPanel v-model:subject-id="inspectionSubject" :selected-id="selectedId" />
+    <MbdReviewPanel :records="externalRecords" :selected-id="selectedId" :layouts="viewportLayouts"
+      :hidden="hiddenExternalIds" :diagnostics="mbdDiagnostics" :mode="mbdDisplayMode"
+      :flat="mbd3dDisabled" :inputs="mbdRefnos"
+      @filter="includedMbdIds = $event" @select="select" />
     <div v-if="recoveryPreview"
       class="m-2 rounded border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
       <div class="font-semibold">发现未保存的尺寸修改</div>

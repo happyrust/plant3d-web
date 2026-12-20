@@ -44,26 +44,40 @@ const readPose = (page: Page): Promise<Pose> => page.evaluate(() => {
   };
 });
 
+// OrbitControls decays per frame. A fixed delay can leave the previous
+// rotation active on software WebGL and contaminate the next drag.
+// 软件渲染低帧率时等待惯性衰减，仍要求连续 5 帧通过同一位姿阈值。
+async function waitForCameraRest(page: Page): Promise<void> {
+  await page.waitForFunction(() => {
+    const viewer = (window as any).__dtxViewer;
+    const q = viewer.camera.quaternion;
+    const p = viewer.camera.position;
+    const t = viewer.controls.target;
+    const state = viewer.__mbdRestProbe;
+    const stable = state && state.q.angleTo(q) < 0.000001
+      && state.p.distanceToSquared(p) < 1e-10
+      && state.t.distanceToSquared(t) < 1e-10;
+    viewer.__mbdRestProbe = {
+      q: q.clone(), p: p.clone(), t: t.clone(), frames: stable ? state.frames + 1 : 0,
+    };
+    if (viewer.__mbdRestProbe.frames < 5) return false;
+    delete viewer.__mbdRestProbe;
+    return true;
+  }, null, { polling: 'raf', timeout: 45_000 });
+}
+
 /** 把相机摆回去。直接摆的相机尺寸层不知道，手动通知一次；再等惯性和布局停下来 */
 async function setPose(page: Page, pose: Pose): Promise<void> {
+  await waitForCameraRest(page);
   await page.evaluate((to) => {
     const w = window as any;
     const viewer = w.__dtxViewer;
-    // 还原相机前先清空上一轮拖动留下的阻尼，避免它混入下一次手势。
-    const controls = viewer.controls;
-    const damping = controls.enableDamping;
-    controls.enableDamping = false;
-    try {
-      controls.update();
-      viewer.camera.position.fromArray(to.pos);
-      controls.target.fromArray(to.target);
-      controls.update();
-    } finally {
-      controls.enableDamping = damping;
-    }
+    viewer.camera.position.fromArray(to.pos);
+    viewer.controls.target.fromArray(to.target);
+    viewer.controls.update();
     w.__viewerContext.dimensionSystem.value.notifyViewerChanged();
   }, pose);
-  await page.waitForTimeout(700);
+  await waitForCameraRest(page);
 }
 
 const sessionPhase = (page: Page): Promise<string> => page.evaluate(() => {
@@ -81,7 +95,7 @@ const selectedDimension = (page: Page): Promise<string | null> => page.evaluate(
 
 /** 场景里选中的构件 */
 const selectedObjects = (page: Page): Promise<string[]> => page.evaluate(
-  () => [...(window as any).__xeokitViewer.__dtxSelection.getSelected()],
+  () => [...((window as any).__xeokitViewer?.__dtxSelection?.getSelected() ?? [])],
 );
 
 /** 长按记下的旋转中心；没有记是 null */
@@ -135,6 +149,7 @@ async function drag(page: Page, rect: Rect, at: Pt, button: Button, delta: [numb
   await page.waitForTimeout(80);
   await page.mouse.move(x, y);
   await page.waitForTimeout(150);
+  await waitForCameraRest(page);
   const before = await readPose(page);
   await page.mouse.down({ button });
   await page.waitForTimeout(60);
@@ -143,7 +158,7 @@ async function drag(page: Page, rect: Rect, at: Pt, button: Button, delta: [numb
     await page.waitForTimeout(24);
   }
   await page.mouse.up({ button });
-  await page.waitForTimeout(700);
+  await waitForCameraRest(page);
   const end = await readPose(page);
   const viewDistance = dist(before.pos, before.target) || 1;
   return {

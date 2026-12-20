@@ -132,6 +132,21 @@ export class ExternalDimensionRegistry {
     return this.hiddenByModel.has(id);
   }
 
+  private mbdIncluded: ReadonlySet<string> | null = null;
+
+  /** 视图筛选独立于用户显隐。来源更新时同步重算，避免刷新时闪出未选中的记录。 */
+  private mbdFilter: ((records: readonly ExternalDimensionRecord[]) => ReadonlySet<string>) | null = null;
+
+  excludedByMbdFilter(id: string): boolean {
+    return this.mbdIncluded !== null && !this.mbdIncluded.has(id) && this.byId.get(id)?.source === 'mbd';
+  }
+
+  setMbdFilter(filter: typeof this.mbdFilter): void {
+    this.mbdFilter = filter;
+    this.mbdIncluded = filter?.(this.recordsBySource.get('mbd') ?? []) ?? null;
+    this.publish();
+  }
+
   private readonly listeners = new Set<ExternalDimensionRegistryListener>();
 
   get snapshot(): ExternalDimensionRegistrySnapshot {
@@ -229,6 +244,7 @@ export class ExternalDimensionRegistry {
     this.parentIds = parentIds;
     this.projectKinds();
     this.recordsBySource = groups;
+    this.mbdIncluded = this.mbdFilter?.(groups.get('mbd') ?? []) ?? null;
     this.refreshModelVisibility();
     this.publish();
   }
@@ -241,6 +257,7 @@ export class ExternalDimensionRegistry {
     if (record.source === 'mbd' && !this.isLayerVisible('mbd')) return '请先开启 MBD 标注';
     if (record.source === 'clearance' && record.pipeRow && !this.isLayerVisible('pipe-row')) return '请先开启排管间距';
     if (!this.listedById.has(id)) return '类别已关闭';
+    if (this.excludedByMbdFilter(id)) return '不在当前核对范围';
     if (this.explicitlyHidden.has(id)) return '已手动隐藏';
     if (this.isHidden(id)) return '主尺寸已隐藏';
     if (this.inspection && record.source === 'mbd' && !this.inspection.has(id)) return '请先退出单独查看';
@@ -326,6 +343,8 @@ export class ExternalDimensionRegistry {
   }
 
   clear(): void {
+    this.mbdFilter = null;
+    this.mbdIncluded = null;
     this.replaceAll([]);
   }
 

@@ -30,8 +30,16 @@ export const MODEL_VERSION_INSPECT_EVENT = 'plant3d:model-version-inspect';
  * 把面板建起来时事件早就过去了。所以请求同时留一份在这里，面板挂载时自己来取。
  */
 let pendingInspectRefno: string | null = null;
+let pendingPlayback = false;
 
-export function requestModelVersionInspect(refno: string): void {
+export function takePendingPlayback(): boolean {
+  const requested = pendingPlayback;
+  pendingPlayback = false;
+  return requested;
+}
+
+export function requestModelVersionInspect(refno: string, replay = false): void {
+  pendingPlayback = replay;
   pendingInspectRefno = refno;
   window.dispatchEvent(new CustomEvent(MODEL_VERSION_INSPECT_EVENT, { detail: { refno } }));
 }
@@ -87,6 +95,7 @@ export function buildModelUnitVersionCompareUrl(
   url.searchParams.set('compare_autorun', '1');
   // 浏览链接带的游标会让面板优先恢复浏览，覆盖本次 A/B 直达请求。
   url.searchParams.delete('cursor');
+  url.searchParams.delete('playback');
   url.searchParams.delete('scope');
   return url.toString();
 }
@@ -324,6 +333,8 @@ export type ModelUnitVersionCompareUnit = {
 
 export type ModelUnitVersionCompareOpenDetail = {
   action: 'open'
+  /** 完整历史回放中不加载当前环境。 */
+  replay?: boolean
   dbnum: number
   /** 单单元：就是那个单元根；多单元（`units`）：查的那个容器节点 */
   unitRefno: string
@@ -471,7 +482,8 @@ export type ModelUnitVersionCompareRuntimeState = {
 export type ModelUnitVersionCompareEventDetail =
   | ModelUnitVersionCompareOpenDetail
   | { action: 'select-history'; refno: string; selected: () => void }
-  | { action: 'focus'; refno: string }
+  /** 属性摘要限定已加载的单元和存在侧，避免定位到环境里的同名对象。 */
+  | { action: 'focus'; refno: string; unitRefno?: string; side?: ModelUnitCompareSide; onMissingGeometry?: () => void }
   | { action: 'close' }
   | { action: 'set-side'; side: ModelUnitCompareSide }
   | { action: 'set-view-mode'; viewMode: ModelUnitCompareViewMode }

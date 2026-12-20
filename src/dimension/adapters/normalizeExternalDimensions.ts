@@ -88,6 +88,21 @@ export type ExternalDimensionRecord = Readonly<{
   chainId?: string;
   /** 求解器给出的链内段序，0 是有效序号。 */
   chainSeq?: number;
+  /** 只读的来源与测量归属。管道 FUNCTION 不参与默认的直段分组。 */
+  mbd?: Readonly<{
+    input: string;
+    subject: string | null;
+    /** 管道主尺寸只有明示的支管主体。不能据此推断测点构件。 */
+    subjectOnlyBranch?: boolean;
+    primitiveIds: readonly string[];
+    object: string | null;
+    members: readonly string[];
+    /** 隐式直管的端点按独立关系反查，不能作为直接测点或独立管段编号。 */
+    tubeEndpoints?: readonly string[];
+    function: string | null;
+    sequence: number | null;
+    companionOf?: string;
+  }>;
   layout: NormalizedDimensionInput | ExplicitLayoutInput;
 }>;
 

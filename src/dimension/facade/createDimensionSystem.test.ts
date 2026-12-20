@@ -533,6 +533,23 @@ describe('createDimensionSystem', () => {
     expect(svg).not.toContain('<text');
   });
 
+  it('exports the latest external filter before the next scheduled paint', async () => {
+    const harness = createHarness();
+    const system = await createdSystem(harness);
+    const record: ExternalDimensionRecord = {
+      source: 'mbd', id: 'ext:1', sourceLabel: 'MBD', role: 'external',
+      layout: { kind: 'linear', id: 'ext:1', role: 'external', labelPinned: false,
+        a: [0, 0, 0], b: [1, 0, 0], placement: { offsetM: 0.2, labelT: 0.5, side: 1 } },
+    };
+    system.replaceExternalSource('mbd', [record]);
+    system.notifyViewerChanged();
+    harness.flush();
+    expect(system.exportSvg()).toContain('data-dimension-id="ext:1"');
+    system.externalRegistry.setMbdFilter(() => new Set());
+    expect(system.exportSvg()).not.toContain('data-dimension-id="ext:1"');
+    system.dispose();
+  });
+
   it('tears down pointer and viewport exactly once', async () => {
     const harness = createHarness();
     const system = await createdSystem(harness);

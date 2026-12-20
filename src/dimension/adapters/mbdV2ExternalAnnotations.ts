@@ -51,6 +51,7 @@ import type {
   ScreenLinePart,
 } from '../kernel/types';
 
+import { toRefnoKey } from '@/utils/refnoKey';
 export type MbdPipeReference =
   | Readonly<{ kind: 'chord'; distanceMm: number }>
   | Readonly<{ kind: 'coincident' | 'unset' | 'ambiguous' }>;
@@ -1466,25 +1467,53 @@ export function mbdV2ToExternalRecords(
       const adjustmentParent = primitive.kind === 'aid_text'
         && (primitive.function === '调整焊附加长度' || primitive.id.includes(':adjustweld:'))
         ? companionHostById.get(primitive.id) : undefined;
-      records.push(!adjustmentParent && !inspection && !pipe3d && textHeightM === undefined && !retiered && mbdFunction === undefined
-        ? record
-        : {
-          ...record,
-          ...(mbdFunction !== undefined ? { mbdFunction } : {}),
-          ...(inspection ? { mbdInspection: inspection } : {}),
-          ...(adjustmentParent ? { adjustmentParent } : {}),
-          layout: {
-            ...layout,
-            ...(floorLabel ? { floorLabel } : {}),
-            ...(chain ? { supportChain: chain } : {}),
-            ...(pipe3d ? { pipe3d } : {}),
-            ...(pipe3d ? { pipeSubject: data.subject?.refno || data.branch_refno } : {}),
-            ...(pipe3d === 'dimension' && attaOnly ? { pipeAttaOnly: true } : {}),
-            ...(pipe3d === 'tag' ? { canGroup: true } : {}),
-            ...(retiered ? { lod } : {}),
-            ...(textHeightM !== undefined ? { textHeightM } : {}),
-          },
-        });
+      const leader = leaderByLabel.get(primitive.id);
+      const sources = [primitive, ...(leader ? [leader] : []), ...(framesByLabel.get(primitive.id) ?? [])];
+      const object = toRefnoKey(primitive.object_refno) || null;
+      // plant-mbd slope_symbol uses the implicit TUBI key for the mark and both legs.
+      // The neighbour refs describe the span. They do not own its geometry.
+      const tubeEndpoints = (data.annotation_type === 'em4_pipe' || data.annotation_type === 'em9_pipe')
+        && (primitive.kind === 'slope_mark' || (primitive.kind === 'aid_line' && primitive.function === '坡度'))
+        && object && /^(?:Head|\d+_\d+)~(?:Tail|\d+_\d+)$/.test(object)
+        ? [...new Set(object.split('~').filter(id => id !== 'Head' && id !== 'Tail'))] : undefined;
+      const members = [...new Set(sources
+        .flatMap(item => [tubeEndpoints && item === primitive ? undefined : item.object_refno, ...(item.node_refnos ?? [])])
+        .map(toRefnoKey).filter(Boolean))];
+      // isodim::segment_node_refnos excludes synthetic endpoints. Never parse
+      // an id or treat the BRAN itself as a measured component.
+      const subjectOnlyBranch = members.length === 0 && primitive.kind === 'linear_dim'
+        && primitive.sub_kind === 'main'
+        && (data.annotation_type === 'em4_pipe' || data.annotation_type === 'em9_pipe')
+        && data.subject?.noun === 'BRAN' && !!toRefnoKey(data.subject.refno);
+      records.push({
+        ...record,
+        mbd: {
+          input: toRefnoKey(data.input_refno),
+          subject: toRefnoKey(data.subject?.refno) || null,
+          primitiveIds: sources.map(item => item.id),
+          object,
+          ...(tubeEndpoints ? { tubeEndpoints } : {}),
+          members,
+          ...(subjectOnlyBranch ? { subjectOnlyBranch: true } : {}),
+          function: primitive.function ?? null,
+          sequence: primitive.chain_seq ?? null,
+          companionOf: companionHostById.get(primitive.id),
+        },
+        ...(mbdFunction !== undefined ? { mbdFunction } : {}),
+        ...(inspection ? { mbdInspection: inspection } : {}),
+        ...(adjustmentParent ? { adjustmentParent } : {}),
+        layout: {
+          ...layout,
+          ...(floorLabel ? { floorLabel } : {}),
+          ...(chain ? { supportChain: chain } : {}),
+          ...(pipe3d ? { pipe3d } : {}),
+          ...(pipe3d ? { pipeSubject: data.subject?.refno || data.branch_refno } : {}),
+          ...(pipe3d === 'dimension' && attaOnly ? { pipeAttaOnly: true } : {}),
+          ...(pipe3d === 'tag' ? { canGroup: true } : {}),
+          ...(retiered ? { lod } : {}),
+          ...(textHeightM !== undefined ? { textHeightM } : {}),
+        },
+      });
     } else {
       // Parse already checked structure, so the arc kinds are the only ones
       // that can fail here (axes collapsing under the transform). Diagnose it

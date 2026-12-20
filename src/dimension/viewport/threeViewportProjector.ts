@@ -15,7 +15,20 @@ function assertPositiveFinite(name: string, value: number): void {
   }
 }
 
+// Overlay updates can rebuild a projector with no camera movement. Only
+// reuse raw layouts for identical matrices and CSS and device pixel scales.
+type ProjectorSnapshot = {
+  view: Matrix4;
+  projection: Matrix4;
+  design: Matrix4;
+  width: number;
+  height: number;
+  dpr: number;
+};
+const lastView = new WeakMap<Camera, ProjectorSnapshot>();
+
 export class ThreeViewportProjector implements ViewportProjector {
+  readonly layoutCacheKey: object;
   readonly widthCssPx: number;
   readonly heightCssPx: number;
   readonly dpr: number;
@@ -27,6 +40,7 @@ export class ThreeViewportProjector implements ViewportProjector {
   private readonly inverseView: Matrix4;
   private readonly projection: Matrix4;
   private readonly inverseProjection: Matrix4;
+  private readonly scratch = new Vector3();
   private readonly designToWorld: Matrix4;
   private readonly worldToDesign: Matrix4;
 
@@ -54,6 +68,26 @@ export class ThreeViewportProjector implements ViewportProjector {
     this.heightCssPx = input.heightCssPx;
     this.dpr = input.dpr;
 
+    const previous = lastView.get(input.camera);
+    if (previous && previous.view.equals(input.camera.matrixWorld)
+      && previous.projection.equals(input.camera.projectionMatrix)
+      && previous.design.equals(this.designToWorld)
+      && previous.width === this.widthCssPx && previous.height === this.heightCssPx
+      && previous.dpr === this.dpr) {
+      this.layoutCacheKey = previous;
+    } else {
+      const snapshot = {
+        view: this.inverseView,
+        projection: this.projection,
+        design: this.designToWorld,
+        width: this.widthCssPx,
+        height: this.heightCssPx,
+        dpr: this.dpr,
+      };
+      lastView.set(input.camera, snapshot);
+      this.layoutCacheKey = snapshot;
+    }
+
     const worldToDesignDirection = new Matrix3().setFromMatrix4(this.worldToDesign);
     const elements = this.inverseView.elements;
     const toDesignDirection = (vector: Vector3): Vec3 =>
@@ -72,7 +106,7 @@ export class ThreeViewportProjector implements ViewportProjector {
   }
 
   project(point: Vec3): Readonly<{ x: number; y: number; depth: number }> {
-    const projected = new Vector3(...point)
+    const projected = this.scratch.set(point[0], point[1], point[2])
       .applyMatrix4(this.designToWorld)
       .applyMatrix4(this.view)
       .applyMatrix4(this.projection);
@@ -84,7 +118,7 @@ export class ThreeViewportProjector implements ViewportProjector {
   }
 
   unproject(point: Readonly<{ x: number; y: number; depth: number }>): Vec3 {
-    const design = new Vector3(
+    const design = this.scratch.set(
       (point.x / this.widthCssPx) * 2 - 1,
       1 - (point.y / this.heightCssPx) * 2,
       point.depth,
