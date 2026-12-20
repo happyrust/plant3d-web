@@ -17,6 +17,8 @@ import type { PipeRowMember } from '../domain/pipeRowGeometry';
 import type { DTXLayer } from '@/utils/three/dtx/DTXLayer';
 
 import { genModelV1SpatialCenterline } from '@/api/genModelV1Api';
+import DimensionVisibility from '@/components/tools/DimensionVisibility.vue';
+import MbdKindFilter from '@/components/tools/MbdKindFilter.vue';
 import { dtxLoaderRevision, findOwnerBranRefnoAcrossAllDbnos, findNounByRefnoAcrossAllDbnos,
   sceneTubeObjects, isDtxTubeSegmentHidden } from '@/composables/useDbnoInstancesDtxLoader';
 import { getModelTreeInstance } from '@/composables/useModelTreeStore';
@@ -40,7 +42,7 @@ const active = ref(''), isolated = ref(''), notice = ref('');
 const maxAdjacent = ref(1000), minCommon = ref(300);
 const busy = ref(false), follow = ref(false), collapsed = ref(false);
 const metric = ref<Metric>('gap');
-const show = ref(true), only = ref(false);
+const only = ref(false);
 const hidden = ref(new Set<string>());
 // 面板内，本轮保留的尺寸仍受当前范围控制。关闭面板后由原测量记录接管。
 const retained = shallowRef<ReadonlySet<string>>(new Set());
@@ -313,7 +315,7 @@ watch(follow, enabled => {
   if (!enabled && kind.value === 'scene') clearTimeout(pending);
 });
 const preview = computed(() => {
-  const visible = (key: string) => show.value && !hidden.value.has(key)
+  const visible = (key: string) => !hidden.value.has(key)
     && (!isolated.value || key === isolated.value)
     && (!only.value || key === (active.value || firstReady.value));
   const distant = new Set([...compact.value].filter(key => active.value !== key));
@@ -389,10 +391,13 @@ onBeforeUnmount(() => {
             {{ {gap:'管壁间隔',center:'中心距',both:'同时显示'}[mode] }}
           </button>
         </div>
-        <div class="m-row">
-          <label class="m-check"><input v-model="show" type="checkbox" />显示尺寸</label>
+        <DimensionVisibility>
           <label class="m-check"><input v-model="only" type="checkbox" />仅显示当前排</label>
-        </div>
+        </DimensionVisibility>
+        <details class="m-inline-fold" data-testid="pipe-row-mbd-kinds">
+          <summary>MBD 分类设置</summary>
+          <MbdKindFilter />
+        </details>
         <details class="m-inline-fold">
           <summary>识别参数</summary>
           <label class="m-field">相邻上限 mm<input v-model.number.lazy="maxAdjacent" type="number" min="1" /></label>

@@ -138,3 +138,37 @@ describe('ExternalDimensionRegistry', () => {
     expect(listener).toHaveBeenCalledTimes(3);
   });
 });
+
+describe('三维标注分类开关', () => {
+  it('对已有记录、重载记录和后到的摘要同时生效，保留逐条隐藏和普通净距', () => {
+    const registry = new ExternalDimensionRegistry();
+    const row = { ...external('row', 'bran-clearance'), source: 'clearance' as const, pipeRow: true };
+    const normal = { ...external('normal', 'bran-clearance'), source: 'clearance' as const };
+    const mbd = external('length', 'mbd');
+    const angle = external('angle', 'mbd');
+    registry.replaceAll([mbd, angle, row, normal]);
+    registry.setHidden('angle', true);
+    const ids = () => registry.snapshot.visibleRecords.map(r => r.id).sort();
+    expect(ids()).toEqual(['length', 'normal', 'row']);
+    const listener = vi.fn();
+    registry.subscribe(listener);
+    registry.setLayerVisible('mbd', false);
+    registry.setLayerVisible('mbd', false);
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(ids()).toEqual(['normal', 'row']);
+    expect(registry.visibleRecord('length')).toBeUndefined();
+    registry.setLayerVisible('pipe-row', false);
+    const summary = { ...row, id: 'summary', category: 'annotation' as const };
+    registry.replaceSource('clearance', [row, normal, summary]);
+    registry.replaceSource('mbd', [mbd, angle, external('slope', 'mbd')]);
+    expect(ids()).toEqual(['normal']);
+    expect(registry.visibleRecord('summary')).toBeUndefined();
+    expect(registry.snapshot.hiddenIds).toEqual(new Set(['angle']));
+    registry.setLayerVisible('mbd', true);
+    expect(ids()).toEqual(['length', 'normal', 'slope']);
+    registry.setLayerVisible('pipe-row', true);
+    expect(ids()).toEqual(['length', 'normal', 'row', 'slope', 'summary']);
+    expect(registry.visibleRecord('row')).toBe(row);
+    expect(registry.visibleRecord('angle')).toBeUndefined();
+  });
+});

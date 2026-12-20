@@ -41,6 +41,8 @@ export type ExternalLayoutAuthority = 'solver' | 'screen';
 export type ExternalDimensionRecord = Readonly<{
   id: string;
   source: ExternalDimensionSource;
+  /** 连排读数、关键点和远景摘要共用显隐，普通净距不受影响。 */
+  pipeRow?: boolean;
   sourceLabel: string;
   role: Exclude<DimensionSemanticRole, 'normal'>;
   /** Omitted means 'dimension' (pre-existing records are all dimensions). */
