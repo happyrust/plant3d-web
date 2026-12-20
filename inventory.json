@@ -1,0 +1,218 @@
+{
+  "project": "AvevaMarineSample / ALL",
+  "dbs": [
+    {
+      "dbnum": 1112,
+      "branch_count": 0
+    },
+    {
+      "dbnum": 6003,
+      "branch_count": 0
+    },
+    {
+      "dbnum": 7009,
+      "branch_count": 0
+    },
+    {
+      "dbnum": 7011,
+      "branch_count": 0
+    },
+    {
+      "dbnum": 7015,
+      "branch_count": 47
+    },
+    {
+      "dbnum": 7022,
+      "branch_count": 0
+    },
+    {
+      "dbnum": 7027,
+      "branch_count": 0
+    },
+    {
+      "dbnum": 7048,
+      "branch_count": 0
+    },
+    {
+      "dbnum": 7321,
+      "branch_count": 44
+    },
+    {
+      "dbnum": 7324,
+      "branch_count": 0
+    },
+    {
+      "dbnum": 7326,
+      "branch_count": 0
+    },
+    {
+      "dbnum": 7327,
+      "branch_count": 0
+    },
+    {
+      "dbnum": 7329,
+      "branch_count": 0
+    },
+    {
+      "dbnum": 7330,
+      "branch_count": 0
+    },
+    {
+      "dbnum": 7331,
+      "branch_count": 0
+    },
+    {
+      "dbnum": 7332,
+      "branch_count": 0
+    },
+    {
+      "dbnum": 7333,
+      "branch_count": 0
+    },
+    {
+      "dbnum": 7334,
+      "branch_count": 0
+    },
+    {
+      "dbnum": 7350,
+      "branch_count": 0
+    },
+    {
+      "dbnum": 7352,
+      "branch_count": 0
+    },
+    {
+      "dbnum": 7353,
+      "branch_count": 0
+    },
+    {
+      "dbnum": 7354,
+      "branch_count": 0
+    },
+    {
+      "dbnum": 7356,
+      "branch_count": 0
+    },
+    {
+      "dbnum": 7741,
+      "branch_count": 0
+    },
+    {
+      "dbnum": 7997,
+      "branch_count": 829
+    },
+    {
+      "dbnum": 7998,
+      "branch_count": 1
+    },
+    {
+      "dbnum": 7999,
+      "branch_count": 1255
+    },
+    {
+      "dbnum": 8000,
+      "branch_count": 557
+    },
+    {
+      "dbnum": 250705,
+      "branch_count": 0
+    }
+  ],
+  "brans": 2733,
+  "valid_centerlines": 2506,
+  "unprocessable_422": 227,
+  "longest": 81,
+  "scope": "以下分类来自主样例 100 m 内已入树的目标，不能外推全项目",
+  "classes": [
+    {
+      "noun": "FLOOR",
+      "spec": 0,
+      "count": 98
+    },
+    {
+      "noun": "FLOOR",
+      "spec": 5,
+      "count": 174
+    },
+    {
+      "noun": "GENSEC",
+      "spec": 0,
+      "count": 403
+    },
+    {
+      "noun": "GWALL",
+      "spec": 0,
+      "count": 116
+    },
+    {
+      "noun": "GWALL",
+      "spec": 5,
+      "count": 136
+    },
+    {
+      "noun": "PANE",
+      "spec": 0,
+      "count": 3607
+    },
+    {
+      "noun": "PANE",
+      "spec": 1,
+      "count": 541
+    },
+    {
+      "noun": "PANE",
+      "spec": 3,
+      "count": 6
+    },
+    {
+      "noun": "PANE",
+      "spec": 5,
+      "count": 4600
+    },
+    {
+      "noun": "SCTN",
+      "spec": 0,
+      "count": 824
+    },
+    {
+      "noun": "SCTN",
+      "spec": 1,
+      "count": 623
+    },
+    {
+      "noun": "SCTN",
+      "spec": 2,
+      "count": 1981
+    },
+    {
+      "noun": "SCTN",
+      "spec": 3,
+      "count": 184
+    },
+    {
+      "noun": "SCTN",
+      "spec": 4,
+      "count": 1156
+    },
+    {
+      "noun": "STWALL",
+      "spec": 0,
+      "count": 157
+    },
+    {
+      "noun": "STWALL",
+      "spec": 5,
+      "count": 87
+    },
+    {
+      "noun": "WALL",
+      "spec": 0,
+      "count": 23
+    },
+    {
+      "noun": "WALL",
+      "spec": 5,
+      "count": 39
+    }
+  ]
+}

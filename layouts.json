@@ -1,0 +1,256 @@
+{
+  "units": "CSS px",
+  "scope": "Web · 智能或当前管段 · 稳定视图，全部显示不折叠，不计入零重叠验收",
+  "count": "可见沿线文字数",
+  "folded": "被折叠的标注数",
+  "overlaps": "沿线文字框相交对数",
+  "other": "与其他尺寸文字框相交对数",
+  "arrows": "落入文字框内的箭头线端点数",
+  "views": {
+    "new-smart": {
+      "count": 17,
+      "folded": 11,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "new-civil": {
+      "count": 12,
+      "folded": 1,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "new-current": {
+      "count": 4,
+      "folded": 0,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "new-wall-detail": {
+      "count": 4,
+      "folded": 0,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "new-pending": {
+      "count": 4,
+      "folded": 0,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "new-skipped": {
+      "count": 4,
+      "folded": 0,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "new-slab": {
+      "count": 4,
+      "folded": 0,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "new-column": {
+      "count": 1,
+      "folded": 1,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "new-beam": {
+      "count": 1,
+      "folded": 0,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "long-smart": {
+      "count": 28,
+      "folded": 29,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "long-wall-smart": {
+      "count": 13,
+      "folded": 0,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "long-narrow": {
+      "count": 23,
+      "folded": 34,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "long-list": {
+      "count": 23,
+      "folded": 34,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "long-focus": {
+      "count": 5,
+      "folded": 53,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "long-segment": {
+      "count": 1,
+      "folded": 0,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "long-after-clear": {
+      "count": 0,
+      "folded": 0,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "angle-top-standard": {
+      "count": 14,
+      "folded": 10,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "angle-top-near": {
+      "count": 14,
+      "folded": 10,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "angle-top-far": {
+      "count": 16,
+      "folded": 8,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "angle-front-standard": {
+      "count": 22,
+      "folded": 6,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "angle-front-near": {
+      "count": 19,
+      "folded": 9,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "angle-front-far": {
+      "count": 25,
+      "folded": 3,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "angle-right-standard": {
+      "count": 22,
+      "folded": 6,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "angle-right-near": {
+      "count": 22,
+      "folded": 6,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "angle-right-far": {
+      "count": 23,
+      "folded": 5,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "angle-left-standard": {
+      "count": 22,
+      "folded": 6,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "angle-left-near": {
+      "count": 21,
+      "folded": 7,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "angle-left-far": {
+      "count": 21,
+      "folded": 7,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "angle-iso-standard": {
+      "count": 18,
+      "folded": 10,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "angle-iso-near": {
+      "count": 17,
+      "folded": 11,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "angle-iso-far": {
+      "count": 19,
+      "folded": 9,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "angle-alt-standard": {
+      "count": 20,
+      "folded": 8,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "angle-alt-near": {
+      "count": 19,
+      "folded": 9,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "angle-alt-far": {
+      "count": 20,
+      "folded": 8,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    },
+    "angle-narrow": {
+      "count": 13,
+      "folded": 15,
+      "overlaps": 0,
+      "other": 0,
+      "arrows": 0
+    }
+  }
+}

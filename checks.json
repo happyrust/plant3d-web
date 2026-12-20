@@ -1,0 +1,56 @@
+{
+  "revisions": {
+    "gen-model": "47dc4f46f",
+    "plant3d-web": "a0907880",
+    "plant-ui": "0e5e4442"
+  },
+  "samples": {
+    "24384_22726": {
+      "segments": 9,
+      "rows": 63,
+      "truncated": false
+    },
+    "24384_22736": {
+      "segments": 3,
+      "rows": 21,
+      "truncated": false
+    },
+    "24383_75298": {
+      "segments": 5,
+      "rows": 40,
+      "truncated": false
+    },
+    "24381_146830": {
+      "segments": 15,
+      "rows": 19,
+      "truncated": false
+    },
+    "24381_105860": {
+      "segments": 81,
+      "rows": 277,
+      "truncated": false
+    }
+  },
+  "ams_segment_and_endpoint_comparisons": 420,
+  "independent_repeated_mesh_tests": [
+    {
+      "segments": 100,
+      "pairs": 300,
+      "ms": 137
+    },
+    {
+      "segments": 200,
+      "pairs": 600,
+      "ms": 459
+    },
+    {
+      "segments": 500,
+      "pairs": 1500,
+      "ms": 1233
+    }
+  ],
+  "web_tests": 444,
+  "desktop_library_tests": 609,
+  "rust_server_and_geometry_tests": 70,
+  "skipped_other_tests": 3
+}
