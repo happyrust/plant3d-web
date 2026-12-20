@@ -965,3 +965,17 @@ describe('tag obstacles', () => {
     expect(collectTagObstacles([strokes], [], projector, source)).toEqual({});
   });
 });
+
+it('跨端分支名样例按靠近相机的管端恢复', async () => {
+  const { leader } = (await import('@/fixtures/lod.json')).default;
+  const tag: ExplicitTagInput = { style: 'pill', lines: [{ text: leader.text }], target: [0, 0, 0] };
+  const name: ExplicitLayoutInput = {
+    ...input, labelAnchor: [0, 7.2, 0], textHeightM: leader.heightMm / 1000, tag,
+    lod: { tier: 'detail' }, pipe3d: 'tag',
+  };
+  const far = context(1000 / leader.mmPerPixel);
+  const near = { ...far, projector: { ...far.projector, worldPerPixelAt(p: Vec3) {
+    return (p[1] === 0 ? leader.targetMmPerPixel : leader.mmPerPixel) / 1000;
+  } } };
+  expect(glyphs(layoutTagBillboard(name, tag, near)).map(g => g.text)).toEqual([leader.text]);
+});

@@ -3314,7 +3314,7 @@ onUnmounted(() => {
 
 function syncMbdExternalDimensions(
   system: DimensionSystem,
-  options?: Readonly<{ latestRefresh?: MbdLatestRefreshInput; modelVisibilityChanged?: boolean }>,
+  options?: Readonly<{ latestRefresh?: MbdLatestRefreshInput; modelVisibilityChanged?: boolean; locationChanged?: boolean }>,
 ): Promise<void> {
   return mbdExternalSync.sync(system, {
     isCancelled: () => dimensionSystem !== system || dimensionMountDisposed,
@@ -3398,7 +3398,7 @@ function handleMbdLocationChange(): void {
   // 几何先于标注：不受 dimensionSystem 是否就绪影响。
   showRefnoLocationHandler.value?.();
   if (!dimensionSystem) return;
-  void syncMbdExternalDimensions(dimensionSystem);
+  void syncMbdExternalDimensions(dimensionSystem, { locationChanged: true });
 }
 
 async function initializeDimensionViewport(): Promise<void> {

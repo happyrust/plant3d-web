@@ -929,3 +929,16 @@ it('places a slope beside its shaft with an external leader in a shallow viewpor
   expect(batch.hitIndex.hitTest([b.x + b.width / 2, b.y + b.height / 2], 0)?.dimensionId).toBe('slope');
   expect(reprojectLayouts([result], narrow).layouts[0]!.primitives).toEqual(result.primitives);
 });
+
+it('跨端 LOD 样例中仅有的短主尺寸能恢复为可读数值', async () => {
+  const { short } = (await import('@/fixtures/lod.json')).default;
+  const half = short.lengthMm / 2000;
+  const input: ExplicitLayoutInput = {
+    ...note('only', [0, 0.02, 0]), formattedLabel: short.text, textHeightM: short.heightMm / 1000,
+    pipeSubject: 'p', pipe3d: 'dimension', lod: { tier: 'primary', hideShort: true },
+    dimension3d: { from: [-half, 0, 0], to: [half, 0, 0], direction: [0, 1, 0], row: 0, surfaceM: 0 },
+  };
+  const context = { ...ctx, projector: createTestProjector(1000 / short.mmPerPixel) };
+  const result = layoutViewport([input], context, new Map()).layouts[0]!;
+  expect(result.primitives.find(p => p.kind === 'glyph-run')?.text).toBe(short.text);
+});
