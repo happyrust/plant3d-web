@@ -237,7 +237,8 @@ export function clearanceRecordsToExternalDimensions(
     const snapshot = record.snapshot;
     const pairKey = pipeRowPairKey(record);
     if (!readings.included(record)) {
-      skipped.push({ id, reason: 'Pipe-row center distance is drawn only when both metrics are shown' });
+      skipped.push({ id, reason: metric === 'center' ? 'Pipe-row gap is hidden in center-only mode'
+        : 'Pipe-row center distance is drawn only when both metrics are shown' });
       continue;
     }
     if (!snapshot) {
@@ -319,7 +320,8 @@ export function clearanceRecordsToExternalDimensions(
         labelPinned: false,
         textHalo: true,
         authoritativeText: pairKey && metric !== 'center' && readings.missing(pairKey)
-          ? readingStatus(gapByPair.get(pairKey)!) + '缺外径 · 中心距 ' + clearanceDimensionText(record)
+          ? (readingStatus(record) || readingStatus(gapByPair.get(pairKey)!)) + '缺外径 · 中心距 '
+            + formatMillimetres(snapshot.distanceM)
           : clearanceDimensionText(record),
         a,
         b,

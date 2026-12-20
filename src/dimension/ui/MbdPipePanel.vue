@@ -135,7 +135,7 @@ function blocked(id: string) {
 
 function state(record: ExternalDimensionRecord) {
   const reasonText = blocked(record.id);
-  if (reasonText && !hidden.value.has(record.id)) return reasonText;
+  if (reasonText && reasonText !== '已手动隐藏') return reasonText;
   if (hidden.value.has(record.id)) return '已隐藏';
   if (props.isolated && props.isolated !== record.mbdSubjectRefno) return '切换定位';
   const reason = reasons.value.get(record.id);

@@ -9,7 +9,7 @@ type Scene = typeof window & {
     getVisibleObjectIds(): string[];
     setObjectsVisible(ids: string[], value: boolean): void;
   };
-  __viewerContext: { dimensionSystem: { value: Pick<DimensionSystem, 'viewport'> } };
+  __viewerContext: { dimensionSystem: { value: Pick<DimensionSystem, 'viewport' | 'exportSvg'> } };
 };
 
 test.skip(process.env.PIPE_DISTANCE_LIVE_AMS !== '1', '需要 AvevaMarineSample 的真实模型');
@@ -114,8 +114,11 @@ test('四根同排只标三处相邻间隔', async ({ page }, testInfo) => {
 
 test('排管间距与 MBD 可分别勾选，切换显隐不重测，重新打开沿用勾选', async ({ page }, testInfo) => {
   let reads = 0;
+  let mbdRequests = 0;
   page.on('request', request => {
-    if (new URL(request.url()).pathname.endsWith('/spatial/centerline')) reads++;
+    const path = new URL(request.url()).pathname;
+    if (/\/api\/mbd\/v2\/(?:objects?|pipe)(?:\/|$)/.test(path)) mbdRequests++;
+    if (path.endsWith('/spatial/centerline')) reads++;
   });
   const panel = await openRows(page, ['24383_66551', '24383_66735', '24383_66741', '24383_66534']);
   await expect(panel).toContainText('1 排 · 3 处间隔', modelReady);
@@ -152,6 +155,7 @@ test('排管间距与 MBD 可分别勾选，切换显隐不重测，重新打开
     }, before);
   }, { intervals: [250, 350, 500] }).toBe(true);
   const initial = reads;
+  const initialMbd = mbdRequests;
   const capture = async (name: string) => {
     const clip = await page.evaluate(async () => {
       const viewer = (window as Scene & { __dtxViewer: { canvas: HTMLCanvasElement } }).__dtxViewer;
@@ -200,7 +204,50 @@ test('排管间距与 MBD 可分别勾选，切换显隐不重测，重新打开
   await expect.poll(visibleLengths, modelReady).toBeGreaterThan(0);
   await expect.poll(layers, modelReady).toEqual({ hasMbd: true, gaps });
   await capture('mbd-kinds');
+  // 通过真实注册表执行单条隐藏，再从 UI 关闭、恢复类别。
+  const hiddenLengthId = await page.evaluate(() => {
+    const { viewport } = (window as Scene).__viewerContext.dimensionSystem.value;
+    const registry = viewport.externalRegistry;
+    const row = viewport.getLayouts().find(layout => {
+      const rec = registry.visibleRecord(layout.dimensionId);
+      return rec?.source === 'mbd' && rec.mbdKind === 'linear_dim' && layout.labelBounds?.width;
+    });
+    if (!row) throw new Error('未找到可见的 MBD 长度尺寸');
+    registry.setHidden(row.dimensionId, true);
+    return row.dimensionId;
+  });
+  const hiddenState = () => page.evaluate(id => {
+    const { viewport, exportSvg } = (window as Scene).__viewerContext.dimensionSystem.value;
+    const registry = viewport.externalRegistry;
+    const svg = new DOMParser().parseFromString(exportSvg(), 'image/svg+xml');
+    const exported = [...svg.querySelectorAll('[data-dimension-id]')].some(item =>
+      item.getAttribute('data-dimension-id') === id && item.childElementCount > 0);
+    return {
+      exported,
+      known: registry.snapshot.records.some(record => record.id === id),
+      hidden: registry.isHidden(id),
+      drawn: viewport.getLayouts().some(layout => layout.dimensionId === id && !!layout.primitives.length),
+      pickable: !!registry.visibleRecord(id),
+    };
+  }, hiddenLengthId);
+  const suppressed = { known: true, hidden: true, drawn: false, pickable: false, exported: false };
+  await expect.poll(hiddenState).toEqual(suppressed);
+  await length.uncheck();
+  await expect.poll(visibleLengths).toBe(0);
+  await length.check();
+  await expect.poll(visibleLengths).toBeGreaterThan(0);
+  await expect.poll(hiddenState).toEqual(suppressed);
+  await expect.poll(layers).toEqual({ hasMbd: true, gaps });
+  await capture('hidden-after-kind-roundtrip');
+  await page.evaluate(id => (window as Scene).__viewerContext.dimensionSystem.value.viewport.externalRegistry.setHidden(id, false),
+    hiddenLengthId);
+  await expect.poll(hiddenState).toEqual({ known: true, hidden: false, drawn: true, pickable: true, exported: true });
   expect(reads).toBe(initial);
+  expect(mbdRequests).toBe(initialMbd);
+  console.log('分类与显隐新增请求', JSON.stringify({ centerline: reads - initial, mbd: mbdRequests - initialMbd, initialMbd }));
+  await testInfo.attach('显隐与分类切换期间新增请求', { body: JSON.stringify({
+    centerline: reads - initial, mbd: mbdRequests - initialMbd, initialMbd,
+  }), contentType: 'application/json' });
   await panel.getByRole('button', { name: '保留此排', exact: true }).first().click();
   await rows.uncheck();
   await panel.getByTitle('关闭排管标注').click();

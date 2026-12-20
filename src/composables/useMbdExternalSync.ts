@@ -291,8 +291,9 @@ export function createMbdExternalSync(
   const filterNotes = (target: MbdExternalSyncTarget, notes: readonly string[]): string[] => {
     const plain = notes.filter(note => !note.startsWith('mbd_kinds='));
     const filter = readMbdKinds(deps.getSearch());
+    if (!filter) return plain;
     const snapshot = target.externalRegistry?.snapshot;
-    if (filter && snapshot) {
+    if (snapshot) {
       const total = snapshot.records.filter(r => r.source === 'mbd').length;
       const shown = snapshot.listedRecords.filter(r => r.source === 'mbd').length;
       plain.push(`mbd_kinds=${[...filter].join(',')}：类别筛选匹配 ${shown}/${total} 个图元`);
@@ -424,7 +425,7 @@ export function createMbdExternalSync(
       const params = new URLSearchParams(search);
       const requestedRefnos = parseMbdRefnos(search, deps.getModelRefnos?.());
       const filter = readMbdKinds(search);
-      const kinds = filter ? [...filter].sort().join(',') : '';
+      const kinds = params.get('mbd_kinds') ?? '';
       params.delete('mbd_kinds');
       const scope = JSON.stringify(deps.scope?.() ?? null);
       const key = JSON.stringify([params.toString(), requestedRefnos, scope]);

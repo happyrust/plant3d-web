@@ -193,12 +193,18 @@ function face() {
     if (!restore.value) status.value = '无法确定当前尺寸的标注平面。';
   }
 }
+const fitBlocked = computed(() => current.value.length > 0 && current.value.every(row =>
+  !!props.locationBlocks?.has(row.record.id) || hidden.value.has(row.record.id)));
+
 function fit() {
+  if (!viewer.dimensionSystem.value?.focusMbdSubject?.(subject.value)) {
+    status.value = '当前对象没有可定位的可见标注。';
+    return;
+  }
   release();
   system.value?.viewport.setSelection(null);
   restore.value = null;
-  status.value = viewer.dimensionSystem.value?.focusMbdSubject?.(subject.value)
-    ? '' : '当前对象没有可定位的可见标注。';
+  status.value = '';
 }
 </script>
 
@@ -212,7 +218,7 @@ function fit() {
         <select :value="subject" aria-label="核对对象" @change="requested = ($event.target as HTMLSelectElement).value">
           <option v-for="[id, type] in subjects" :key="id" :value="id">{{ mbdAnnotationTypeLabel(type) }} · {{ id }}</option>
         </select>
-        <button type="button" @click="fit">定位整套</button>
+        <button type="button" :disabled="fitBlocked" @click="fit">定位整套</button>
       </div>
       <p v-for="message in warnings" :key="message" class="warning">{{ message }}</p>
       <div class="categories" aria-label="功能分类">
@@ -276,7 +282,7 @@ function fit() {
         <button v-for="row in filtered.slice(0,limit)" :key="row.record.id" type="button" class="row"
           :data-inspect-id="row.record.id" :title="locationBlocks?.get(row.record.id)" :disabled="hidden.has(row.record.id) || locationBlocks?.has(row.record.id)"
           :aria-current="row.record.id === selectedId ? 'true' : undefined"
-          @mouseenter="viewer.dimensionSystem.value?.viewport.setHover?.(row.record.id)"
+          @mouseenter="!locationBlocks?.has(row.record.id) && viewer.dimensionSystem.value?.viewport.setHover?.(row.record.id)"
           @mouseleave="viewer.dimensionSystem.value?.viewport.setHover?.(null)"
           @click="locate(row)">
           <span>{{ row.face ? row.face + ' 面 · ' : '' }}{{ row.axis || row.name }}

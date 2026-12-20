@@ -52,6 +52,7 @@ export class ExternalDimensionRegistry {
       return;
     }
     const listed = new Map<string, ExternalDimensionRecord>();
+    const subjectsWithGeometry = new Set<string>();
     for (const [id, record] of this.byId) {
       if (record.source !== 'mbd') {
         listed.set(id, record);
@@ -60,11 +61,20 @@ export class ExternalDimensionRegistry {
       const parent = this.byId.get(this.parentIds.get(id) ?? '');
       if (!this.kinds.has(record.mbdKind ?? '') || (parent?.mbdKind && !this.kinds.has(parent.mbdKind))) continue;
       if (record.mbdPipe && !record.pipeUnrestricted) {
+        if (record.mbdSubjectRefno && 'pipe3d' in record.layout && record.layout.pipe3d) {
+          subjectsWithGeometry.add(record.mbdSubjectRefno);
+        }
         listed.set(id, { ...record, pipeFiltered: true });
       } else if ('flatPipe' in record.layout && record.layout.flatPipe) {
         const { flatPipe: _flat, ...layout } = record.layout;
         listed.set(id, { ...record, layout });
       } else listed.set(id, record);
+    }
+    // 只剩辅助图元的管道包仍属于原支管，不能随类别切换丢掉隔离与聚焦。
+    for (const [id, record] of listed) {
+      if (record.pipeFiltered && record.mbdSubjectRefno && !subjectsWithGeometry.has(record.mbdSubjectRefno)) {
+        listed.set(id, { ...record, pipeAuxiliary: true });
+      }
     }
     this.listedById = listed;
   }

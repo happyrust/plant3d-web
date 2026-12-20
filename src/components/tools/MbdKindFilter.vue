@@ -30,6 +30,7 @@ function setMbdKindShown(kind: string, shown: boolean): void {
 }
 
 function showOnlyMbdKind(kind: MbdPrimitive['kind']): void {
+  if (mbdKindFilter.value?.size === 1 && mbdKindFilter.value.has(kind)) return;
   writeMbdKinds([kind]);
 }
 
