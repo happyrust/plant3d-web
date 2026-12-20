@@ -10,7 +10,12 @@
       {{ spatialCompute.persistenceError.value }}
       <button type="button" @click="spatialCompute.persistRecords()">重试保存</button>
     </div>
-    <form class="m-section" @submit.prevent="runComputeScenario">
+    <div class="m-actions m-section">
+      <button :aria-pressed="!along" @click="along = false">整管净距</button>
+      <button data-testid="along-mode" :aria-pressed="along" @click="enterAlong">沿线自动测量</button>
+    </div>
+    <AlongRoutePanel v-if="along" />
+    <form v-if="!along" class="m-section" @submit.prevent="runComputeScenario">
       <div class="m-field">
         <label for="bran-source">管道编号</label>
         <div class="m-input">
@@ -110,11 +115,11 @@
       <p v-if="computeState.error" class="m-error" role="alert">{{ computeState.error }}</p>
     </form>
 
-    <InsulationPanel :branches="[computeState.suppoRefno]" :radius="Number(computeState.searchRadius || 5000)"
+    <InsulationPanel v-if="!along" :branches="[computeState.suppoRefno]" :radius="Number(computeState.searchRadius || 5000)"
       :structure="{ category: computeState.structureCategory, nouns: computeState.targetNouns,
                     exclude: computeState.excludeNouns, angle: Number(computeState.structuralAngleDeg || 5) }"
       :displayed="true" />
-    <div class="m-section" data-testid="bran-inspect-block">
+    <div v-if="!along" class="m-section" data-testid="bran-inspect-block">
       <div class="m-actions">
         <button type="button"
           :disabled="(conditionsChanged || !computeState.annotationCandidates.length) && !branInspectMode"
@@ -166,17 +171,17 @@
       </div>
     </div>
 
-    <div class="m-heading">
+    <div v-if="!along" class="m-heading">
       <span>净距结果 {{ computeState.resultRows.length }} 项</span>
       <span v-if="computeState.queriedSourceRefno" class="m-subtle">
         管道 {{ computeState.queriedSourceRefno }}
         <template v-if="computeState.queriedRadius !== null"> · 半径 {{ computeState.queriedRadius }} mm</template>
       </span>
     </div>
-    <p v-if="computeState.queriedSourceRefno && conditionsChanged" class="m-section m-warning" role="status">
+    <p v-if="!along && computeState.queriedSourceRefno && conditionsChanged" class="m-section m-warning" role="status">
       {{ sourceChanged ? '编号或半径已变，请重新计算。' : '查询条件已变，请重新计算。' }}
     </p>
-    <div v-if="computeState.nounFacets.length" class="m-section" data-testid="bran-noun-facet">
+    <div v-if="!along && computeState.nounFacets.length" class="m-section" data-testid="bran-noun-facet">
       <div class="m-row m-between">
         <details class="m-inline-fold">
           <summary>
@@ -244,16 +249,16 @@
         其他构件仍可能相交。
       </p>
     </div>
-    <div v-if="displayWarnings.length" class="m-section m-warning" data-testid="clearance-warnings">
+    <div v-if="!along && displayWarnings.length" class="m-section m-warning" data-testid="clearance-warnings">
       <p v-for="label in warningSummary.degraded" :key="label" data-testid="clearance-degraded-warning">
         降级：{{ label }}
       </p>
       <p v-for="warning in warningSummary.other" :key="warning">{{ warning }}</p>
     </div>
-    <div v-if="computeState.refiningKeys.length" class="m-section" data-testid="bran-refining-notice" role="status">
+    <div v-if="!along && computeState.refiningKeys.length" class="m-section" data-testid="bran-refining-notice" role="status">
       正在精算 {{ computeState.refiningKeys.length }} 项净距…
     </div>
-    <div v-for="(row, idx) in computeState.resultRows"
+    <div v-for="(row, idx) in along ? [] : computeState.resultRows"
       :key="row.candidateKey ?? idx"
       class="m-result"
       data-testid="bran-result-row"
@@ -311,7 +316,7 @@
         </button>
       </div>
     </div>
-    <div v-if="!computeState.resultRows.length && !computeState.error && !computeState.loading"
+    <div v-if="!along && !computeState.resultRows.length && !computeState.error && !computeState.loading"
       class="m-section m-help">
       {{
         computeState.nounFacets.length
@@ -328,6 +333,8 @@
 import { computed, onUnmounted, ref, watch } from 'vue';
 
 import { ArrowRight, Check, Loader2 } from 'lucide-vue-next';
+
+import { AlongRoutePanel } from './alongRouteView';
 
 import type { SpatialComputeResultRow } from '@/composables/useSpatialCompute';
 
@@ -387,6 +394,14 @@ const {
 // 与 useSelectionStore 同理必须在 setup 期取一次复用，事件处理器里再 import+调会在单例未建时抛注入错。
 const spatialQuery = useSpatialQuery();
 const clearanceStore = useClearanceStore();
+
+const along = ref(false);
+function enterAlong() {
+  if (along.value) return;
+  if (autoFollowSelection.value) setAutoFollowSelection(false);
+  if (branInspectMode.value) void setBranInspectMode('');
+  along.value = true;
+}
 
 const computeState = currentScenarioState;
 const displayWarnings = computed(() => [...new Set([
@@ -783,4 +798,13 @@ function formatDistanceMm(mm: number | null): string {
   .m-result { gap: 2px; padding-block: 5px; }
   .m-inline-fold[open] { flex-basis: 100%; }
 }
+</style>
+
+<style scoped>
+.along :deep(progress) { width: 100%; accent-color: #0d9488; }
+.along :deep(.segment) { padding: 8px 0; border-top: 1px solid #94a3b844; overflow-wrap: anywhere; }
+.along :deep(.hit) { display: flex; width: 100%; justify-content: space-between; text-align: left; padding: 5px 2px; }
+.along :deep(.hit:hover), .along :deep(button[aria-pressed=true]) { background: #0d948822; }
+.along :deep(.pending) { color: #cf740e; }
+.along :deep(.danger) { color: #dc2626; font-weight: 600; }
 </style>

@@ -426,7 +426,7 @@ export class DimensionViewport {
       this.input.cameraMotionLayoutIntervalMs ?? CAMERA_MOTION_LAYOUT_INTERVAL_MS,
       this.lastFullLayoutCostMs * 2,
     );
-    if (performance.now() - this.lastCameraLayoutGrantedAtMs >= intervalMs) {
+    if (this.routeLabels || performance.now() - this.lastCameraLayoutGrantedAtMs >= intervalMs) {
       this.grantCameraLayout();
       return;
     }
@@ -528,7 +528,8 @@ export class DimensionViewport {
     if (subject) this.focus.pin(subject);
     // Pipe selection can reveal a short reading, direction notes or a
     // folded tag. Both transitions change geometry and the hit index.
-    const needsLayout = this.focus.has(id) || this.focus.has(this.selectionId) || [id, this.selectionId].some(key => {
+    const needsLayout = !!this.routeLabels && (!!id && this.routeLabels.targets.has(id)
+      || !!this.selectionId && this.routeLabels.targets.has(this.selectionId)) || this.focus.has(id) || this.focus.has(this.selectionId) || [id, this.selectionId].some(key => {
       const record = key ? this.externalRegistry.visibleRecord(key) : undefined;
       if (record?.mbdInspection || (record && 'flatPipe' in record.layout && record.layout.flatPipe)) return true;
       const layout = record?.layout;
@@ -618,6 +619,19 @@ export class DimensionViewport {
 
   hitTest(point: Vec2, tolerancePx: number): HitTarget | null {
     return this.getDisplayFrame()?.hitIndex.hitTest(point, tolerancePx) ?? null;
+  }
+
+  private routeLabels?: import('../kernel/collision/routeLabels').RouteLabels;
+
+  setRouteLabels(targets: ReadonlyMap<string, { rank: number; distance: number }> | undefined): void {
+    const offsets = this.routeLabels?.offsets ?? new Map();
+    for (const id of offsets.keys()) if (!targets?.has(id)) offsets.delete(id);
+    this.routeLabels = targets ? { targets, offsets, folded: new Set() } : undefined;
+    this.invalidate('external');
+  }
+
+  foldedRouteLabels(): string[] {
+    return [...(this.routeLabels?.folded ?? [])];
   }
 
   getLayouts(): readonly LayoutResult[] {
@@ -910,6 +924,7 @@ export class DimensionViewport {
         pipePriority: decision?.priority,
         pipeProjections: decision?.projections,
         obstacles: this.input.obstacles,
+        routeLabels: this.routeLabels,
         occlusion: this.input.occlusion,
         displayMode: this.displayMode,
       });

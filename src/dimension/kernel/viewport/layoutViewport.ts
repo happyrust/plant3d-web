@@ -1,4 +1,5 @@
 import { resolveLabelCollisions } from '../collision/resolveLabelCollisions';
+import { placeRouteLabels, type RouteLabels } from '../collision/routeLabels';
 import { HIT_INDEX_CELL_PX, buildHitIndex, type HitIndex } from '../hit/hitIndex';
 import { arrangeFloorLabels, floorOverview } from '../layout/architecturalLabels';
 import { clearPipeText } from '../layout/clearPipeText';
@@ -54,6 +55,7 @@ export function reprojectLayouts(
 }
 
 export type ViewportLayoutOptions = Readonly<{
+  routeLabels?: RouteLabels;
   /**
    * Model component boxes around the billboard tags; omitted = the tags only
    * keep clear of labels and dimension strokes.
@@ -180,8 +182,10 @@ export function layoutViewport(
   const flat = arrangeFlatPipeLabels(inputs, cleared, viewport, pickedId);
   const supports = arrangeSupportChains(inputs, flat, viewport, pickedId);
   const floor = arrangeFloorLabels(inputs, supports, baseContext.projector, pickedId);
+  const routed = placeRouteLabels(floor, viewport, options.routeLabels,
+    options.routeLabels ? options.obstacles?.overlays?.() : undefined, interactionById);
   const layouts = options.displayMode === 'inspection' && options.occlusion
-    ? markOcclusion(floor, baseContext.projector, options.occlusion, baseContext.theme)
-    : floor;
+    ? markOcclusion(routed, baseContext.projector, options.occlusion, baseContext.theme)
+    : routed;
   return { layouts, hitIndex: buildHitIndex(layouts, HIT_INDEX_CELL_PX, viewport) };
 }

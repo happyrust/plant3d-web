@@ -939,6 +939,7 @@ export type HealthInitialization = {
 };
 
 export type GenModelV1Capabilities = {
+  branch_structure_clearance?: boolean;
   dbnum_model_ensure?: boolean;
   dbnum_model_ready_roots?: boolean;
   /** 独立 3D 线框端点 `POST /api/v1/model/lines` 可用标志（2026-11-27 全链路线框计划）。缺席 = 老后端，自动跳过 */
