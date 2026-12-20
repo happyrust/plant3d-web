@@ -17,7 +17,7 @@ export const CIVIL_TRANSLUCENT_NOUNS = [
 
 export const CIVIL_TRANSLUCENT_NOUN_SET: ReadonlySet<string> = new Set(CIVIL_TRANSLUCENT_NOUNS);
 
-export type CivilTranslucentRole = 'global' | 'selected';
+export type CivilTranslucentRole = 'global' | 'selected' | 'route';
 
 export type CivilTranslucencyConfig = Readonly<{
   globalEnabled: boolean;

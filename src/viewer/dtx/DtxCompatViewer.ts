@@ -147,6 +147,7 @@ export class DtxCompatScene {
   private _baseOpacityByObjectId = new Map<string, number>();
   private _appliedOpacityByObjectId = new Map<string, number>();
   private _xrayDimOpacity = 0.2;
+  private _routeOpacity = 0.2;
   private _clearanceTargets = new Map<string, 'wall' | 'slab' | 'frame'>();
   private _focusKeepRefnos = new Set<string>();
   private _focusDimOpacity = 0.2;
@@ -691,7 +692,9 @@ export class DtxCompatScene {
   }
 
   /** 沿线测量不改动用户的 X 光、隔离与选中状态。 */
-  setClearanceTargets(targets: ReadonlyMap<string, 'wall' | 'slab' | 'frame'>): void {
+  setClearanceTargets(targets: ReadonlyMap<string, 'wall' | 'slab' | 'frame'>, transparency = 80): void {
+    this._routeOpacity = 1 - Math.min(95, Math.max(30, transparency)) / 100;
+    this._civilOverlay?.setRouteOpacity(this._routeOpacity);
     const changed = new Set([...this._clearanceTargets.keys(), ...targets.keys()]);
     this._clearanceTargets = new Map(targets);
     if (!changed.size) return;
@@ -916,7 +919,7 @@ export class DtxCompatScene {
 
     if (this._civilOverlay) {
       for (const [id, kind] of this._clearanceTargets) {
-        if (kind === 'wall' && !rolesByRefno.has(id)) rolesByRefno.set(id, 'global');
+        if (kind === 'wall' && rolesByRefno.get(id) !== 'selected') rolesByRefno.set(id, 'route');
       }
     }
     const rolesByObjectId = new Map<string, CivilTranslucentRole>();
@@ -1016,7 +1019,7 @@ export class DtxCompatScene {
 
       // 上下楼板可能叠在同一视线上，细长梁柱则需要更实的轮廓。
       const kind = this._clearanceTargets.get(refno);
-      const targetOpacity = kind ? Math.min(baseTarget, kind === 'slab' ? 0.1 : kind === 'wall' ? 0.2 : 0.38) : baseTarget;
+      const targetOpacity = kind ? Math.min(baseTarget, this._routeOpacity * (kind === 'slab' ? 0.5 : kind === 'wall' ? 1 : 1.9)) : baseTarget;
       const prevApplied = this._appliedOpacityByObjectId.get(objectId) ?? baseOpacity;
       if (Math.abs(prevApplied - targetOpacity) > 1e-6) {
         const batch = groupedByOpacity.get(targetOpacity);

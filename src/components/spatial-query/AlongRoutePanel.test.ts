@@ -51,7 +51,8 @@ it('自动预览后精算重新选择最近目标，分开待核实，清除图�
   Array.from(el.querySelectorAll('button')).find(b => b.textContent?.includes('待核实项'))?.click();
   await nextTick();
   expect(el.textContent).toContain('1_9');
-  expect(paint.mock.calls[paint.mock.calls.length-1]?.[1]).toHaveLength(2);
+  expect(paint.mock.calls[paint.mock.calls.length-1]?.[1]).toHaveLength(1);
+  expect(el.querySelector('[data-testid="nearest-result"]')?.textContent).toContain('墙 20.00 mm');
   dispose?.(); dispose = undefined;
   expect(paint).toHaveBeenLastCalledWith('branch-structure', []);
 });
@@ -121,6 +122,12 @@ it('显示方式和切段只改变可见结果，不再请求精算',async()=>{
     const b=Array.from(el.querySelectorAll('button')).find(x=>x.textContent?.trim()===text);
     expect(b).toBeDefined(); b?.click(); await nextTick();
   };
+  const range = el.querySelector<HTMLSelectElement>('[data-testid="label-range"]')!;
+  expect(range.value).toBe('仅标最近距离');
+  expect(paint.mock.calls.at(-1)?.[1]).toHaveLength(1);
+  range.value = '沿线全部';
+  range.dispatchEvent(new Event('change'));
+  await nextTick();
   await btn('当前管段');
   await btn('下一段');
   expect(el.textContent).toContain('第 2 段');
@@ -160,7 +167,7 @@ it('只装管道时自动显示墙和待核实结构，筛选和关闭恢复用�
   expect(objects['1_9']?.visible).toBe(true);
   expect(objects['1_3']?.visible).not.toBe(true);
   expect(camera).not.toHaveBeenCalled();
-  const wall = Array.from(el.querySelectorAll('label')).find(l => l.textContent === '墙')!.querySelector('input')!;
+  const wall = el.querySelector<HTMLInputElement>('[data-testid="rule-wall-model"]')!;
   wall.checked = !wall.checked;
   wall.dispatchEvent(new Event('change'));
   await vi.advanceTimersByTimeAsync(5);

@@ -66,6 +66,7 @@ export class CivilTranslucencyOverlay {
 
   private readonly _globalFillMat: MeshBasicMaterial;
   private readonly _globalEdgeMat: LineBasicMaterial;
+  private readonly _routeFillMat: MeshBasicMaterial;
   private readonly _selectedFillMat: MeshBasicMaterial;
   private readonly _selectedEdgeMat: LineBasicMaterial;
 
@@ -94,6 +95,7 @@ export class CivilTranslucencyOverlay {
       polygonOffsetUnits: 1,
     });
 
+    this._routeFillMat = this._globalFillMat.clone();
     this._globalEdgeMat = new LineBasicMaterial({
       color: 0x7dd3fc,
       transparent: true,
@@ -141,6 +143,10 @@ export class CivilTranslucencyOverlay {
 
   setVisible(visible: boolean): void {
     this.rootGroup.visible = visible;
+  }
+
+  setRouteOpacity(opacity: number): void {
+    this._routeFillMat.opacity = clampCivilTranslucentOpacity(opacity);
   }
 
   setOpacity(opacity: number): void {
@@ -288,6 +294,7 @@ export class CivilTranslucencyOverlay {
       bundle.edgeGeo.dispose();
     }
     this._geoCache.clear();
+    this._routeFillMat.dispose();
     this._globalFillMat.dispose();
     this._globalEdgeMat.dispose();
     this._selectedFillMat.dispose();
@@ -295,6 +302,7 @@ export class CivilTranslucencyOverlay {
   }
 
   private _fillMaterialFor(role: CivilTranslucentRole): MeshBasicMaterial {
+    if (role === 'route') return this._routeFillMat;
     return role === 'selected' ? this._selectedFillMat : this._globalFillMat;
   }
 
