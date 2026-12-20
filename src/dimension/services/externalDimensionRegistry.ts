@@ -8,6 +8,7 @@ import type {
 export type { ExternalDimensionSource };
 
 export type DimensionLayer = 'mbd' | 'pipe-row';
+export type LocationBlocks = ReadonlyMap<string, string>;
 
 export type ExternalDimensionRegistrySnapshot = Readonly<{
   records: readonly ExternalDimensionRecord[];
@@ -15,6 +16,8 @@ export type ExternalDimensionRegistrySnapshot = Readonly<{
   listedRecords: readonly ExternalDimensionRecord[];
   visibleRecords: readonly ExternalDimensionRecord[];
   hiddenIds: ReadonlySet<string>;
+  /** 定位受限的原因。当前支管隔离可切换，远景收纳也允许定位。 */
+  locationBlocks: LocationBlocks;
   /** 临时隔离只改变投影清单，保留每个图元的显隐选择。 */
   isolatedPipe: string | null;
   pipeSubjects: ReadonlySet<string>;
@@ -125,6 +128,11 @@ export class ExternalDimensionRegistry {
     const records = [...this.byId.values()];
     const listedRecords = this.listedById === this.byId ? records : [...this.listedById.values()];
     const hiddenIds = new Set(this.explicitlyHidden);
+    const locationBlocks = new Map<string, string>();
+    for (const record of records) {
+      const reason = this.locationBlock(record.id);
+      if (reason) locationBlocks.set(record.id, reason);
+    }
     const hiddenByParentIds = new Set<string>();
     for (const [id, parentId] of this.parentIds) {
       if (this.explicitlyHidden.has(parentId)) {
@@ -135,7 +143,8 @@ export class ExternalDimensionRegistry {
     return {
       records,
       listedRecords,
-      visibleRecords: listedRecords.filter(record => !hiddenIds.has(record.id) && !this.excludedFromView(record)),
+      locationBlocks,
+      visibleRecords: listedRecords.filter(record => !locationBlocks.has(record.id) && !this.outsidePipe(record)),
       isolatedPipe: this.isolatedPipe,
       pipeSubjects: this.pipeSubjects,
       hiddenIds,
@@ -214,11 +223,21 @@ export class ExternalDimensionRegistry {
     this.publish();
   }
 
-  private excludedFromView(record: ExternalDimensionRecord): boolean {
-    if (this.hiddenByModel.has(record.id)) return true;
-    if (record.source === 'mbd' && !this.isLayerVisible('mbd')) return true;
-    if (record.source === 'clearance' && record.pipeRow && !this.isLayerVisible('pipe-row')) return true;
-    if (this.inspection && record.source === 'mbd' && !this.inspection.has(record.id)) return true;
+  /** 屏幕外、视距收起与布局避让不阻止定位。 */
+  locationBlock(id: string): string | undefined {
+    const record = this.byId.get(id);
+    if (!record) return '标注已失效';
+    if (this.hiddenByModel.has(id)) return '模型已隐藏';
+    if (record.source === 'mbd' && !this.isLayerVisible('mbd')) return '请先开启 MBD 标注';
+    if (record.source === 'clearance' && record.pipeRow && !this.isLayerVisible('pipe-row')) return '请先开启排管间距';
+    if (!this.listedById.has(id)) return '类别已关闭';
+    if (this.explicitlyHidden.has(id)) return '已手动隐藏';
+    if (this.isHidden(id)) return '主尺寸已隐藏';
+    if (this.inspection && record.source === 'mbd' && !this.inspection.has(id)) return '请先退出单独查看';
+    return undefined;
+  }
+
+  private outsidePipe(record: ExternalDimensionRecord): boolean {
     return this.isolatedPipe !== null && record.source === 'mbd' && !!record.mbdSubjectRefno
       && record.mbdSubjectRefno !== this.isolatedPipe && this.pipeSubjects.has(record.mbdSubjectRefno);
   }
@@ -250,7 +269,16 @@ export class ExternalDimensionRegistry {
 
   visibleRecord(id: string): ExternalDimensionRecord | undefined {
     const record = this.listedById.get(id);
-    return record && !this.isHidden(id) && !this.excludedFromView(record) ? record : undefined;
+    return record && !this.locationBlock(id) && !this.outsidePipe(record) ? record : undefined;
+  }
+
+  /** 预判切换隔离后的可定位范围，定位成功前不发布中间状态。 */
+  locationTargets(id: string): readonly ExternalDimensionRecord[] {
+    const target = this.listedById.get(id);
+    if (!target || this.locationBlock(id)) return [];
+    if (!this.outsidePipe(target)) return this.snapshot.visibleRecords;
+    return [...this.listedById.values()].filter(record =>
+      record.mbdSubjectRefno === target.mbdSubjectRefno && !this.locationBlock(record.id));
   }
 
   setHidden(dimensionId: string, hidden: boolean): void {

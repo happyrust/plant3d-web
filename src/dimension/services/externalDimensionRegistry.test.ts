@@ -172,3 +172,35 @@ describe('三维标注分类开关', () => {
     expect(registry.visibleRecord('angle')).toBeUndefined();
   });
 });
+
+it('定位资格与渲染共同尊重模型、图层、类别和手动隐藏，跨支管只预检不改当前隔离', () => {
+  const registry = new ExternalDimensionRegistry();
+  const pipe = (id: string, owner: string): ExternalDimensionRecord => ({
+    ...external(id, 'mbd'), mbdSubjectRefno: owner, mbdKind: 'linear_dim', mbdPipe: true,
+    layout: { id, labelPinned: true, role: 'external', formattedLabel: '42', pipe3d: 'dimension',
+      lines: [], labelAnchor: [0, 0, 0], arrowLines: [] },
+  });
+  const a = pipe('a', '1_1'), b = pipe('b', '1_2');
+  registry.replaceSource('mbd', [a, b]);
+  registry.isolatePipe('1_1');
+  expect(registry.locationTargets('b')).toEqual([b]);
+  expect(registry.snapshot.isolatedPipe).toBe('1_1');
+  expect(registry.visibleRecord('b')).toBeUndefined();
+  registry.setHidden('b', true);
+  registry.setMbdKinds(new Set(['label']));
+  registry.setLayerVisible('mbd', false);
+  registry.syncModelVisibility(refno => refno !== '1_2');
+  expect(registry.locationBlock('b')).toBe('模型已隐藏');
+  registry.syncModelVisibility(() => true);
+  expect(registry.locationBlock('b')).toBe('请先开启 MBD 标注');
+  registry.setLayerVisible('mbd', true);
+  expect(registry.locationBlock('b')).toBe('类别已关闭');
+  registry.setMbdKinds(null);
+  expect(registry.locationBlock('b')).toBe('已手动隐藏');
+  expect(registry.locationTargets('b')).toEqual([]);
+  registry.replaceSource('mbd', [a, pipe('b', '1_3')]);
+  expect(registry.locationBlock('b')).toBeUndefined();
+  expect(registry.snapshot.isolatedPipe).toBe('1_1');
+  registry.replaceSource('mbd', [a]);
+  expect(registry.locationBlock('b')).toBe('标注已失效');
+});

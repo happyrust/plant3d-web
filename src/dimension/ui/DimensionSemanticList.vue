@@ -30,6 +30,7 @@ const props = withDefaults(defineProps<{
   user: { id: string; role: string } | null;
   formatPolicy: DimensionFormatPolicy;
   hiddenExternalIds?: readonly string[];
+  locationBlocks?: ReadonlyMap<string, string>;
   hiddenByParentIds?: ReadonlySet<string>;
   /**
    * 父组件给某些行另起组名（MBD 按直段分组，W3-6）；返回 null 的行走默认的
@@ -47,6 +48,7 @@ const props = withDefaults(defineProps<{
   onAction: (action: DimensionBoundAction, item: DimensionListItem) => void;
 }>(), {
   hiddenExternalIds: () => [],
+  locationBlocks: () => new Map<string, string>(),
   hiddenByParentIds: () => new Set<string>(),
   // 函数型 prop 的默认值本身就是那个函数，不再套工厂：返回 null = 这一行没有自定义组名。
   groupLabel: () => null,
@@ -187,7 +189,7 @@ function itemLabel(item: DimensionListItem): string {
 }
 
 function statusLabel(item: DimensionListItem): string {
-  if (isExternalDimensionRecord(item)) return '只读';
+  if (isExternalDimensionRecord(item)) return props.locationBlocks?.get(item.id) ?? '只读';
   if (item.validity === 'invalid') return 'STALE';
   const normalized = normalizeUserDimension(item);
   return normalized?.role === 'approximate' ? '近似' : '';
@@ -237,7 +239,7 @@ function actionLabel(
 
 function selectItem(item: DimensionListItem, index: number): void {
   activeIndex.value = index;
-  props.onSelect(item);
+  if (!isExternalDimensionRecord(item) || !props.locationBlocks?.has(item.id)) props.onSelect(item);
 }
 
 function invokeAction(
@@ -273,7 +275,7 @@ function onKeydown(event: KeyboardEvent): void {
   if (!active || !isRowVisible(activeIndex.value)) return;
   if (event.key === 'Enter') {
     event.preventDefault();
-    props.onSelect(active);
+    if (!isExternalDimensionRecord(active) || !props.locationBlocks?.has(active.id)) props.onSelect(active);
     return;
   }
   if (
@@ -338,7 +340,8 @@ function onKeydown(event: KeyboardEvent): void {
             :key="action"
             type="button"
             :data-action="action"
-            :disabled="action === 'hide-external' && hiddenByParentIds.has(row.item.id)"
+            :disabled="(action === 'hide-external' && hiddenByParentIds.has(row.item.id))
+              || (action === 'view-mbd-chain' && locationBlocks?.has(row.item.id))"
             @click.stop="invokeAction(action, row.item)">
             {{ actionLabel(action, row.item) }}
           </button>

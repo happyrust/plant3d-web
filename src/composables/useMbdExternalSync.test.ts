@@ -347,7 +347,8 @@ describe('createMbdExternalSync', () => {
     const records = registry.snapshot.visibleRecords;
     expect(records.map(record => record.id)).toEqual(['dim-1']);
     expect(records[0]?.pipeFiltered).toBe(true);
-    expect(records[0]?.layout.lod?.tier).toBe('primary');
+    const layout = records[0]!.layout;
+    expect('lod' in layout && layout.lod?.tier).toBe('primary');
     expect(harness.diagnostics.set).toHaveBeenCalledWith(expect.objectContaining({
       notes: [expect.stringContaining('mbd_kinds=linear_dim')],
     }));

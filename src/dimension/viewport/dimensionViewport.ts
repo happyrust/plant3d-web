@@ -341,8 +341,10 @@ export class DimensionViewport {
     });
     this.unsubscribeExternal = this.externalRegistry.subscribe(snapshot => {
       const { visibleRecords } = snapshot;
-      if (this.selectionId && this.externalRegistry.isHiddenByModel(this.selectionId)) this.setSelection(null);
-      if (this.hoverId && this.externalRegistry.isHiddenByModel(this.hoverId)) this.setHover(null);
+      const withdrawn = (id: string) => !this.externalRegistry.visibleRecord(id)
+        && (snapshot.locationBlocks.has(id) || this.normalizedExternal.some(item => item.id === id));
+      if (this.selectionId && withdrawn(this.selectionId)) this.setSelection(null);
+      if (this.hoverId && withdrawn(this.hoverId)) this.setHover(null);
       const previous = this.focus.subject(this.selectionId);
       this.focus.update(snapshot);
       if (previous && previous !== this.focus.subject(this.selectionId)) this.setSelection(null);

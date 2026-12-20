@@ -11,6 +11,7 @@ const props = defineProps<{
   records: readonly ExternalDimensionRecord[];
   selectedId: string | null;
   hiddenIds: readonly string[];
+  locationBlocks?: ReadonlyMap<string, string>;
 }>();
 const emit = defineEmits<{
   locate: [record: ExternalDimensionRecord];
@@ -67,10 +68,10 @@ defineExpose({ reveal });
       <li v-for="(segment, index) in chain.segments" :key="segment.id">
         <button type="button" class="segment" :data-chain-segment="segment.id"
           :aria-current="segment.id === selectedId ? 'true' : undefined"
-          :title="segment.id" :disabled="hidden.has(segment.id)" @click="emit('locate', segment)">
+          :title="locationBlocks?.get(segment.id) ?? segment.id" :disabled="hidden.has(segment.id) || locationBlocks?.has(segment.id)" @click="emit('locate', segment)">
           <span class="shrink-0 text-slate-600">第 {{ index + 1 }} 段</span>
           <strong class="break-all tabular-nums">{{ label(segment) }}</strong>
-          <span class="ml-auto shrink-0">{{ hidden.has(segment.id) ? '已隐藏' : '定位' }}</span>
+          <span class="ml-auto shrink-0">{{ hidden.has(segment.id) ? '已隐藏' : (locationBlocks?.get(segment.id) ?? '定位') }}</span>
         </button>
       </li>
     </ol>

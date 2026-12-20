@@ -16,6 +16,7 @@ const props = defineProps<{
   records: readonly ExternalDimensionRecord[];
   layouts?: readonly import('../kernel/types').LayoutResult[];
   hiddenIds: readonly string[];
+  locationBlocks?: ReadonlyMap<string, string>;
   selectedId: string | null;
   parentHidden?: ReadonlySet<string>;
   sources: readonly MbdDiagnosticsSourceSnapshot[];
@@ -125,7 +126,7 @@ const warnings = computed(() => {
   const src = props.sources.find(s => !s.deduplicatedInto && s.subject?.refno === subject.value);
   const rules = new Set(src?.issues.map(i => i.rule_id));
   const out: string[] = [];
-  const available = current.value.filter(row => !hidden.value.has(row.record.id));
+  const available = current.value.filter(row => !hidden.value.has(row.record.id) && !props.locationBlocks?.has(row.record.id));
   if (!isolated.value && available.length && available.every(row => folded.value.has(row.record.id))) {
     out.push('当前视距已收纳全部读数。请在下方选择读数定位，或关闭分级显示。');
   }
@@ -169,6 +170,7 @@ function toggle() {
   viewer.dimensionSystem.value?.externalRegistry.setHiddenMany(toggled.value.map(r => r.id), !allHidden.value);
 }
 function locate(row: InspectionRow) {
+  if (props.locationBlocks?.has(row.record.id)) return;
   if (row.name === '调整焊附加长度' && row.record.id.endsWith(':plus')) {
     const parent = current.value.find(r => r.record.id === row.record.id.slice(0, -5));
     if (parent && !hidden.value.has(parent.record.id)) {
@@ -236,7 +238,7 @@ function fit() {
       <div v-if="selected" class="detail" data-testid="mbd-measurement-detail">
         <div class="controls">
           <strong>{{ selected.face ? selected.face + ' 面 ' : '' }}{{ selected.axis || selected.name }} · {{ selected.value }} {{ companion }}</strong>
-          <button v-if="canFace" type="button" :disabled="hidden.has(selected.record.id) && !restore"
+          <button v-if="canFace" type="button" :disabled="(hidden.has(selected.record.id) || locationBlocks?.has(selected.record.id)) && !restore"
             @click="face">
             {{ restore ? '返回原视角' : '正视平面' }}
           </button>
@@ -244,12 +246,12 @@ function fit() {
         <div class="controls">
           <span v-if="selected.component">关联构件 {{ selected.component }}</span>
           <button v-if="!isolated" type="button" data-testid="mbd-only-chain"
-            :disabled="hidden.has(selected.record.id)" @click="onlyChain">
+            :title="locationBlocks?.get(selected.record.id)" :disabled="hidden.has(selected.record.id) || locationBlocks?.has(selected.record.id)" @click="onlyChain">
             {{ segments.length > 1 ? '只看本链' : selected.record.mbdInspection?.roomPoint ? '只看本房间' : selected.record.mbdInspection?.coordinateGroup ? '只看安装信息' : '只看此项' }}
           </button>
         </div>
         <div v-if="related.length" class="related" data-testid="mbd-related">
-          <button v-for="row in related" :key="row.record.id" type="button" :disabled="hidden.has(row.record.id)"
+          <button v-for="row in related" :key="row.record.id" type="button" :title="locationBlocks?.get(row.record.id)" :disabled="hidden.has(row.record.id) || locationBlocks?.has(row.record.id)"
             @click="locate(row)">
             {{ row.axis || row.name }} · {{ row.value }}
           </button>
@@ -263,7 +265,7 @@ function fit() {
         <div v-if="segments.length > 1" class="segments">
           <span>同链 {{ segments.length }} 段</span>
           <button v-for="(part, i) in segments" :key="part.record.id" type="button" :aria-label="'定位第' + (i + 1) + '段'"
-            :disabled="hidden.has(part.record.id)" :aria-pressed="part.record.id === selected.record.id"
+            :title="locationBlocks?.get(part.record.id)" :disabled="hidden.has(part.record.id) || locationBlocks?.has(part.record.id)" :aria-pressed="part.record.id === selected.record.id"
             @click="locate(part)">
             {{ part.value }}
           </button>
@@ -272,7 +274,7 @@ function fit() {
       <p v-if="status" role="status">{{ status }}</p>
       <div class="rows" aria-label="对象读数">
         <button v-for="row in filtered.slice(0,limit)" :key="row.record.id" type="button" class="row"
-          :data-inspect-id="row.record.id" :disabled="hidden.has(row.record.id)"
+          :data-inspect-id="row.record.id" :title="locationBlocks?.get(row.record.id)" :disabled="hidden.has(row.record.id) || locationBlocks?.has(row.record.id)"
           :aria-current="row.record.id === selectedId ? 'true' : undefined"
           @mouseenter="viewer.dimensionSystem.value?.viewport.setHover?.(row.record.id)"
           @mouseleave="viewer.dimensionSystem.value?.viewport.setHover?.(null)"

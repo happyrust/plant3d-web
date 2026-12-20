@@ -2075,7 +2075,17 @@ it('支管明细在 MBD 关闭时禁用定位，失败不改变选择', async ()
   await nextTick();
   expect(item()!.disabled).toBe(true);
   expect(item()!.title).toContain('MBD');
+  system.setSelection.mockClear();
+  item()!.click();
+  item()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  expect(system.focusExternalDimension).not.toHaveBeenCalled();
+  expect(system.setSelection).not.toHaveBeenCalled();
+  system.externalRegistry.syncModelVisibility(() => false);
   system.externalRegistry.setLayerVisible('mbd', true);
+  await nextTick();
+  expect(item()!.disabled).toBe(true);
+  expect(item()!.title).toContain('模型已隐藏');
+  system.externalRegistry.syncModelVisibility(() => true);
   await nextTick();
   expect(item()!.disabled).toBe(false);
   system.focusExternalDimension.mockReturnValue(false);
