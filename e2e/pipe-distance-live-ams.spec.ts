@@ -519,3 +519,103 @@ test('AMS-06 不预加载连接点，连续点两根管测轴线距离，分量�
   await expect.poll(async () => (await dimensions(page)).length).toBe(1);
   await expect(page.getByTestId('measurement-result-row-distance')).toContainText(/206\s*mm/);
 });
+
+type MeasurementScene = {
+  __dtxLayer: {
+    getAllObjectIds(): string[];
+    setAllVisible(visible: boolean): void;
+    setObjectsVisible(ids: string[], visible: boolean): void;
+  };
+  __viewerContext: {
+    viewerRef: { value: { scene: { setObjectsVisible(ids: string[], visible: boolean): void }; requestRender(): void } };
+    dimensionSystem: {value: DimensionSystem};
+  };
+};
+
+async function setSceneVisibility(page: Page, key: string, visible: boolean) {
+  await page.evaluate(({key,visible})=>{
+    const {__viewerContext:context,__dtxLayer:layer}=window as unknown as MeasurementScene;
+    const viewer=context.viewerRef.value;
+    if(key==='all')layer.setAllVisible(visible);
+    else if(key.startsWith('o:'))layer.setObjectsVisible([key],visible);
+    else viewer.scene.setObjectsVisible([key],visible);
+    viewer.requestRender();
+  },{key,visible});
+}
+
+function linkedDimensions(page:Page, source:string) {
+  return page.evaluate(source=>{
+    const {viewport,externalRegistry:registry}=(window as unknown as MeasurementScene).__viewerContext.dimensionSystem.value;
+    const items=registry.snapshot.records.filter(r=>r.source===source);
+    const ids=new Set(items.map(r=>r.id));
+    return {
+      records:items.map(r=>({id:r.id,refs:r.modelRefs})),
+      visible:registry.snapshot.visibleRecords.filter(r=>ids.has(r.id)).map(r=>r.id),
+      drawn:viewport.getLayouts().filter(r=>ids.has(r.dimensionId)).map(r=>r.dimensionId),
+      manual:[...registry.snapshot.hiddenIds].filter(id=>ids.has(id)),
+      selected:viewport.getSelection(),
+    };
+  },source);
+}
+
+test('AMS-07 隐藏任一端时收起净距、落点和选中，全部恢复时保留手动隐藏', async ({page},info)=>{
+  await openPair(page);
+  await command(page);
+  await action(page, '点选').click();
+  await clickSegments(page,'根');
+  await page.getByTestId('pipe-distance-detect').click();
+  await expect(rows(page)).toHaveCount(1);
+  const state=()=>linkedDimensions(page,'clearance');
+  await expect.poll(async()=>(await state()).drawn.length).toBeGreaterThanOrEqual(2);
+  const before=await state();
+  const reading=before.visible.find(id=>!id.includes('surface-end-points'))!;
+  expect(before.records.find(row=>row.id===reading)?.refs).toEqual(expect.arrayContaining([branchA,branchB]));
+  await page.evaluate(id=>{
+    (window as unknown as MeasurementScene).__viewerContext.dimensionSystem.value.viewport.setSelection(id);
+  },reading);
+  await page.screenshot({path:info.outputPath('visible.png')});
+  await setSceneVisibility(page,branchA,false);
+  await expect.poll(async()=>(await state()).drawn).toEqual([]);
+  const hidden=await state();
+  expect(hidden.records).toEqual(before.records);
+  expect(hidden.visible).toEqual([]);
+  expect(hidden.selected).not.toBe(reading);
+  expect(hidden.manual).toEqual([]);
+  await page.screenshot({path:info.outputPath('hidden.png')});
+  await setSceneVisibility(page,branchB,false);
+  await setSceneVisibility(page,branchA,true);
+  await expect.poll(async()=>(await state()).visible).toEqual([]);
+  await setSceneVisibility(page,branchB,true);
+  await expect.poll(async()=>(await state()).drawn).toEqual(before.drawn);
+  await page.screenshot({path:info.outputPath('restored.png')});
+  await setSceneVisibility(page,'all',false);
+  await expect.poll(async()=>(await state()).drawn).toEqual([]);
+  await page.evaluate(id=>(window as unknown as MeasurementScene).__viewerContext.dimensionSystem.value.externalRegistry.setHidden(id,true),reading);
+  await setSceneVisibility(page,'all',true);
+  await expect.poll(async()=>(await state()).manual).toEqual([reading]);
+  await expect.poll(async()=>(await state()).visible).not.toContain(reading);
+  await page.evaluate(id=>(window as unknown as MeasurementScene).__viewerContext.dimensionSystem.value.externalRegistry.setHidden(id,false),reading);
+  await expect.poll(async()=>(await state()).drawn).toEqual(before.drawn);
+  await fs.writeFile(info.outputPath('model-visibility.json'),JSON.stringify({before,hidden,restored:await state()},null,2));
+});
+
+test('AMS-08 轴线距离及三条分量线跟随拾取模型显隐，重现后保持原值',async({page},info)=>{
+  await openPair(page);
+  await command(page,'measurement.shortest');
+  const points=await straightSegments(page);
+  for(const {x,y} of points)await page.mouse.click(x,y,{delay:50});
+  await page.mouse.move(20,20);
+  await expect(page.getByTestId('measurement-result-row-distance')).toContainText(/206\s*mm/);
+  await page.getByTestId('measurement-shortest-axis-toggle').check();
+  const state=()=>linkedDimensions(page,'xeokit-measurement');
+  await expect.poll(async()=>(await state()).drawn.length).toBe(4);
+  const before=await state();
+  await setSceneVisibility(page,branchA,false);
+  await expect.poll(async()=>(await state()).drawn).toEqual([]);
+  const hidden=await state();
+  expect(hidden.records).toEqual(before.records);
+  await setSceneVisibility(page,branchA,true);
+  await expect.poll(async()=>(await state()).drawn).toEqual(before.drawn);
+  await expect(page.getByTestId('measurement-result-row-distance')).toContainText(/206\s*mm/);
+  await fs.writeFile(info.outputPath('axes-visibility.json'),JSON.stringify({before,hidden,restored:await state()},null,2));
+});

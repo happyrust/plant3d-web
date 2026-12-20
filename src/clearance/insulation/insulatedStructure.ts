@@ -67,6 +67,7 @@ export function structureReading(run: Run, target: string, trial: boolean, mesh:
       if (best && (gapMm > best.gapMm || (gapMm === best.gapMm && (end || best.basis !== '管端下界')))) continue;
       const from = x.clone().addScaledVector(y.clone().sub(x).normalize(), r);
       best = {
+        modelRefs: [tube.segment.refno],
         id: [run.branch, tube.segment.order, target].join(':'), source: run.branch, target, label: run.branch + ' ↔ ' + target,
         from: metres(from), to: metres(y), gapMm, bareMm: d - tube.radius,
         basis: end ? '管端下界' : '结构名义间隔', trial, evidence: evidence(run, tube),

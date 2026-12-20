@@ -136,7 +136,7 @@ export async function supportSpacings(
 export function spacingDimension(span: SupportSpan): ExternalDimensionRecord {
   const metres = (p: Vec3): Vec3 => [p[0] / 1000, p[1] / 1000, p[2] / 1000];
   return {
-    id: span.id, source: 'branch-port', sourceLabel: '支吊点中心距 ' + span.start.hanger + ' ↔ ' + span.end.hanger,
+    id: span.id, source: 'branch-port', modelRefs: [span.start.hanger, span.start.attachment, span.end.hanger, span.end.attachment], sourceLabel: '支吊点中心距 ' + span.start.hanger + ' ↔ ' + span.end.hanger,
     role: 'external-reference', category: 'dimension',
     layout: {
       id: span.id, kind: 'linear', role: 'external-reference', labelPinned: true,

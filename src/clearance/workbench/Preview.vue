@@ -46,13 +46,13 @@ async function showMoving(ids:string[], token:AbortController){
   const viewer=viewerRef.value;
   if(!viewer || token.signal.aborted)return;
   try{
-    const preview=await previewMeshes(viewer,ids,token.signal);
+    const preview=await previewMeshes(viewer,ids,token.signal,refs(target.value));
     if(token.signal.aborted || cancel!==token || viewerRef.value!==viewer){preview.dispose();return;}
     temporary=preview;
     remove?.();remove=undefined;
     removeRoute?.();removeRoute=undefined;
     temporary.move(at.value,path.value?.rotation,pose.value.degrees);
-    if(path.value)removeRoute=routeOverlay(viewer,path.value,preview.center);
+    if(path.value)removeRoute=routeOverlay(viewer,path.value,preview.center,[...ids,...refs(target.value)]);
     visualNote.value=(path.value?.rotation?'青色为旋转移位副本，共 ':'青色为平移副本，共 ')+preview.count+' 个网格。原模型保持原位。';
   }catch{
     if(!token.signal.aborted)visualNote.value=remove?'实体副本未加载，仅显示包围盒预览。':'未加载三维预览，可查看下方测量证据。';
@@ -134,8 +134,8 @@ function render(offset:XYZ){
         gap=Math.min(gap,other.distanceToPoint(p));
       }
     }
-    if(poses.length)remove=showEnvelope(viewer,poses,null,false);
-    if(path.value&&!removeRoute&&!group.isEmpty())removeRoute=routeOverlay(viewer,path.value,group.getCenter(new Vector3()));
+    if(poses.length)remove=showEnvelope(viewer,poses,null,false,[...refs(source.value),...refs(target.value)]);
+    if(path.value&&!removeRoute&&!group.isEmpty())removeRoute=routeOverlay(viewer,path.value,group.getCenter(new Vector3()),[...refs(source.value),...refs(target.value)]);
     if(!path.value&&Number.isFinite(gap))message.value='包围盒估算余量 '+(gap-layer.value[0]!-layer.value[1]!).toFixed(2)+' mm';
   }catch(e){visualNote.value='无法显示三维预览。'+String(e);}
 }

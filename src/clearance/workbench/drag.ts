@@ -29,6 +29,10 @@ export function dragPreview(viewer:DtxCompatViewer,ids:string[],delta:XYZ,update
   let prior:boolean|undefined;
   const start=()=>{prior=controls.enabled;controls.enabled=false;};
   const restore=()=>{if(prior!==undefined)controls.enabled=prior;prior=undefined;};
+  const release=viewer.scene?.followMeasurementVisibility?.(ids,show=>{
+    frame.visible=show;gizmo.visible=show;gizmo.enabled=show;
+    if(!show)restore();
+  });
   const change=()=>{update(anchor.position.clone().sub(center).toArray().map(v=>Math.round(v*1000)/1000) as XYZ);};
   const render=()=>viewer.requestRender?.();
   const finish=()=>{restore();commit();};
@@ -40,7 +44,7 @@ export function dragPreview(viewer:DtxCompatViewer,ids:string[],delta:XYZ,update
   return {
     move(d:XYZ){if(!gizmo.dragging)anchor.position.copy(center).add(new Vector3(...d));render();},
     dispose(){
-      restore();
+      release?.();restore();
       gizmo.removeEventListener('mouseDown',start);
       gizmo.removeEventListener('mouseUp',finish);
       gizmo.removeEventListener('objectChange',change);

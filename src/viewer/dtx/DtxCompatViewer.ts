@@ -26,6 +26,7 @@ import {
   resolveDtxObjectIdsByUnitRefno,
   resolveDtxRefnosByUnitRefno,
   resolveDtxTubeObjectIdsByKeys,
+  listDtxTubeObjects,
 } from '@/composables/useDbnoInstancesDtxLoader';
 import { toRefnoKey } from '@/utils/refnoKey';
 
@@ -368,7 +369,78 @@ export class DtxCompatScene {
     return aabbFromBox3(box);
   }
 
+  private measurementRevision = 0;
+  get measurementVisibilityRevision(): number {
+    return this.measurementRevision;
+  }
+
+  private tubeVisibility?: { revision: number; count: number; values: Map<string, boolean> };
+
+  /** 同一显隐版本仅在遇到直段时建立一次索引，重名段只要有一段可见就保留。 */
+  private measurementSegmentVisible(key: string): boolean {
+    const layer = this._dtxLayer;
+    const ends = key.split('~').map(token => toRefnoKey(token));
+    if (ends.length !== 2 || !ends.every(token => /^\d+_\d+$/.test(token))) return true;
+    if (!this.tubeVisibility || this.tubeVisibility.revision !== layer.visibilityRevision
+      || this.tubeVisibility.count !== layer.objectCount) {
+      const values = new Map<string, boolean>();
+      for (const { key: tube, objectId } of listDtxTubeObjects()) {
+        const pair = tube.split('#')[1];
+        if (!pair || !layer.hasObject(objectId)) continue;
+        values.set(pair, !!values.get(pair) || layer.isObjectVisible(objectId));
+      }
+      this.tubeVisibility = { revision: layer.visibilityRevision, count: layer.objectCount, values };
+    }
+    const index = this.tubeVisibility.values;
+    return index.get(ends.join('-')) ?? index.get(ends.reverse().join('-')) ?? true;
+  }
+
+  private readonly measurementFollowers = new Set<(visible: (key: string) => boolean) => void>();
+
+  /** 临时预览不进入尺寸文档，与正式尺寸共用同一份模型可见性。 */
+  followMeasurementVisibility(refs: readonly string[], update: (show: boolean) => void): () => void {
+    const keys = [...new Set(refs.filter(Boolean))];
+    if (!keys.length) return () => {};
+    let previous: boolean | undefined;
+    const listener = (visible: (key: string) => boolean) => {
+      const show = keys.every(visible);
+      if (show === previous) return;
+      previous = show;
+      update(show);
+    };
+    listener(key => this.isMeasurementRefVisible(key));
+    this.measurementFollowers.add(listener);
+    return () => this.measurementFollowers.delete(listener);
+  }
+
+  syncMeasurementFollowers(visible: (key: string) => boolean): void {
+    for (const listener of this.measurementFollowers) listener(visible);
+  }
+
+  /** 只用显隐位判断。视锥、距离、透明度和未装载的构件不代表用户隐藏。 */
+  isMeasurementRefVisible(raw: string): boolean {
+    const layer = this._dtxLayer;
+    if (typeof raw !== 'string') return true;
+    const key = raw.trim();
+    if (key.includes('~')) return this.measurementSegmentVisible(key);
+    if (!key) return true;
+    if (layer.hasObject(key)) return layer.isObjectVisible(key);
+    if (/^\d+_\d+#[^#]+#\d+$/.test(key)) {
+      const segment = this.isTubeSegmentVisible(key);
+      if (segment !== null) return segment;
+    }
+    const picked = /^o:([^:]+):/.exec(key)?.[1] ?? /^ptset:([^#]+)/.exec(key)?.[1];
+    const refno = toRefnoKey((picked ?? key).replace(/^=/, ''));
+    if (!/^\d+_\d+$/.test(refno)) return true;
+    const own = this._getDtxObjectIds(refno).filter(id => layer.hasObject(id));
+    if (own.length) return own.some(id => layer.isObjectVisible(id));
+    if (this.objects[refno]?.visible === false) return false;
+    const members = this._getDtxSubtreeObjectIds(refno).filter(id => layer.hasObject(id));
+    return !members.length || members.some(id => layer.isObjectVisible(id));
+  }
+
   setObjectsVisible(refnos: string[], visible: boolean): void {
+    this.measurementRevision++;
     this.ensureRefnos(refnos, { computeAabb: false });
     const objectIdsToApply = new Set<string>();
     for (const refno of refnos) {
@@ -1113,6 +1185,7 @@ export class DtxCompatScene {
   }
 
   clear(): void {
+    this.measurementRevision++;
     this._cancelFocusTransparencySync();
     this._measurementXraySeedRefnos = null;
     this._measurementXrayKeepRefnos = null;

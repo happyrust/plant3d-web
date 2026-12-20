@@ -13,7 +13,7 @@ import { collectRecordsByAncestor } from '@/model-source/genModelV1/modelRecords
 import { parseMeshGeometry } from '@/utils/parseMeshGeometry';
 
 /** 只读取现有记录。每次试算独立持有临时几何，不改场景内的原始实例。 */
-export async function previewMeshes(viewer: DtxCompatViewer, ids: string[], signal: AbortSignal) {
+export async function previewMeshes(viewer: DtxCompatViewer, ids: string[], signal: AbortSignal, targets: readonly string[] = []) {
   const root = new Group(), moving = new Group();
   const material = new MeshBasicMaterial({
     transparent:true, opacity:0.48, side:DoubleSide, color:'#00a4a6', depthWrite:false,
@@ -25,7 +25,9 @@ export async function previewMeshes(viewer: DtxCompatViewer, ids: string[], sign
   root.matrix.copy(frame);
   root.add(moving);
   root.name = '净空临时移位';
+  let release: (() => void) | undefined;
   function dispose() {
+    release?.();
     root.removeFromParent();
     for (const geometry of cache.values()) geometry.dispose();
     cache.clear();
@@ -73,6 +75,7 @@ export async function previewMeshes(viewer: DtxCompatViewer, ids: string[], sign
     }
     signal.throwIfAborted();
     if (bounds.isEmpty() || ![...bounds.min.toArray(),...bounds.max.toArray()].every(Number.isFinite)) throw new Error('未取得实体边界');
+    release = viewer.scene?.followMeasurementVisibility?.([...ids, ...targets], show => { root.visible = show; });
     viewer.__dtxViewer.scene.add(root);
     const move = (offset: XYZ, rotation?: RotationPath, degrees=0) => {
       moving.matrixAutoUpdate=false;

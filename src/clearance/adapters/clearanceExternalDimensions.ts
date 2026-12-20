@@ -18,6 +18,15 @@ import { toLegacyApproximate } from '@/measurement/domain/computationProvenance'
 
 export const CLEARANCE_EXTERNAL_SOURCE = 'clearance' as const;
 
+export function clearanceModelRefs(record: ClearanceRecord): string[] {
+  const { inputs, snapshot, provenance } = record;
+  return [...new Set([
+    inputs.sourceRefno, inputs.targetRefno, snapshot?.sourceLeafRefno, snapshot?.targetLeafRefno,
+    provenance.source.refno, provenance.target.refno, provenance.source.entityId, provenance.target.entityId,
+    provenance.source.segmentRefno, provenance.target.segmentRefno,
+  ].filter((key): key is string => !!key))];
+}
+
 const FACE_LABEL: Readonly<Record<ClearanceFaceKind, string>> = Object.freeze({
   inner: '墙面内侧',
   outer: '墙面外侧',
@@ -151,7 +160,7 @@ function pipeRowKeyPointRecords(records: readonly ClearanceRecord[]): ExternalDi
       surface ? `外表面点 ${formatPointM(surface.sourcePoint)} / ${formatPointM(surface.targetPoint)}` : '',
       bottom ? `管底点 ${formatPointM(bottom[0])} / ${formatPointM(bottom[1])}` : '',
     ].filter(Boolean).join('；');
-    out.push({ id, source: CLEARANCE_EXTERNAL_SOURCE, sourceLabel: `连排关键点（m）: ${label}`, role: 'external', category: 'annotation', layout });
+    out.push({ id, source: CLEARANCE_EXTERNAL_SOURCE, modelRefs: clearanceModelRefs((center ?? gap)!), sourceLabel: `连排关键点（m）: ${label}`, role: 'external', category: 'annotation', layout });
   }
   return out;
 }
@@ -224,7 +233,7 @@ export function clearanceRecordsToExternalDimensions(
     if (!rowPairs.has(pairKey)) rowPairs.set(pairKey, rowPairs.size);
   }
   let nonRowCount = 0;
-  const surfaceMarkers: ExplicitMarker[] = [];
+  const endPoints: ExternalDimensionRecord[] = [];
   for (const record of records) {
     const id = `${CLEARANCE_EXTERNAL_SOURCE}:${record.id}`;
     const snapshot = record.snapshot;
@@ -248,6 +257,7 @@ export function clearanceRecordsToExternalDimensions(
         out.push({
           id,
           source: CLEARANCE_EXTERNAL_SOURCE,
+          modelRefs: clearanceModelRefs(record),
           sourceLabel: clearanceSourceLabel(record),
           role: 'invalid',
           category: 'annotation',
@@ -294,6 +304,7 @@ export function clearanceRecordsToExternalDimensions(
     out.push({
       id,
       source: CLEARANCE_EXTERNAL_SOURCE,
+      modelRefs: clearanceModelRefs(record),
       sourceLabel: `${clearanceSourceLabel(record)}${siblingSummary}`,
       role,
       layout: {
@@ -310,32 +321,19 @@ export function clearanceRecordsToExternalDimensions(
       },
     });
     if (options.surfaceEndMarkers && !record.pipeRow) {
-      surfaceMarkers.push(
-        { at: a, shape: 'circle', radiusPx: KEY_POINT_RADIUS_PX },
-        { at: b, shape: 'circle', radiusPx: KEY_POINT_RADIUS_PX },
-      );
+      const markerId = CLEARANCE_EXTERNAL_SOURCE + ':surface-end-points:' + record.id;
+      endPoints.push({
+        id: markerId, source: CLEARANCE_EXTERNAL_SOURCE, modelRefs: clearanceModelRefs(record),
+        sourceLabel: '净距两端表面落点', role: 'external', category: 'annotation',
+        layout: {
+          id: markerId, role: 'external', labelPinned: true, formattedLabel: '',
+          lines: [], labelAnchor: a, arrowLines: [],
+          markers: [a, b].map(at => ({ at, shape: 'circle', radiusPx: KEY_POINT_RADIUS_PX })),
+        },
+      });
     }
   }
-  if (surfaceMarkers.length > 0) {
-    const id = `${CLEARANCE_EXTERNAL_SOURCE}:surface-end-points`;
-    out.push({
-      id,
-      source: CLEARANCE_EXTERNAL_SOURCE,
-      sourceLabel: '净距两端表面落点',
-      role: 'external',
-      category: 'annotation',
-      layout: {
-        id,
-        role: 'external',
-        labelPinned: true,
-        formattedLabel: '',
-        lines: [],
-        labelAnchor: surfaceMarkers[0]!.at,
-        arrowLines: [],
-        markers: surfaceMarkers,
-      },
-    });
-  }
+  out.push(...endPoints);
   if (options.pipeRowKeyPoints) out.push(...pipeRowKeyPointRecords(records));
   return { records: out, skipped };
 }

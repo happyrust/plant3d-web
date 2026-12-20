@@ -43,7 +43,8 @@ function show(nozzle: EquipmentNozzle, focus: boolean) {
   if (!system || current?.kind !== 'ready') return;
   notice.value = '';
   if (nozzle.id !== current.active) {
-    system.replaceExternalSource('equipment-nozzle', [nozzleDimension(nozzle)]);
+    const record = nozzleDimension(nozzle);
+    system.replaceExternalSource('equipment-nozzle', [{ ...record, modelRefs: [check.value?.refno ?? '', nozzle.component] }]);
     check.value = { ...current, active: nozzle.id };
   }
   if (!focus) return;

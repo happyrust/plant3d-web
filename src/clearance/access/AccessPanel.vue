@@ -179,7 +179,8 @@ function pathPoints():XYZ[]{
 }
 function draw(index: number | null, conflict=false) {
   removePreview?.();
-  if(viewerRef.value && preview.value) removePreview=showEnvelope(viewerRef.value,preview.value.poses,index,conflict);
+  if(viewerRef.value && preview.value) removePreview=showEnvelope(viewerRef.value,preview.value.poses,index,conflict,
+    [source.value, result.value?.hits[selected.value ?? -1]?.refno ?? '']);
 }
 async function run() {
   const token=begin();
@@ -222,7 +223,7 @@ function locate(i:number,focus=true) {
   focusIndex.value=hit.pose;
   draw(hit.pose,hit.intersects);
   const record=accessRecord(answer,hit,batch.poses,batch.labels[hit.pose]!);
-  system.replaceExternalSource('access-envelope',[record]);
+  system.replaceExternalSource('access-envelope',[{ ...record, modelRefs: [source.value, hit.refno].filter(Boolean) }]);
   activeId=record.id;
   if(focus){
     system.viewport.setSelection(record.id);

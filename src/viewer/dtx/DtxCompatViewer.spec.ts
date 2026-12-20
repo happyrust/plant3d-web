@@ -31,6 +31,7 @@ const {
 }));
 
 vi.mock('@/composables/useDbnoInstancesDtxLoader', () => ({
+  listDtxTubeObjects: () => [{key:'100_1#100_10-100_11#0',objectId:'o:100_1:0'}],
   hasDtxDbnoCache: hasDtxDbnoCacheMock,
   resolveDtxObjectIdsByRefno: resolveDtxObjectIdsByRefnoMock,
   resolveDtxObjectIdsByUnitRefno: vi.fn(() => []),
@@ -67,6 +68,37 @@ describe('DtxCompatScene', () => {
     listLoadedRefnosMatchingAcrossAllDbnosMock.mockReturnValue([]);
     tryGetDbnumByRefnoMock.mockReset();
     tryGetDbnumByRefnoMock.mockReturnValue(100);
+  });
+
+  it('测量读取实际显隐，区分单段、整管、尚未装载及直接操作图层', () => {
+    const layer = new DTXLayer({maxVertices:128,maxIndices:256,maxObjects:8});
+    layer.addGeometry('box', new BoxGeometry(1,1,1));
+    layer.addObject('o:100_1:0','box',new Matrix4());
+    layer.addObject('o:100_1:1','box',new Matrix4().makeTranslation(3,0,0));
+    const scene = new DtxCompatScene({dtxLayer:layer});
+    const shown = (ref: string) => scene.isMeasurementRefVisible(ref);
+    resolveDtxTubeObjectIdsByKeysMock.mockReturnValue(['o:100_1:0']);
+    expect(shown('100/1')).toBe(true);
+    expect(shown('100_88')).toBe(true);
+    expect(shown('free')).toBe(true);
+    scene.setTubeSegmentsVisible(['100_1#100_10-100_11#0'],false);
+    expect(shown('o:100_1:0')).toBe(false);
+    expect(shown('100_10~100_11')).toBe(false);
+    expect(shown('100_1#100_10-100_11#0')).toBe(false);
+    expect(shown('100_1')).toBe(true);
+    expect(shown('o:100_1:1')).toBe(true);
+    layer.setAllVisible(false);
+    expect(shown('100/1')).toBe(false);
+    expect(shown('ptset:100_1#3')).toBe(false);
+    layer.setAllVisible(true);
+    expect(shown('100/1')).toBe(true);
+    scene.setObjectsVisible(['100_1'],false);
+    expect(shown('100/1')).toBe(false);
+    layer.setAllVisible(true);
+    expect(shown('100/1')).toBe(true);
+    scene.setObjectsVisible(['100_88'],false);
+    expect(shown('100_88')).toBe(false);
+    layer.dispose();
   });
 
   it('能从已加载 objectId 推导当前可框选的 refno 列表', () => {

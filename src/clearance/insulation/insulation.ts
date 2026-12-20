@@ -20,6 +20,7 @@ export type InsulatedReading = Readonly<{
   basis: '直管名义间隔' | '连排截面' | '结构名义间隔' | '管端下界' | '指定实体净距' | '管件外扩下界' | '孔壁名义间隔' | '共孔管间下界' | '套管余量下界' | '整件网格净距' | '外伸复核外扩下界';
   trial: boolean;
   evidence: string;
+  modelRefs?: readonly string[];
   mesh?: { source:string; target:string; sourceSession:number; targetSession:number };
 }>;
 
@@ -138,6 +139,7 @@ export function pairReading(a: Run, b: Run, trial: boolean, section?: {
       const dir = y.clone().sub(x).normalize();
       best = {
         id: [a.branch, b.branch, ta.segment.order, tb.segment.order, section?.key ?? 'segments'].join(':'),
+        modelRefs: [ta.segment.refno, tb.segment.refno],
         source: a.branch, target: b.branch, label: a.branch + ' ↔ ' + b.branch, trial,
         from: metres(x.clone().addScaledVector(dir, ta.radius + ta.insulation.mm)),
         to: metres(y.clone().addScaledVector(dir, -tb.radius - tb.insulation.mm)),
@@ -162,7 +164,7 @@ export function readingDimension(row: InsulatedReading, source: ExternalDimensio
   const label = readingText(row);
   const target: Position = [(row.from[0] + row.to[0]) / 2, (row.from[1] + row.to[1]) / 2, (row.from[2] + row.to[2]) / 2];
   return {
-    id: row.id, source, sourceLabel: row.label + ' · ' + label, role: 'external-reference', category: 'annotation',
+    id: row.id, source, modelRefs: [row.source, row.target, ...(row.modelRefs ?? []), ...(row.mesh ? [row.mesh.source, row.mesh.target] : [])], sourceLabel: row.label + ' · ' + label, role: 'external-reference', category: 'annotation',
     layout: {
       id: row.id, role: 'external-reference', labelPinned: false, formattedLabel: label, labelAnchor: target,
       lines: row.gapMm > 0 && row.from.some((v, i) => v !== row.to[i]) ? [{ from: row.from, to: row.to, part: 'dimension' }] : [], arrowLines: [],

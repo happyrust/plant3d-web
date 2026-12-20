@@ -192,7 +192,7 @@ export function crossingDimension(c: WallCrossing): ExternalDimensionRecord {
   const label = '穿墙中心 · ' + c.wall;
   const coordinates = c.center.map((value, i) => 'XYZ'[i] + ' ' + Number(value.toFixed(2))).join('  ') + ' mm';
   return {
-    id: c.id, source: 'branch-port', sourceLabel: label + ' · ' + c.segment, category: 'annotation', role: 'external-reference',
+    id: c.id, source: 'branch-port', modelRefs: [c.wall, c.segment], sourceLabel: label + ' · ' + c.segment, category: 'annotation', role: 'external-reference',
     layout: {
       id: c.id, role: 'external-reference', labelPinned: false, formattedLabel: label, labelAnchor: target,
       lines: [{ from: metres(c.entry), to: metres(c.exit), part: 'dimension' }], arrowLines: [],

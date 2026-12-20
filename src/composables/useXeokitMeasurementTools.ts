@@ -153,6 +153,7 @@ import {
 } from '@/measurement/kernel/pickDerivation';
 import { buildShortestDistance, type ShortestOperand } from '@/measurement/kernel/shortestDistance';
 import { buildThreePointAngle } from '@/measurement/kernel/threePointAngle';
+import { measurementModelRefs } from '@/measurement/modelRefs';
 import {
   formatMeasurementPrompt,
   measurementPickFilterAdmits,
@@ -3585,7 +3586,8 @@ export function useXeokitMeasurementTools(options: {
         showDirectLinearDimension,
         stalePrefix,
       );
-      if (external) records.push(external);
+      const modelRefs = measurementModelRefs(record);
+      if (external) records.push({ ...external, modelRefs });
       if (
         record.kind === 'distance'
         && !isDraft
@@ -3601,7 +3603,7 @@ export function useXeokitMeasurementTools(options: {
           source: toDesignPoint(record.origin, options.sceneWorldToDesignMetres),
         });
         for (const leg of plan.legs) {
-          records.push(perpendicularAidLegToExternalRecord(leg, distanceFormat));
+          records.push({ ...perpendicularAidLegToExternalRecord(leg, distanceFormat), modelRefs });
         }
       } else if (
         record.kind === 'distance'
@@ -3622,7 +3624,7 @@ export function useXeokitMeasurementTools(options: {
         });
         for (const part of plan.parts) {
           if (part.kind === 'axis') {
-            records.push(worldDistanceAidPartToExternalRecord(part, distanceFormat));
+            records.push({ ...worldDistanceAidPartToExternalRecord(part, distanceFormat), modelRefs });
           }
         }
       }

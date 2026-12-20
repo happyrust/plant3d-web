@@ -152,7 +152,8 @@ function show(row: SupportReading, focus = true) {
   const system = dimensionSystem.value;
   if (!system) return;
   erase();
-  system.replaceExternalSource('support-clearance', [supportDimension(row)]);
+  const record = supportDimension(row);
+  system.replaceExternalSource('support-clearance', [{ ...record, modelRefs: [props.branch, ...(record.modelRefs ?? [])] }]);
   active.value = row;
   if (!focus) return;
   system.viewport.setSelection(row.id);

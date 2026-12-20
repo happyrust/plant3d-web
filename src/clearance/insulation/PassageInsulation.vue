@@ -110,7 +110,7 @@ watch([source, selected, input, allowance, seal, peers, () => props.manual, () =
         || !Number.isFinite(item.sleeveId))) continue;
       const context = {
         id: 'insulated-passages:' + choice + ':' + item.id, source: props.branch, target: 'fit' in item ? item.fit : item.wall,
-        evidence: evidence(run, t), trial: manual,
+        modelRefs: [item.segment], evidence: evidence(run, t), trial: manual,
       };
       const center = metres(new Vector3().fromArray(item.center));
       if ('fit' in item) {
@@ -146,7 +146,7 @@ watch([source, selected, input, allowance, seal, peers, () => props.manual, () =
           const partial='full' in gap && !gap.full;
           if(partial)message.value+=' '+peer+' 只按墙内直段算管间下界，未贯穿套管全长。外伸段需结合整件网格复核。';
           readings.push({id:['peer',item.id,peer,t.segment.order].join(':'),label:props.branch+' ↔ '+peer+' · '+location,
-            source:props.branch,target:peer,trial:true,basis:'共孔管间下界',gapMm:gap.gap,bareMm:gap.bare,from:gap.from,to:gap.to,
+            modelRefs:[own.segment.refno,t.segment.refno,'fit' in item?item.fit:item.wall],source:props.branch,target:peer,trial:true,basis:'共孔管间下界',gapMm:gap.gap,bareMm:gap.bare,from:gap.from,to:gap.to,
             evidence:evidence(run,own)+' · '+evidence(neighbour,t)+' · '+location+' · 仅按墙内有限轴段核算'+(partial?' · 外伸部分待核实':'')});
         }
       }

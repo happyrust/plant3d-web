@@ -159,7 +159,7 @@ export function sleeveDimension(row: SleeveClearance, insulation: number): Exter
   if (insulation > 0) lines.push({ text: '保温 ' + insulation + ' mm · ' + allowanceText(row, insulation) });
   if (radialAllowance(row, insulation) < 0.01) lines.push({ text: '需复核，未判定碰撞' });
   return {
-    id: row.id, source: 'branch-port', sourceLabel: label + ' · ' + row.segment, category: 'annotation', role: 'external-reference',
+    id: row.id, source: 'branch-port', modelRefs: [row.fit, row.wall, row.segment], sourceLabel: label + ' · ' + row.segment, category: 'annotation', role: 'external-reference',
     layout: {
       id: row.id, role: 'external-reference', labelPinned: false, formattedLabel: label, labelAnchor: target,
       lines: [{ from: metres(row.entry), to: metres(row.exit), part: 'dimension' }], arrowLines: [],

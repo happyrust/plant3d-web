@@ -118,6 +118,8 @@ export function branClearanceToExternalDimensions(
   const skipped: { id: string; reason: string }[] = [];
   for (const item of candidates) {
     const id = branClearanceDimensionId(item.targetGroup, item.candidate.refno, item.candidate.variant);
+    const modelRefs = [item.candidate.refno, item.candidate.nearest?.source_segment_refno]
+      .filter((ref): ref is string => !!ref);
     const points = branAnnotationPointsMm(item.candidate, item.provenance);
     const start = point(points.start);
     const end = point(points.end);
@@ -141,7 +143,7 @@ export function branClearanceToExternalDimensions(
         const at = millimetresToDesignMetres(start);
         records.push({
           id,
-          source: 'bran-clearance',
+          source: 'bran-clearance', modelRefs,
           sourceLabel,
           role: 'invalid',
           category: 'annotation',
@@ -171,7 +173,7 @@ export function branClearanceToExternalDimensions(
       const at = millimetresToDesignMetres(start);
       records.push({
         id,
-        source: 'bran-clearance',
+        source: 'bran-clearance', modelRefs,
         sourceLabel,
         role,
         category: 'annotation',
@@ -192,7 +194,7 @@ export function branClearanceToExternalDimensions(
     }
     records.push({
       id,
-      source: 'bran-clearance',
+      source: 'bran-clearance', modelRefs,
       sourceLabel,
       role,
       layout: {

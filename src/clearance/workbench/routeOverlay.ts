@@ -5,7 +5,7 @@ import { motionMatrix, tracedCenter } from './rigidMotion';
 import type { TranslationPath } from './translationPath';
 import type { DtxCompatViewer } from '@/viewer/dtx/DtxCompatViewer';
 
-export function routeOverlay(viewer:DtxCompatViewer, path:TranslationPath, center:Vector3){
+export function routeOverlay(viewer:DtxCompatViewer, path:TranslationPath, center:Vector3, refs:readonly string[]=[]){
   const group=new Group();
   group.matrixAutoUpdate=false;
   group.matrix.copy(viewer.__dtxLayer.getGlobalModelMatrix());
@@ -24,6 +24,7 @@ export function routeOverlay(viewer:DtxCompatViewer, path:TranslationPath, cente
   path.waypoints_mm.forEach((p,i)=>marker(center.clone().applyMatrix4(motionMatrix(p,path.rotation,path.rotation?.angles_deg[i-1]??0)),false));
   const limit=path.first_hit??path.minimum;
   marker(center.clone().applyMatrix4(motionMatrix(limit.delta_mm,path.rotation,limit.angle_deg??0)),true);
+  const release=viewer.scene?.followMeasurementVisibility?.(refs,show=>{group.visible=show;});
   viewer.__dtxViewer.scene.add(group);viewer.requestRender?.();
-  return ()=>{group.removeFromParent();geometry.dispose();markerGeometry.dispose();mat.dispose();base.dispose();warning.dispose();viewer.requestRender?.();};
+  return ()=>{release?.();group.removeFromParent();geometry.dispose();markerGeometry.dispose();mat.dispose();base.dispose();warning.dispose();viewer.requestRender?.();};
 }
