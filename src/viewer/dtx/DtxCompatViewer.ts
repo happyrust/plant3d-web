@@ -477,6 +477,9 @@ export class DtxCompatScene {
     this._onDirty?.();
   }
 
+  /** 仅显式隔离影响自动检查的范围，选中时的自动淡化不改变范围。 */
+  isolationRevision = 0;
+
   /**
    * XRayed：保持对象可见，仅降低透明度
    * - xrayed=true 视为半透明弱化
@@ -492,7 +495,10 @@ export class DtxCompatScene {
 
     for (const refno of refnos) {
       const st = this.objects[refno];
-      if (st) st.xrayed = xrayed;
+      if (st && st.xrayed !== xrayed) {
+        st.xrayed = xrayed;
+        this.isolationRevision++;
+      }
     }
 
     if (this._hasXRayedObjects()) {

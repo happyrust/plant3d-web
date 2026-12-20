@@ -214,6 +214,21 @@ export function resolveDtxTubeKeyByObjectId(objectId: string): string | null {
   return null;
 }
 
+/** 连排检查也要看到没有直段键的旧数据，避免把它两侧的管误作邻管。 */
+export function* sceneTubeObjects() {
+  for (const cache of cachesByDbno.values()) {
+    for (const objectId of cache.tubiObjectIds) {
+      const carrier = cache.objectIdToRefno.get(objectId) ?? '';
+      const owner = cache.refnoToOwnerRefno.get(carrier) || carrier;
+      yield {
+        objectId, carrier, owner, key: cache.objectIdToTubeKey.get(objectId),
+        noun: cache.refnoToOwnerNoun.get(carrier) || cache.refnoToNoun.get(owner),
+        invalid: cache.invalidTubiObjectIds.has(objectId),
+      };
+    }
+  }
+}
+
 /** 场景里全部带直段身份的直管对象（跨库）。按直段框选用。 */
 export function listDtxTubeObjects(): { key: string; objectId: string }[] {
   const out: { key: string; objectId: string }[] = [];
