@@ -1,6 +1,6 @@
 import { computed, defineComponent, h, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 
-import { calculate, categories, dimension, displayRows, label, supportsBranchStructure, type Kind, type Report, type Row } from '@/clearance/branchStructure';
+import { calculate, categories, detail, dimension, displayRows, priorities, label, supportsBranchStructure, type Kind, type Report, type Row } from '@/clearance/branchStructure';
 import { measurementSceneRevision } from '@/clearance/stores/measurementSceneState';
 import { useSelectionStore } from '@/composables/useSelectionStore';
 import { resolveSceneWorldTransform, useSpatialQuery } from '@/composables/useSpatialQuery';
@@ -15,6 +15,19 @@ export const AlongRoutePanel = defineComponent({
     const supportText = ref('正在检查服务能力…');
     const follow = ref(true);
     const merge = ref(true);
+    const mode = ref('智能显示');
+    const current = ref(0);
+    const focusId = ref<string | null>(null);
+    const hovered = ref<string | null>(null);
+    const folded = shallowRef<string[]>([]);
+    const expanded = ref(false);
+    const selected = shallowRef<Row>();
+    watch(current, () => {
+      if (selected.value && selected.value.index !== current.value) {
+        selected.value = undefined;
+        focusId.value = null;
+      }
+    });
     const source = ref('');
     const radius = ref(5000);
     const angle = ref(5);
@@ -23,15 +36,33 @@ export const AlongRoutePanel = defineComponent({
     const busy = ref(false);
     const report = shallowRef<Report>();
     const tab = ref(0);
-    const tabs = ['正式结果', '待核实项', '计算异常'];
+    const tabs = ['正式结果', '待核实项', '计算异常', '已跳过成员'];
     const rows = computed(() => report.value ? displayRows(report.value, kinds.value, false) : []);
-    const drawn = computed(() => report.value ? displayRows(report.value, kinds.value, merge.value) : []);
+    const drawn = computed(() => {
+      if (!report.value) return [];
+      if (mode.value === '全部显示') return rows.value;
+      if (mode.value === '当前管段') return rows.value.filter(r=>r.index===current.value);
+      const shown = displayRows(report.value, kinds.value, merge.value);
+      const active = rows.value.find(r => r.id === (hovered.value ?? focusId.value));
+      return active && !shown.some(r => r.id === active.id) ? [...shown,active] : shown;
+    });
+    watch(rows, list => {
+      if (selected.value && !list.some(r=>r.id===selected.value?.id)) {
+        selected.value = undefined;
+        focusId.value = null;
+      }
+    });
+    const hidden = computed(() => {
+      const ids = new Set(folded.value);
+      return drawn.value.filter(r => ids.has(r.id));
+    });
+    const skipped = computed(() => report.value?.skipped ?? report.value?.warnings.filter(v => v.includes('零长度')) ?? []);
     const warnings = computed(() => report.value ? [
-      ...(report.value.truncated ? ['空间候选截断，请缩小范围'] : []), ...report.value.warnings,
+      ...(report.value.truncated ? ['空间候选截断，请缩小范围'] : []), ...report.value.warnings.filter(v => !skipped.value.includes(v)),
       ...report.value.segments.flatMap((s, i) => s.warnings.map(w => '第 ' + (i + 1) + ' 段 · ' + w)),
     ] : []);
-    const incomplete = computed(() => report.value?.truncated || report.value?.segments.some(s => s.warnings.length));
-    const counts = computed(() => [rows.value.filter(r => !r.reading.pending).length, rows.value.filter(r => r.reading.pending).length, warnings.value.length]);
+    const incomplete = computed(() => !!warnings.value.length);
+    const counts = computed(() => [rows.value.filter(r => !r.reading.pending).length, rows.value.filter(r => r.reading.pending).length, warnings.value.length, skipped.value.length]);
     const groups = computed(() => {
       const list = report.value?.segments.map((): Row[] => []) ?? [];
       for (const row of rows.value) if (row.reading.pending === (tab.value === 1)) list[row.index]!.push(row);
@@ -57,7 +88,10 @@ export const AlongRoutePanel = defineComponent({
       busy.value = false;
     }
     function clear() {
-      stop(); restore(); hover(); report.value = undefined; error.value = '';
+      stop(); restore(); hovered.value = null; selected.value = undefined; current.value = 0;
+      focusId.value = null; expanded.value = false; folded.value = [];
+      ctx.dimensionSystem.value?.viewport.setHover(null);
+      report.value = undefined; error.value = '';
     }
     async function run(retry = false) {
       clear();
@@ -98,19 +132,26 @@ export const AlongRoutePanel = defineComponent({
       source.value = normalized;
       timer = setTimeout(() => run(), 350);
     });
-    watch([ctx.dimensionSystem, drawn], ([system, selected], prev) => {
-      if (prev?.[0] && prev[0] !== system) prev[0].replaceExternalSource('branch-structure', []);
-      system?.replaceExternalSource('branch-structure', selected.map(dimension));
+    watch([ctx.dimensionSystem, drawn, mode, hovered, focusId], ([system, list], prev, cleanup) => {
+      if (prev?.[0] && prev[0] !== system) {
+        prev[0].viewport.setRouteLabels?.(undefined);
+        prev[0].replaceExternalSource('branch-structure', []);
+      }
+      if (!system) return;
+      const vp = system.viewport;
+      const smart = mode.value !== '全部显示';
+      if (!smart || !list.length) folded.value = [];
+      vp.setRouteLabels?.(smart && list.length ? priorities(list, hovered.value ?? focusId.value) : undefined);
+      const off = vp.subscribeLayouts?.(() => {
+        const ids = vp.foldedRouteLabels?.() ?? [];
+        if (folded.value.join('|') !== ids.join('|')) folded.value = ids;
+      });
+      if (off) cleanup(off);
+      system.replaceExternalSource('branch-structure', list.map(dimension));
     }, { immediate: true });
     function hover(row?: Row) {
-      const system = ctx.dimensionSystem.value;
-      if (!system) return;
-      if (row && !drawn.value.some(item => item.id === row.id)) {
-        system.replaceExternalSource('branch-structure', [...drawn.value, row].map(dimension));
-      } else if (!row) {
-        system.replaceExternalSource('branch-structure', drawn.value.map(dimension));
-      }
-      system.viewport.setHover(row?.id ?? null);
+      hovered.value = row?.id ?? null;
+      ctx.dimensionSystem.value?.viewport.setHover(row?.id ?? null);
     }
     async function inspect(mode: string) {
       if (!report.value) return;
@@ -121,6 +162,14 @@ export const AlongRoutePanel = defineComponent({
       try {
         await scene.ensureRefnosLoaded(keep);
         if (action !== seq) return;
+        const viewer = ctx.viewerRef.value;
+        if (viewer) {
+          const missing = keep.filter(k => {
+            const b = viewer.scene.getAABB([k]);
+            return !b || b.length !== 6 || !Array.from(b).every(Number.isFinite);
+          });
+          if (missing.length) error.value = '有 ' + missing.length + ' 个构件缺少可定位几何，请核查显示范围。';
+        }
         if (mode === 'only') scene.showOnlySceneObjects(keep);
         else scene.isolateRefnos(keep);
         inspected = true;
@@ -131,6 +180,10 @@ export const AlongRoutePanel = defineComponent({
     });
     async function locate(row: Row) {
       if (!report.value) return;
+      expanded.value = false;
+      selected.value = row;
+      current.value = row.index;
+      focusId.value = row.id;
       const seq = ++action;
       const r = row.reading;
       const keep = [report.value.branch, r.target];
@@ -139,6 +192,10 @@ export const AlongRoutePanel = defineComponent({
         const viewer = ctx.viewerRef.value;
         if (!viewer || seq !== action) return;
         viewer.scene.setObjectsVisible(keep, true);
+        const loaded = [r.target, keep[0]!].map(id => viewer.scene.getAABB([id]));
+        if (loaded.some(b => !b || b.length !== 6 || !Array.from(b).every(Number.isFinite))) {
+          error.value = '源管道或目标尚未完整显示，请核对模型网格。';
+        }
         viewer.scene.setObjectsSelected([r.target], true);
         const lo = r.from.map((v, i) => Math.min(v, r.to[i]!) - 500);
         const hi = r.from.map((v, i) => Math.max(v, r.to[i]!) + 500);
@@ -165,9 +222,10 @@ export const AlongRoutePanel = defineComponent({
     onBeforeUnmount(() => {
       window.removeEventListener('modelProjectChanged', checkService);
       lifetime.abort(); clear();
+      ctx.dimensionSystem.value?.viewport.setRouteLabels?.(undefined);
       ctx.dimensionSystem.value?.replaceExternalSource('branch-structure', []);
     });
-    return { supported, supportText, follow, source, run, radius, angle, busy, stop, clear, categories, kinds,
+    return { rows, mode, current, expanded, hidden, skipped, selected, supported, supportText, follow, source, run, radius, angle, busy, stop, clear, categories, kinds,
       merge, error, report, incomplete, inspect, restore, tabs, counts, tab, warnings, groups, hover, locate, label };
   },
   render() {
@@ -197,7 +255,17 @@ export const AlongRoutePanel = defineComponent({
       block(...(Object.keys(categories) as Kind[]).map(k => check(categories[k], this.kinds.includes(k), enabled => {
         this.kinds = enabled ? this.kinds.concat(k) : this.kinds.filter(x => x !== k);
       }))),
-      check('合并连续重复标注', this.merge, v => { this.merge = v; }),
+      block(...['智能显示','全部显示','当前管段'].map(m => button(m, () => { this.mode = m; }, false, this.mode === m))),
+      this.mode === '当前管段' && report ? block(
+        button('上一段', () => { this.current--; }, this.current <= 0),
+        h('strong', '第 ' + (this.current + 1) + ' 段'),
+        button('下一段', () => { this.current++; }, this.current >= report.segments.length - 1)) : null,
+      this.mode !== '全部显示' && this.hidden.length ? h('div',{class:'folded'},[
+        button('另有 ' + this.hidden.length + ' 项 · 含 ' + this.hidden.filter(r=>r.reading.intersects).length + ' 处相交',
+          () => { this.expanded = !this.expanded; }, false, this.expanded),
+        ...(this.expanded ? this.hidden.map(row=>button('第 ' + (row.index+1) + ' 段 · ' + label(row) + ' · ' + row.reading.target,()=>this.locate(row))) : []),
+      ]) : null,
+      this.mode === '智能显示' && check('合并连续重复标注', this.merge, v => { this.merge = v; }),
       this.error ? h('p', { class: 'm-error', role: 'alert' }, this.error) : null,
       this.busy && !report ? h('p', { role: 'status' }, '正在查找管段与周边结构…') : null,
       ...(report ? [
@@ -207,12 +275,14 @@ export const AlongRoutePanel = defineComponent({
         this.incomplete ? h('p', { class: 'm-warning' }, '覆盖不完整，已算距离仅供核查，请查看计算异常。') : null,
         block(button('仅显示', () => this.inspect('only')), button('淡化其他', () => this.inspect('fade')), button('恢复', this.restore)),
         block(...this.tabs.map((name, i) => button(name + ' ' + this.counts[i], () => { this.tab = i; }, false, this.tab === i))),
-        ...(this.tab === 2 ? (this.warnings.length ? this.warnings : ['没有计算异常']).map(msg => h('p', msg)) : [
+        this.selected && this.rows.some(row => row.id === this.selected?.id)
+          ? h('p', { class: 'm-help' }, detail(this.rows.find(row=>row.id===this.selected?.id)!.reading)) : null,
+        ...(this.tab === 3 ? (this.skipped.length ? this.skipped : ['无跳过成员']).map(msg=>h('p',msg)) : this.tab === 2 ? (this.warnings.length ? this.warnings : ['没有计算异常']).map(msg => h('p', msg)) : [
           this.tab === 1 ? h('p', { class: 'pending' }, '专业或类别未确认，单独显示最近项与相交风险。') : null,
           ...report.segments.map((s, i) => h('div', { class: 'segment', key: s.key }, [
             h('strong', '第 ' + (i + 1) + ' 段 · ' + s.noun + ' '), h('small', s.key),
             ...(this.groups[i] ?? []).map(row => h('button', {
-              type: 'button', key: row.id, class: ['hit', { pending: row.reading.pending, danger: row.reading.intersects }],
+              type: 'button', key: row.id, title:detail(row.reading), 'aria-pressed': this.selected?.id === row.id, class: ['hit', { pending: row.reading.pending, danger: row.reading.intersects }],
               onMouseenter: () => this.hover(row), onMouseleave: () => this.hover(), onClick: () => this.locate(row),
             }, [h('span', this.label(row)), h('small', row.reading.target)])),
             this.groups[i]?.length ? null : h('p', s.warnings.length || report.truncated ? '未完整核实' : i >= report.done ? '等待精算' : '所选类型范围内无匹配'),

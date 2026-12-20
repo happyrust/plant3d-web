@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 
-import { calculate, checkPage, dimension, displayRows, type Page, type Segment } from './branchStructure';
+import { detail, priorities, calculate, checkPage, dimension, displayRows, type Page, type Segment } from './branchStructure';
 
 import { genModelV1Fetch } from '@/api/genModelV1Api';
 vi.mock('@/api/genModelV1Api', () => ({ genModelV1Fetch: vi.fn() }));
@@ -63,4 +63,18 @@ it('覆盖不完整时不给出已核实的最近标注', () => {
   const row = displayRows({ ...p, done: 1 }, ['wall'], false)[0]!;
   expect(row.exact).toBe(false);
   expect(dimension(row).layout).toMatchObject({ authoritativeText: expect.stringContaining('覆盖不全') });
+});
+
+it('风险、悬停、最小值的优先级和归属说明相互独立',()=>{
+  const p={...page(),done:3,segments:[segment(0,100),segment(1,50),segment(2,0)]};
+  const r=displayRows(p,['wall'],false);
+  r[2]!.reading.intersects=true;
+  r[2]!.reading.pending=true;
+  r[2]!.reading.spec=0;
+  r[2]!.reading.pending_reason='SITE 未匹配项目专业规则';
+  r[2]!.reading.classification_basis={site:'/混合',zone:'/A',source:'世界轴线',axis_from_vertical_deg:0};
+  const sorted=priorities(r,r[0]!.id);
+  expect(r.map(x=>sorted.get(x.id)?.rank)).toEqual([0,2,1]);
+  expect(detail(r[2]!.reading)).toContain('距竖直 0.00°');
+  expect(detail(r[2]!.reading)).toContain('SITE 未匹配项目专业规则');
 });

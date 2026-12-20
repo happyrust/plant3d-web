@@ -99,3 +99,29 @@ it('版本冲突后重新预览一次，重试失败时停止', async () => {
   expect(el.textContent).toContain('计算失败');
   expect(el.textContent).not.toContain('1_3');
 });
+
+it('显示方式和切段只改变可见结果，不再请求精算',async()=>{
+  vi.useFakeTimers();
+  health.mockResolvedValue({capabilities:{branch_structure_clearance:true}});
+  const first=page(false), last=page(true);
+  for (const r of [first,last]) {
+    r.total=2;
+    const s=r.segments[0]!;
+    r.segments.push({...s,key:'s2',order:1,readings:s.readings.map(x=>({...x,target:'3_12'}))});
+  }
+  fetchPage.mockResolvedValueOnce(first).mockResolvedValueOnce(last);
+  const el=mount();
+  await vi.advanceTimersByTimeAsync(400);
+  const btn=async(text:string)=>{
+    const b=Array.from(el.querySelectorAll('button')).find(x=>x.textContent?.trim()===text);
+    expect(b).toBeDefined(); b?.click(); await nextTick();
+  };
+  await btn('当前管段');
+  await btn('下一段');
+  expect(el.textContent).toContain('第 2 段');
+  expect(paint.mock.calls[paint.mock.calls.length-1]?.[1]).toHaveLength(2);
+  await btn('全部显示');
+  expect(paint.mock.calls[paint.mock.calls.length-1]?.[1]).toHaveLength(4);
+  await btn('智能显示');
+  expect(fetchPage).toHaveBeenCalledTimes(2);
+});

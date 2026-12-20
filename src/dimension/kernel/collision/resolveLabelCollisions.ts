@@ -132,7 +132,7 @@ function moveConnectedHitRegion(
   return region;
 }
 
-function moveLabel(result: LayoutResult, offset: Vec2): LayoutResult {
+export function moveLabel(result: LayoutResult, offset: Vec2): LayoutResult {
   const originalBounds = result.labelBounds;
   const originalCenter: Vec2 = [
     originalBounds.x + originalBounds.width / 2,
@@ -145,6 +145,8 @@ function moveLabel(result: LayoutResult, offset: Vec2): LayoutResult {
       return {
         ...primitive,
         origin: movePoint(primitive.origin, offset),
+        ...(primitive.rotationCenter ? { rotationCenter: movePoint(primitive.rotationCenter, offset) } : {}),
+        ...(primitive.unrotatedBounds ? { unrotatedBounds: translateRect(primitive.unrotatedBounds, offset) } : {}),
         bounds: translateRect(primitive.bounds, offset),
       };
     }
