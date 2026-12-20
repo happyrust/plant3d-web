@@ -33,6 +33,7 @@ import {
 } from '@/components/review/embedRoleLanding';
 import { isCanonicalReturnedTask, isSavedDesignerDraftTask } from '@/components/review/reviewTaskFilters';
 import { resolvePassiveWorkflowMode } from '@/components/review/workflowMode';
+import { supportMode } from '@/components/spatial-query/supportMode';
 import { DISPLAY_THEME_PRESETS, useDisplayThemeStore, type DisplayTheme } from '@/composables/useDisplayThemeStore';
 import { dockPanelExists, ensurePanelAndActivate, setDockApi, notifyDockLayoutChange } from '@/composables/useDockApi';
 import { useModelProjects } from '@/composables/useModelProjects';
@@ -1178,7 +1179,7 @@ function ensurePanel(panelId: string) {
     return addPanelSafely(dockApi, {
       id: 'spatialCompute',
       component: 'SpatialComputePanel',
-      title: '结构净距',
+      title: '空间计算',
       ...rightZoneExtras(),
     });
   }
@@ -1558,7 +1559,9 @@ function handleRibbonCommand(commandId: string) {
       branchEntry.value = { kind: commandId === 'access.support' ? 'support' : 'opening' };
       openPanel('dimension');
       return;
+    case 'panel.supportCompute':
     case 'panel.spatialCompute':
+      supportMode.value = commandId === 'panel.supportCompute';
       openPanel('spatialCompute');
       return;
     case 'panel.ruleCheck':

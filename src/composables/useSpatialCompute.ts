@@ -37,11 +37,7 @@ import { useSelectionStore } from '@/composables/useSelectionStore';
 import { useViewerContext } from '@/composables/useViewerContext';
 import { modelOperationError } from '@/utils/modelOperationError';
 
-/**
- * 「空间计算」Dock 只剩 管道与结构净距一个场景。旧后端 `/api/space/*` 的六个支架场景
- * （预埋板偏移 / 对应预埋板 / 距墙 / 钢结构相对定位 / 对应桥架 / 桥架跨度）gen-model 没有对应接口，
- * 2026-09-20 随 legacy 退役一并拨掉（D1）。
- */
+/** 结构净距沿用独立的结果快照。支吊架复核走 useSupportCalculation 的临时图层。 */
 export type SpatialComputeScenarioKey = 'branNearestClearance';
 
 export type SpatialComputeResultRow = {

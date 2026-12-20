@@ -200,8 +200,8 @@ const ALL_RIBBON_TABS: RibbonTabConfig[] = [
         label: '查询',
         items: [
           { kind: 'button', id: 'space_calc.range_query', label: '空间查询', icon: 'search', commandId: 'panel.spatialQuery' },
-          // 旧后端 `/api/space/*` 的六个支架场景与 `/api/room-tree` 房间计算 2026-09-20 随 legacy 退役（D1），Dock 只剩 BRAN 结构净距。
           { kind: 'button', id: 'space_calc.bran_clearance', label: '结构净距', icon: 'calculator', commandId: 'panel.spatialCompute' },
+          { kind: 'button', id: 'space_calc.support', label: '支吊架计算', icon: 'ruler', commandId: 'panel.supportCompute' },
           { kind: 'button', id: 'space_calc.rule_check', label: '规范校验', icon: 'clipboard_list', commandId: 'panel.ruleCheck' },
         ],
       },
