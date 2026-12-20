@@ -3880,3 +3880,20 @@ describe('房间层级树（ADR 0068，plan 2026-09-20 spatial-room-hierarchy-tr
     expect(viewer.scene.setObjectsVisible).not.toHaveBeenCalled();
   });
 });
+
+it('沿线测量补装土建模型时不按新库的整块楼板重新取景', async () => {
+  const after = vi.fn();
+  const viewer = { ...createViewerStub(), __dtxLayer: {}, __dtxAfterInstancesLoaded: after };
+  dbMetaMocks.getDbnumByRefno.mockReturnValue(7997);
+  dbMetaMocks.ensureDbMetaInfoLoaded.mockResolvedValue(undefined);
+  batchLoadDeps.loadDbnoInstancesForVisibleRefnosDtx.mockResolvedValueOnce({ loadedRefnos: ['17496_72729'], missingRefnos: [] });
+  const store = createSpatialQueryStore({
+    viewerRef: ref(viewer),
+    selection: { selectedRefno: ref(null), setSelection: vi.fn() } as any,
+    toolStore: { pickedQueryCenter: { value: null }, setToolMode: vi.fn(), setPickedQueryCenter: vi.fn() } as any,
+  });
+  await store.ensureRefnosLoaded(['17496_72729', '17496_72729']);
+  expect(after).toHaveBeenCalledTimes(1);
+  expect(after).toHaveBeenCalledWith(7997, ['17496_72729'], { autoFit: false });
+  expect(viewer.cameraFlight.flyTo).not.toHaveBeenCalled();
+});
