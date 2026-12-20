@@ -1,10 +1,14 @@
 import { computed, defineComponent, h, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 
+import { AlongRouteModels, routeScope } from './alongRouteModels';
+
 import { calculate, categories, detail, dimension, displayRows, priorities, label, supportsBranchStructure, type Kind, type Report, type Row } from '@/clearance/branchStructure';
 import { measurementSceneRevision } from '@/clearance/stores/measurementSceneState';
 import { useSelectionStore } from '@/composables/useSelectionStore';
+import { useSpatialCompute } from '@/composables/useSpatialCompute';
 import { resolveSceneWorldTransform, useSpatialQuery } from '@/composables/useSpatialQuery';
 import { useViewerContext } from '@/composables/useViewerContext';
+
 export const AlongRoutePanel = defineComponent({
   name: 'AlongRoutePanel',
   setup() {
@@ -71,6 +75,9 @@ export const AlongRoutePanel = defineComponent({
     let lifetime = new AbortController();
     let active: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const modelNote = ref('');
+    const scope = computed(() => report.value ? routeScope(report.value, drawn.value) : undefined);
+    let models: AlongRouteModels | undefined;
     let inspected = false;
     let inspectRequested = '';
     let action = 0;
@@ -79,6 +86,7 @@ export const AlongRoutePanel = defineComponent({
       if (inspected) scene.restoreScene();
       inspected = false;
       inspectRequested = '';
+      models?.reapply();
     }
     function stop() {
       clearTimeout(timer);
@@ -88,7 +96,7 @@ export const AlongRoutePanel = defineComponent({
       busy.value = false;
     }
     function clear() {
-      stop(); restore(); hovered.value = null; selected.value = undefined; current.value = 0;
+      stop(); restore(); models?.clear(); hovered.value = null; selected.value = undefined; current.value = 0;
       focusId.value = null; expanded.value = false; folded.value = [];
       ctx.dimensionSystem.value?.viewport.setHover(null);
       report.value = undefined; error.value = '';
@@ -153,19 +161,40 @@ export const AlongRoutePanel = defineComponent({
       hovered.value = row?.id ?? null;
       ctx.dimensionSystem.value?.viewport.setHover(row?.id ?? null);
     }
+    watch(() => ctx.viewerRef?.value, viewer => {
+      modelNote.value = '';
+      models?.clear();
+      models = viewer ? new AlongRouteModels(
+        viewer.scene,
+        ids => useSpatialCompute().runWithPreservedResults(() => scene.ensureRefnosLoaded(ids)),
+        text => { if (ctx.viewerRef.value === viewer) modelNote.value = text; },
+      ) : undefined;
+    }, { immediate: true, flush: 'sync' });
+    const sceneKey = computed(() => {
+      const v = scope.value;
+      return v ? [...v.sources, '|', ...v.roles.entries(), '|', selected.value?.id].join(',') : '';
+    });
+    function syncModels() {
+      if (!scope.value) return models?.clear();
+      return models?.update(scope.value, selected.value?.reading.target.replace('/', '_'));
+    }
+    watch([() => ctx.viewerRef?.value, sceneKey], () => {
+      if (inspectRequested && scope.value) void inspect(inspectRequested);
+      else void syncModels();
+    });
     async function inspect(mode: string) {
       if (!report.value) return;
       restore();
       const seq = action;
       inspectRequested = mode;
-      const keep = [...new Set([report.value.branch, ...rows.value.map(r => r.reading.target)])];
+      const keep = [...scope.value!.sources, ...scope.value!.roles.keys()];
       try {
-        await scene.ensureRefnosLoaded(keep);
+        await syncModels();
         if (action !== seq) return;
         const viewer = ctx.viewerRef.value;
         if (viewer) {
           const missing = keep.filter(k => {
-            const b = viewer.scene.getAABB([k]);
+            const b = viewer.scene.getSubtreeAABB([k]);
             return !b || b.length !== 6 || !Array.from(b).every(Number.isFinite);
           });
           if (missing.length) error.value = '有 ' + missing.length + ' 个构件缺少可定位几何，请核查显示范围。';
@@ -173,35 +202,32 @@ export const AlongRoutePanel = defineComponent({
         if (mode === 'only') scene.showOnlySceneObjects(keep);
         else scene.isolateRefnos(keep);
         inspected = true;
+        models?.reapply();
       } catch { if (seq === action) error.value = '部分构件加载失败'; }
     }
-    watch(() => rows.value.map(r => r.reading.target).join(','), () => {
-      if (inspectRequested && report.value) void inspect(inspectRequested);
-    });
     async function locate(row: Row) {
       if (!report.value) return;
       expanded.value = false;
       selected.value = row;
       current.value = row.index;
       focusId.value = row.id;
-      const seq = ++action;
       const r = row.reading;
-      const keep = [report.value.branch, r.target];
+      const branch = report.value.branch;
       try {
-        await scene.ensureRefnosLoaded(keep);
+        await syncModels();
         const viewer = ctx.viewerRef.value;
-        if (!viewer || seq !== action) return;
-        viewer.scene.setObjectsVisible(keep, true);
-        const loaded = [r.target, keep[0]!].map(id => viewer.scene.getAABB([id]));
+        if (!viewer || selected.value?.id !== row.id || !report.value) return;
+        models?.reapply();
+        const loaded = [viewer.scene.getAABB([r.target.replace('/', '_')]), viewer.scene.getSubtreeAABB([branch])];
         if (loaded.some(b => !b || b.length !== 6 || !Array.from(b).every(Number.isFinite))) {
           error.value = '源管道或目标尚未完整显示，请核对模型网格。';
         }
-        viewer.scene.setObjectsSelected([r.target], true);
+
         const lo = r.from.map((v, i) => Math.min(v, r.to[i]!) - 500);
         const hi = r.from.map((v, i) => Math.max(v, r.to[i]!) + 500);
         const aabb = resolveSceneWorldTransform(viewer).aabbToScene([lo[0]!, lo[1]!, lo[2]!, hi[0]!, hi[1]!, hi[2]!]);
         viewer.cameraFlight.flyTo({ aabb, fit: true, duration: 0.8 });
-      } catch { if (seq === action) error.value = '无法显示所选管段'; }
+      } catch { if (selected.value?.id === row.id) error.value = '无法显示所选管段'; }
     }
     async function checkService() {
       clear();
@@ -225,7 +251,7 @@ export const AlongRoutePanel = defineComponent({
       ctx.dimensionSystem.value?.viewport.setRouteLabels?.(undefined);
       ctx.dimensionSystem.value?.replaceExternalSource('branch-structure', []);
     });
-    return { rows, mode, current, expanded, hidden, skipped, selected, supported, supportText, follow, source, run, radius, angle, busy, stop, clear, categories, kinds,
+    return { modelNote, rows, mode, current, expanded, hidden, skipped, selected, supported, supportText, follow, source, run, radius, angle, busy, stop, clear, categories, kinds,
       merge, error, report, incomplete, inspect, restore, tabs, counts, tab, warnings, groups, hover, locate, label };
   },
   render() {
@@ -266,6 +292,7 @@ export const AlongRoutePanel = defineComponent({
         ...(this.expanded ? this.hidden.map(row=>button('第 ' + (row.index+1) + ' 段 · ' + label(row) + ' · ' + row.reading.target,()=>this.locate(row))) : []),
       ]) : null,
       this.mode === '智能显示' && check('合并连续重复标注', this.merge, v => { this.merge = v; }),
+      this.modelNote ? h('p', { class: 'm-warning', 'data-testid': 'route-model-note' }, this.modelNote) : null,
       this.error ? h('p', { class: 'm-error', role: 'alert' }, this.error) : null,
       this.busy && !report ? h('p', { role: 'status' }, '正在查找管段与周边结构…') : null,
       ...(report ? [

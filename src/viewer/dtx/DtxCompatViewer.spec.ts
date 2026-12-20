@@ -424,6 +424,23 @@ describe('DtxCompatScene', () => {
       return { threeScene, layer, selection, scene, nouns };
     }
 
+    it('沿线测量只给命中的墙绘制轮廓，退出恢复原透明度及手动 X 光', () => {
+      const { layer, scene } = setupCivilLayer();
+      scene.setObjectsXRayed(['100_3'], true);
+      const isolation = scene.isolationRevision;
+      scene.setClearanceTargets(new Map([['100_1', 'wall'], ['100_2', 'slab'], ['100_3', 'frame']]));
+      expect(scene.isCivilTranslucentObject('o:100_1:0')).toBe(true);
+      expect(layer.getObjectOpacity('o:100_2:0')).toBeCloseTo(0.1, 2);
+      expect(layer.getObjectOpacity('o:100_3:0')).toBeCloseTo(0.2, 2);
+      expect(layer.getObjectOpacity('o:100_4:0')).toBeCloseTo(1, 2);
+      scene.setClearanceTargets(new Map());
+      expect(scene.isCivilTranslucentObject('o:100_1:0')).toBe(false);
+      expect(layer.getObjectOpacity('o:100_1:0')).toBeCloseTo(0.45, 2);
+      expect(layer.getObjectOpacity('o:100_2:0')).toBeCloseTo(1, 2);
+      expect(scene.objects['100_3']?.xrayed).toBe(true);
+      expect(scene.isolationRevision).toBe(isolation);
+    });
+
     it('selecting civil PANE/WALL turns it translucent in overlay and deselecting restores original opacity', () => {
       const { threeScene, layer, selection, scene } = setupCivilLayer();
 

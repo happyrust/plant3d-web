@@ -112,7 +112,7 @@ type ViewerLike = {
 
 type ViewerRuntimeLike = ViewerLike & {
   __dtxLayer?: unknown;
-  __dtxAfterInstancesLoaded?: (dbno: number, loadedRefnos: string[]) => void;
+  __dtxAfterInstancesLoaded?: (dbno: number, loadedRefnos: string[], options?: { autoFit?: boolean }) => void;
 };
 
 type Aabb6 = [number, number, number, number, number, number];
@@ -858,6 +858,7 @@ async function loadRefnosBySource(
   dbno: number,
   refnos: string[],
   isCurrent: () => boolean,
+  flyTo?: boolean,
 ): Promise<{ ok: string[]; missing: string[] }> {
   const ok: string[] = [];
   const missing: string[] = [];
@@ -869,7 +870,9 @@ async function loadRefnosBySource(
       dataSource: 'gen-model-v1',
     });
     if (!isCurrent()) break;
-    viewer.__dtxAfterInstancesLoaded?.(dbno, batch);
+    // 跨库补装结构时保持管道视角，不能让大楼板把当前测点缩到角落。
+    if (flyTo === false) viewer.__dtxAfterInstancesLoaded?.(dbno, batch, { autoFit: false });
+    else viewer.__dtxAfterInstancesLoaded?.(dbno, batch);
     if (!isCurrent()) break;
     const missingSet = new Set(result.missingRefnos.map((item) => normalizeRefno(item)));
     for (const refno of batch) {
@@ -942,7 +945,7 @@ async function batchLoadSpatialQueryRefnos(
   for (const [dbno, group] of groupedByDbno) {
     if (!isCurrent()) return { ok: [], fail: [] };
     try {
-      const result = await loadRefnosBySource(viewer, dtxLayer, dbno, group, isCurrent);
+      const result = await loadRefnosBySource(viewer, dtxLayer, dbno, group, isCurrent, options.flyTo);
       if (!isCurrent()) return { ok: [], fail: [] };
       for (const key of result.missing) failMap.set(key, '加载模型失败');
       loadedByDbno.set(dbno, result.ok);
@@ -975,7 +978,7 @@ async function batchLoadSpatialQueryRefnos(
     for (const [dbno, extra] of extraByDbno) {
       if (!isCurrent()) break;
       try {
-        const result = await loadRefnosBySource(viewer, dtxLayer, dbno, extra, isCurrent);
+        const result = await loadRefnosBySource(viewer, dtxLayer, dbno, extra, isCurrent, options.flyTo);
         if (!isCurrent()) break;
         if (result.ok.length > 0) {
           viewer.scene.ensureRefnos(result.ok);

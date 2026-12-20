@@ -147,6 +147,7 @@ export class DtxCompatScene {
   private _baseOpacityByObjectId = new Map<string, number>();
   private _appliedOpacityByObjectId = new Map<string, number>();
   private _xrayDimOpacity = 0.2;
+  private _clearanceTargets = new Map<string, 'wall' | 'slab' | 'frame'>();
   private _focusKeepRefnos = new Set<string>();
   private _focusDimOpacity = 0.2;
   private _autoFocusTransparencyEnabled = false;
@@ -689,6 +690,15 @@ export class DtxCompatScene {
     this._onDirty?.();
   }
 
+  /** 沿线测量不改动用户的 X 光、隔离与选中状态。 */
+  setClearanceTargets(targets: ReadonlyMap<string, 'wall' | 'slab' | 'frame'>): void {
+    const changed = new Set([...this._clearanceTargets.keys(), ...targets.keys()]);
+    this._clearanceTargets = new Map(targets);
+    if (!changed.size) return;
+    this._reconcileTransparencies({ refnos: changed });
+    this._onDirty?.();
+  }
+
   setCivilTranslucencyConfig(patch: Partial<CivilTranslucencyConfig>): void {
     const next: CivilTranslucencyConfig = {
       globalEnabled: patch.globalEnabled ?? this._civilConfig.globalEnabled,
@@ -876,7 +886,7 @@ export class DtxCompatScene {
   }
 
   private _computeDesiredCivilRoles(): Map<string, CivilTranslucentRole> {
-    if (!this._civilOverlayVisible || (!this._civilConfig.globalEnabled && !this._civilConfig.selectedEnabled)) {
+    if (!this._civilOverlayVisible || (!this._civilConfig.globalEnabled && !this._civilConfig.selectedEnabled && !this._clearanceTargets.size)) {
       return new Map();
     }
     const selectedForCivil: string[] = [];
@@ -904,6 +914,11 @@ export class DtxCompatScene {
       isCivilRefno: (refno) => selectedSet.has(refno) || this._isCivilRefno(refno),
     });
 
+    if (this._civilOverlay) {
+      for (const [id, kind] of this._clearanceTargets) {
+        if (kind === 'wall' && !rolesByRefno.has(id)) rolesByRefno.set(id, 'global');
+      }
+    }
     const rolesByObjectId = new Map<string, CivilTranslucentRole>();
     for (const [refno, role] of rolesByRefno.entries()) {
       for (const objectId of this._getDtxObjectIds(refno)) {
@@ -985,7 +1000,7 @@ export class DtxCompatScene {
 
       const refno = parseRefnoFromObjectId(objectId);
       const civilActive = desiredCivilRoles.has(objectId);
-      const targetOpacity = resolveEffectiveDtxOpacity({
+      const baseTarget = resolveEffectiveDtxOpacity({
         baseOpacity,
         civilTranslucentActive: civilActive,
         hasAnyExplicitXray,
@@ -999,6 +1014,9 @@ export class DtxCompatScene {
         focusDimOpacity: this._focusDimOpacity,
       });
 
+      // 上下楼板可能叠在同一视线上，细长梁柱则需要更实的轮廓。
+      const kind = this._clearanceTargets.get(refno);
+      const targetOpacity = kind ? Math.min(baseTarget, kind === 'slab' ? 0.1 : kind === 'wall' ? 0.2 : 0.38) : baseTarget;
       const prevApplied = this._appliedOpacityByObjectId.get(objectId) ?? baseOpacity;
       if (Math.abs(prevApplied - targetOpacity) > 1e-6) {
         const batch = groupedByOpacity.get(targetOpacity);
@@ -1113,6 +1131,7 @@ export class DtxCompatScene {
   }
 
   clear(): void {
+    this._clearanceTargets.clear();
     this._cancelFocusTransparencySync();
     this._measurementXraySeedRefnos = null;
     this._measurementXrayKeepRefnos = null;
