@@ -123,3 +123,32 @@ describe('历史模型树', () => {
     expect(root.textContent).toContain('/COLUMN');
   });
 });
+
+describe('历史树延迟展开', () => {
+  it('只取目标父级的子节点，换帧后忽略旧响应', async () => {
+    let deliver!: (rows: HistoryTree['nodes']) => void;
+    const first = { ...node, hasChildren: true };
+    const branch = { ...child, hasChildren: true };
+    const late = { ...child, refno: '1_3', parent: child.refno, name: 'late' };
+    const load = vi.fn().mockImplementation((_req, parent) => parent === node.refno
+      ? Promise.resolve([branch]) : new Promise(resolve => { deliver = resolve; }));
+    const { shown, next } = start(async req => req.sesno === 10
+      ? { ...tree(10), nodes: [first, branch], totalNodes: 9000, changes: [] }
+      : { ...tree(11, false), changes: [] });
+    shown.value.source.historyChildren = load;
+    await tick();
+    const toggle = root.querySelector<HTMLButtonElement>('[data-testid="history-node-1_2"] .toggle')!;
+    if (toggle.getAttribute('aria-expanded') === 'true') toggle.click();
+    await tick();
+    toggle.click();
+    await tick();
+    expect(load).toHaveBeenCalledWith(expect.objectContaining({ revision: 'rev', sesno: 10 }), '1_2', expect.anything());
+    next(11);
+    await tick();
+    expect(load.mock.calls.at(-1)?.[2].aborted).toBe(true);
+    deliver([late]);
+    await tick();
+    expect(root.textContent).not.toContain('late');
+    expect(root.querySelector('[data-testid="history-tree"]')?.getAttribute('data-loaded')).toBe('11');
+  });
+});

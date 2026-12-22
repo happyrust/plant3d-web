@@ -160,6 +160,14 @@ test.describe('真实 AMS 历史树', () => {
       await ready(sesno);
     };
     await ready(15);
+    await bar.getByTestId('history-filter').click();
+    await bar.getByRole('searchbox').fill('UDA:2902d6e2');
+    const saves = bar.getByTestId('history-sessions');
+    await expect(saves.locator('option[value="15"]')).toHaveCount(1);
+    await saves.selectOption('15');
+    await expect(tree.getByTestId('history-changes')).toBeVisible();
+    await bar.getByRole('searchbox').clear();
+    await bar.getByTestId('history-filter').click();
     await expect(bar.getByTestId('replay-records')).toContainText('4 个节点');
     await tree.getByTestId('tree-changes').click();
     await expect(tree.getByTestId('history-change-' + root)).toHaveCount(0);
@@ -169,16 +177,19 @@ test.describe('真实 AMS 历史树', () => {
     await tree.getByTestId('history-change-24384_24776').click();
     const read = await delta;
     expect(new URL(read.url()).searchParams.get('manifest_revision')).toBeTruthy();
-    expect(await read.json()).toMatchObject({ a: 14, b: 15, changes: [
-      { name: 'UDA:2902d6e2', before: null, after: 'JS' },
-    ] });
+    // Other visible fields depend on the schema and project revision.
+    // Check the specific change and both pinned saves without dropping extra fields.
+    const diff = await read.json();
+    expect(diff).toMatchObject({ a: 14, b: 15 });
+    expect(diff.changes.filter((field: { name: string }) => field.name === 'UDA:2902d6e2'))
+      .toEqual([expect.objectContaining({ name: 'UDA:2902d6e2', before: null, after: 'JS' })]);
     await expect(tree.getByTestId('history-change-detail')).toContainText('未设置 → JS');
     await expect(page.getByTestId('properties-version-pin-notice')).toContainText('15');
     const properties = page.getByTestId('properties-panel');
     await expect(properties).toContainText('24384/24776');
     await expect(properties.getByTestId('properties-diagnostics-hint')).toContainText('属性表不完整');
     await expect(properties).toContainText('JS');
-    await expect(page.getByTestId('attr-diff-partial')).toBeVisible();
+    if (diff.attributes_unavailable) await expect(page.getByTestId('attr-diff-partial')).toBeVisible();
     await page.screenshot({ path: test.info().outputPath('site-15-uda.png') });
     await seek(221);
     const checkbox = tree.getByTestId('history-metadata-only');
@@ -215,6 +226,17 @@ test.describe('真实 AMS 历史树', () => {
     await seek(645);
     await expect(tree.getByTestId('history-change-detail')).toHaveCount(0);
     await expect(page.getByTestId('properties-version-pin-notice')).toHaveCount(0);
+    await checkbox.uncheck();
+    await tree.getByTestId('history-change-24384_26496').click();
+    await tree.getByTestId('history-previous-side').click();
+    const prior = await (await request.get(api('node/history-tree?') + new URLSearchParams({
+      dbnum: '8000', refno: root, sesno: '645', revision: new URL(read.url()).searchParams.get('manifest_revision')!,
+    }))).json();
+    expect(prior.previous).toBeGreaterThanOrEqual(643);
+    expect(prior.previous).toBeLessThan(645);
+    await ready(prior.previous);
+    await expect(tree.getByTestId('history-node-24384_26496')).toHaveClass(/selected/);
+    await expect(page.getByTestId('properties-version-pin-notice')).toContainText(String(prior.previous));
     await bar.getByTestId('replay-exit').click();
     await expect(tree).toHaveCount(0);
     expect(errors).toEqual([]);
@@ -236,8 +258,21 @@ test.describe('真实 AMS 历史树', () => {
     await page.goto('/?' + url.toString(), { waitUntil: 'domcontentloaded' });
     await expect(bar).toHaveAttribute('data-displayed', '10', { timeout: 210_000 });
     await expect(bar).toHaveAttribute('data-count', String(ids.length));
-    await tree.getByTestId('history-node-' + leaf).getByRole('button').click();
+    await tree.getByTestId('history-select-' + leaf).click();
     await expect(pin).toContainText('10');
+    await bar.getByTestId('replay-pin-a').click();
+    await bar.getByTestId('history-filter').click();
+    await bar.getByRole('searchbox').fill('FTUB');
+    await tree.getByTestId('history-drill-' + leaf).click();
+    await expect(bar).toContainText(leaf, { timeout: 180_000 });
+    await expect(bar.getByTestId('history-back')).toBeVisible();
+    await bar.getByTestId('history-back').click();
+    await expect(bar).toContainText(root);
+    await expect(tree).toHaveAttribute('data-loaded', '10');
+    await expect(bar.getByRole('searchbox')).toHaveValue('FTUB');
+    await expect(bar.getByTestId('replay-pin-a')).toContainText('10');
+    await bar.getByTestId('history-filter').click();
+    await tree.getByTestId('history-select-' + leaf).click();
     await bar.getByTestId('replay-next').click();
     await expect(tree).toHaveAttribute('data-loaded', '221', { timeout: 40_000 });
     await expect(tree.getByTestId('history-node-' + leaf)).toHaveCount(0);
@@ -257,6 +292,92 @@ test.describe('真实 AMS 历史树', () => {
     await page.screenshot({ path: test.info().outputPath('branch-222-entered.png') });
     await bar.getByTestId('replay-exit').click();
     await expect(tree).toHaveCount(0);
+  });
+
+  test('从管线按变更类型查找并保留已选 A/B，进入支管后返回原位置', async ({ page }) => {
+    test.setTimeout(420_000);
+    const refno = '24384_22401';
+    const branch = '24384_22402';
+    const url = new URLSearchParams({ output_project: 'AvevaMarineSample', model_source: 'gen-model-v1', gm_backend: origin!,
+      unit_refno: refno, scope: 'subtree', cursor: '221', playback: '1' });
+    const bar = page.getByTestId('history-playback');
+    const tree = page.getByTestId('history-tree');
+    await page.goto('/?' + url.toString(), { waitUntil: 'domcontentloaded' });
+    const ready = async (at: number) => {
+      await expect(bar).toHaveAttribute('data-displayed', String(at), { timeout: 180_000 });
+      await expect(tree).toHaveAttribute('data-loaded', String(at));
+    };
+    await expect(bar).toBeVisible({ timeout: 200_000 });
+    await expect.poll(async () => (await bar.getByTestId('replay-confirm').isVisible()) || (await bar.getAttribute('data-displayed')) === '221', { timeout: 180_000 }).toBe(true);
+    if (await bar.getByTestId('replay-confirm').isVisible()) await bar.getByTestId('replay-confirm').click();
+    await ready(221);
+    await bar.getByTestId('replay-pin-a').click();
+    await bar.getByTestId('history-filter').click();
+    const menu = bar.getByTestId('history-sessions');
+    await bar.getByLabel('变更类型', { exact: true }).selectOption('reparented');
+    await bar.getByRole('searchbox').fill('=24384/22403');
+    await expect(menu.locator('option[value="222"]')).toHaveCount(1);
+    await menu.selectOption('222');
+    await ready(222);
+    await expect(tree.getByTestId('history-change-24384_22403')).toContainText('改挂');
+    await bar.getByTestId('replay-pin-b').click();
+    await bar.getByRole('searchbox').fill('no-such-refno');
+    await expect(bar).toContainText('0 次匹配');
+    await expect(menu.locator('option[value="221"]')).toContainText('A');
+    await expect(menu.locator('option[value="222"]')).toContainText('B');
+    await tree.getByRole('button', { name: /^层级/ }).click();
+    await tree.getByTestId('history-drill-' + branch).click();
+    await expect(bar).toContainText(branch, { timeout: 175_000 });
+    await ready(222);
+    await bar.getByTestId('history-back').click();
+    await expect(bar).toContainText(refno);
+    await expect.poll(async () => (await bar.getByTestId('replay-confirm').isVisible()) || (await bar.getAttribute('data-displayed')) === '222', { timeout: 180_000 }).toBe(true);
+    if (await bar.getByTestId('replay-confirm').isVisible()) await bar.getByTestId('replay-confirm').click();
+    await ready(222);
+    await expect(bar.getByTestId('replay-pin-a')).toContainText('221');
+    await expect(bar.getByTestId('replay-pin-b')).toContainText('222');
+    await expect(bar.getByRole('searchbox')).toHaveValue('no-such-refno');
+    await expect(bar.getByLabel('变更类型', { exact: true })).toHaveValue('reparented');
+    await page.screenshot({ path: test.info().outputPath('pipe-preserved-pins.png') });
+    await bar.getByTestId('replay-exit').click();
+    await expect(tree).toHaveCount(0);
+  });
+
+  test('历史树分页与父级展开逐节点一致，续页拒绝换源', async ({ request }) => {
+    const params = new URLSearchParams({ dbnum: '8000', refno: '24384_22399', sesno: '15' });
+    const manifest = await (await request.get(api('node/history-manifest?') + params)).json();
+    params.set('revision', manifest.revision);
+    const readTree = async () => {
+      const result = await request.get(api('node/history-tree?') + params);
+      expect(result.status()).toBe(200);
+      return result.json();
+    };
+    const original = await readTree();
+    expect(original.nodes.length).toBeGreaterThan(500);
+    const all = [], changes = [];
+    params.set('limit', '301');
+    for (let n = 0; n < 1000; n++) {
+      params.set('offset', String(n * 301));
+      const page = await readTree();
+      expect(page.revision).toEqual(manifest.revision);
+      expect(page.total).toEqual(original.nodes.length);
+      all.push(...page.nodes);
+      changes.push(...page.changes);
+      if (page.next_offset === null) break;
+      expect(page.next_offset).toBe((n + 1) * 301);
+    }
+    expect(all).toEqual(original.nodes);
+    expect(changes).toEqual(original.changes);
+    const parent = '24384_22399';
+    params.set('offset', '0');
+    params.set('parent_refno', parent);
+    const children = await readTree();
+    expect(children.nodes).toEqual(all.filter(n => n.parent === parent));
+    expect(children.changes).toEqual([]);
+    params.delete('parent_refno');
+    params.set('offset', '301');
+    params.set('revision', 'stale');
+    expect((await request.get(api('node/history-tree?') + params)).status()).toBe(503);
   });
 
   test('历史树、属性面板和单次保存的属性详情均拒绝失效的数据版本', async ({ request }) => {

@@ -118,7 +118,7 @@ function toScrubVersions(timeline: NodeVersionTimelineState, includeAttributes =
       note: row.comment,
       changedUnits: row.unitsChanged,
       ...(scope === 'subtree' && row.changedNodes !== undefined
-        ? { changedNodes: row.changedNodes, metadataNodes: row.metadataNodes } : {}),
+        ? { changedNodes: row.changedNodes, metadataNodes: row.metadataNodes, changeKeys: row.changeKeys } : {}),
     });
   }
   return orderVersions(kept);

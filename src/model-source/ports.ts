@@ -566,6 +566,7 @@ export type ModelAttributeDiff = {
 export type ModelNodeVersion = {
   /** 保存时直接变化的节点数。跨单元改挂的构件只统计一次。 */
   changedNodes?: number;
+  changeKeys?: HistoryChangeKey[];
   metadataNodes?: number;
   attributeOnly?: boolean;
   user?: string;
@@ -653,11 +654,16 @@ export type ModelNodeDiffSummary = {
 export type HistoryManifestRequest = {
   dbnum: number; refno: string; sesno: number; baseSesno?: number; revision?: string;
 };
+export type HistoryChangeKey = Pick<HistoryTreeChange, 'refno' | 'name' | 'noun' | 'kind'> & { attributes: string[] };
+export type HistoryPin = { dbnum: number; sesno: number; revision: string };
 export type HistoryTreeNode = {
+  sourcePin?: HistoryPin;
+  hasChildren?: boolean;
   refno: string; parent: string | null; name: string | null; noun: string; unit: string | null;
 };
 
 export type HistoryTreeChange = {
+  sourcePin?: HistoryPin; previousPin?: HistoryPin;
   refno: string; name: string | null; noun: string;
   kind: 'added' | 'deleted' | 'entered' | 'left' | 'reparented' | 'modified' | 'metadata';
   beforeOwner: string | null; afterOwner: string | null;
@@ -666,18 +672,27 @@ export type HistoryTreeChange = {
 export type HistoryTree = {
   dbnum: number; refno: string; sesno: number; revision: string; previous: number | null;
   nodes: HistoryTreeNode[]; changes: HistoryTreeChange[];
+  /** Only an initial BFS prefix is present. Expand by parent or request the full tree for search. */
+  totalNodes?: number;
 };
 
-export type HistoryTreeRequest = Pick<HistoryTree, 'dbnum' | 'refno' | 'sesno' | 'revision'>;
+export type HistoryTreeRequest = Pick<HistoryTree, 'dbnum' | 'refno' | 'sesno' | 'revision'> & { lazy?: boolean };
 
+/** Optional per-page diagnostics. No names, paths or attribute values. */
+export type ReplayReuseStats = {
+  reasons: Record<string, number>;
+  elapsedMs: number;
+};
 export type HistoryManifest = {
+  reuseStats?: ReplayReuseStats;
   dbnum: number; refno: string; sesno: number; sessionTime: string | null;
   user: string; comment: string; revision: string; exists: boolean; confirmThreshold: number;
-  units: { unitRefno: string; noun: string; owner: string | null; reuseBase: boolean }[];
+  units: { unitRefno: string; noun: string; owner: string | null; reuseBase: boolean; sourcePin?: HistoryPin }[];
 };
 
 export type ModelVersionSource = {
   historyTree?(req: HistoryTreeRequest, signal: AbortSignal): Promise<HistoryTree>;
+  historyChildren?(req: HistoryTreeRequest, parentRefno: string, signal: AbortSignal): Promise<HistoryTreeNode[]>;
   historyManifest?(req: HistoryManifestRequest, signal: AbortSignal): Promise<HistoryManifest>;
   /**
    * 该最小交付单元的全部模型版本，按 sesno 升序。

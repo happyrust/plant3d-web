@@ -15,6 +15,7 @@ export type ScrubVersion = {
   author?: string | null;
   note?: string | null;
   changedNodes?: number;
+  changeKeys?: import('@/model-source/ports').HistoryChangeKey[];
   metadataNodes?: number;
   changedUnits?: number | null;    // 仅「所有子节点」范围
 };
