@@ -81,6 +81,10 @@ e2e/*
 !e2e/model-tree-pbs-tab-gen-model-v1.spec.ts
 !e2e/model-version-compare-gen-model-v1.spec.ts
 !e2e/node-version-view-gen-model-v1.spec.ts
+!e2e/model-version-locate.spec.ts
+!e2e/history-playback.spec.ts
+!e2e/ams-history-playback.spec.ts
+!e2e/ams-history-http.spec.ts
 !e2e/mbd-real-bran-standalone.spec.ts
 !e2e/mbd-interactive-ui.spec.ts
 !e2e/mbd-branch-corpus.spec.ts
@@ -224,3 +228,4 @@ outputs/
 
 # archify 生成的架构快照（含 PNG），只在本机参考，不入库
 .archify/
+!e2e/ams-history-tree.spec.ts

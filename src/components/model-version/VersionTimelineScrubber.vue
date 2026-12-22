@@ -35,6 +35,7 @@ const props = defineProps<{
   /** 「只看几何变的」：勾上后没有几何变化版本时轴要报「没有可浏览的版本」（Requirement 2.11） */
   geometryOnly: boolean;
   browsing: boolean;
+  replay?: boolean;
   /** 服务端没有实时历史查询：底部提示条（Requirement 10.1） */
   legacyFallback: boolean;
   shareStatus: 'idle' | 'copied' | 'address';
@@ -44,6 +45,7 @@ const emit = defineEmits<{
   retryTable: [];
   retryTick: [sesno: number];
   enterBrowse: [];
+  enterReplay: [];
   exitBrowse: [];
   compare: [];
   copyLink: [];
@@ -538,11 +540,15 @@ onBeforeUnmount(() => {
     </p>
 
     <div class="scrub-actions" role="group" aria-label="时间轴操作">
-      <button v-if="!browsing" type="button" :disabled="cursor === null || emptyText !== null"
+      <button v-if="!browsing && !replay" type="button" :disabled="cursor === null"
+        data-testid="history-start-replay" @click="emit('enterReplay')">
+        历史回放
+      </button>
+      <button v-if="!browsing && !replay" type="button" :disabled="cursor === null || emptyText !== null"
         data-testid="version-timeline-scrubber-browse" @click="emit('enterBrowse')">
         <Eye aria-hidden="true" />浏览
       </button>
-      <button v-else type="button" class="history-a" data-testid="version-timeline-scrubber-exit-browse" @click="emit('exitBrowse')">
+      <button v-else-if="!replay" type="button" class="history-a" data-testid="version-timeline-scrubber-exit-browse" @click="emit('exitBrowse')">
         <EyeOff aria-hidden="true" />退出浏览
       </button>
       <button type="button" :disabled="cursor === null || pins.b === cursor"

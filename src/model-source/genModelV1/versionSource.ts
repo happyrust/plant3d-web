@@ -41,6 +41,10 @@ import type {
   ModelVersionSource,
   AttributesAtSesnoRequest,
   HistoryGeometryQueryOptions,
+  HistoryManifest,
+  HistoryManifestRequest,
+  HistoryTree,
+  HistoryTreeRequest,
   HistoryGeometryRequest,
   HistoryGeometryResult,
   ResolveNodeTimeRequest,
@@ -55,6 +59,8 @@ import {
   genModelV1ElementVersions,
   genModelV1Health,
   genModelV1ModelHistoryDelete,
+  genModelV1HistoryManifest,
+  genModelV1HistoryTree,
   genModelV1ModelHistoryGenerate,
   genModelV1ModelHistoryGeometry,
   genModelV1ModelHistoryQuery,
@@ -106,6 +112,8 @@ export type GenModelV1VersionApi = {
    * 拖动浏览的三条只读路由（spec §4.15）；返回原始回执，不判 2xx。
    * 可选：只注入一部分后端面的调用方（测试、别的工作线）不必实现它们；缺了按「路由不可用」处理。
    */
+  historyManifest?: typeof genModelV1HistoryManifest;
+  historyTree?: typeof genModelV1HistoryTree;
   historyGeometry?: typeof genModelV1ModelHistoryGeometry;
   attributesAt?: typeof genModelV1ElementAttributesAt;
   resolveNodeTime?: typeof genModelV1NodeVersionsResolve;
@@ -127,6 +135,8 @@ const defaultApi: GenModelV1VersionApi = {
   taskGet: genModelV1TaskGet,
   historyQuery: genModelV1ModelHistoryQuery,
   historyDelete: genModelV1ModelHistoryDelete,
+  historyManifest: genModelV1HistoryManifest,
+  historyTree: genModelV1HistoryTree,
   historyGeometry: genModelV1ModelHistoryGeometry,
   attributesAt: genModelV1ElementAttributesAt,
   resolveNodeTime: genModelV1NodeVersionsResolve,
@@ -542,12 +552,14 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
     refno: string,
     a: number,
     b: number,
-    options: ModelVersionLoadOptions = {},
+    options: ModelVersionLoadOptions & { manifestRevision?: string } = {},
   ): Promise<ModelAttributeDiff> {
     const normalized = fromV1Refno(refno);
     let response;
     try {
-      response = await api.attributeDiff({ dbnum, refno: normalized, a, b }, { signal: options.signal });
+      response = await api.attributeDiff({ dbnum, refno: normalized, a, b,
+        ...(options.manifestRevision ? { manifestRevision: options.manifestRevision } : {}),
+      }, { signal: options.signal });
     } catch (error) {
       if (isMissingRoute(error)) throw new ModelVersionRouteUnavailableError('element/attribute-diff');
       throw error;
@@ -579,21 +591,34 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
     dbnum: number,
     refno: string,
     scope: ModelNodeDiffScope,
-    options: ModelVersionLoadOptions & { sinceSesno?: number } = {},
+    options: ModelVersionLoadOptions & { includeAttributes?: boolean; sinceSesno?: number } = {},
   ): Promise<ModelNodeVersionTimeline> {
     const normalized = fromV1Refno(refno);
     const versions: ModelNodeVersion[] = [];
+    let latest: number | undefined;
     // 调用方给了起点就从它之后列（节点新旧判定只关心模型水位之后的会话）；翻页时接着往后挪
     let sinceSesno: number | undefined = options.sinceSesno;
     for (let page = 0; page < MAX_PAGES; page += 1) {
       let response: NodeVersionsResponse;
       try {
-        response = await api.nodeVersions({ dbnum, refno: normalized, scope, sinceSesno }, { signal: options.signal });
+        response = await api.nodeVersions({ dbnum, refno: normalized, scope, sinceSesno,
+          ...(options.includeAttributes ? { includeAttributes: true } : {}),
+        }, { signal: options.signal });
       } catch (error) {
         if (page === 0 && isMissingRoute(error)) throw new ModelVersionRouteUnavailableError('node/versions');
         throw error;
       }
+      if (options.includeAttributes) {
+        if (response.dbnum !== dbnum || fromV1Refno(response.refno) !== normalized
+          || (response.scope ?? scope) !== scope || (page && latest !== response.file_latest_sesno)) {
+          throw new Error('子树历史的数据源或范围已变化，请重新查询');
+        }
+        latest = response.file_latest_sesno;
+      }
       for (const row of response.versions ?? []) {
+        if (options.includeAttributes && (!Number.isSafeInteger(row.sesno)
+          || row.sesno <= (versions.at(-1)?.sesno ?? sinceSesno ?? 0)
+          || (row.attribute_only && row.impact !== 'noop'))) throw new Error('子树历史会话顺序或变更类型不一致');
         versions.push({
           sesno: row.sesno,
           sessionTime: row.session_time ?? null,
@@ -601,6 +626,10 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
           selfImpact: row.self_impact ?? null,
           unitsChanged: row.units_changed ?? 0,
           unitsTouched: row.units_touched ?? 0,
+          ...(row.changed_nodes === undefined ? {} : {
+            changedNodes: row.changed_nodes, metadataNodes: row.metadata_nodes,
+            attributeOnly: row.attribute_only, user: row.user, comment: row.comment,
+          }),
         });
       }
       if (!response.truncated) {
@@ -628,12 +657,14 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
     a: number,
     b: number,
     scope: ModelNodeDiffScope,
-    options: ModelVersionLoadOptions = {},
+    options: ModelVersionLoadOptions & { includeAttributes?: boolean } = {},
   ): Promise<ModelNodeDiffSummary> {
     const normalized = fromV1Refno(refno);
     let response;
     try {
-      response = await api.diffSummary({ dbnum, refno: normalized, a, b, scope }, { signal: options.signal });
+      response = await api.diffSummary({ dbnum, refno: normalized, a, b, scope,
+        ...(options.includeAttributes ? { includeAttributes: true } : {}),
+      }, { signal: options.signal });
     } catch (error) {
       if (isMissingRoute(error)) throw new ModelVersionRouteUnavailableError('node/diff-summary');
       throw error;
@@ -837,6 +868,7 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
         dbnum: req.dbnum,
         unitRefno,
         ...('sesno' in req ? { sesno: req.sesno } : { time: req.time }),
+        ...(options.manifestRevision ? { manifestRevision: options.manifestRevision } : {}),
         ...(options.ifNoneMatch ? { ifNoneMatch: options.ifNoneMatch } : {}),
       },
       {
@@ -870,6 +902,10 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
         message: 'model/history/geometry 的 200 回执缺 geometryKey',
       });
     }
+    if (options.manifestRevision && (body.dbnum !== req.dbnum || fromV1Refno(body.unit_refno) !== unitRefno
+      || !('sesno' in req) || body.sesno !== req.sesno || !Array.isArray(body.instances) || !Array.isArray(body.tubes) || body.stats?.failed)) {
+      throw new Error('历史几何不完整或与所选版本不符');
+    }
     const mapped = mapHistoryRows(unitRefno, {
       instances: Array.isArray(body.instances) ? body.instances : [],
       tubes: Array.isArray(body.tubes) ? body.tubes : [],
@@ -897,7 +933,8 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
     options: ModelVersionLoadOptions = {},
   ): Promise<ModelVersionAttributes> {
     const raw = await callOrTranslate('element/attributes-at', () => attributesAtRaw(
-      { dbnum: req.dbnum, refno: fromV1Refno(req.refno), sesno: req.sesno },
+      { dbnum: req.dbnum, refno: fromV1Refno(req.refno), sesno: req.sesno,
+        ...(req.manifestRevision ? { manifestRevision: req.manifestRevision } : {}) },
       { signal: options.signal },
     ), options.signal);
     if (raw.status !== 200) throw toHistoryError('element/attributes-at', raw);
@@ -908,8 +945,12 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
         message: 'element/attributes-at 的 200 回执体为空',
       });
     }
+    if (req.manifestRevision && (body.dbnum !== req.dbnum || fromV1Refno(body.refno) !== fromV1Refno(req.refno)
+      || body.sesno !== req.sesno || typeof body.exists !== 'boolean'
+      || !Array.isArray(body.attributes))) throw new Error('返回的属性与当前历史帧不一致或格式错误');
     return {
       sesno: Number(body.sesno ?? req.sesno),
+      ...(body.complete === false ? { complete: false } : {}),
       exists: body.exists === true,
       noun: body.noun ?? null,
       attributes: (Array.isArray(body.attributes) ? body.attributes : []).map((row) => ({
@@ -984,7 +1025,88 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
     }
   }
 
+  async function historyTree(req: HistoryTreeRequest, signal: AbortSignal): Promise<HistoryTree> {
+    signal.throwIfAborted();
+    const fetchTree = api.historyTree ?? genModelV1HistoryTree;
+    const data = await fetchTree(req, { signal, timeoutMs: 90_000 }).catch(error => {
+      if (isMissingRoute(error)) throw new ModelVersionRouteUnavailableError('node/history-tree');
+      throw error;
+    });
+    signal.throwIfAborted();
+    if (!req.revision || data.revision !== req.revision || data.dbnum !== req.dbnum
+      || data.sesno !== req.sesno || fromV1Refno(data.refno) !== req.refno
+      || (data.previous !== null && (!Number.isSafeInteger(data.previous) || data.previous >= data.sesno || data.previous < 1))) {
+      throw new Error('历史树与当前会话不一致，请重新查询');
+    }
+    const ref = (s: string): string => {
+      const id = fromV1Refno(s);
+      if (!/^\d+_\d+$/.test(id)) throw new Error('历史树包含无效参考号');
+      return id;
+    };
+    const seen = new Set<string>();
+    const nodes = data.nodes.map((row, i) => {
+      const id = ref(row.refno);
+      const parent = row.parent === null ? null : ref(row.parent);
+      if (seen.has(id) || (i === 0 ? id !== req.refno || parent !== null : !parent || !seen.has(parent))) {
+        throw new Error('历史树存在重复节点或缺失的父节点');
+      }
+      seen.add(id);
+      return { refno: id, parent, noun: row.noun, name: row.name, unit: row.unit === null ? null : ref(row.unit) };
+    });
+    const changed = new Set<string>();
+    const changes = data.changes.map(row => {
+      const id = ref(row.refno);
+      const absent = row.kind === 'deleted' || row.kind === 'left';
+      if (changed.has(id) || absent === seen.has(id) || data.previous === null
+        || !['added', 'deleted', 'entered', 'left', 'reparented', 'modified', 'metadata'].includes(row.kind)) {
+        throw new Error('变更记录与历史树不一致');
+      }
+      changed.add(id);
+      return { refno: id, noun: row.noun, name: row.name, kind: row.kind,
+        beforeOwner: row.before_owner === null ? null : ref(row.before_owner),
+        afterOwner: row.after_owner === null ? null : ref(row.after_owner) };
+    });
+    return { dbnum: req.dbnum, refno: req.refno, revision: req.revision, sesno: req.sesno,
+      previous: data.previous, nodes, changes };
+  }
+
+  async function historyManifest(req: HistoryManifestRequest, signal: AbortSignal): Promise<HistoryManifest> {
+    const fetchPage = api.historyManifest ?? genModelV1HistoryManifest;
+    const units: HistoryManifest['units'] = [];
+    const seen = new Set<string>();
+    let revision = req.revision;
+    let total: number | undefined;
+    for (;;) {
+      signal.throwIfAborted();
+      const page = await fetchPage({ ...req, revision, offset: units.length }, { signal, timeoutMs: 90_000 }).catch(error => {
+        if (isMissingRoute(error)) throw new ModelVersionRouteUnavailableError('node/history-manifest');
+        throw error;
+      });
+      revision ??= page.revision;
+      total ??= page.total;
+      if (!revision || revision !== page.revision || page.dbnum !== req.dbnum || page.sesno !== req.sesno
+        || fromV1Refno(page.refno) !== req.refno || !page.complete || page.total !== total || !Number.isSafeInteger(total)
+        || total < 0 || total > 200_000 || page.base_sesno !== (req.baseSesno ?? null)
+        || typeof page.exists !== 'boolean' || (!page.exists && total !== 0)) throw new Error('历史清单不完整或版本已改变，请重新打开回放');
+      for (const item of page.units) {
+        const key = fromV1Refno(item.unit_refno);
+        if (!/^\d+_\d+$/.test(key) || seen.has(key)) throw new Error('历史清单包含无效或重复单元');
+        seen.add(key);
+        units.push({ unitRefno: key, noun: item.noun, owner: item.owner ? fromV1Refno(item.owner) : null,
+          reuseBase: req.baseSesno !== undefined && item.reuse_base === true });
+      }
+      if (page.next_offset === null) {
+        if (units.length !== total) throw new Error('历史清单数量不符');
+        return { ...req, revision, units, sessionTime: page.session_time, exists: page.exists,
+          user: page.user, comment: page.comment, confirmThreshold: page.confirm_threshold };
+      }
+      if (!page.units.length || page.next_offset !== units.length || units.length >= total) throw new Error('历史清单分页中断');
+    }
+  }
+
   return {
+    historyManifest,
+    historyTree,
     listVersions,
     listElementVersions,
     loadVersion,

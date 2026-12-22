@@ -3,6 +3,7 @@ import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, toRaw, wa
 
 import { Box, History, ListFilter, LocateFixed, Search } from 'lucide-vue-next';
 
+import HistoryPlaybackBar from './HistoryPlaybackBar.vue';
 import NodeVersionAttributesTab from './NodeVersionAttributesTab.vue';
 import NodeVersionModelTab from './NodeVersionModelTab.vue';
 import NodeVersionTimeline from './NodeVersionTimeline.vue';
@@ -10,8 +11,10 @@ import VersionTimelineScrubber from './VersionTimelineScrubber.vue';
 
 import type { ChangedElementRow } from './nodeVersionPanelFormat';
 
+import { historyTreeFrame } from '@/composables/historyTreeFrame';
 import { ensureDbMetaInfoLoaded, getDbnumByRefno } from '@/composables/useDbMetaInfo';
 import { ensurePanelAndActivate } from '@/composables/useDockApi';
+import { useHistoryPlayback } from '@/composables/useHistoryPlayback';
 import { useNodeVersionTimeline } from '@/composables/useNodeVersionTimeline';
 import { getGlobalSelectedRefno } from '@/composables/useSelectionStore';
 import { dispatchTreeDiffContext } from '@/composables/useTreeVersionDiff';
@@ -22,7 +25,6 @@ import {
   ModelVersionRouteUnavailableError,
   type ModelAttributeHistory,
   type ModelNodeDiffGroup,
-  type ModelNodeDiffStatus,
   type ModelNodeDiffSummary,
   type ModelSource,
   type ModelVersion,
@@ -50,6 +52,7 @@ import {
   pickMostChangedGroups,
   readModelUnitVersionCompareUrl,
   takePendingModelVersionInspect,
+  takePendingPlayback,
   type ModelUnitCompareAttributesAt,
   type ModelUnitCompareSide,
   type ModelUnitCompareViewMode,
@@ -142,6 +145,7 @@ const loadingSelfDiff = ref(false);
 const attributeDiffUnavailable = ref(false);
 /** `所有子节点` 下属性对比展开的构件 → 它的净差（同一条取数路：先 `attributeDiff`，没有再拉它的时间线折） */
 const expandedElement = ref<string | null>(null);
+const missingLocation = ref<string | null>(null);
 const elementDiffs = ref(new Map<string, AttributeNetDiffView | 'loading' | string>());
 let requestId = 0;
 let summaryRequestId = 0;
@@ -150,9 +154,14 @@ let selfDiffRequestId = 0;
 let compareRequestId = 0;
 type CompareView = ReturnType<typeof buildModelUnitCompareView>;
 let pendingView: CompareView | null = null;
-const waitingForViewer = ref<'open' | 'browse' | 'compare' | null>(null);
+const waitingForViewer = ref<'open' | 'browse' | 'compare' | 'replay' | null>(null);
 const ordinaryViews = new WeakSet<CompareView['detail']>();
 
+const replayMode = ref(false);
+const preparingReplay = ref(false);
+let pendingReplayStart: number | undefined;
+let replayHistoryRequest: AbortController | undefined;
+const playbackHost = ref<HTMLElement | null>(null);
 const normalizedRefno = computed(() => toRefnoKey(unitRefno.value));
 
 /**
@@ -161,6 +170,11 @@ const normalizedRefno = computed(() => toRefnoKey(unitRefno.value));
  */
 const nodeTimeline = useNodeVersionTimeline({
   beforePairChange: () => {
+    if (replayMode.value) {
+      playback.pause();
+      if (playback.comparing.value) void playback.resume();
+      return;
+    }
     if (frames.mode.value === 'compare') {
       // 时间轴换钉复用未换的一侧，旧的列表与树不再属于新的版本对。
       clearCompareResults();
@@ -169,6 +183,7 @@ const nodeTimeline = useNodeVersionTimeline({
     }
   },
   afterScopeChange: () => {
+    if (replayMode.value || preparingReplay.value) exitPlayback();
     expandedElement.value = null;
     if (browsing.value) void exitBrowse();
   },
@@ -204,13 +219,16 @@ const timelineSlice = nodeTimeline.slice;
 const queriedRefno = computed(() => elementTimeline.value?.refno ?? normalizedRefno.value);
 const comparedUnitRefno = computed(() => elementTimeline.value?.unitRefno ?? queriedRefno.value);
 
-const singleSesno = computed(() => frames.mode.value === 'browse'
-  ? frames.displayedFrame.value?.sesno ?? null
-  : beforeSesno.value ?? afterSesno.value ?? timelineRows.value[0]?.sesno ?? null);
+const singleSesno = computed(() => {
+  if (replayMode.value) return playback.displayed.value?.manifest.sesno ?? null;
+  if (frames.mode.value === 'browse') return frames.displayedFrame.value?.sesno ?? null;
+  return beforeSesno.value ?? afterSesno.value ?? timelineRows.value[0]?.sesno ?? null;
+});
 const detailAttributes = computed<ModelUnitCompareAttributesAt>(() => {
   const db = dbnum.value;
   const a = pairReady.value ? beforeSesno.value : singleSesno.value;
   const b = afterSesno.value;
+  const revision = replayMode.value ? playback.displayed.value?.manifest.revision : undefined;
   const displayed = !pairReady.value && frames.mode.value === 'browse' ? frames.displayedFrame.value : null;
   const runtime = compareRuntime.value;
   const ready = compareCompleted.value && runtime?.status === 'ready' && runtime.detail.dbnum === db
@@ -222,7 +240,9 @@ const detailAttributes = computed<ModelUnitCompareAttributesAt>(() => {
     if (ready?.attributesAt && (ready.refnos.includes(refno) || ready.unitRefno === refno || ready.units?.some((unit) => unit.unitRefno === refno))) {
       return ready.attributesAt(side, refno, signal);
     }
-    return readHistoryAttributes(getModelSource().versions, { dbnum: db, refno, sesno }, signal);
+    return readHistoryAttributes(getModelSource().versions, {
+      dbnum: db, refno, sesno, ...(revision ? { manifestRevision: revision } : {}),
+    }, signal);
   };
 });
 
@@ -290,7 +310,7 @@ function updateNotice(): void {
   if (!timeline) return;
   const messages = [];
   if (!timeline.unitRefno) {
-    if (nodeVersions.value) messages.push(`子节点共 ${nodeVersions.value.versions.length} 版，按交付单元分组对比。`);
+    if (nodeVersions.value) messages.push('子树共 ' + nodeVersions.value.versions.length + ' 次保存，按交付单元分组对比。');
   }
   if (!timelineRows.value.length && !historyUnavailable.value) messages.push(timeline.unitRefno ? '该节点暂无历史变化记录。' : '该节点自身暂无变更记录。');
   notice.value = messages.join(' ') || null;
@@ -378,6 +398,7 @@ async function reloadVersions(): Promise<void> {
 }
 
 async function loadVersions(): Promise<void> {
+  exitPlayback();
   void exitBrowse();
   closeCompare();
   const run = ++requestId;
@@ -501,7 +522,11 @@ async function netDiffOf(refno: string, a: number, b: number, knownHistory: Mode
   const diffFetcher = source?.attributeDiff;
   if (!attributeDiffUnavailable.value && typeof diffFetcher === 'function') {
     try {
-      return viewFromAttributeDiff(await diffFetcher.call(source, db, refno, a, b));
+      const manifestRevision = replayMode.value ? playback.displayed.value?.manifest.revision : undefined;
+      const diff = manifestRevision
+        ? await diffFetcher.call(source, db, refno, a, b, { manifestRevision })
+        : await diffFetcher.call(source, db, refno, a, b);
+      return viewFromAttributeDiff(diff);
     } catch (cause) {
       if (!(cause instanceof ModelVersionRouteUnavailableError) || query !== requestId) throw cause;
       attributeDiffUnavailable.value = true;
@@ -553,6 +578,7 @@ watch([beforeSesno, afterSesno, scope, dbnum], () => {
 /** 差异摘要（新路由）：A/B 或范围一变就重算；旧服务端没有这条路由只记一次，不再反复打 */
 async function loadDiffSummary(): Promise<void> {
   const run = ++summaryRequestId;
+  missingLocation.value = null;
   loadingSummary.value = false;
   diffSummary.value = null;
   diffSummaryError.value = null;
@@ -575,6 +601,7 @@ async function loadDiffSummary(): Promise<void> {
       beforeSesno.value!,
       afterSesno.value!,
       scope.value,
+      { includeAttributes: scope.value === 'subtree' },
     );
     if (run !== summaryRequestId) return;
     // 来源返回空（测试里的最小桩）当没有摘要，别把 undefined 交给子组件的 prop
@@ -594,6 +621,7 @@ watch([beforeSesno, afterSesno, scope, dbnum], () => {
 
 /** `所有子节点` 下展开一个构件：取它 A / B 两版的属性净差（服务端直接给；旧服务端拉它的时间线折）。节点自己那一行复用手上的时间线。 */
 async function toggleElementDiff(refno: string): Promise<void> {
+  missingLocation.value = null;
   if (expandedElement.value === refno) {
     expandedElement.value = null;
     return;
@@ -706,6 +734,7 @@ async function runCompareVersions(before: ModelVersion, after: ModelVersion, uni
  * 每单元各比一份差异 → 树差异模式 → 一发 `open`。多单元时 `open` 的两侧是各单元并起来的、`units` 各自一份、`unitRefno` 是查的那个容器。
  */
 async function runCompareUnits(pairs: readonly ModelUnitComparePair[]): Promise<void> {
+  if (replayMode.value) { await playback.compare(); return; }
   // 换单元（容器逐组）/ 换版本重开：视口的单视口 / 分屏跟上一轮走，不用每组再点一次「双视口分屏」
   const keepViewMode = compareRuntime.value?.status === 'ready' ? compareRuntime.value.viewMode : undefined;
   if (frames.mode.value === 'compare') void exitBrowse();
@@ -771,15 +800,25 @@ function focusRow(refno: string): void {
   dispatch({ action: 'focus', refno });
 }
 
-/**
- * 属性对比 tab（`所有子节点`）每行的「定位」（设计稿 S3）：走版本对比事件的 `focus`——三维里装着 A / B 时飞到隔离图层里的它
- * （幽灵也找得到；装着的单元根自己没有几何对象时退一步飞到那个单元在 A / B 层的整体包围盒），没装时 ViewerPanel 回落到主图层（环境模型）
- * 里的同一 refno；哪儿都没有就不动相机。
- * 能不能点（B 侧已删且三维里没装 A / B 时置灰）由 tab 子组件按 `compareActive` 判，这里只收能点的。
- */
-function locateElement(row: { refno: string; status: ModelNodeDiffStatus }): void {
+function locateElement(row: ChangedElementRow, target?: 'unit'): void {
+  missingLocation.value = null;
+  const unitRefno = row.unitRefno && comparedInViewer.value.includes(row.unitRefno) ? row.unitRefno : undefined;
+  if (row.status === 'deleted' && !unitRefno) return;
   ensurePanelAndActivate('viewer');
-  focusRow(row.refno);
+  if (!unitRefno) return focusRow(row.refno);
+  const side = row.status === 'deleted' ? 'before' : row.status === 'added' ? 'after' : undefined;
+  if (target === 'unit') {
+    dispatch({ action: 'focus', refno: unitRefno, unitRefno, side });
+    return;
+  }
+  dispatch({
+    action: 'focus', refno: row.refno, unitRefno, side,
+    onMissingGeometry: () => {
+      missingLocation.value = row.refno;
+      expandedElement.value = row.refno;
+      void loadElementDiff(row.refno);
+    },
+  });
 }
 
 /**
@@ -819,10 +858,11 @@ function showCompareResults(view: CompareView): void {
   compareActive.value = true;
   comparedInViewer.value = view.units.map((unit) => unit.unitRefno);
   dispatchTreeDiffContext(view.treeContext);
-  focusQueriedElement();
+  if (!replayMode.value) focusQueriedElement();
 }
 
 function clearCompareResults(): void {
+  missingLocation.value = null;
   if (compareCompleted.value) dispatchTreeDiffContext(null);
   rows.value = [];
   compareCompleted.value = false;
@@ -850,7 +890,7 @@ function closeCompare(): void {
 
 /** 轴宽：`ResizeObserver` 喂进来（`layoutTicks` 必须有像素宽才算得出 x） */
 const scrubWidth = ref(600);
-const scrubber = useVersionScrubber(nodeTimeline, { source: getModelSource().versions, width: scrubWidth });
+const scrubber = useVersionScrubber(nodeTimeline, { source: getModelSource().versions, width: scrubWidth, includeAttributes: replayMode });
 
 /** 三维那一半的接口：面板先挂载、视口后回话，所以拿一层转发 */
 let browseApi: VersionBrowseApi | null = null;
@@ -871,6 +911,95 @@ const frames = useVersionFrames({
   },
 });
 const browsing = computed(() => frames.mode.value !== 'idle');
+const playback = useHistoryPlayback({
+  source: getModelSource().versions, scrubber, viewer: () => browseApi, closeCompare,
+  showCompare(view) {
+    activeTab.value = 'model';
+    showCompareResults(view);
+  },
+});
+
+watch([playback.displayed, playback.comparing, playback.active], ([frame, comparing, active]) => {
+  historyTreeFrame.value = active && !comparing && frame
+    ? { source: getModelSource().versions, manifest: frame.manifest, tree: frame.tree, pause: playback.pause }
+    : null;
+}, { flush: 'sync' });
+
+function exitPlayback() {
+  replayHistoryRequest?.abort();
+  replayHistoryRequest = undefined;
+  preparingReplay.value = false;
+  if (!replayMode.value) return;
+  if (waitingForViewer.value === 'replay') waitingForViewer.value = null;
+  playback.exit();
+  replayMode.value = false;
+  playbackHost.value = null;
+}
+
+// Unit history also covers siblings. Only a replay of this node's subtree
+// needs its own record history. Ordinary unit queries keep the existing fast path.
+async function prepareReplayHistory(subtree: boolean): Promise<boolean> {
+  if (!subtree || nodeVersions.value) return true;
+  if (preparingReplay.value || dbnum.value === null) return false;
+  const run = requestId;
+  const controller = new AbortController();
+  replayHistoryRequest = controller;
+  preparingReplay.value = true;
+  error.value = null;
+  try {
+    const table = await getModelSource().versions.listNodeVersions(dbnum.value, queriedRefno.value, 'subtree', {
+      includeAttributes: true, signal: controller.signal,
+    });
+    if (controller.signal.aborted || run !== requestId) return false;
+    nodeVersions.value = table;
+    if (table.versions.length) hasMembers.value = true;
+    return true;
+  } catch (cause) {
+    if (!controller.signal.aborted && run === requestId) error.value = modelErrorText(cause, false);
+    return false;
+  } finally {
+    if (replayHistoryRequest === controller) {
+      preparingReplay.value = false;
+      replayHistoryRequest = undefined;
+    }
+  }
+}
+
+function enterPreparedPlayback(start?: number) {
+  if (dbnum.value === null) return;
+  playbackHost.value = document.getElementById('history-playback-host');
+  const withinUnit = !!queriedElementRefno.value;
+  playback.enter({
+    dbnum: dbnum.value, refno: queriedRefno.value, withinUnit, leaf: withinUnit && scope.value === 'self',
+    selfOnly: scope.value === 'self',
+  }, nodeNoun.value ?? '', start);
+}
+
+async function startPlayback(start?: number) {
+  if (dbnum.value === null || !elementTimeline.value || replayMode.value) return;
+  const current = requestId;
+  const subtree = start === undefined
+    ? !hasUnit.value || queriedIsUnitRoot.value || scope.value === 'subtree'
+    : scope.value === 'subtree';
+  if (!await prepareReplayHistory(subtree) || current !== requestId) return;
+  await exitBrowse();
+  closeCompare();
+  if (current !== requestId || dbnum.value === null) return;
+  if (start === undefined) {
+    if (!hasUnit.value || queriedIsUnitRoot.value) {
+      if (nodeVersions.value?.versions.length) hasMembers.value = true;
+      setScope('subtree');
+    } else if (hasMembers.value === false) setScope('self');
+    scrubber.clearPins();
+  }
+  geometryOnly.value = false;
+  ensurePanelAndActivate('viewer');
+  replayMode.value = true;
+  await nextTick();
+  if (current !== requestId || !replayMode.value) return;
+  if (!browseApi) { pendingReplayStart = start; waitingForViewer.value = 'replay'; return; }
+  enterPreparedPlayback(start);
+}
 
 /** 时间轴上的失败 / 加载标记：面板再拼上版本表本身的错误 */
 const scrubTickStatus = frames.tickStatus;
@@ -885,6 +1014,10 @@ function attachViewer(api: VersionBrowseApi): void {
   browseApi = api;
   const waiting = waitingForViewer.value;
   waitingForViewer.value = null;
+  if (waiting === 'replay' && replayMode.value && dbnum.value !== null) {
+    enterPreparedPlayback(pendingReplayStart);
+    return;
+  }
   if (waiting === 'open' && pendingView) dispatch(pendingView.detail);
   else if (waiting === 'compare') void enterCompareFromScrubber();
   else if (waiting === 'browse') void enterBrowse();
@@ -971,12 +1104,14 @@ async function exitBrowse(): Promise<void> {
 
 /** 游标一变就通知取数层：它决定走 150 ms 门还是立即发（Requirement 3.3、3.4） */
 const offCursorChange = scrubber.onCursorChange((sesno, trigger) => {
+  if (replayMode.value) { playback.cursor(sesno, trigger === 'drag'); return; }
   frames.cursorChanged(sesno, trigger);
 });
 
 watch(() => scrubber.pins.value, (pins) => { frames.pinsChanged(pins); }, { deep: true });
 
 async function enterCompareFromScrubber(): Promise<void> {
+  if (replayMode.value) { await playback.compare(); return; }
   if (!pairReady.value || dbnum.value === null) return;
   if (comparing.value) closeCompare();
   if (!browseApi) {
@@ -1009,7 +1144,10 @@ async function copyScrubLink(): Promise<void> {
     a: scrubber.pins.value.a,
     b: scrubber.pins.value.b,
   });
-  await copyHistoryLink('scrub', link);
+  const url = new URL(link);
+  if (replayMode.value) url.searchParams.set('playback', '1');
+  else url.searchParams.delete('playback');
+  await copyHistoryLink('scrub', url.toString());
 }
 
 watch([scope, scrubber.cursor], () => {
@@ -1031,20 +1169,33 @@ async function restoreFromScrubUrl(): Promise<void> {
     return;
   }
   const run = requestId;
+  const restorePlayback = new URLSearchParams(window.location.search).get('playback') === '1';
+  if (restorePlayback && !await prepareReplayHistory((read.scope ?? scope.value) === 'subtree')) return;
+  if (run !== requestId) return;
+  if (read.scope === 'subtree' && nodeVersions.value?.versions.length) hasMembers.value = true;
   if (read.scope !== null && read.scope !== scope.value) setScope(read.scope);
   await nextTick();
   if (run !== requestId) return;
+  if (restorePlayback) {
+    replayMode.value = true;
+    geometryOnly.value = false;
+  }
   const ordered = scrubber.versions.value.map((v) => v.sesno);
   const state = reconcileScrubState(read, ordered);
   scrubber.restoreFromUrl({ cursor: state.cursor, a: state.pins.a, b: state.pins.b });
   if (state.notices.length > 0) scrubUrlNotice.value = state.notices.join('；');
   await nextTick();
-  if (run === requestId) await enterBrowse();
+  if (run !== requestId) return;
+  if (restorePlayback) {
+    replayMode.value = false;
+    await startPlayback(state.cursor);
+  } else await enterBrowse();
 }
 
 function handleCompareLifecycle(event: Event): void {
   const detail = (event as CustomEvent<ModelUnitVersionCompareEventDetail>).detail;
   if (detail?.action !== 'close') return;
+  if (replayMode.value && playback.comparing.value) void nextTick(() => playback.resume(true));
   // 自己刚派出去的 close 已经在 closeCompare 里处理完
   if (!compareActive.value && !waitingForViewer.value && compareRuntime.value === null) return;
   compareRequestId += 1;
@@ -1127,17 +1278,18 @@ async function autorunFromUrl(): Promise<void> {
 }
 
 /** 模型树右键「查看历史版本」/ 属性面板「历史」：把输入框换成那个节点并直接查一次（面板已开 / 刚被这一笔打开都走这里）。 */
-function inspectRefno(refno: string): void {
+function inspectRefno(refno: string, replay = false): void {
   const normalized = toRefnoKey(refno);
   if (!normalized) return;
   unitRefno.value = normalized;
-  void loadVersions();
+  const run = requestId + 1;
+  void loadVersions().then(() => { if (replay && requestId === run) void startPlayback(); });
 }
 
 function handleInspectRequest(event: Event): void {
   const refno = (event as CustomEvent<{ refno?: string }>).detail?.refno;
   takePendingModelVersionInspect();
-  if (typeof refno === 'string') inspectRefno(refno);
+  if (typeof refno === 'string') inspectRefno(refno, takePendingPlayback());
 }
 
 onMounted(() => {
@@ -1148,7 +1300,7 @@ onMounted(() => {
   // 面板是被「查看历史版本」这一笔打开的：事件在挂载之前就过去了，这里把它认领回来
   const pending = takePendingModelVersionInspect();
   if (pending) {
-    inspectRefno(pending);
+    inspectRefno(pending, takePendingPlayback());
     return;
   }
   void (async () => {
@@ -1173,6 +1325,7 @@ onMounted(() => {
   })();
 });
 onBeforeUnmount(() => {
+  exitPlayback();
   requestId += 1;
   summaryRequestId += 1;
   browseRequestId += 1;
@@ -1193,6 +1346,9 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="model-history" aria-label="模型历史查询" data-testid="model-unit-version-compare-panel">
+    <Teleport v-if="playback.active.value" :to="playbackHost ?? 'body'" :disabled="!playbackHost">
+      <HistoryPlaybackBar :player="playback" :scrubber="scrubber" :node="queriedRefno" @exit="exitPlayback" @share="copyScrubLink" />
+    </Teleport>
     <header class="history-header">
       <div class="history-line">
         <h2 class="history-title"><History aria-hidden="true" />模型历史查询</h2>
@@ -1245,9 +1401,13 @@ onBeforeUnmount(() => {
         {{ notice }}
       </div>
 
+      <div v-if="preparingReplay" class="history-message history-line" role="status">
+        正在汇总子树的历史会话…
+        <button type="button" class="underline" @click="exitPlayback">取消</button>
+      </div>
       <div v-if="waitingForViewer" class="history-message history-line" role="status" data-testid="history-wait-viewer">
         正在等待三维视口就绪…
-        <button type="button" class="underline" @click="closeCompare">取消</button>
+        <button type="button" class="underline" @click="replayMode ? (exitPlayback(), closeCompare()) : closeCompare()">取消</button>
       </div>
       <div v-if="modelVersionsError" role="status" class="history-message history-line" data-testid="history-model-warning">
         <span class="min-w-0 flex-1 break-words">{{ modelVersionsError }}</span>
@@ -1270,12 +1430,13 @@ onBeforeUnmount(() => {
           :table-error="scrubTableError"
           :tick-status="scrubTickStatus"
           :geometry-only="geometryOnly"
-          :browsing="browsing"
+          :browsing="browsing" :replay="replayMode || preparingReplay"
           :legacy-fallback="frames.legacyFallback.value"
           :share-status="share?.kind === 'scrub' ? share.status : 'idle'"
           @resize="scrubWidth = $event"
           @retry-table="reloadVersions"
           @retry-tick="frames.retry"
+          @enter-replay="startPlayback()"
           @enter-browse="enterBrowse"
           @exit-browse="exitBrowse"
           @compare="enterCompareFromScrubber"
@@ -1332,7 +1493,7 @@ onBeforeUnmount(() => {
           :history="attributeHistory"
           :show-manual-pair="!hasUnit && !nodeVersions"
           :share-status="share?.kind === 'compare' ? share.status : 'idle'"
-          :highlight-sesno="browsing ? scrubber.cursor.value : null"
+          :highlight-sesno="replayMode ? playback.displayed.value?.manifest.sesno ?? null : browsing ? scrubber.cursor.value : null"
           @pick="pickSide"
           @with-previous="compareWithPrevious"
           @with-latest="compareWithLatest"
@@ -1369,8 +1530,9 @@ onBeforeUnmount(() => {
           :diff-summary="diffSummary"
           :changed-element-rows="changedElementRows"
           :expanded-element="expandedElement"
+          :missing-location="missingLocation"
           :element-diffs="elementDiffs"
-          :compare-active="compareCompleted"
+          :compared-in-viewer="comparedInViewer"
           @toggle-element="toggleElementDiff"
           @retry-diff="retryDiff"
           @retry-summary="retrySummary"
@@ -1406,7 +1568,7 @@ onBeforeUnmount(() => {
           @run-group="runCompareGroup"
           @run-groups="runCompareGroups"
           @confirm="confirmGroups"
-          @close="frames.mode.value === 'compare' ? exitBrowse() : closeCompare()"
+          @close="replayMode ? playback.resume() : frames.mode.value === 'compare' ? exitBrowse() : closeCompare()"
           @set-view-mode="setCompareViewMode"
           @set-side="setCompareSide"
           @set-diff-only="setCompareDiffOnly"

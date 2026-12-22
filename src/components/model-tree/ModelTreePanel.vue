@@ -7,6 +7,7 @@ import { Filter, GitCompare, Search, X } from 'lucide-vue-next';
 import type { DtxCompatViewer } from '@/viewer/dtx/DtxCompatViewer';
 
 import { isGroupNoun } from '@/api/genModelE3dTypes';
+import HistoricalTree from '@/components/model-tree/HistoricalTree.vue';
 import { isMbdAnnotatableNoun } from '@/components/model-tree/mbdAnnotatableNouns';
 import ModelGenerationProgressModal from '@/components/model-tree/ModelGenerationProgressModal.vue';
 import ModelTreeRow from '@/components/model-tree/ModelTreeRow.vue';
@@ -15,6 +16,7 @@ import ModelVersionAttrDiffPanel from '@/components/model-tree/ModelVersionAttrD
 import PbsTreePanel from '@/components/model-tree/PbsTreePanel.vue';
 import PendingDeletesPanel from '@/components/model-tree/PendingDeletesPanel.vue';
 import RoomTreePanel from '@/components/model-tree/RoomTreePanel.vue';
+import { historyTreeFrame } from '@/composables/historyTreeFrame';
 import { activeMbdRefnos } from '@/composables/mbdModelTargets';
 import { isGetWorkRoot } from '@/composables/modelGetWorkRegistry';
 import { consumeModelLoadStopped, requestStopModelLoad } from '@/composables/modelLoadSession';
@@ -111,6 +113,12 @@ const offTreeHiddenScope = provideTreeHiddenScope((root, signal) => pdmsTree.hid
 onUnmounted(offTreeHiddenScope);
 
 const selection = useSelectionStore();
+watch(historyTreeFrame, frame => {
+  if (frame) {
+    selectionSyncSeq++;
+    closeTreePopovers();
+  }
+});
 const toolStore = useToolStore();
 
 const roomPanelRef = ref<InstanceType<typeof RoomTreePanel> | null>(null);
@@ -573,6 +581,7 @@ watch(
 watch(
   () => [selection.selectedRefno.value, activeRootId.value] as const,
   ([refno]) => {
+    if (historyTreeFrame.value) return;
     selectionSyncSeq++;
     const seq = selectionSyncSeq;
     if (refno && treeDiff.isActive.value) treeDiff.select(normalizeRefnoKeyLike(refno));
@@ -1478,11 +1487,11 @@ function openRvmStatus(refno: string) {
  * 「查看历史版本」：把这个构件交给版本对比面板。面板自己解它所属的最小交付单元——树里点的多半是
  * 单元里的某个构件（FTUB / BOX…），不是单元根。
  */
-function viewVersionHistory() {
+function viewVersionHistory(replay = false) {
   if (!contextNodeId.value) return;
   const refno = treeNodeRefno(contextNodeId.value);
   if (refno) {
-    requestModelVersionInspect(refno);
+    requestModelVersionInspect(refno, replay);
     ensurePanelAndActivate('modelVersionCompare');
   }
   closeContextMenu();
@@ -1574,7 +1583,8 @@ function onSearchEnter(value: string) {
 </script>
 
 <template>
-  <div class="tree-panel flex h-full flex-col"
+  <HistoricalTree v-if="historyTreeFrame" :frame="historyTreeFrame" />
+  <div v-show="!historyTreeFrame" class="tree-panel flex h-full flex-col"
     @wheel.passive="onWheelStop"
     @mousedown="onMouseDownStop"
     @touchstart.passive="onTouchStartStop"
@@ -1936,8 +1946,13 @@ function onSearchEnter(value: string) {
         <button type="button"
           class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted"
           data-testid="model-tree-view-version-history"
-          @click="viewVersionHistory">
+          @click="viewVersionHistory()">
           查看历史版本
+        </button>
+        <button v-if="contextNodeId && isRefnoLike(contextNodeId)" type="button"
+          class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted"
+          data-testid="model-tree-history-playback" @click="viewVersionHistory(true)">
+          历史回放
         </button>
         <button v-if="contextNodeId && isRefnoLike(contextNodeId)" type="button"
           class="w-full rounded px-2 py-1 text-left text-sm hover:bg-muted"

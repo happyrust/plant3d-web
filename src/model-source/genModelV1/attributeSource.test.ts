@@ -139,6 +139,16 @@ describe('modelVersionAttributesToUiAttr（版本对比里点 A / B 构件，属
     expect(ui.diagnostics?.source).toBe('history@626');
   });
 
+  it('解码不完整的历史记录仍保留可读属性和诊断', () => {
+    const ui = modelVersionAttributesToUiAttr('24384_24776', {
+      sesno: 15, exists: true, noun: 'EQUI', complete: false,
+      attributes: [{ name: 'UDA:2902d6e2', valueType: 'text', display: 'JS', isUnset: false, isUda: true }],
+    });
+    expect(ui.success).toBe(true);
+    expect(ui.attrs[':UDA:2902d6e2']).toBe('JS');
+    expect(ui.diagnostics?.complete).toBe(false);
+  });
+
   it('那一版里不存在：success:false 带说明，不是错误抛出', () => {
     const ui = modelVersionAttributesToUiAttr('24384_26495', { sesno: 618, exists: false, noun: null, attributes: [] });
     expect(ui.success).toBe(false);

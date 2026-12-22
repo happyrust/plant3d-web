@@ -104,7 +104,7 @@ export function modelVersionAttributesToUiAttr(refno: string, attributes: ModelV
   }
   return elementAttributesToUiAttr(refno, {
     source: `history@${attributes.sesno}`,
-    complete: true,
+    complete: attributes.complete ?? true,
     attributes: attributes.attributes.map((row) => ({
       name: row.name,
       value_type: row.valueType,

@@ -412,6 +412,7 @@ export type ModelVersionLoadOptions = {
 export type HistoryGeometryRequest = { dbnum: number; unitRefno: string } & ({ sesno: number } | { time: string });
 
 export type HistoryGeometryQueryOptions = {
+  manifestRevision?: string;
   signal: AbortSignal;
   /** 已装入帧的 `geometryKey`；服务端摘要相同回 304 → `not-modified` */
   ifNoneMatch?: string;
@@ -428,7 +429,7 @@ export type HistoryGeometryResult =
   | { kind: 'not-modified'; sesno: number; sessionTime: string | null; geometryKey: string };
 
 /** 按 sesno 取某构件属性（`element/attributes-at`），不依赖快照句柄。 */
-export type AttributesAtSesnoRequest = { dbnum: number; refno: string; sesno: number };
+export type AttributesAtSesnoRequest = { dbnum: number; refno: string; sesno: number; manifestRevision?: string };
 
 /** 按时刻解析节点版本表上的会话（`node/resolve-time`）：`at` 是 ISO 8601 时刻，取 ≤ 该时刻的最后一个会话。 */
 export type ResolveNodeTimeRequest = { dbnum: number; refno: string; scope: ModelNodeDiffScope; at: string };
@@ -449,6 +450,8 @@ export type ModelVersionAttributeRow = {
  * 该 refno 在那个版本不存在（还没建 / 已删）→ `exists: false`、`attributes: []`，是正常态而不是错误。
  */
 export type ModelVersionAttributes = {
+  /** Partial decoding still preserves readable values, including unnamed UDAs. */
+  complete?: boolean;
   sesno: number;
   exists: boolean;
   noun: string | null;
@@ -561,6 +564,12 @@ export type ModelAttributeDiff = {
 
 /** 节点版本表的一行（CONTEXT「节点版本表」）：范围内折出来的一档影响 + 动了几个单元 + 节点自身那一格。 */
 export type ModelNodeVersion = {
+  /** 保存时直接变化的节点数。跨单元改挂的构件只统计一次。 */
+  changedNodes?: number;
+  metadataNodes?: number;
+  attributeOnly?: boolean;
+  user?: string;
+  comment?: string;
   sesno: number;
   sessionTime: string | null;
   /** 范围内折出来的影响：节点自身出现 / 被删压过一切，否则子树里最重的一档 */
@@ -641,7 +650,35 @@ export type ModelNodeDiffSummary = {
  * 面板与 ViewerPanel 只认 `ModelVersion` / `ModelVersionGeometry`。「最新环境模型」= 打开对比时视口里已加载的该 dbnum
  * 模型（CONTEXT，Q12），刷新环境走页面级开关下的 records + forceRefresh，不经这里。
  */
+export type HistoryManifestRequest = {
+  dbnum: number; refno: string; sesno: number; baseSesno?: number; revision?: string;
+};
+export type HistoryTreeNode = {
+  refno: string; parent: string | null; name: string | null; noun: string; unit: string | null;
+};
+
+export type HistoryTreeChange = {
+  refno: string; name: string | null; noun: string;
+  kind: 'added' | 'deleted' | 'entered' | 'left' | 'reparented' | 'modified' | 'metadata';
+  beforeOwner: string | null; afterOwner: string | null;
+};
+
+export type HistoryTree = {
+  dbnum: number; refno: string; sesno: number; revision: string; previous: number | null;
+  nodes: HistoryTreeNode[]; changes: HistoryTreeChange[];
+};
+
+export type HistoryTreeRequest = Pick<HistoryTree, 'dbnum' | 'refno' | 'sesno' | 'revision'>;
+
+export type HistoryManifest = {
+  dbnum: number; refno: string; sesno: number; sessionTime: string | null;
+  user: string; comment: string; revision: string; exists: boolean; confirmThreshold: number;
+  units: { unitRefno: string; noun: string; owner: string | null; reuseBase: boolean }[];
+};
+
 export type ModelVersionSource = {
+  historyTree?(req: HistoryTreeRequest, signal: AbortSignal): Promise<HistoryTree>;
+  historyManifest?(req: HistoryManifestRequest, signal: AbortSignal): Promise<HistoryManifest>;
   /**
    * 该最小交付单元的全部模型版本，按 sesno 升序。
    * 服务端没有这条路由（ADR-081 之前的旧构建）→ 抛 `ModelVersionRouteUnavailableError('model/versions')`：版本表都取不到，面板照实说要新版服务端。
@@ -678,7 +715,7 @@ export type ModelVersionSource = {
     refno: string,
     a: number,
     b: number,
-    options?: ModelVersionLoadOptions,
+    options?: ModelVersionLoadOptions & { manifestRevision?: string },
   ): Promise<ModelAttributeDiff>;
   /**
    * 某节点按范围折叠的版本表（ADR 0066 / CONTEXT「节点版本表」）：`subtree` 下容器也列得出子树的时间线，每版附动了几个单元。
@@ -689,7 +726,7 @@ export type ModelVersionSource = {
     dbnum: number,
     refno: string,
     scope: ModelNodeDiffScope,
-    options?: ModelVersionLoadOptions & { sinceSesno?: number },
+    options?: ModelVersionLoadOptions & { includeAttributes?: boolean; sinceSesno?: number },
   ): Promise<ModelNodeVersionTimeline>;
   /**
    * 节点 A→B 的差异摘要（ADR 0066）：按范围过滤、按单元分组、不生成几何。
@@ -701,7 +738,7 @@ export type ModelVersionSource = {
     a: number,
     b: number,
     scope: ModelNodeDiffScope,
-    options?: ModelVersionLoadOptions,
+    options?: ModelVersionLoadOptions & { includeAttributes?: boolean },
   ): Promise<ModelNodeDiffSummary>;
   /*
    * 以下四个是拖动浏览（spec `model-version-timeline-scrub`）的新路由，均为可选：没实现的源调用方按「路由缺失」处理。
