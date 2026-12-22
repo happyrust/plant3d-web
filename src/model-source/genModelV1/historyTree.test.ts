@@ -144,3 +144,35 @@ it('大树先读完变更，未展开的后续节点按需读取', async () => {
   expect(children[0]?.parent).toBe(request.refno);
   expect(historyTree).toHaveBeenCalledTimes(2);
 });
+describe('历史单层预览', () => {
+  const first = { ...request, parent_refno: request.refno, root: { ...root, has_children: true },
+    previous: 1218, total_children: 2, offset: 0, next_offset: 1, children: [{ ...child, has_children: true }] };
+  const second = { ...first, offset: 1, next_offset: null, children: [{ ...child, refno: '24384/3', has_children: false }] };
+  function levels(...pages: object[]) {
+    const historyLevel = vi.fn();
+    for (const page of pages) historyLevel.mockResolvedValueOnce(page);
+    const source = createGenModelV1ModelVersionSource({ historyLevel } as unknown as GenModelV1VersionApi);
+    return { historyLevel, source };
+  }
+  it('首个响应固定后续请求版本，预览不宣称完整数量和变更', async () => {
+    const { source, historyLevel } = levels(first, second);
+    const tree = await source.historyLevel!({ ...request, revision: undefined }, new AbortController().signal);
+    expect(tree?.preview).toBe(true);
+    expect(tree?.nodes.map(node => node.refno)).toEqual(['24384_1', '24384_2', '24384_3']);
+    expect(tree?.totalNodes).toBeUndefined();
+    expect(historyLevel.mock.calls[1]?.[0]).toMatchObject({ revision: 'r1', offset: 1 });
+  });
+  it.each([{ revision: 'new' }, { sesno: 12 }, { previous: 18 }, { total_children: 3 }, { offset: 2 },
+    { parent_refno: child.refno }, { children: first.children }, { next_offset: 1 }, { children: [] },
+    { children: [{ ...child, refno: '24384/3', parent: child.refno, has_children: false }] },
+  ])('不接受错误父级或续页 %o', async patch => {
+    const { source } = levels(first, { ...second, ...patch });
+    await expect(source.historyLevel!(request, new AbortController().signal)).rejects.toThrow();
+  });
+  it('父级展开缺版本时不会发出请求', async () => {
+    const { source, historyLevel } = levels(first);
+    await expect(source.historyLevel!({ ...request, revision: undefined, parentRefno: child.refno },
+      new AbortController().signal)).rejects.toThrow('来源版本');
+    expect(historyLevel).not.toHaveBeenCalled();
+  });
+});

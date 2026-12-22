@@ -13,6 +13,7 @@ export type ReplayMetrics = {
   requested: number; reused: number; notModified: number; manifestHit: boolean; frameHit: boolean;
   result: 'loaded' | 'cancelled' | 'deferred' | 'failed' | 'displayed'; viewportMs?: number;
   reasons?: Record<string, number>;
+  firstGeometryMs?: number; batches?: number;
 };
 
 export function reportReplayMetrics(metrics: ReplayMetrics) {
@@ -21,6 +22,7 @@ export function reportReplayMetrics(metrics: ReplayMetrics) {
 export type ReplayFrame = { manifest: HistoryManifest; units: Map<string, Unit>; tree?: HistoryTree; metrics?: ReplayMetrics };
 export type ReplayTarget = { dbnum: number; refno: string; leaf: boolean; withinUnit?: boolean; selfOnly?: boolean };
 export type ReplayChanges = { rows: ModelUnitGeometryDiff[]; added: number; modified: number; deleted: number };
+export type GeometryBatch = (frame: ReplayFrame, done: number, total: number) => Promise<void>;
 export type ReplayProgress = (loaded: number, total: number) => void;
 
 export function changesBetween(previous: ReplayFrame | null, next: ReplayFrame): ReplayChanges {
@@ -66,8 +68,23 @@ export class ReplaySource {
   confirm() { this.approved = true; }
   clear() { this.generation++; this.cache.clear(); this.prepared = undefined; }
 
+  async preview(sesno: number, signal: AbortSignal): Promise<HistoryTree | null> {
+    const { dbnum, refno, leaf, withinUnit, selfOnly } = this.target;
+    if (leaf || withinUnit || selfOnly || !this.source.historyLevel || this.cache.size) return null;
+    const run = this.generation;
+    const tree = await this.source.historyLevel({ dbnum, refno, sesno, revision: this.revision }, signal);
+    signal.throwIfAborted();
+    if (!tree || run !== this.generation) return null;
+    if (tree.dbnum !== dbnum || tree.refno !== refno || tree.sesno !== sesno || !tree.revision
+      || !tree.preview || tree.nodes[0]?.refno !== refno || (this.revision && tree.revision !== this.revision)) {
+      throw new Error('预览层级与目标会话不一致');
+    }
+    this.revision = tree.revision;
+    return tree;
+  }
+
   async load(sesno: number, base: ReplayFrame | null, signal: AbortSignal, progress: ReplayProgress,
-    prefetch = false): Promise<ReplayFrame> {
+    prefetch = false, onBatch?: GeometryBatch): Promise<ReplayFrame> {
     const metrics: ReplayMetrics = {
       sesno, baseSesno: base?.manifest.sesno, prefetch, manifestMs: 0, treeMs: 0, geometryMs: 0,
       requested: 0, reused: 0, notModified: 0, manifestHit: false, frameHit: false, result: 'failed',
@@ -78,7 +95,7 @@ export class ReplaySource {
     signal.addEventListener('abort', cancel, { once: true });
     try {
       signal.throwIfAborted();
-      const result = await this.readFrame(sesno, base, controller.signal, progress, metrics, run);
+      const result = await this.readFrame(sesno, base, controller.signal, progress, metrics, run, onBatch);
       signal.throwIfAborted();
       metrics.result = 'loaded';
       return { ...result, metrics };
@@ -96,7 +113,7 @@ export class ReplaySource {
   }
 
   private async readFrame(sesno: number, base: ReplayFrame | null, signal: AbortSignal, progress: ReplayProgress,
-    metrics: ReplayMetrics, run: number): Promise<ReplayFrame> {
+    metrics: ReplayMetrics, run: number, onBatch?: GeometryBatch): Promise<ReplayFrame> {
     const { prefetch } = metrics;
     const { source, target } = this;
     if (!source.historyManifest || !source.queryHistoryGeometry) throw new Error('当前服务不支持完整历史回放，请升级模型服务');
@@ -151,8 +168,8 @@ export class ReplaySource {
     this.limit ??= Promise.resolve(source.readRealtimeLimit?.()).then(n => Math.max(1, Math.min(16, n || 4)));
     const width = Math.min(pending.length, await this.limit);
     let index = 0;
-    const worker = async () => {
-      while (index < pending.length) {
+    const worker = async (end: number) => {
+      while (index < end) {
         signal.throwIfAborted();
         const item = pending[index++]!;
         const { unitRefno } = item;
@@ -178,11 +195,36 @@ export class ReplaySource {
       }
     };
     const begin = performance.now();
+    const loadGeometry = async () => {
+      // Later seeks keep the installed frame intact. A branch inside a unit
+      // needs the complete membership before any sibling can be filtered.
+      const stream = !base && !withinUnit && !target.selfOnly && !prefetch && onBatch && pending.length > 20;
+      if (!stream) {
+        await Promise.all(Array.from({ length: width }, () => worker(pending.length)));
+        return;
+      }
+      let batchSize = Math.min(8, width * 2);
+      while (index < pending.length) {
+        const first = index;
+        const end = Math.min(first + batchSize, pending.length);
+        await Promise.all(Array.from({ length: width }, () => worker(end)));
+        signal.throwIfAborted();
+        if (run !== this.generation) throw new DOMException('播放已结束', 'AbortError');
+        const batch = new Map<string, Unit>();
+        for (const item of pending.slice(first, end)) batch.set(item.unitRefno, units.get(item.unitRefno)!);
+        await onBatch!({ manifest, units: batch }, units.size, manifest.units.length);
+        metrics.batches = (metrics.batches ?? 0) + 1;
+        if (metrics.firstGeometryMs === undefined && [...batch.values()].some(u => u.geometry.entries.size)) {
+          metrics.firstGeometryMs = performance.now() - start;
+        }
+        batchSize = Math.min(128, batchSize * 2);
+      }
+    };
     const [hierarchy] = await Promise.all([
       source.historyTree?.({ dbnum, refno, sesno, revision: manifest.revision,
         ...(!withinUnit && !target.selfOnly && source.historyChildren && { lazy: true }) }, signal)
         .finally(() => { metrics.treeMs = performance.now() - begin; }),
-      Promise.all(Array.from({ length: width }, worker))
+      loadGeometry()
         .finally(() => { metrics.geometryMs = performance.now() - begin; }),
     ]);
     if (run !== this.generation) throw new DOMException('播放已结束', 'AbortError');

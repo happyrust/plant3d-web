@@ -1,7 +1,7 @@
 import { computed, ref, shallowRef, watch } from 'vue';
 
 import type { VersionScrubberState } from './useVersionScrubber';
-import type { HistoryTreeNode } from '@/model-source/ports';
+import type { HistoryTree, HistoryTreeNode } from '@/model-source/ports';
 import type { ModelVersionSource } from '@/model-source/ports';
 import type { ScrubVersion } from '@/utils/versionScrub/tickLayout';
 import type { VersionBrowseApi } from '@/viewer/versionBrowseBridge';
@@ -26,6 +26,16 @@ export function useHistoryPlayback(deps: {
   const confirmCount = ref(0);
   const progress = ref('');
   const displayed = shallowRef<ReplayFrame | null>(null);
+  const preview = shallowRef<HistoryTree | null>(null);
+  let previewRequest: AbortController | undefined;
+  // A same-database scope switch retains the preceding scene until the
+  // new one is ready. Only an initially empty viewer accepts a partial layer.
+  let allowProgressive = false;
+  function clearPreview() {
+    previewRequest?.abort();
+    previewRequest = undefined;
+    preview.value = null;
+  }
   const changes = shallowRef<ReturnType<typeof changesBetween> | null>(null);
   const filter = ref<HistoryFilter>({ kind: '', text: '' });
   const nested = shallowRef<ScrubVersion[] | null>(null);
@@ -129,6 +139,19 @@ export function useHistoryPlayback(deps: {
     }
     if (navigation) { navigation.abort(); navigation = undefined; returning.value = false; }
     const signal = begin();
+    if (preview.value?.sesno !== at) clearPreview();
+    if (allowProgressive && !displayed.value && !preview.value && !automatic && !stack.value.length) {
+      const loader = source;
+      const controller = new AbortController();
+      previewRequest = controller;
+      void loader.preview(at, controller.signal).then(tree => {
+        if (tree && !controller.signal.aborted && loader === source && !displayed.value && scrubber.cursor.value === at) {
+          preview.value = tree;
+        }
+      }).catch(() => {
+        // A deleted root or an older service can still be read by the normal frame path.
+      });
+    }
     if (inspecting.value !== at) inspecting.value = null;
     if (focus.value?.sesno !== at) focus.value = null;
     if (previousSave.value !== at) previousSave.value = null;
@@ -142,7 +165,17 @@ export function useHistoryPlayback(deps: {
     try {
       const prefetched = candidate?.at === at ? await candidate.done : null;
       signal.throwIfAborted();
-      const frame = prefetched ?? await source.load(at, displayed.value, signal, update);
+      const loader = source;
+      const host = viewer;
+      const stream = allowProgressive && !displayed.value && !stack.value.length && host.browsePreview
+        ? async (part: ReplayFrame, count: number, total: number) => {
+          signal.throwIfAborted();
+          if (!await host.browsePreview!(loader.detail(part), signal)) throw new Error('历史几何预览已中断');
+          signal.throwIfAborted();
+          host.browseBadge(`历史预览 · 会话 ${at} · 已加载 ${count}/${total} 个单元`);
+        }
+        : undefined;
+      const frame = prefetched ?? await loader.load(at, displayed.value, signal, update, false, stream);
       signal.throwIfAborted();
       const delta = displayed.value ? changesBetween(displayed.value, frame) : null;
       progress.value = '正在显示历史模型…';
@@ -151,6 +184,8 @@ export function useHistoryPlayback(deps: {
       signal.throwIfAborted();
       if (ok === false || ok?.failures.length) throw new Error('三维视口未能装入完整历史帧');
       displayed.value = frame;
+      allowProgressive = false;
+      clearPreview();
       restoreParent?.();
       restoreParent = undefined;
       if (frame.metrics) reportReplayMetrics({ ...frame.metrics, result: 'displayed', viewportMs: performance.now() - renderStarted });
@@ -162,7 +197,10 @@ export function useHistoryPlayback(deps: {
       predict();
       schedule();
     } catch (cause) {
-      if (!signal.aborted) fail(cause, () => { playing.value = automatic; void seek(at, automatic); });
+      if (!signal.aborted) {
+        if (!(cause instanceof ConfirmReplay)) clearPreview();
+        fail(cause, () => { playing.value = automatic; void seek(at, automatic); });
+      }
     }
   }
 
@@ -189,24 +227,30 @@ export function useHistoryPlayback(deps: {
     if (!drag) return void seek(at);
     playing.value = false;
     pause();
+    clearPreview();
     request?.abort();
     loading.value = false;
     error.value = '';
     confirmCount.value = 0;
   }
 
-  function enter(target: ReplayTarget, rootNoun: string, start?: number) {
+  function enter(target: ReplayTarget, rootNoun: string, start?: number, initial?: HistoryTree) {
     direction = 1;
     viewer = deps.viewer();
     if (!viewer) throw new Error('三维视口尚未准备好');
     noun = rootNoun;
     active.value = true;
+    allowProgressive = true;
     current.value = target;
-    source = new ReplaySource(deps.source, target);
+    const first = start ?? versions.value[0]?.sesno;
+    const seed = initial?.preview && initial.sesno === first && initial.dbnum === target.dbnum
+      && initial.refno === target.refno && !target.leaf && !target.selfOnly && !target.withinUnit ? initial : undefined;
+    if (seed) preview.value = seed;
+    source = new ReplaySource(deps.source, target, seed?.revision);
     restore = viewer.isolatePlayback?.();
     viewer.browseEnter({ dbnum: target.dbnum, unitRefnos: [], focusRefno: target.leaf ? target.refno : null });
     viewer.browseBadge('历史回放 · 准备中');
-    const at = start ?? versions.value[0]?.sesno;
+    const at = first;
     if (at === undefined) { error.value = '所选范围没有历史会话'; return; }
     void seek(at);
   }
@@ -235,6 +279,7 @@ export function useHistoryPlayback(deps: {
     navigation = undefined;
     returning.value = false;
     source?.clear();
+    clearPreview();
     source = new ReplaySource(deps.source, target, revision);
     current.value = target;
     noun = label;
@@ -368,6 +413,8 @@ export function useHistoryPlayback(deps: {
       if (original.pins.b !== null) scrubber.dragPin('b', original.pins.b);
     }
     active.value = false;
+    allowProgressive = false;
+    clearPreview();
     navigation?.abort();
     navigation = undefined;
     returning.value = false;
@@ -397,7 +444,7 @@ export function useHistoryPlayback(deps: {
   }
 
   function approve() { source?.confirm(); retry?.(); }
-  return { active, playing, loading, comparing, speed, error, progress, confirmCount, position, displayed, changes,
+  return { active, preview, playing, loading, comparing, speed, error, progress, confirmCount, position, displayed, changes,
     versions: track, matches, filter, drill, back, canReturn, inspecting, inspectSession, focus, previousSide, current, returning,
     enter, exit, pause, play, move, cursor, approve, retry: () => retry?.(), compare, resume };
 }

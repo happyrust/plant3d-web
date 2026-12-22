@@ -144,3 +144,40 @@ it('跨库对齐后，几何及属性使用真实库号、保存与来源版本'
   await source.detail(frame).attributesAt!(other, signal);
   expect(attributes).toHaveBeenCalledWith({ dbnum: 7999, sesno: 6, refno: other, manifestRevision: 'r7999' }, { signal });
 });
+describe('初次渐进几何', () => {
+  it('确认前零请求，分批交付一次且只缓存完整结果，后续切换不分批', async () => {
+    const { source, historyManifest, queryHistoryGeometry } = fixture();
+    const initial = await historyManifest({ ...target, sesno: 1 });
+    historyManifest.mockImplementation(async req => ({ ...initial, sesno: req.sesno,
+      units: Array.from({ length: 53 }, (_, i) => ({ ...unit(i + 200), reuseBase: false })) }));
+    const signal = new AbortController().signal;
+    const emitted: string[] = [];
+    const batch = vi.fn(async (part: { units: Map<string, unknown> }) => {
+      expect(source.cached).toBe(0);
+      emitted.push(...part.units.keys());
+    });
+    await expect(source.load(1, null, signal, vi.fn(), false, batch)).rejects.toBeInstanceOf(ConfirmReplay);
+    expect(queryHistoryGeometry).not.toHaveBeenCalled();
+    source.confirm();
+    const shown = await source.load(1, null, signal, vi.fn(), false, batch);
+    expect(shown.metrics?.batches).toBeGreaterThan(1);
+    expect(new Set(emitted)).toEqual(new Set(shown.units.keys()));
+    expect(emitted).toHaveLength(53);
+    expect(queryHistoryGeometry).toHaveBeenCalledTimes(53);
+    batch.mockClear();
+    await source.load(2, shown, signal, vi.fn(), false, batch);
+    expect(batch).not.toHaveBeenCalled();
+  });
+  it('首批取消时没有完整缓存和后续请求', async () => {
+    const { source, historyManifest, queryHistoryGeometry } = fixture();
+    const initial = await historyManifest({ ...target, sesno: 1 });
+    historyManifest.mockResolvedValue({ ...initial, sesno: 1, units: Array.from({ length: 53 }, (_, i) => unit(i + 1)) });
+    source.confirm();
+    const controller = new AbortController();
+    const batch = vi.fn(async () => controller.abort());
+    await expect(source.load(1, null, controller.signal, vi.fn(), false, batch)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(source.cached).toBe(0);
+    expect(batch).toHaveBeenCalledOnce();
+    expect(queryHistoryGeometry.mock.calls.length).toBeLessThan(53);
+  });
+});

@@ -2698,6 +2698,22 @@ export type HistoryTreeDto = {
   }[];
 };
 
+export type HistoryLevelDto = Pick<HistoryTreeDto, 'dbnum' | 'refno' | 'sesno' | 'revision' | 'previous' | 'sources'> & {
+  parent_refno: string; root: HistoryTreeDto['nodes'][number]; children: HistoryTreeDto['nodes'];
+  offset: number; total_children: number; next_offset: number | null;
+};
+
+export function genModelV1HistoryLevel(
+  req: { dbnum: number; refno: string; sesno?: number; revision?: string; parentRefno?: string; offset: number },
+  options: GenModelV1RequestOptions,
+) {
+  return genModelV1Fetch<HistoryLevelDto>('/api/v1/node/history-level', {
+    ...options, cache: 'no-store',
+    query: { dbnum: req.dbnum, refno: toV1Refno(req.refno), sesno: req.sesno, revision: req.revision,
+      parent_refno: req.parentRefno ? toV1Refno(req.parentRefno) : undefined, limit: 256, offset: req.offset },
+  });
+}
+
 export function genModelV1HistoryTree(
   req: { dbnum: number; refno: string; sesno: number; revision: string; offset?: number; parentRefno?: string },
   options: GenModelV1RequestOptions,

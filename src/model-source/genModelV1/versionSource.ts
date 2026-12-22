@@ -60,6 +60,7 @@ import {
   genModelV1Health,
   genModelV1ModelHistoryDelete,
   genModelV1HistoryManifest,
+  genModelV1HistoryLevel,
   genModelV1HistoryTree,
   genModelV1ModelHistoryGenerate,
   genModelV1ModelHistoryGeometry,
@@ -113,6 +114,7 @@ export type GenModelV1VersionApi = {
    * 可选：只注入一部分后端面的调用方（测试、别的工作线）不必实现它们；缺了按「路由不可用」处理。
    */
   historyManifest?: typeof genModelV1HistoryManifest;
+  historyLevel?: typeof genModelV1HistoryLevel;
   historyTree?: typeof genModelV1HistoryTree;
   historyGeometry?: typeof genModelV1ModelHistoryGeometry;
   attributesAt?: typeof genModelV1ElementAttributesAt;
@@ -136,6 +138,7 @@ const defaultApi: GenModelV1VersionApi = {
   historyQuery: genModelV1ModelHistoryQuery,
   historyDelete: genModelV1ModelHistoryDelete,
   historyManifest: genModelV1HistoryManifest,
+  historyLevel: genModelV1HistoryLevel,
   historyTree: genModelV1HistoryTree,
   historyGeometry: genModelV1ModelHistoryGeometry,
   attributesAt: genModelV1ElementAttributesAt,
@@ -1036,6 +1039,70 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
     return pin;
   }
 
+  const historyLevel: NonNullable<ModelVersionSource['historyLevel']> = async (req, signal) => {
+    if (!api.historyLevel) return null;
+    const { dbnum, refno } = req;
+    let sesno = req.sesno;
+    const parent = req.parentRefno ?? refno;
+    if (req.parentRefno && (!req.revision || !sesno)) throw new Error('展开历史子级需要来源版本');
+    const nodes: HistoryTree['nodes'] = [];
+    const seen = new Set([refno, parent]);
+    const pinned = new Map<number, string>();
+    let revision = req.revision;
+    let previous: number | null | undefined;
+    let total: number | undefined;
+    for (let offset = 0; ; ) {
+      signal.throwIfAborted();
+      const page = await api.historyLevel({ ...req, sesno, revision, offset }, { signal, timeoutMs: 30_000 }).catch(error => {
+        if (!offset && !req.parentRefno && isMissingRoute(error)) return null;
+        throw error;
+      });
+      signal.throwIfAborted();
+      if (!page) return null;
+      revision ??= page.revision;
+      sesno ??= page.sesno;
+      if (!Number.isSafeInteger(sesno) || sesno < 1) throw new Error('历史保存号无效');
+      total ??= page.total_children;
+      if (previous === undefined) previous = page.previous;
+      const next = page.next_offset;
+      if (!revision || page.revision !== revision || page.sesno !== sesno || page.dbnum !== dbnum
+        || fromV1Refno(page.refno) !== refno || fromV1Refno(page.parent_refno) !== parent
+        || page.offset !== offset || !Number.isSafeInteger(total) || total < 0 || total >= 200_000
+        || page.total_children !== total || page.previous !== previous
+        || (previous !== null && (!Number.isSafeInteger(previous) || previous <= 0 || previous >= sesno))
+        || (next !== null && (!Number.isSafeInteger(next) || next <= offset || next >= total))
+        || page.children.length !== (next ?? total) - offset || page.children.length > 256
+        || fromV1Refno(page.root.refno) !== refno || page.root.parent !== null || page.root.source_dbnum !== undefined) {
+        throw new Error('历史子级的范围、保存或分页不一致');
+      }
+      const convert = (row: typeof page.root) => {
+        const sourcePin = sessionPin(row.source_dbnum, page.sources);
+        if (sourcePin) {
+          const token = sourcePin.revision + '/' + sourcePin.sesno;
+          if (pinned.has(sourcePin.dbnum) && pinned.get(sourcePin.dbnum) !== token) throw new Error('跨库保存已改变');
+          pinned.set(sourcePin.dbnum, token);
+        }
+        const id = fromV1Refno(row.refno);
+        const unit = row.unit === null ? null : fromV1Refno(row.unit);
+        if (!/^\d+_\d+$/.test(id) || (unit !== null && !/^\d+_\d+$/.test(unit))
+          || typeof row.has_children !== 'boolean') throw new Error('历史子级记录不完整');
+        return { refno: id, name: row.name, noun: row.noun, unit, hasChildren: row.has_children,
+          parent: row.parent === null ? null : fromV1Refno(row.parent), ...(sourcePin && { sourcePin }) };
+      };
+      const root = convert(page.root);
+      if (!offset) nodes.push(root);
+      else if (JSON.stringify(nodes[0]) !== JSON.stringify(root)) throw new Error('历史根节点版本变化');
+      for (const raw of page.children) {
+        const node = convert(raw);
+        if (node.parent !== parent || seen.has(node.refno)) throw new Error('历史子级重复或跨越父级');
+        nodes.push(node);
+        seen.add(node.refno);
+      }
+      if (next === null) return { dbnum, refno, sesno, revision, previous, nodes, changes: [], preview: true };
+      offset = next;
+    }
+  };
+
   async function historyTree(req: HistoryTreeRequest, signal: AbortSignal, parentRefno?: string): Promise<HistoryTree> {
     const fetchTree = api.historyTree ?? genModelV1HistoryTree;
     let data: Awaited<ReturnType<typeof fetchTree>> | undefined;
@@ -1177,6 +1244,7 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
 
   return {
     historyManifest,
+    ...(api.historyLevel && { historyLevel }),
     historyTree,
     historyChildren: async (req, parent, signal) => (await historyTree(req, signal, parent)).nodes,
     listVersions,

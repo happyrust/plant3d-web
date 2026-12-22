@@ -116,7 +116,7 @@ watch(scroll, el => {
 async function fetchBranch(id?: string) {
   const initial = tree.value;
   const { source, manifest } = props.frame;
-  if (!initial?.totalNodes || !source.historyTree || !source.historyChildren || (id && loadedParents.has(id))) return;
+  if (!initial || (!initial.totalNodes && !initial.preview) || !source.historyTree || (id && loadedParents.has(id))) return;
   const req = { dbnum: manifest.dbnum, refno: manifest.refno, sesno: manifest.sesno, revision: manifest.revision };
   const signal = expandRequest?.signal;
   if (!signal || signal.aborted || loadingBranches.value.has(id ?? '')) return;
@@ -126,7 +126,7 @@ async function fetchBranch(id?: string) {
     if (!id) {
       const complete = await source.historyTree(req, signal);
       if (signal.aborted) return;
-      if (complete.nodes.length !== initial.totalNodes || complete.revision !== req.revision
+      if ((!initial.preview && complete.nodes.length !== initial.totalNodes) || complete.revision !== req.revision
         || complete.sesno !== req.sesno || complete.refno !== req.refno || complete.dbnum !== req.dbnum) {
         throw new Error('补全历史层级时数据版本已改变');
       }
@@ -135,9 +135,13 @@ async function fetchBranch(id?: string) {
       if (!signal.aborted) reveal(selected.value);
       return;
     }
-    const list = await source.historyChildren(req, id, signal);
+    const level = initial.preview ? await source.historyLevel?.({ ...req, parentRefno: id }, signal) : null;
+    if (signal.aborted) return;
+    const list = level?.nodes.slice(1) ?? await source.historyChildren?.(req, id, signal);
     const current = tree.value;
-    if (signal.aborted || !current?.totalNodes) return;
+    if (signal.aborted || !current || (!current.totalNodes && !current.preview)) return;
+    if (!list || (level && (level.dbnum !== req.dbnum || level.sesno !== req.sesno || level.revision !== req.revision
+      || level.refno !== req.refno))) throw new Error('历史子级与当前保存不一致');
     const known = new Map(current.nodes.map(node => [node.refno, node]));
     const children = new Set<string>();
     for (const row of list) {
@@ -146,7 +150,7 @@ async function fetchBranch(id?: string) {
       children.add(row.refno);
       known.set(row.refno, row);
     }
-    if (known.size > current.totalNodes || current.nodes.some(n => n.parent === id && !children.has(n.refno))) {
+    if (known.size > (current.totalNodes ?? 200_000) || current.nodes.some(n => n.parent === id && !children.has(n.refno))) {
       throw new Error('历史子节点数量不一致');
     }
     loadedParents.add(id);
@@ -207,6 +211,8 @@ watch(selected, id => {
 });
 
 async function load() {
+  const oldPreview = tree.value?.preview && tree.value.refno === props.frame.manifest.refno
+    && tree.value.sesno === session.value && tree.value.revision === props.frame.manifest.revision ? tree.value : null;
   request?.abort();
   expandRequest?.abort();
   expandRequest = new AbortController();
@@ -240,7 +246,25 @@ async function load() {
     if (controller.signal.aborted) return;
     if (value.sesno !== sesno || value.revision !== revision || value.refno !== refno
       || value.dbnum !== dbnum || !!value.nodes.length !== manifest.exists) throw new Error('历史层级与已显示会话不一致');
-    tree.value = value;
+    // Preserve already expanded paths outside the first complete page.
+    // Only same-session, same-revision rows may survive the handover.
+    if (oldPreview && value.totalNodes && !value.preview) {
+      const merged = new Map(value.nodes.map(n => [n.refno, n]));
+      for (const node of oldPreview.nodes) {
+        const existing = merged.get(node.refno);
+        if (existing && (existing.parent !== node.parent || existing.unit !== node.unit
+          || existing.sourcePin?.revision !== node.sourcePin?.revision || existing.sourcePin?.sesno !== node.sourcePin?.sesno)) {
+          throw new Error('预览层级和完整历史归属不一致');
+        }
+        if (!existing) merged.set(node.refno, node);
+      }
+      if (merged.size > value.totalNodes) throw new Error('预览层级节点超过历史总数');
+      tree.value = { ...value, nodes: [...merged.values()] };
+    } else tree.value = value;
+    if (value.preview) {
+      loadedParents.add(refno);
+      if (filter.value) void fetchBranch();
+    }
     if (value.totalNodes) {
       if (filter.value || props.frame.focus || (selected.value && !nodes.value.has(selected.value))) {
         await fetchBranch();
@@ -267,7 +291,7 @@ async function load() {
       const match = nodes.value.get(focus.refno) ?? nodes.value.get(focus.parent ?? '');
       if (match) { pin(match, 'A'); reveal(match.refno); }
     }
-    if (firstFrame && !value.totalNodes && value.nodes.length <= 24) {
+    if (firstFrame && !value.preview && !value.totalNodes && value.nodes.length <= 24) {
       for (const node of value.nodes) expanded.value.add(node.refno);
     }
     const currentPin = selection.selectedVersionPin.value;
@@ -275,7 +299,7 @@ async function load() {
     const id = selected.value ?? pinned;
     if (id && (pinned === id || currentPin?.label === '浏览')) {
       const row = nodes.value.get(id);
-      if (!row && !tree.value?.totalNodes) { pinned = undefined; selection.clearSelection(); }
+      if (!row && !tree.value?.totalNodes && !tree.value?.preview) { pinned = undefined; selection.clearSelection(); }
       else if (row && currentPin?.sesno !== (row.sourcePin?.sesno ?? sesno)) pin(row);
     }
     await nextTick();
@@ -337,15 +361,15 @@ async function inspect(change: HistoryTreeChange) {
 
 <template>
   <section class="historical-tree" data-testid="history-tree" :data-session="session"
-    :data-loaded="tree?.sesno" aria-label="历史模型树" @wheel.stop @mousedown.stop>
+    :data-preview="frame.tree?.preview ? session : undefined" :data-loaded="frame.tree?.preview ? undefined : tree?.sesno" aria-label="历史模型树" @wheel.stop @mousedown.stop>
     <header>
-      <div class="title"><strong>历史模型树</strong><span>会话 {{ session }}</span></div>
+      <div class="title"><strong>历史模型树</strong><span>会话 {{ session }}{{ frame.tree?.preview ? ' · 层级预览' : '' }}</span></div>
       <div class="tabs">
         <button type="button" :aria-pressed="tab === 'tree'" @click="tab = 'tree'">
-          层级{{ tree ? ' ' + (tree.totalNodes ?? tree.nodes.length) : '' }}
+          层级{{ tree?.preview ? ' · 已读 ' + tree.nodes.length : tree ? ' ' + (tree.totalNodes ?? tree.nodes.length) : '' }}
         </button>
-        <button type="button" data-testid="tree-changes" :aria-pressed="tab === 'changes'" @click="tab = 'changes'">
-          本次变更{{ tree ? ' ' + tree.changes.length : '' }}
+        <button type="button" data-testid="tree-changes" :disabled="!!tree?.preview" :aria-pressed="tab === 'changes'" @click="tab = 'changes'">
+          本次变更{{ tree?.preview ? ' · 待读取' : tree ? ' ' + tree.changes.length : '' }}
         </button>
       </div>
       <label class="search"><Search :size="14" /><input v-model="query" type="search" placeholder="名称、类型、参考号或变更属性名" aria-label="搜索历史节点" /></label>

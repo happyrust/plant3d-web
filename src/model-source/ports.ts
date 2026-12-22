@@ -674,6 +674,8 @@ export type HistoryTree = {
   nodes: HistoryTreeNode[]; changes: HistoryTreeChange[];
   /** Only an initial BFS prefix is present. Expand by parent or request the full tree for search. */
   totalNodes?: number;
+  /** Only the root and one level. No subtree totals or changes yet. */
+  preview?: boolean;
 };
 
 export type HistoryTreeRequest = Pick<HistoryTree, 'dbnum' | 'refno' | 'sesno' | 'revision'> & { lazy?: boolean };
@@ -691,6 +693,9 @@ export type HistoryManifest = {
 };
 
 export type ModelVersionSource = {
+  historyLevel?(req: Pick<HistoryTreeRequest, 'dbnum' | 'refno'> & {
+    sesno?: number; revision?: string; parentRefno?: string;
+  }, signal: AbortSignal): Promise<HistoryTree | null>;
   historyTree?(req: HistoryTreeRequest, signal: AbortSignal): Promise<HistoryTree>;
   historyChildren?(req: HistoryTreeRequest, parentRefno: string, signal: AbortSignal): Promise<HistoryTreeNode[]>;
   historyManifest?(req: HistoryManifestRequest, signal: AbortSignal): Promise<HistoryManifest>;
