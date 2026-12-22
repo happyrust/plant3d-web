@@ -54,7 +54,7 @@ export async function queryModelVersions(source: ModelSource, timeline: ModelEle
 }> {
   const { dbnum, refno, unitRefno } = timeline;
   if (unitRefno) return { versions: await source.versions.listVersions(dbnum, unitRefno), nodeVersions: null };
-  return { versions: [], nodeVersions: await source.versions.listNodeVersions(dbnum, refno, 'subtree') };
+  return { versions: [], nodeVersions: await source.versions.listNodeVersions(dbnum, refno, 'subtree', { includeAttributes: true }) };
 }
 
 export function modelErrorText(error: unknown, hasUnit: boolean): string {

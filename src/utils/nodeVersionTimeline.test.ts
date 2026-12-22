@@ -68,6 +68,36 @@ const history: ModelAttributeHistory = {
 };
 
 describe('buildNodeTimelineRows', () => {
+  it('子树只有 UDA 改动时，几何过滤不会把生成器的保守重算当成位姿或几何变化', () => {
+    const nodeVersions: ModelNodeVersionTimeline = { ...timeline, scope: 'subtree', versions: [
+      { sesno: 573, sessionTime: 't573', impact: 'noop', selfImpact: null, unitsChanged: 0, unitsTouched: 0,
+        changedNodes: 1, metadataNodes: 1, attributeOnly: true },
+    ] };
+    const rows = buildNodeTimelineRows({ timeline, history, nodeVersions, scope: 'subtree' });
+    const filter = { selected: [], scope: 'subtree' as const, geometryOnly: true, selfOnly: false, selfColumnUnknown: false };
+    expect(filterNodeTimelineRows(rows, filter).map(r => r.sesno)).not.toContain(573);
+    expect(filterNodeTimelineRows(rows, { ...filter, selected: [573] }).map(r => r.sesno)).toContain(573);
+  });
+
+  it('仅子节点改 UDA 的会话在子树中去重，排除同单元的兄弟节点且不改变自身计数', () => {
+    const nodeVersions: ModelNodeVersionTimeline = { ...timeline, scope: 'subtree', versions: [
+      { sesno: 15, sessionTime: 't15', impact: 'noop', selfImpact: null, unitsChanged: 0, unitsTouched: 0,
+        changedNodes: 4, metadataNodes: 4, attributeOnly: true, user: 'author', comment: 'UDA' },
+      { sesno: 573, sessionTime: 't573', impact: 'mesh', selfImpact: 'mesh', unitsChanged: 1, unitsTouched: 1,
+        changedNodes: 3, metadataNodes: 1, attributeOnly: false },
+    ] };
+    const subtree = buildNodeTimelineRows({ timeline, history, nodeVersions, scope: 'subtree' });
+    expect(subtree.find(row => row.sesno === 15)).toMatchObject({
+      inScope: true, changedNodes: 4, metadataNodes: 4, selfImpact: null, user: 'author', comment: 'UDA',
+    });
+    expect(subtree.find(row => row.sesno === 212)?.inScope).toBe(false);
+    expect(subtree.filter(row => row.sesno === 573)).toHaveLength(1);
+    expect(countNodeTimeline(subtree, 'subtree')).toEqual({ versions: 3, attributeOnly: 1 });
+    const own = buildNodeTimelineRows({ timeline, history, nodeVersions, scope: 'self' });
+    expect(own.find(row => row.sesno === 15)?.inScope).toBe(false);
+    expect(countNodeTimeline(own, 'self')).toEqual({ versions: 3, attributeOnly: 0 });
+  });
+
   it('并两条时间线，新 → 旧；self 范围只认自身变过的会话，subtree 连单元会话一起算', () => {
     const self = buildNodeTimelineRows({ timeline, history, scope: 'self' });
     expect(self.map((row) => row.sesno)).toEqual([626, 573, 212, 5]);

@@ -8,7 +8,7 @@ import { toRefnoKey } from '@/utils/refnoKey';
 
 function versionPin(
   refno: string,
-  identity: { dbnum: number; unitRefno: string; sesno: number; label: string },
+  identity: { dbnum: number; unitRefno: string; sesno: number; label: string; manifestRevision?: string },
   read: (signal?: AbortSignal) => Promise<ModelVersionAttributes>,
 ): SelectedVersionPin {
   return {
@@ -38,7 +38,7 @@ export function compareSelection(
         || item[side].refnos.some((id) => toRefnoKey(id) === refno)));
     if (unit) {
       const label = side === 'before' ? 'A' : 'B';
-      return versionPin(refno, { dbnum, unitRefno: toRefnoKey(unit.unitRefno), sesno: unit[side].sesno, label },
+      return versionPin(refno, { dbnum, unitRefno: toRefnoKey(unit.unitRefno), sesno: unit[side].sesno, label, manifestRevision: detail.manifestRevision },
         (signal) => attributesAt(side, refno, signal));
     }
   }
@@ -51,8 +51,8 @@ export function browseSelection(frame: BrowseFrameDetail, refno: string, previou
   if (!attributesAt) return null;
   const unit = frame.units.find((item) => toRefnoKey(item.unitRefno) === refno || item.entries.has(refno));
   // 先前选中的构件可能在这一版没有几何。仍按这一版读属性，由数据源区分不存在和无几何。
-  const unitRefno = unit?.unitRefno ?? previousUnit;
+  const unitRefno = frame.memberUnits ? frame.memberUnits.get(refno) : unit?.unitRefno ?? previousUnit;
   if (!unitRefno) return null;
-  return versionPin(refno, { dbnum, unitRefno: toRefnoKey(unitRefno), sesno, label: '浏览' },
+  return versionPin(refno, { dbnum, unitRefno: toRefnoKey(unitRefno), sesno, label: '浏览', manifestRevision: frame.manifestRevision },
     (signal) => attributesAt(refno, signal));
 }

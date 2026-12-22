@@ -48,6 +48,7 @@ import { useClearanceDimensionSync } from '@/clearance/composables/useClearanceD
 import { useClearanceXraySync } from '@/clearance/composables/useClearanceXraySync';
 import { useComponentToWallClearance } from '@/clearance/composables/useComponentToWallClearance';
 import { type ClearanceRecord } from '@/clearance/domain/clearanceRecord';
+import { routeIdentity, storageKey } from '@/clearance/routeSettings';
 import PipeRowPanel from '@/clearance/rows/PipeRowPanel.vue';
 import { useClearanceStore } from '@/clearance/stores/useClearanceStore';
 import {
@@ -155,7 +156,6 @@ import { useReviewStore } from '@/composables/useReviewStore';
 import { notifyRoomClipInstancesLoaded } from '@/composables/useRoomClip';
 import { openRoomInfo } from '@/composables/useRoomInfo';
 import { useSelectionStore } from '@/composables/useSelectionStore';
-import { routeIdentity, storageKey } from '@/clearance/routeSettings';
 import { useSpatialCompute } from '@/composables/useSpatialCompute';
 import { initializeSpatialQueryFromUrl, useSpatialQuery } from '@/composables/useSpatialQuery';
 import { useToolStore } from '@/composables/useToolStore';
@@ -274,7 +274,7 @@ import {
   type SglDowngradeLevel,
   type SglLookPresetId,
 } from '@/viewer/e3dLook';
-import { createModelUnitCompareController } from '@/viewer/modelUnitCompareController';
+import { createModelUnitCompareController, fitComparisonOverview } from '@/viewer/modelUnitCompareController';
 import {
   isVersionBrowseAttach,
   MODEL_VERSION_BROWSE_EVENT,
@@ -919,7 +919,23 @@ const attachedShowDbnumExtraDtxLayers = new WeakSet<DTXLayer>();
 const modelUnitCompare = createModelUnitCompareController({
   viewer: () => dtxViewerRef.value,
   primaryLayer: () => dtxLayerRef.value,
-  createLayer: (viewer, primary) => createShowDbnumDtxLayer(viewer, primary),
+  createLayer: (viewer, primary, detached) => createShowDbnumDtxLayer(viewer, primary, detached),
+  isolateEnvironment: () => {
+    const primary = dtxLayerRef.value;
+    if (!primary) return () => {};
+    const active = selectionStore.selectedRefno.value;
+    const selection = [...selectionStore.selectedRefnos.value];
+    const deleted = selectionStore.selectedIsDeleted.value;
+    const visible = getShowDbnumAllLayers(primary).map(layer => ({ layer, ids: layer.getVisibleObjectIds() }));
+    for (const { layer } of visible) layer.setAllVisible(false);
+    selectionStore.clearSelection();
+    return () => {
+      for (const { layer, ids } of visible) layer.setObjectsVisible(ids, true);
+      if (deleted && active) selectionStore.setSelectedDeletedRefno(active);
+      else selectionStore.setSelectedRefnos(selection, active);
+      requestRender();
+    };
+  },
   attachLayer: (layer, viewer) => ensureShowDbnumExtraLayerAttached(layer, viewer),
   forgetLayer: (layer) => {
     const index = showDbnumExtraDtxLayers.indexOf(layer);
@@ -946,7 +962,7 @@ const modelUnitCompare = createModelUnitCompareController({
     if (dtxViewerRef.value) dtxViewerRef.value.controls.enabled = true;
   },
   fitToBox: (viewer, box) => {
-    fitDtxViewerToBox(viewer, box, 0);
+    fitComparisonOverview(viewer, box);
     try {
       cadGridRef.value?.fitToBoundingBox(box);
     } catch {
@@ -2732,7 +2748,7 @@ function ensureLayerAttached() {
   requestRender();
 }
 
-function createShowDbnumDtxLayer(dtxViewer: DtxViewer, sourceLayer: DTXLayer): DTXLayer {
+function createShowDbnumDtxLayer(dtxViewer: DtxViewer, sourceLayer: DTXLayer, detached = false): DTXLayer {
   const layer = new DTXLayer({
     renderer: dtxViewer.renderer,
     debug: isDev,
@@ -2743,7 +2759,7 @@ function createShowDbnumDtxLayer(dtxViewer: DtxViewer, sourceLayer: DTXLayer): D
   // 新层跟主层同一套 E3D 外观口径（光照常量 + 环境立方体贴图）
   layer.setSglLighting(sglLookEnabled.value, SGL_LOOK_PRESETS[sglLookPreset.value].light);
   layer.setSglEnvMap(sglEnvCubeRef.value);
-  showDbnumExtraDtxLayers.push(layer);
+  if (!detached) showDbnumExtraDtxLayers.push(layer);
   if (typeof window !== 'undefined') {
     (window as any).__dtxShowDbnumExtraLayers = showDbnumExtraDtxLayers;
   }
@@ -2753,6 +2769,7 @@ function createShowDbnumDtxLayer(dtxViewer: DtxViewer, sourceLayer: DTXLayer): D
 function ensureShowDbnumExtraLayerAttached(layer: DTXLayer, dtxViewer: DtxViewer): void {
   if (!layer.getStats().compiled) return;
   if (attachedShowDbnumExtraDtxLayers.has(layer)) return;
+  if (!showDbnumExtraDtxLayers.includes(layer)) showDbnumExtraDtxLayers.push(layer);
   layer.addToScene(dtxViewer.scene);
   attachedShowDbnumExtraDtxLayers.add(layer);
 }
@@ -3217,6 +3234,7 @@ const personalScope = () => ({
   project: getOutputProjectFromUrl() || new URLSearchParams(window.location.search).get('project_id') || '',
   user: userStore.currentUser.value?.id ?? '',
 });
+const mbdHistoryActive = computed(() => historyBrowse.value.active || modelUnitCompareState.value !== null);
 const mbdExternalSync = createMbdExternalSync({
   personal: personalMbd,
   scope: personalScope,
@@ -3252,8 +3270,9 @@ function syncMbdExternalDimensions(
   system: DimensionSystem,
   options?: Readonly<{ latestRefresh?: MbdLatestRefreshInput; modelVisibilityChanged?: boolean; locationChanged?: boolean }>,
 ): Promise<void> {
+  if (mbdHistoryActive.value) return Promise.resolve();
   return mbdExternalSync.sync(system, {
-    isCancelled: () => dimensionSystem !== system || dimensionMountDisposed,
+    isCancelled: () => dimensionSystem !== system || dimensionMountDisposed || mbdHistoryActive.value,
     ...options,
   }).then(() => {
     if (dimensionSystem !== system || dimensionMountDisposed) return;
@@ -3329,6 +3348,21 @@ const stopMbdGenerationWatch = subscribeGenModelV1GenerationChange(() => {
   lastMbdTargets = modelTargets.active.value;
   if (dimensionSystem && !dimensionMountDisposed) void syncMbdExternalDimensions(dimensionSystem);
 });
+watch([mbdHistoryActive, clearanceProject], ([historical, project], [, previousProject]) => {
+  mbdExternalSync.invalidate();
+  mbdDiagnosticsStore.clear();
+  const system = dimensionSystem;
+  if (!system) return;
+  system.replaceExternalSource('mbd', []);
+  framedMbdSourceKey = null;
+  if (historical) {
+    if (new URLSearchParams(window.location.search).has('mbd_refno') || new URLSearchParams(window.location.search).has('mbd_list')) {
+      emitToast({ level: 'warning', message: '历史视图未提供同会话标注，已暂时撤下当前 MBD。' });
+    }
+  } else if (project === previousProject) {
+    void syncMbdExternalDimensions(system);
+  }
+}, { flush: 'sync' });
 
 function handleMbdLocationChange(): void {
   modelTargets.setLocation(window.location.search);
@@ -6895,6 +6929,7 @@ onUnmounted(() => {
     </div>
     <div ref="containerRef" class="viewer-panel-container">
       <canvas ref="mainCanvas" class="viewer" />
+      <div id="history-playback-host" class="pointer-events-none absolute inset-x-2 bottom-2 z-30" />
       <div v-show="modelUnitCompareState?.viewMode !== 'split'" ref="overlayContainer" class="xeokitOverlay" />
       <RoomViewHudBar v-if="modelUnitCompareState?.viewMode !== 'split'" />
 
@@ -6902,7 +6937,7 @@ onUnmounted(() => {
       <div v-if="historyBrowse.active" data-testid="viewer-history-browse"
         class="pointer-events-none absolute left-3 top-3 z-20 max-w-[80%] rounded-md border border-slate-600 bg-slate-900/90 px-3 py-2 text-xs text-white shadow-sm">
         {{ historyBrowse.badge || '正在装载历史模型…' }}
-        <div class="mt-0.5 text-[11px] text-slate-300">周边环境为当前模型</div>
+        <div v-if="!historyBrowse.badge.startsWith('历史回放')" class="mt-0.5 text-[11px] text-slate-300">周边环境为当前模型</div>
       </div>
       <div v-if="modelUnitCompareState?.status === 'ready'"
         class="pointer-events-none absolute inset-0"

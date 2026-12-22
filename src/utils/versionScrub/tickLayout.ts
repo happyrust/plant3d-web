@@ -14,6 +14,8 @@ export type ScrubVersion = {
   impactKind: ModelVersionImpactKind | null;
   author?: string | null;
   note?: string | null;
+  changedNodes?: number;
+  metadataNodes?: number;
   changedUnits?: number | null;    // 仅「所有子节点」范围
 };
 /** 视口以 Tick_Ordinal 计（浮点），刻度 i 的中心在 i，全量范围为 [-0.5, n - 0.5]。 */

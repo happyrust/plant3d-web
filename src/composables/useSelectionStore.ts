@@ -21,6 +21,8 @@ const selectedIsDeleted = ref(false);
  */
 export type SelectedVersionPin = {
   sesno: number;
+  /** History sessions may have the same number after switching project snapshots. */
+  manifestRevision?: string;
   dbnum?: number;
   unitRefno?: string;
   /** A、B 或单版浏览 */
@@ -117,7 +119,7 @@ function usePdmsUiAttrQuery(refno: { value: string | null }) {
     const pin = selectedVersionPin.value;
     return {
       queryKey: pin
-        ? ['pdms', 'ui-attr', target, `sesno:${pin.sesno}`, pin.dbnum, pin.unitRefno]
+        ? ['pdms', 'ui-attr', target, `sesno:${pin.sesno}`, pin.dbnum, pin.unitRefno, ...(pin.manifestRevision ? [pin.manifestRevision] : [])]
         : ['pdms', 'ui-attr', target, 'current'],
       queryFn: ({ signal }: { signal: AbortSignal }) => pin ? pin.load(signal) : fetchUiAttr(target!),
       enabled: !!target && !selectedIsDeleted.value,

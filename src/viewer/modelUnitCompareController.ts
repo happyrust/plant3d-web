@@ -1,8 +1,9 @@
 import { computed, ref, watch, type ComputedRef, type Ref, type WatchStopHandle } from 'vue';
 
-import { Box3, Color, Raycaster, Vector2, Vector3 } from 'three';
+import { Box3, Color, Matrix4, Raycaster, Vector2, Vector3 } from 'three';
 
 import { browseSelection, compareSelection } from './historySelection';
+import { applyReplayTransforms } from './replayTransforms';
 
 import type { SelectedVersionPin } from '@/composables/useSelectionStore';
 import type { ModelVersionAttributes } from '@/model-source/ports';
@@ -91,7 +92,8 @@ export type ModelUnitCompareHost = {
   viewer(): DtxViewer | null;
   primaryLayer(): DTXLayer | null;
   /** 新建一个与主图层同全局矩阵的隔离图层（`createShowDbnumDtxLayer`，会登记进视口的额外图层表） */
-  createLayer(viewer: DtxViewer, primary: DTXLayer): DTXLayer;
+  createLayer(viewer: DtxViewer, primary: DTXLayer, detached?: boolean): DTXLayer;
+  isolateEnvironment?(): () => void;
   /** 图层编译好后挂进场景（`ensureShowDbnumExtraLayerAttached`） */
   attachLayer(layer: DTXLayer, viewer: DtxViewer): void;
   /** 从视口的额外图层表 / 已挂记录里摘掉；`dispose` 由控制器做 */
@@ -109,7 +111,7 @@ export type ModelUnitCompareHost = {
   toast(message: string): void;
   /** 切到分屏之前收工具：测量菜单 / 尺寸系统 / 工具交互 / xeokit 测量 / 工具模式归 none / pivot / 归还 OrbitControls */
   beforeSplit(): void;
-  /** 相机对到两侧几何的包围盒（`fitDtxViewerToBox` + 网格适配） */
+  /** 相机对到两侧几何的包围盒（适配可见范围和网格） */
   fitToBox(viewer: DtxViewer, box: Box3): void;
   /** 分屏每格画完后叠尺寸标注（`renderDimensionOverlay`） */
   renderOverlay(viewer: DtxViewer): void;
@@ -142,6 +144,9 @@ export type ModelUnitCompareOpenOptions = {
  * `geometryKey` 是服务端给的内容摘要，两个会话的键相等 ⇒ 几何逐条相同，不必重装。
  */
 export type BrowseFrameDetail = {
+  manifestRevision?: string;
+  /** For full replay a missing member must not keep an out-of-scope selection. */
+  memberUnits?: ReadonlyMap<string, string>;
   dbnum: number;
   sesno: number;
   sessionTime: string | null;
@@ -172,10 +177,12 @@ export type ModelUnitCompareBrowseState = {
  * 复用 A 侧隔离图层那一套，但只有一层——浏览永远只显示一个会话。
  */
 export type ModelUnitCompareBrowseApi = {
+  isolatePlayback?(): () => void;
+  savePlaybackCamera?(): () => void;
   /** 进入浏览：只隐藏环境中这些单元，装一层空图层，相机等第一帧再对 */
   browseEnter(ctx: { dbnum: number; unitRefnos: string[]; focusRefno?: string | null }): void;
   /** 显示一帧；按单元比 `geometryKey`，相同只改角标（3.8）。`diffRows` = 单钉着色时的四态行 */
-  browseShow(frame: BrowseFrameDetail, opts?: { diffRows?: ModelUnitGeometryDiff[] }): Promise<void | false | { failures: string[] }>;
+  browseShow(frame: BrowseFrameDetail, opts?: { diffRows?: ModelUnitGeometryDiff[]; replaySignal?: AbortSignal }): Promise<void | false | { failures: string[] }>;
   /** 游标请求进行中：角标「正在加载 sesno N」，图层不动（3.3） */
   browsePending(sesno: number): void;
   /** `UNIT_NOT_PRESENT`：清图层，环境同单元保持隐藏（3.11） */
@@ -266,6 +273,34 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
   /** 浏览进入时的相机与「还没对过框」标记：只在第一帧 fit 一次（Requirement 3.9） */
   let browseCameraState: CameraState | null = null;
   let browseFitted = false;
+  let flashTimer: ReturnType<typeof setTimeout> | undefined;
+  // Retain only the immediately preceding compiled layer for reverse seeks.
+  // Its frame identity is local to a single playback run (including its source revision).
+  let standby: { layer: DTXLayer; sesno: number } | null = null;
+
+  function savePlaybackCamera() {
+    const viewer = host.viewer();
+    if (!viewer) return () => {};
+    const { camera, controls } = viewer;
+    const position = camera.position.clone();
+    const target = controls.target.clone();
+    const { near, far, zoom } = camera;
+    return () => {
+      viewer.cancelFlyTo();
+      camera.position.copy(position);
+      controls.target.copy(target);
+      Object.assign(camera, { near, far, zoom });
+      camera.updateProjectionMatrix();
+      controls.update();
+      host.requestRender();
+    };
+  }
+
+  function isolatePlayback() {
+    const restore = host.isolateEnvironment?.();
+    const camera = savePlaybackCamera();
+    return () => { restore?.(); camera(); };
+  }
   /** 浏览藏掉的环境对象（退出时按进入前的显隐还回去） */
   const browseOriginalVisibility = new Map<string, boolean>();
   const browseColors = new Map<string, Color>();
@@ -361,11 +396,94 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     host.requestRender();
   }
 
+  // Stage a complete scene outside the render loop. Cancellation and missing meshes
+  // discard only the candidate. The previous frame remains visible until commit.
+  async function showReplayFrame(frame: BrowseFrameDetail, signal: AbortSignal, rows: ModelUnitGeometryDiff[]) {
+    const viewer = host.viewer();
+    const primary = host.primaryLayer();
+    const old = browseLayer;
+    if (!old || !viewer || !primary || frame.dbnum !== browseDbnum || signal.aborted) return false;
+    const run = ++browseRun;
+    const next = new Map(frame.units.map(unit => [unit.unitRefno, unit.geometryKey]));
+    const changed = !displayedFrame || next.size !== browseInstalled.size ||
+      frame.units.some(u => !u.geometryKey || browseInstalled.get(u.unitRefno) !== u.geometryKey);
+    let layer = old;
+    const cached = changed && standby?.sesno === frame.sesno ? standby.layer : null;
+    if (changed && (cached || !displayedFrame || !applyReplayTransforms(old, displayedFrame, frame))) {
+      const candidate = cached ?? host.createLayer(viewer, primary, true);
+      let committed = false;
+      try {
+        const entries: ModelUnitVersionSide['entries'] = new Map();
+        for (const unit of frame.units) {
+          for (const [id, instances] of unit.entries) {
+            if (entries.has(id)) throw new Error(`构件 ${id} 的历史单元归属重复`);
+            entries.set(id, instances);
+          }
+        }
+        if (entries.size && !cached) {
+          const result = await host.loadInstances(candidate, frame.dbnum, [...entries.keys()], {
+            instanceEntriesByRefno: entries, isolated: true, includeOwnedTubings: false,
+            objectIdPrefix: 'unit-browse:replay', signal,
+          });
+          if (signal.aborted || run !== browseRun || result.cancelled) return false;
+          checkMissing(result, `会话 ${frame.sesno}`);
+          if (!result.loadedObjects) throw new Error('没有装入可显示的历史几何');
+        }
+        if (signal.aborted || run !== browseRun || browseLayer !== old) return false;
+        host.attachLayer(candidate, viewer);
+        if (standby && standby.layer !== candidate) disposeLayer(standby.layer);
+        standby = null;
+        layer = candidate;
+        browseLayer = candidate;
+        layers = [candidate];
+        committed = true;
+        if (displayedFrame && old.removeFromScene) {
+          for (const [id, color] of browseColors) old.setObjectMaterial(id, { color });
+          old.removeFromScene();
+          host.forgetLayer(old);
+          standby = { layer: old, sesno: displayedFrame.sesno };
+        } else disposeLayer(old);
+        browseColors.clear();
+        const box = candidate.getBoundingBox();
+        if (!browseFitted && usableBounds(box)) {
+          flyToComparisonBox(viewer, box, false, true);
+          browseFitted = true;
+        }
+      } finally {
+        if (!committed && !cached) disposeLayer(candidate);
+      }
+    }
+    clearTimeout(flashTimer);
+    const restoreColors = () => {
+      if (browseLayer !== layer) return;
+      for (const [id, color] of browseColors) layer.setObjectMaterial(id, { color });
+      browseColors.clear();
+    };
+    restoreColors();
+    if (rows.length) {
+      for (const { objectId, status } of planModelUnitCompareObjectStyles(layer.getAllObjectIds(), rows)) {
+        if (status !== 'added' && status !== 'modified') continue;
+        const color = layer.getObjectColor(objectId);
+        if (!color) continue;
+        browseColors.set(objectId, color);
+        layer.setObjectMaterial(objectId, { color: new Color(MODEL_UNIT_GEOMETRY_STATUS_COLORS[status]) });
+      }
+      flashTimer = setTimeout(() => { restoreColors(); host.requestRender(); }, 650);
+    }
+    displayedFrame = frame;
+    browseInstalled = next;
+    refreshBrowseSelection();
+    browsePublish({ sesno: frame.sesno, sessionTime: frame.sessionTime, unitRefnos: [...next.keys()],
+      installed: [...next].map(([unitRefno, geometryKey]) => ({ unitRefno, geometryKey })), missingReason: null });
+    host.requestRender();
+  }
+
   /**
    * 显示一帧。按单元比 `geometryKey`：相同就跳过重装（Requirement 3.8、Property 14），只改角标；
    * 不同的单元用 `replaceExistingObjects` 重装它自己那一批，别的单元不动。
    */
-  async function browseShow(frame: BrowseFrameDetail, opts: { diffRows?: ModelUnitGeometryDiff[] } = {}): ReturnType<ModelUnitCompareBrowseApi['browseShow']> {
+  async function browseShow(frame: BrowseFrameDetail, opts: { diffRows?: ModelUnitGeometryDiff[]; replaySignal?: AbortSignal } = {}): ReturnType<ModelUnitCompareBrowseApi['browseShow']> {
+    if (opts.replaySignal) return showReplayFrame(frame, opts.replaySignal, opts.diffRows ?? []);
     const layer = browseLayer;
     const viewer = host.viewer();
     const primary = host.primaryLayer();
@@ -440,7 +558,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     // 相机：进入后第一帧对一次框，之后不动（Requirement 3.9）
     if (ids.length && !browseFitted) {
       const box = layer.getBoundingBox();
-      if (box && !box.isEmpty()) {
+      if (usableBounds(box)) {
         host.fitToBox(viewer, box);
         browseFitted = true;
       }
@@ -622,6 +740,9 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
 
   /** 退出浏览：卸图层、恢复环境显隐、相机回原位、清角标（Requirement 3.14） */
   function browseExit(): void {
+    clearTimeout(flashTimer);
+    if (standby) disposeLayer(standby.layer);
+    standby = null;
     if (!browse.value.active) return;
     browseRun += 1;
     browseLoad?.abort();
@@ -641,6 +762,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     selectedUnit = undefined;
     const viewer = host.viewer();
     if (viewer && browseCameraState) {
+      viewer.cancelFlyTo();
       viewer.camera.position.copy(browseCameraState.position);
       viewer.controls.target.copy(browseCameraState.target);
       viewer.camera.near = browseCameraState.near;
@@ -851,7 +973,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
   }
 
   /**
-   * 分屏：同一相机改 aspect、scissor 左右两格各画一遍。有描边合成器（且不是软渲染）就每格走 `selection.renderOutline()`（与单视口同一条渲染路——
+   * 分屏：同一相机按两格的尺寸更新投影，分别裁剪和绘制。有描边合成器（且不是软渲染）就每格走 `selection.renderOutline()`（与单视口同一条渲染路——
    * 分屏里选中的环境构件两格都有描边，色彩空间 / 后处理也和单视口一致），没有 / 软渲染才直接 `renderer.render`（选中的环境构件仍按选中色显示，只是没描边）。
    */
   function renderSplitScene(viewer: DtxViewer, selection: DTXSelectionController | null): boolean {
@@ -869,6 +991,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
       viewportSize.y,
     );
     const originalAspect = camera.aspect;
+    const originalZoom = camera.zoom;
     const hidden = hiddenForState();
     const useCompositor = !!selection?.hasOutline() && resolveSplitOutline(viewer).compositor;
     let splitRenderError: unknown = null;
@@ -878,8 +1001,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
         applyModelUnitVersionSide(beforeLayer, afterLayer, pass.side, hidden);
         renderer.setViewport(pass.x, pass.y, pass.width, pass.height);
         renderer.setScissor(pass.x, pass.y, pass.width, pass.height);
-        camera.aspect = pass.width / Math.max(1, pass.height);
-        camera.updateProjectionMatrix();
+        setPassProjection(camera, pass, viewportSize.x, originalZoom);
         if (useCompositor) selection!.renderOutline();
         else renderer.render(viewer.scene, camera);
         host.renderOverlay(viewer);
@@ -891,6 +1013,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
       renderer.setScissorTest(false);
       renderer.setViewport(0, 0, viewportSize.x, viewportSize.y);
       camera.aspect = originalAspect;
+      camera.zoom = originalZoom;
       camera.updateProjectionMatrix();
     }
     if (splitRenderError) {
@@ -948,6 +1071,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     targetUnitRefnos = [];
     const viewer = host.viewer();
     if (restoreCamera && viewer && cameraState) {
+      viewer.cancelFlyTo();
       viewer.camera.position.copy(cameraState.position);
       viewer.controls.target.copy(cameraState.target);
       viewer.camera.near = cameraState.near;
@@ -966,25 +1090,6 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
   }
 
   /**
-   * 本次对比装着的单元根 `unitRefno`（已归一化）→ 它两侧几何列到的成员 refno（已归一化）；不是装着的单元根回 null。
-   * 单单元就是 `detail.before / after`；多单元一次装载按 `detail.units` 里它自己那一组取（`detail.before / after` 是全部单元并起来的）。
-   */
-  function compareUnitMemberRefnos(unitRefno: string): Set<string> | null {
-    const detail = state.value?.detail;
-    if (!detail || !targetUnitRefnos.includes(unitRefno)) return null;
-    const unit = detail.units?.length
-      ? detail.units.find((item) => host.normalizeRefno(item.unitRefno) === unitRefno)
-      : detail;
-    if (!unit) return null;
-    const members = new Set<string>();
-    for (const raw of [...unit.before.refnos, ...unit.after.refnos]) {
-      const member = host.normalizeRefno(raw);
-      if (member) members.add(member);
-    }
-    return members;
-  }
-
-  /**
    * 这个 refno（已归一化）在本次对比里是不是「B 版已删、当前会话里没有它」：`rows` 里它那一行是 `deleted`，或它是装着的单元根而那个单元
    * 的 B 侧是「已删除单元版本」（tombstone——单元根自己没有几何、不进 `rows`，与 `buildTreeDiffModels` 给树补单元根幽灵行同一口径）。
    * 多单元一次装载按 `detail.units` 里它自己那一组的 B 侧看。
@@ -1000,80 +1105,87 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     return unit?.after.version.impactKind === 'tombstone';
   }
 
-  /**
-   * 版本对比事件的 `focus`：先在 A / B 隔离图层里找它自己的几何（两层都找，被删的构件在 A 层也找得到）；它是本次对比装着的单元根而自己
-   * 没有几何对象（BRAN / EQUI 一类单元根的几何都在成员上，整单元被删时单元根那一行也是 deleted）就退一步飞到那个单元在 A / B 层的整体包围盒；
-   * 没装 A / B 或这个 refno 不在装着的那个单元里（容器差异摘要 / 属性对比 tab 里别的单元的构件，设计稿 S3「定位」）就回落到主图层（环境模型）
-   * 里的同一 refno；哪儿都没有就不动相机（e2e 拿「相机动没动」当信号）。
-   *
-   * 隔离层命中时读取历史属性。没有历史取数口的旧上下文仍保留已删除提示。
-   * 单视口下几何只在一侧有（被删的只在 A、新增的只在 B）而当前显示的是另一侧，顺手切到那一侧——不然飞过去看到的是空的；分屏两侧都在，不切。
-   */
-  function focus(refno: string): void {
+  /** 已加载单元的历史目标不能回落到当前模型。单元根没有独立几何时按各侧实际成员取范围。 */
+  function focus(refno: string, scope?: Extract<ModelUnitVersionCompareEventDetail, { action: 'focus' }>): void {
     const viewer = host.viewer();
     const normalized = host.normalizeRefno(refno);
     if (!viewer || !normalized) return;
-
+    const current = state.value;
+    const detail = current?.detail;
+    const unitRefno = scope?.unitRefno && host.normalizeRefno(scope.unitRefno);
+    if (unitRefno && (current?.status !== 'ready' || !targetUnitRefnos.includes(unitRefno))) {
+      host.toast(`请先在三维中对比单元 ${unitRefno}`);
+      return;
+    }
     const box = new Box3();
     const objectBox = new Box3();
+    const worldMatrix = new Matrix4();
+    const includeObject = (layer: DTXLayer, id: string): boolean => {
+      const bounds = layer.getObjectBoundingBoxInto(id, objectBox);
+      if (usableBounds(bounds)) {
+        box.union(bounds);
+      } else {
+        // 网格局部盒不含场景平移，使用图层提供的完整世界矩阵且只应用一次。
+        if (!layer.getObjectLocalBoxAndWorldMatrixInto(id, objectBox, worldMatrix)
+          || !usableBounds(objectBox.applyMatrix4(worldMatrix))) return false;
+        box.union(objectBox);
+      }
+      return true;
+    };
     const hitSides = new Set<ModelUnitCompareSide>();
-    const unionCompareObjects = (matches: (objectId: string) => boolean): void => {
-      for (const layer of layers) {
-        for (const objectId of layer.getAllObjectIds()) {
-          if (!matches(objectId)) continue;
-          const found = layer.getObjectBoundingBoxInto(objectId, objectBox);
-          if (!found || found.isEmpty()) continue;
-          box.union(found);
-          const hitSide = sideFromCompareObjectId(objectId);
-          if (hitSide) hitSides.add(hitSide);
+    const hidden = hiddenForState();
+    let allHidden = !!hidden;
+    const units = detail?.units?.length ? detail.units : detail ? [detail] : [];
+    const unit = units.find((item) => host.normalizeRefno(item.unitRefno) === (unitRefno || normalized));
+    const collect = (useMembers: boolean): void => {
+      for (const [index, layer] of layers.entries()) {
+        const side = index === 0 ? 'before' : 'after';
+        if (scope?.side && side !== scope.side) continue;
+        if (unitRefno && normalized !== unitRefno && !unit?.[side].entries.has(normalized)
+          && !unit?.[side].refnos.some(key => host.normalizeRefno(key) === normalized)) continue;
+        const members = useMembers && unit ? new Set(unit[side].refnos.map(host.normalizeRefno)) : null;
+        const filtered = hidden && new Set(hidden[side]);
+        for (const id of layer.getAllObjectIds()) {
+          const key = refnoFromCompareObjectId(id);
+          if (!key) continue;
+          const member = host.normalizeRefno(key);
+          if (useMembers ? !members?.has(member) : member !== normalized) continue;
+          if (!includeObject(layer, id)) continue;
+          hitSides.add(side);
+          if (!filtered?.has(id)) allHidden = false;
         }
       }
     };
-    unionCompareObjects((objectId) => objectId.includes(`:${normalized}:`));
-    if (box.isEmpty()) {
-      // 单元根自己没有几何对象（成员才有）：退一步并起它的成员在 A / B 层的包围盒
-      const members = compareUnitMemberRefnos(normalized);
-      if (members) {
-        unionCompareObjects((objectId) => {
-          const memberRefno = refnoFromCompareObjectId(objectId);
-          return !!memberRefno && members.has(host.normalizeRefno(memberRefno) || memberRefno);
-        });
-      }
-    }
+    collect(false);
+    if (box.isEmpty() && unit && (!unitRefno || normalized === unitRefno)) collect(true);
     const inCompareLayers = !box.isEmpty();
     if (!inCompareLayers) {
+      if (unitRefno || scope?.side || targetRefnos.includes(normalized) || originalVisibility.has(normalized)) {
+        if (scope?.onMissingGeometry) scope.onMissingGeometry();
+        else host.toast(`${normalized} 没有可定位的历史几何`);
+        return;
+      }
       const primary = host.primaryLayer();
       const prefix = `o:${normalized}:`;
-      for (const objectId of primary?.getAllObjectIds() ?? []) {
-        if (!objectId.startsWith(prefix)) continue;
-        const found = primary!.getObjectBoundingBoxInto(objectId, objectBox);
-        if (found && !found.isEmpty()) box.union(found);
+      if (primary) {
+        for (const id of primary.getAllObjectIds()) {
+          if (id.startsWith(prefix) && primary.isObjectVisible(id)) includeObject(primary, id);
+        }
+      }
+      if (box.isEmpty()) {
+        host.toast(`当前模型中找不到可见的 ${normalized}，请先加载并显示该构件`);
+        return;
       }
     }
-    if (box.isEmpty()) return;
-
-    // 单视口里几何只在一侧有、当前显示的却是另一侧：切过去，不然飞到的是空的（分屏两侧都画着，不动）
-    const current = state.value;
-    if (inCompareLayers && hitSides.size === 1 && current?.status === 'ready' && current.viewMode === 'single') {
-      const [onlySide] = hitSides;
-      if (onlySide && onlySide !== current.activeSide) setSide(onlySide);
-    }
+    if (inCompareLayers && allHidden) setDiffOnly(false);
+    const onlySide = hitSides.size === 1 ? [...hitSides][0] : undefined;
+    if (onlySide && current?.viewMode === 'single' && onlySide !== current.activeSide) setSide(onlySide);
     const alreadyDeleted = inCompareLayers && host.selection.selectedIsDeleted() && host.selection.selectedRefno() === normalized;
-    if (!(inCompareLayers && selectHistory(normalized)) && !alreadyDeleted) {
+    if (!(inCompareLayers && selectHistory(normalized, onlySide)) && !alreadyDeleted) {
       if (inCompareLayers && compareRefnoIsDeleted(normalized)) host.selection.setSelectedDeletedRefno(normalized);
       else host.selection.setSelectedRefno(normalized);
     }
-    viewer.fitClipPlanesToBox(box);
-    const center = new Vector3();
-    const size = new Vector3();
-    box.getCenter(center);
-    box.getSize(size);
-    const maxDim = Math.max(size.x, size.y, size.z, 1);
-    viewer.flyTo(
-      new Vector3(center.x + maxDim * 1.15, center.y - maxDim * 1.45, center.z + maxDim * 0.95),
-      center,
-      { duration: 500 },
-    );
+    flyToComparisonBox(viewer, box, current?.viewMode === 'split');
     host.requestRender();
   }
 
@@ -1231,7 +1343,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
       return;
     }
     if (detail.action === 'focus') {
-      focus(detail.refno);
+      focus(detail.refno, detail);
       return;
     }
     if (detail.action === 'set-side') {
@@ -1295,7 +1407,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
   }
 
   /**
-   * 分屏：指针落在左 A / 右 B 哪一格，就按那一格的视口与宽高比造射线——`renderSplitScene` 每个 pass 正是这样改相机画的，
+   * 分屏：指针落在左 A / 右 B 哪一格，就按那一格的视口与投影造射线——`renderSplitScene` 每个 pass 正是这样改相机画的，
    * 整幅相机算出的 NDC 在分屏里对不上画面。指针是 CSS px、pass 按 renderer 尺寸算，二者通常相等，按比例换一下防 canvas 被 CSS 缩放。
    * 回 null = 点在两格之外（理论上不会）。
    */
@@ -1311,9 +1423,9 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     if (!located) return null;
     const camera = viewer.camera;
     const originalAspect = camera.aspect;
+    const originalZoom = camera.zoom;
     try {
-      camera.aspect = located.pass.width / Math.max(1, located.pass.height);
-      camera.updateProjectionMatrix();
+      setPassProjection(camera, located.pass, size.x, originalZoom);
       camera.updateMatrixWorld(true);
       const raycaster = new Raycaster();
       raycaster.setFromCamera(new Vector2(located.ndcX, located.ndcY), camera);
@@ -1327,6 +1439,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
       };
     } finally {
       camera.aspect = originalAspect;
+      camera.zoom = originalZoom;
       camera.updateProjectionMatrix();
     }
   }
@@ -1357,7 +1470,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     const selected = host.selection.selectedRefno();
     const pinned = host.selection.hasVersionPin();
     if (pinned && selected) {
-      if (!displayedFrame?.units.length) {
+      if (!displayedFrame?.units.length && !displayedFrame?.memberUnits) {
         // 子树回到最新时撤下所有历史单元，不能继续显示之前的版本钉。
         host.selection.clearSelection();
       } else if (!selectHistory(selected, 'browse', selectedUnit)) host.selection.clearSelection();
@@ -1412,6 +1525,8 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     pickObject,
     splitRay,
     selectObject,
+    isolatePlayback,
+    savePlaybackCamera,
     browseEnter,
     browseShow,
     browsePending,
@@ -1423,14 +1538,58 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
   };
 }
 
+/** 进入对比时按照实际画布取景，分屏的两格保留相同的横向范围。 */
+export function fitComparisonOverview(viewer: DtxViewer, box: Box3): void {
+  if (usableBounds(box)) flyToComparisonBox(viewer, box, false, true);
+}
+
+/** 按较窄方向的视角给包围球留出余量，分屏两格共享相机，取较窄的左格。 */
+function flyToComparisonBox(viewer: DtxViewer, box: Box3, split: boolean, immediate = false): void {
+  const { camera, renderer } = viewer;
+  const viewport = renderer.getSize(new Vector2());
+  const width = split ? Math.floor(viewport.x / 2) : viewport.x;
+  const aspect = Math.max(width, 1) / Math.max(viewport.y, 1);
+  const halfFov = camera.getEffectiveFOV() * Math.PI / 360;
+  const angle = Math.atan(Math.tan(halfFov) * Math.min(1, aspect));
+  const center = box.getCenter(new Vector3());
+  const radius = box.getSize(new Vector3()).length() / 2;
+  viewer.fitClipPlanesToBox(box);
+  const distance = Math.max(radius * 1.1 / Math.sin(angle), radius + camera.near * 2);
+  if (distance + radius >= camera.far) {
+    camera.far = (distance + radius) * 1.1;
+    camera.updateProjectionMatrix();
+  }
+  const eye = new Vector3(1.15, -1.45, 0.95).setLength(distance).add(center);
+  viewer.flyTo(eye, center, { duration: immediate ? 0 : 500 });
+}
+
+function usableBounds(box: Box3 | null): box is Box3 {
+  return !!box && !box.isEmpty()
+    && Number.isFinite(box.min.x) && Number.isFinite(box.min.y) && Number.isFinite(box.min.z)
+    && Number.isFinite(box.max.x) && Number.isFinite(box.max.y) && Number.isFinite(box.max.z)
+    && !box.min.equals(box.max);
+}
+
 function computeLayersBoundingBox(layers: DTXLayer[]): Box3 | null {
   const combined = new Box3();
   let hasBox = false;
   for (const layer of layers) {
     const box = layer.getBoundingBox();
-    if (!box || box.isEmpty()) continue;
+    if (!usableBounds(box)) continue;
     combined.union(box);
     hasBox = true;
   }
   return hasBox ? combined : null;
+}
+
+/** 分屏保持原有水平视野，渲染与拾取必须使用同一投影。 */
+function setPassProjection(
+  camera: DtxViewer['camera'],
+  pass: ModelUnitCompareRenderPass,
+  canvasWidth: number,
+  zoom: number,
+): void {
+  camera.aspect = pass.width / Math.max(1, pass.height);
+  camera.zoom = zoom * (canvasWidth > 0 && pass.width > 0 ? pass.width / canvasWidth : 1);
+  camera.updateProjectionMatrix();
 }

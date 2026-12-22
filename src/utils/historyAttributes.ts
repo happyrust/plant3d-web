@@ -5,7 +5,7 @@ import { ModelVersionRouteUnavailableError } from '@/model-source/modelVersionEr
 /** 几何可以跨会话复用，属性不能。仅在没有按会话读取的路由时才用对应版本的快照。 */
 export async function readHistoryAttributes(
   source: ModelVersionSource,
-  request: { dbnum: number; sesno: number; refno: string },
+  request: { dbnum: number; sesno: number; refno: string; manifestRevision?: string },
   signal?: AbortSignal,
   fallback?: { version: ModelVersion; geometry?: ModelVersionGeometry },
 ): Promise<ModelVersionAttributes> {

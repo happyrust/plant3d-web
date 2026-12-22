@@ -57,6 +57,7 @@ function fakeViewer(): DtxViewer {
     renderer: { getContext: () => null, getSize: (v: Vector2) => v.set(800, 400), render: vi.fn() },
     scene: {},
     flyTo: vi.fn(),
+    cancelFlyTo: vi.fn(),
     fitClipPlanesToBox: vi.fn(),
   } as unknown as DtxViewer;
 }

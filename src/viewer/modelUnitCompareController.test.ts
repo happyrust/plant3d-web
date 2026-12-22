@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { Box3, Color, PerspectiveCamera, Raycaster, Vector2, Vector3 } from 'three';
+import { Box3, Color, Matrix4, PerspectiveCamera, Raycaster, Vector2, Vector3 } from 'three';
 
-import { createModelUnitCompareController, type BrowseFrameDetail, type ModelUnitCompareHost } from './modelUnitCompareController';
+import { createModelUnitCompareController, fitComparisonOverview, type BrowseFrameDetail, type ModelUnitCompareHost } from './modelUnitCompareController';
 
 import type { ModelVersion } from '@/model-source';
 import type { DTXLayer } from '@/utils/three/dtx';
@@ -37,6 +37,7 @@ class FakeLayer {
   setObjectsVisible(ids: string[], visible: boolean): void { for (const id of ids) this.setObjectVisible(id, visible); }
   setAllVisible(visible: boolean): void { for (const o of this.objects.values()) o.visible = visible; }
   getObjectBoundingBoxInto(id: string, target: Box3): Box3 | null { const o = this.objects.get(id); return o ? target.copy(o.box) : null; }
+  getObjectLocalBoxAndWorldMatrixInto(): boolean { return false; }
   getBoundingBox(): Box3 | null {
     const box = new Box3();
     for (const o of this.objects.values()) box.union(o.box);
@@ -63,6 +64,7 @@ function fakeViewer(): DtxViewer & { flyTo: ReturnType<typeof vi.fn>; fitClipPla
   return {
     camera,
     controls: { target, enabled: true, update: vi.fn() },
+    cancelFlyTo: vi.fn(),
     renderer: {
       getContext: () => null,
       getSize: (v: Vector2) => v.set(800, 400),
@@ -243,10 +245,12 @@ describe('modelUnitCompareController', () => {
     const h = current = harness();
     await h.controller.open(detailOf());
     const runBefore = h.controller.runId;
+    h.controller.focus('1_4');
     h.viewer.camera.position.set(99, 99, 99);
     h.selection.pin = true;
     h.controller.clear();
 
+    expect(h.viewer.cancelFlyTo).toHaveBeenCalledOnce();
     expect(h.host.onClear).toHaveBeenCalledTimes(2); // open 开头的 clear() + 这一次
     expect(h.controller.runId).toBe(runBefore + 1);
     expect(h.controller.state.value).toBeNull();
@@ -598,6 +602,199 @@ describe('modelUnitCompareController', () => {
     expect(h.selection.refno).toBe('9_9');
     h.controller.setSide('after');
     expect(h.selection.pin).toBe(false);
+  });
+
+  it('窄画布从回放进入对比后，左右两格都能看到设备的完整包围盒', async () => {
+    const h = current = harness();
+    const { camera, renderer } = h.viewer;
+    renderer.getSize = target => target.set(477, 969);
+    camera.fov = 30;
+    camera.aspect = 477 / 969;
+    camera.up.set(0, 0, 1);
+    camera.zoom = 1.25;
+    await h.controller.open(detailOf());
+    const box = new Box3(new Vector3(497500, 499000, 0), new Vector3(502500, 501000, 2800));
+    fitComparisonOverview(h.viewer, box);
+    const [eye, center, options] = h.viewer.flyTo.mock.calls.at(-1)!;
+    expect(options).toEqual({ duration: 0 });
+    camera.position.copy(eye);
+    camera.lookAt(center);
+    camera.updateMatrixWorld();
+    camera.updateProjectionMatrix();
+    const bounds: number[] = [];
+    vi.spyOn(renderer, 'render').mockImplementation(() => {
+      for (const x of [box.min.x, box.max.x]) {
+        for (const y of [box.min.y, box.max.y]) {
+          for (const z of [box.min.z, box.max.z]) {
+            const p = new Vector3(x, y, z).project(camera);
+            bounds.push(Math.max(Math.abs(p.x), Math.abs(p.y)));
+          }
+        }
+      }
+    });
+    h.controller.setViewMode('split');
+    expect(h.controller.renderSplitScene(h.viewer, null)).toBe(true);
+    expect(bounds).toHaveLength(16);
+    expect(Math.max(...bounds)).toBeLessThan(0.95);
+  });
+
+  it.each([400, 401, 1200])('分屏在 %i 像素宽画布保留横向取景，左右拾取和绘制重合', async (width) => {
+    const h = current = harness();
+    const { camera, renderer } = h.viewer;
+    const height = 860;
+    renderer.getSize = target => target.set(width, height);
+    await h.controller.open(detailOf());
+    h.controller.setViewMode('split');
+    camera.position.set(0, 0, 10);
+    camera.lookAt(0, 0, 0);
+    camera.aspect = width / height;
+    camera.zoom = 1.25;
+    camera.updateMatrixWorld();
+    camera.updateProjectionMatrix();
+    const original = camera.projectionMatrix.clone();
+    const point = new Vector3(0.75, 0.5, 0).unproject(camera);
+    const canvas = document.createElement('canvas');
+    canvas.getBoundingClientRect = () => new DOMRect(0, 0, width / 2, height / 2);
+    const views: Vector3[] = [];
+    vi.spyOn(renderer, 'render').mockImplementation(() => {
+      views.push(point.clone().project(camera));
+    });
+    expect(h.controller.renderSplitScene(h.viewer, null)).toBe(true);
+    expect(views).toHaveLength(2);
+    expect(camera.projectionMatrix.equals(original)).toBe(true);
+    for (const [i, ndc] of views.entries()) {
+      expect(ndc.x).toBeCloseTo(0.75, 6);
+      const divider = Math.floor(width / 2);
+      const passWidth = i === 0 ? divider : width - divider;
+      const x = (i === 0 ? 0 : divider) + (ndc.x + 1) * passWidth / 2;
+      const y = (1 - ndc.y) * height / 2;
+      const pick = h.controller.splitRay(new Vector2(x / 2, y / 2), canvas, h.viewer);
+      expect(pick?.side).toBe(i === 0 ? 'before' : 'after');
+      expect(pick!.raycaster.ray.distanceToPoint(point)).toBeLessThan(1e-6);
+      expect(camera.projectionMatrix.equals(original)).toBe(true);
+      expect(camera.zoom).toBe(1.25);
+    }
+    h.controller.setViewMode('single');
+    const single = h.controller.splitRay(new Vector2(width * 0.875 / 2, height * 0.25 / 2), canvas, h.viewer);
+    expect(single!.raycaster.ray.distanceToPoint(point)).toBeLessThan(1e-6);
+  });
+
+  it('分屏渲染出错时恢复原投影、缩放和单屏模式', async () => {
+    const h = current = harness();
+    await h.controller.open(detailOf());
+    h.controller.setViewMode('split');
+    const { camera, renderer } = h.viewer;
+    camera.zoom = 1.75;
+    camera.updateProjectionMatrix();
+    const before = camera.projectionMatrix.clone();
+    vi.spyOn(renderer, 'render').mockImplementationOnce(() => { throw new Error('render interrupted'); });
+    expect(h.controller.renderSplitScene(h.viewer, null)).toBe(false);
+    expect(h.controller.isSplitReady()).toBe(false);
+    expect(camera.zoom).toBe(1.75);
+    expect(camera.projectionMatrix.equals(before)).toBe(true);
+  });
+
+  it.each(['single', 'split'] as const)('%s 窄视口定位后，整个包围盒都在可见范围内', async (mode) => {
+    const h = current = harness();
+    const { camera, renderer } = h.viewer;
+    camera.fov = 30;
+    camera.zoom = 1.25;
+    camera.up.set(0, 0, 1);
+    renderer.getSize = (target) => target.set(401, 860);
+    await h.controller.open(detailOf());
+    h.controller.setViewMode(mode);
+    const box = h.created[0]!.objects.get('unit-compare:a:1_4:0')!.box;
+    box.set(new Vector3(-1000, -600, -400), new Vector3(1000, 600, 400));
+    h.controller.focus('1_4');
+    const [eye, center] = h.viewer.flyTo.mock.calls[0] as [Vector3, Vector3];
+    camera.position.copy(eye);
+    camera.aspect = (mode === 'single' ? 401 : 200) / 860;
+    camera.lookAt(center);
+    camera.updateMatrixWorld();
+    camera.updateProjectionMatrix();
+    for (const x of [box.min.x, box.max.x]) {
+      for (const y of [box.min.y, box.max.y]) {
+        for (const z of [box.min.z, box.max.z]) {
+          const ndc = new Vector3(x, y, z).project(camera);
+          expect(Math.max(Math.abs(ndc.x), Math.abs(ndc.y))).toBeLessThan(0.95);
+          expect(Math.abs(ndc.z)).toBeLessThan(1);
+        }
+      }
+    }
+  });
+
+  it('删除行定位优先恢复 A 侧的网格包围盒，不能飞到环境中同编号的对象', async () => {
+    const h = historyHarness();
+    const attributesAt = vi.fn();
+    await h.controller.open(detailOf({ attributesAt }));
+    const before = h.created[0]!;
+    before.objects.get('unit-compare:a:1_4:0')!.box.makeEmpty();
+    Object.assign(before, {
+      getObjectLocalBoxAndWorldMatrixInto: (id: string, local: Box3, world: Matrix4) => {
+        if (id !== 'unit-compare:a:1_4:0') return false;
+        local.set(new Vector3(-1, -2, -3), new Vector3(1, 2, 3));
+        world.makeTranslation(12, 20, 30);
+        return true;
+      },
+    });
+    h.controller.focus('1_4');
+    expect(h.viewer.flyTo).toHaveBeenCalledWith(expect.anything(), new Vector3(12, 20, 30), expect.anything());
+    expect(h.controller.state.value?.activeSide).toBe('before');
+    expect(h.pin()).toMatchObject({ label: 'A', sesno: 10 });
+    expect(h.selection.setSelectedRefno).not.toHaveBeenCalled();
+  });
+
+  it('构件从单元一改挂到单元二，单元一的定位不包含 B 侧已改挂的位置', async () => {
+    const h = historyHarness();
+    const detail = detailOf({ attributesAt: vi.fn(), unitRefno: '0_0', units: [
+      { unitRefno: '1_1', unitNoun: 'BRAN', before: side(10, ['1_2']), after: side(20, [], 'tombstone'), rows: [] },
+      { unitRefno: '2_1', unitNoun: 'BRAN', before: side(10, []), after: side(20, ['1_2']), rows: [] },
+    ] });
+    await h.controller.open(detail);
+    h.created[1]!.objects.get('unit-compare:b:1_2:0')!.box.translate(new Vector3(100, 0, 0));
+    h.controller.focus('1_1');
+    expect(h.viewer.flyTo).toHaveBeenCalledWith(expect.anything(), new Vector3(1, 1, 1), expect.anything());
+    expect(h.controller.state.value?.activeSide).toBe('before');
+    h.controller.setViewMode('split');
+    const locate = (unitRefno: string, side: string) => h.controller.handleEvent(new CustomEvent('focus', {
+      detail: { action: 'focus', refno: '1_2', unitRefno, side },
+    }));
+    locate('2_1', 'after');
+    expect(h.viewer.flyTo).toHaveBeenLastCalledWith(expect.anything(), new Vector3(101, 1, 1), expect.anything());
+    expect(h.pin()).toMatchObject({ label: 'B', unitRefno: '2_1' });
+    locate('1_1', 'before');
+    expect(h.pin()).toMatchObject({ label: 'A', unitRefno: '1_1' });
+    locate('3_1', 'before');
+    expect(h.viewer.flyTo).toHaveBeenCalledTimes(3);
+    expect(h.toasts.at(-1)).toContain('3_1');
+  });
+
+  it('历史包围盒无效时保留相机及选中，告知用户，不能用同名当前构件替代', async () => {
+    const h = historyHarness();
+    await h.controller.open(detailOf({ attributesAt: vi.fn() }));
+    const box = h.created[0]!.objects.get('unit-compare:a:1_4:0')!.box;
+    for (const invalid of [new Box3(), new Box3(new Vector3(), new Vector3()), new Box3(new Vector3(NaN, 0, 0), new Vector3(1, 1, 1))]) {
+      box.copy(invalid);
+      h.controller.focus('1_4');
+      expect(h.viewer.flyTo).not.toHaveBeenCalled();
+      expect(h.viewer.fitClipPlanesToBox).not.toHaveBeenCalled();
+      expect(h.selection.setSelectedRefno).not.toHaveBeenCalled();
+      expect(h.selection.setSelectedRefnoAtVersion).not.toHaveBeenCalled();
+      expect(h.controller.state.value?.activeSide).toBe('after');
+      expect(h.toasts.at(-1)).toContain('1_4');
+    }
+  });
+
+  it('只看差异时定位未变构件会显示该构件，定位差异构件则保留筛选', async () => {
+    const h = historyHarness();
+    await h.controller.open(detailOf({ attributesAt: vi.fn() }));
+    h.controller.setDiffOnly(true);
+    h.controller.focus('1_4');
+    expect(h.controller.state.value?.diffOnly).toBe(true);
+    h.controller.focus('1_3');
+    expect(h.controller.state.value?.diffOnly).toBe(false);
+    expect(h.created[0]!.isObjectVisible('unit-compare:a:1_3:0')).toBe(true);
+    expect(h.pin()).toMatchObject({ label: 'A', sesno: 10 });
   });
 
   it('改挂构件按实际单元归属取属性，换钉后同一构件更新为新的会话', async () => {

@@ -96,6 +96,9 @@ const missing = computed(() => {
         {{ single ? '' : labels[side] }} 属性暂不可用 · {{ sides[side].error }}
         <button v-if="attributesAt" type="button" class="ml-1 underline" :data-testid="'attr-retry-' + side" @click="loadSide(side)">重试{{ single ? '' : ' ' + labels[side] }}</button>
       </div>
+      <p v-else-if="dataOf(side)?.complete === false" class="attribute-notice" data-testid="attr-diff-partial">
+        {{ single ? '' : labels[side] }} 部分属性无法完整解析，以下为可读取的值
+      </p>
     </template>
     <p v-if="missing" class="attribute-notice" data-testid="attr-diff-missing-side">{{ missing }}</p>
     <table v-if="before || after" class="w-full table-fixed border-collapse text-left" data-testid="attr-diff-table">

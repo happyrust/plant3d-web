@@ -11,7 +11,7 @@
  * 叶子 `NODE_VERSION_E2E_LEAF`（FTUB）与容器 `NODE_VERSION_E2E_CONTAINER`（SITE 24384/22399）。
  *
  * 前置：gen-model 在 `GEN_MODEL_V1_BASE_URL`（缺省 `http://127.0.0.1:8022`）且带 `node/versions`（gen-model-refactor a382b2cf3 起）；
- * 页面走 Playwright `baseURL` 的 Vite dev server。不满足就整文件跳过。`NODE_VERSION_E2E_EVIDENCE=<目录>` 时落截图 + 数字 JSON。
+ * 页面走 Playwright `baseURL` 的 开发或生产构建。不满足就整文件跳过。`NODE_VERSION_E2E_EVIDENCE=<目录>` 时落截图 + 数字 JSON。
  *
  * 2026-09-22 按 09-21 收口计划补的真机断言：时间线两个勾选（P1-a）、属性对比 tab 每行「定位」（P1-b）、时间线缺省折 20 行（P1-c）、
  * 容器 `compare_a / compare_b` URL 直达套到子树时间线（P3-a）、多单元一起进三维 + A / B 卡列这一侧不存在的单元（P2-a）、
@@ -25,6 +25,8 @@ import { expect, test, type Page } from '@playwright/test';
 
 import { formatModelUnitVersionTime } from '../src/utils/modelUnitVersionCompare';
 
+import { compareState, observeComparison, readProjectedRefnos } from './helpers/modelVersionProjection';
+
 const GEN_MODEL_BASE = process.env.GEN_MODEL_V1_BASE_URL || 'http://127.0.0.1:8022';
 const DBNUM = Number(process.env.NODE_VERSION_E2E_DBNUM || '8000');
 const PROJECT = process.env.NODE_VERSION_E2E_PROJECT || 'AvevaMarineSample';
@@ -34,11 +36,14 @@ const CONTAINER = process.env.NODE_VERSION_E2E_CONTAINER || '24384_22399';
 const MULTI_CONTAINER = process.env.NODE_VERSION_E2E_MULTI_CONTAINER || '24384_23225';
 const MULTI_A = Number(process.env.NODE_VERSION_E2E_MULTI_A || '300');
 const MULTI_B = Number(process.env.NODE_VERSION_E2E_MULTI_B || '380');
+// 可重放已知的容器会话，例如 643 → 645。不指定时仍覆盖最近一次单元变更。
+const CONTAINER_A = process.env.NODE_VERSION_E2E_CONTAINER_A;
+const CONTAINER_B = process.env.NODE_VERSION_E2E_CONTAINER_B;
 const EVIDENCE_DIR = process.env.NODE_VERSION_E2E_EVIDENCE || '';
 
 type ElementVersionRow = { sesno: number; element_impact: string | null; unit_impact: string | null };
 type ElementVersionsResponse = { noun: string; unit_root: string | null; versions: ElementVersionRow[]; truncated: boolean };
-type NodeVersionRow = { sesno: number; session_time: string | null; impact: string; self_impact: string | null; units_changed: number };
+type NodeVersionRow = { attribute_only?: boolean; sesno: number; session_time: string | null; impact: string; self_impact: string | null; units_changed: number };
 type NodeVersionsResponse = { noun: string; unit_root: string | null; versions: NodeVersionRow[]; truncated: boolean };
 type HistoryEntry = { sesno: number; user: string; comment: string; impact: string | null; changed_count: number; changes: { name: string; before?: string | null; after?: string | null; stamp?: boolean }[] };
 type HistoryResponse = { entries: HistoryEntry[] };
@@ -87,7 +92,7 @@ async function probe(): Promise<string | null> {
   } catch {
     return `gen-model 不在 ${GEN_MODEL_BASE}`;
   }
-  const subtree = await getJson<NodeVersionsResponse>(`node/versions?dbnum=${DBNUM}&refno=${slash(CONTAINER)}&scope=subtree&limit=5000`);
+  const subtree = await getJson<NodeVersionsResponse>(`node/versions?dbnum=${DBNUM}&refno=${slash(CONTAINER)}&scope=subtree&include_attributes=true&limit=5000`);
   if (subtree.status === 404) return '服务没有 node/versions 路由——要 gen-model-refactor a382b2cf3 起的构建';
   if (!subtree.body) return `node/versions HTTP ${subtree.status}`;
   if (subtree.body.unit_root !== null) return `${CONTAINER} 不是容器（所属单元 ${subtree.body.unit_root}），换一个 SITE / ZONE`;
@@ -121,6 +126,7 @@ test.beforeEach(async () => {
 type Opened = { pageErrors: string[]; apiRequests: { method: string; url: string }[] };
 
 async function openPanel(page: Page, refno: string, extra: Record<string, string> = {}): Promise<Opened> {
+  await observeComparison(page);
   const pageErrors: string[] = [];
   const apiRequests: { method: string; url: string }[] = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -150,7 +156,9 @@ const PARKED_CAMERA = { x: 53_279, y: 62_579, z: 58_750 };
 async function parkCamera(page: Page): Promise<void> {
   await page.evaluate((parked) => {
     const viewer = (window as unknown as { __dtxViewer?: { camera: { position: { set(x: number, y: number, z: number): void } }; controls: { target: { set(x: number, y: number, z: number): void }; update(): void } } }).__dtxViewer;
-    if (!viewer) throw new Error('__dtxViewer 不在 window 上（只有 dev 构建才挂）');
+    if (!viewer) throw new Error('未找到三维视口实例');
+    // 连续验证多个定位入口时，上一段动画不能推动停靠后的相机。
+    (viewer as { cancelFlyTo?: () => void }).cancelFlyTo?.();
     viewer.camera.position.set(parked.x, parked.y, parked.z);
     viewer.controls.target.set(0, 0, 0);
     viewer.controls.update();
@@ -164,9 +172,6 @@ function cameraDistanceFromParked(page: Page): Promise<number> {
     return Math.hypot(position.x - parked.x, position.y - parked.y, position.z - parked.z);
   }, PARKED_CAMERA);
 }
-
-type CompareWindow = { __modelUnitVersionCompare?: { unitRefno?: string; units?: string[]; viewMode?: string } };
-const compareState = (page: Page) => page.evaluate(() => (window as unknown as CompareWindow).__modelUnitVersionCompare ?? null);
 
 const timelineRows = (page: Page) => page.locator('[data-testid="model-unit-compare-timeline"] > li');
 const inScopeRows = (page: Page) => page.locator('[data-testid="model-unit-compare-timeline"] > li[data-in-scope="true"]');
@@ -299,7 +304,7 @@ test('容器节点：子树时间线来自 node/versions（不再手填会话号
 
   // 容器缺省「仅自身」（Q10 c）；提示来自 node/versions；手填栏不再露出；自动跑不报「没有几何」
   await expect(page.getByTestId('model-unit-compare-scope-self')).toHaveAttribute('aria-pressed', 'true', { timeout: 120_000 });
-  await expect(page.getByTestId('model-unit-compare-notice')).toContainText(`子节点共 ${subtree.versions.length} 版，按交付单元分组对比`, { timeout: 120_000 });
+  await expect(page.getByTestId('model-unit-compare-notice')).toContainText(`子树共 ${subtree.versions.length} 次保存，按交付单元分组对比`, { timeout: 120_000 });
   await expect(page.getByTestId('model-unit-compare-manual-pair')).toHaveCount(0);
   await expect(page.getByTestId('model-unit-compare-error')).toHaveCount(0);
   // 「仅自身」的行 = 两条来源的并集：node/versions self（模型口径的记录变化）∪ attribute-history（任何属性变过，UDA 也算）；
@@ -321,9 +326,9 @@ test('容器节点：子树时间线来自 node/versions（不再手填会话号
   // 切「所有子节点」：每一行都在范围内，动过几何的行带「单元 n」
   await page.getByTestId('model-unit-compare-scope-subtree').click();
   const subtreeSesnos = new Set<number>([...subtree.versions.map((row) => row.sesno), ...selfSesnos]);
-  // 版数 = node/versions subtree 的行数；只在属性时间线里的会话仍是「仅属性」
-  const subtreeTableSesnos = new Set<number>(subtree.versions.map((row) => row.sesno));
-  const subtreeAttributeOnly = historySesnos.filter((sesno) => !subtreeTableSesnos.has(sesno));
+  // 模型版本与子树内仅在属性历史出现的会话分别计数。
+  const subtreeTableSesnos = new Set(subtree.versions.filter(row => !row.attribute_only).map(row => row.sesno));
+  const subtreeAttributeOnly = [...subtreeSesnos].filter(sesno => !subtreeTableSesnos.has(sesno));
   await expect(page.getByTestId('model-unit-compare-timeline-head')).toContainText(`本范围 ${subtreeTableSesnos.size} 版`);
   // 子树 298 版缺省折起（标题的数字按全表；画出来的从最近那版连续到被选为 A / B 的行、至少 20 行）：点开再数行
   await expandTimeline(page);
@@ -331,14 +336,18 @@ test('容器节点：子树时间线来自 node/versions（不再手填会话号
   if (subtreeAttributeOnly.length > 0) await expect(page.getByTestId('model-unit-compare-timeline-head')).toContainText(`仅属性 ${subtreeAttributeOnly.length}`);
   const withUnits = subtree.versions.filter((row) => row.units_changed > 0);
   await expect(page.getByTestId('model-unit-compare-units-changed')).toHaveCount(withUnits.length);
+  expect(withUnits.length, '容器时间线没有单元变更，请检查夹具').toBeGreaterThan(0);
   const sample = withUnits.at(-1)!;
   await expect(timelineRow(page, sample.sesno)).toContainText(`单元 ${sample.units_changed}`);
 
-  // 挑一段服务端说「变了 ≥ 1 个单元」的 A → B：从最新往回找第一版 units_changed > 0 当 B，它的上一版当 A
   const pickIndex = subtree.versions.findLastIndex((row) => row.units_changed > 0);
-  const bRow = subtree.versions[pickIndex]!;
-  const aRow = subtree.versions[pickIndex - 1]!;
-  const summary = (await getJson<DiffSummaryResponse>(`node/diff-summary?dbnum=${DBNUM}&refno=${slash(CONTAINER)}&a=${aRow.sesno}&b=${bRow.sesno}&scope=subtree`)).body!;
+  const pinned = CONTAINER_A !== undefined || CONTAINER_B !== undefined;
+  const aRow = pinned ? subtree.versions.find(row => row.sesno === Number(CONTAINER_A)) : subtree.versions[pickIndex - 1];
+  const bRow = pinned ? subtree.versions.find(row => row.sesno === Number(CONTAINER_B)) : subtree.versions[pickIndex];
+  if (!aRow || !bRow || aRow.sesno >= bRow.sesno) {
+    throw new Error(`容器 ${CONTAINER} 未找到有效的 A/B 会话，请同时指定 NODE_VERSION_E2E_CONTAINER_A 和 NODE_VERSION_E2E_CONTAINER_B，且 A 早于 B`);
+  }
+  const summary = (await getJson<DiffSummaryResponse>(`node/diff-summary?dbnum=${DBNUM}&refno=${slash(CONTAINER)}&a=${aRow.sesno}&b=${bRow.sesno}&scope=subtree&include_attributes=true`)).body!;
   await page.getByTestId(`model-unit-compare-pick-b-${bRow.sesno}`).click();
   await page.getByTestId(`model-unit-compare-pick-a-${aRow.sesno}`).click();
   await expect(page.getByTestId('model-unit-compare-a')).toHaveAttribute('data-sesno', String(aRow.sesno));
@@ -389,11 +398,12 @@ test('容器节点：子树时间线来自 node/versions（不再手填会话号
   // 这里挑一个不是单元根的被删构件走成员那条路（2026-10-09 本机 ams8000 643 → 645 整条 BRAN 24384/26496 被删，首行正是单元根）；
   // 单元根自己走下面「退一步飞到那个单元在 A / B 层的整体包围盒」那条
   const unitRoots = new Set(summary.groups.map((group) => group.unit_root).filter((root): root is string => !!root));
-  const deletedRow = summaryRows.find((row) => row.status === 'deleted' && !unitRoots.has(row.refno));
+  const deletedRow = summary.groups.filter(group => group.unit_root).flatMap(group => group.rows)
+    .find((row) => row.status === 'deleted' && !unitRoots.has(row.refno));
   if (modifiedRow) await expect(locateButton(modifiedRow.refno)).toBeEnabled();
   if (deletedRow) {
     await expect(locateButton(deletedRow.refno)).toBeDisabled();
-    await expect(locateButton(deletedRow.refno)).toHaveAttribute('title', /先在三维中对比再定位/);
+    await expect(locateButton(deletedRow.refno)).toHaveAttribute('title', /先在三维中对比.*再定位/);
   }
   await evidence(page, 'container-subtree-attr-compare', { a: aRow.sesno, b: bRow.sesno, rows: summaryRows });
 
@@ -405,19 +415,48 @@ test('容器节点：子树时间线来自 node/versions（不再手填会话号
   await expect(page.locator('[data-testid="model-unit-compare-groups"] > div')).toHaveCount(geometryGroups.length);
   await evidence(page, 'container-subtree-diff-summary', { a: aRow.sesno, b: bRow.sesno, units: summary.units, groups: geometryGroups.map((g) => g.unit_root) });
 
-  const first = geometryGroups[0]!;
-  await page.getByTestId(`model-unit-compare-run-group-${underscore(first.unit_root!)}`).click();
-  const compareText = await waitForCompareSummary(page);
+  // 优先验证确实包含已删除成员的单元，避免摘要顺序改变时漏测。
+  expect(geometryGroups.length, `容器 ${CONTAINER} 在 ${aRow.sesno} → ${bRow.sesno} 没有可对比的单元`).toBeGreaterThan(0);
+  const first = geometryGroups.find(group => group.rows.some(row => row.status === 'deleted' && row.refno !== group.unit_root))
+    ?? geometryGroups[0]!;
+  const { result: compareText, projected } = await readProjectedRefnos(page, async () => {
+    await page.getByTestId(`model-unit-compare-run-group-${underscore(first.unit_root!)}`).click();
+    return waitForCompareSummary(page);
+  });
   await expect(page.getByTestId('model-unit-compare-summary')).toContainText(underscore(first.unit_root!));
   await expect(page.getByTestId(`model-unit-compare-run-group-${underscore(first.unit_root!)}`)).toContainText('三维中');
   await evidence(page, 'container-subtree-group-3d-compare', { unit: first.unit_root, a: aRow.sesno, b: bRow.sesno, compareText });
 
   // P1-b 的另一半：装好这组的 A / B 后，属性对比 tab 里 B 版已删的构件也能「定位」——它在 A 那一层里，相机飞过去（找不到时相机不动）
-  const deletedInFirst = deletedRow && first.rows.some((row) => row.refno === deletedRow.refno) ? deletedRow : null;
+  const deletedMembers = first.rows.filter(row => row.status === 'deleted' && row.refno !== first.unit_root);
+  const deletedInFirst = deletedMembers.find(row => projected.has(underscore(row.refno)));
+  const withoutMesh = deletedMembers.find(row => !projected.has(underscore(row.refno)));
+  const deletedElsewhere = geometryGroups.find(group => group !== first && group.rows.some(row => row.status === 'deleted'))
+    ?.rows.find(row => row.status === 'deleted' && !first.rows.some(item => item.refno === row.refno));
+  if (deletedElsewhere) {
+    await page.getByTestId('model-unit-compare-tab-attributes').click();
+    await expect(locateButton(deletedElsewhere.refno)).toBeDisabled();
+    await page.getByTestId('model-unit-compare-tab-model').click();
+  }
+  if (withoutMesh) {
+    await page.getByTestId('model-unit-compare-tab-attributes').click();
+    await parkCamera(page);
+    const refno = underscore(withoutMesh.refno);
+    const before = apiRequests.filter(r => r.method === 'POST' && /element\/attributes(\?|$)/.test(r.url)).length;
+    await locateButton(refno).click();
+    await expect(page.getByTestId(`model-unit-compare-element-diff-${refno}`)).toContainText('没有可定位的历史几何');
+    expect(await cameraDistanceFromParked(page)).toBeLessThan(0.01);
+    await page.getByTestId(`model-unit-compare-locate-unit-${refno}`).click();
+    await expect.poll(() => cameraDistanceFromParked(page), { timeout: 15_000 }).toBeGreaterThan(1);
+    await expect(page.getByTestId('properties-version-pin-notice')).toHaveAttribute('data-sesno', String(aRow.sesno));
+    expect(apiRequests.filter(r => r.method === 'POST' && /element\/attributes(\?|$)/.test(r.url)).length).toBe(before);
+    await evidence(page, 'container-subtree-locate-owning-unit', { refno, unit: first.unit_root, sesno: aRow.sesno });
+    await page.getByTestId('model-unit-compare-tab-model').click();
+  }
   if (deletedInFirst) {
     await page.getByTestId('model-unit-compare-tab-attributes').click();
     await expect(locateButton(deletedInFirst.refno)).toBeEnabled();
-    await expect(locateButton(deletedInFirst.refno)).toHaveAttribute('title', /A \/ B 那一版/);
+    await expect(locateButton(deletedInFirst.refno)).toHaveAttribute('title', /在 A 版中定位/);
     await parkCamera(page);
     const attributeFetchesBefore = apiRequests.filter((r) => r.method === 'POST' && /element\/attributes(\?|$)/.test(r.url)).length;
     await locateButton(deletedInFirst.refno).click();
@@ -425,7 +464,7 @@ test('容器节点：子树时间线来自 node/versions（不再手填会话号
     // 该构件只在 A 存在，属性来源和三维显示应同步切到 A。
     await expect(page.getByTestId('properties-version-pin-notice')).toHaveAttribute('data-sesno', String(aRow.sesno));
     expect(apiRequests.filter((r) => r.method === 'POST' && /element\/attributes(\?|$)/.test(r.url)).length).toBe(attributeFetchesBefore);
-    await page.waitForFunction(() => (window as unknown as { __modelUnitVersionCompare?: { activeSide?: string } }).__modelUnitVersionCompare?.activeSide === 'before');
+    await expect(page.getByTestId('viewer-model-unit-side-badge')).toHaveAttribute('data-side', 'before');
     test.info().annotations.push({ type: 'locate deleted', description: `被删构件 ${deletedInFirst.refno} 定位 → 相机离停靠点 ${Math.round(await cameraDistanceFromParked(page))} · 读取 A 版属性、未拉当前会话属性 · activeSide → before` });
     await evidence(page, 'container-subtree-locate-deleted', { refno: deletedInFirst.refno, unit: first.unit_root, activeSide: 'before' });
     await page.getByTestId('model-unit-compare-tab-model').click();
@@ -442,7 +481,7 @@ test('容器节点：子树时间线来自 node/versions（不再手填会话号
     // 整单元被删时，定位单元根也读取 A 侧。
     if (rootRowInFirst.status === 'deleted') {
       await expect(page.getByTestId('properties-version-pin-notice')).toHaveAttribute('data-sesno', String(aRow.sesno));
-      await page.waitForFunction(() => (window as unknown as { __modelUnitVersionCompare?: { activeSide?: string } }).__modelUnitVersionCompare?.activeSide === 'before');
+      await expect(page.getByTestId('viewer-model-unit-side-badge')).toHaveAttribute('data-side', 'before');
     }
     test.info().annotations.push({ type: 'locate unit root', description: `单元根 ${rootRowInFirst.refno}（${rootRowInFirst.status}）定位 → 相机离停靠点 ${Math.round(await cameraDistanceFromParked(page))}` });
     await evidence(page, 'container-subtree-locate-unit-root', { refno: rootRowInFirst.refno, status: rootRowInFirst.status, unit: first.unit_root });
@@ -455,11 +494,7 @@ test('容器节点：子树时间线来自 node/versions（不再手填会话号
   if (geometryGroups.length > 1 && geometryGroups.length <= 20 && !summary.needs_confirm) {
     await page.getByTestId('model-unit-compare-run-groups').click();
     await expect(page.getByTestId('model-unit-compare-summary-title')).toContainText(`${geometryGroups.length} 个单元`, { timeout: 240_000 });
-    await page.waitForFunction(
-      (count) => (window as unknown as { __modelUnitVersionCompare?: { units?: string[] } }).__modelUnitVersionCompare?.units?.length === count,
-      geometryGroups.length,
-      { timeout: 120_000 },
-    );
+    await expect.poll(async () => (await compareState(page))?.units?.length, { timeout: 120_000 }).toBe(geometryGroups.length);
     await expect(page.getByTestId('model-unit-compare-run-groups')).toContainText('三维中');
     await expect(page.getByTestId('model-unit-compare-runtime-title')).toContainText(`${geometryGroups.length} 个单元`);
     await evidence(page, 'container-subtree-all-groups-3d-compare', { units: geometryGroups.map((g) => g.unit_root), a: aRow.sesno, b: bRow.sesno });
@@ -481,7 +516,7 @@ type MultiFixture = {
 
 /** 第三个用例的门：夹具是容器、A / B 在它的子树时间线里、差异摘要 2..20 组几何变过且服务端没说要确认。 */
 async function multiFixtureReason(): Promise<{ reason: string | null; fixture: MultiFixture | null }> {
-  const subtree = await getJson<NodeVersionsResponse>(`node/versions?dbnum=${DBNUM}&refno=${slash(MULTI_CONTAINER)}&scope=subtree&limit=5000`);
+  const subtree = await getJson<NodeVersionsResponse>(`node/versions?dbnum=${DBNUM}&refno=${slash(MULTI_CONTAINER)}&scope=subtree&include_attributes=true&limit=5000`);
   if (!subtree.body) return { reason: `${MULTI_CONTAINER} node/versions HTTP ${subtree.status}`, fixture: null };
   if (subtree.body.unit_root !== null) return { reason: `${MULTI_CONTAINER} 不是容器（所属单元 ${subtree.body.unit_root}）`, fixture: null };
   const subtreeSesnos = new Set<number>(subtree.body.versions.map((row) => row.sesno));
@@ -494,7 +529,7 @@ async function multiFixtureReason(): Promise<{ reason: string | null; fixture: M
     ...(self.body?.versions ?? subtree.body.versions.filter((row) => row.self_impact !== null)).map((row) => row.sesno),
     ...(history.body?.entries ?? []).map((entry) => entry.sesno),
   ]);
-  const summary = await getJson<DiffSummaryResponse>(`node/diff-summary?dbnum=${DBNUM}&refno=${slash(MULTI_CONTAINER)}&a=${MULTI_A}&b=${MULTI_B}&scope=subtree`);
+  const summary = await getJson<DiffSummaryResponse>(`node/diff-summary?dbnum=${DBNUM}&refno=${slash(MULTI_CONTAINER)}&a=${MULTI_A}&b=${MULTI_B}&scope=subtree&include_attributes=true`);
   if (!summary.body) return { reason: `${MULTI_CONTAINER} node/diff-summary HTTP ${summary.status}`, fixture: null };
   const geometryGroups = summary.body.groups.filter((group) => group.unit_root && group.geometry_changed);
   if (geometryGroups.length < 2 || geometryGroups.length > 20 || summary.body.needs_confirm) {
@@ -627,7 +662,7 @@ function expectedMemberPieces(members: NonNullable<AttributeDiffResponse['member
 
 test('服务端带 element/attribute-diff：「所有子节点」里有变的构件点开是两端真差——成员增删 / 重排、owner 改挂另列，不再说「折出来的」（收口计划 P2-c）', async ({ page }) => {
   test.skip(attributeDiffStatus === 404, '服务端没有 element/attribute-diff 路由（要 gen-model-refactor attribute_diff.rs 那一笔的构建）');
-  const summary = (await getJson<DiffSummaryResponse>(`node/diff-summary?dbnum=${DBNUM}&refno=${slash(CONTAINER)}&a=${ATTRDIFF_A}&b=${ATTRDIFF_B}&scope=subtree`)).body;
+  const summary = (await getJson<DiffSummaryResponse>(`node/diff-summary?dbnum=${DBNUM}&refno=${slash(CONTAINER)}&a=${ATTRDIFF_A}&b=${ATTRDIFF_B}&scope=subtree&include_attributes=true`)).body;
   test.skip(!summary, `${CONTAINER} ${ATTRDIFF_A} → ${ATTRDIFF_B} 的 node/diff-summary 拿不到`);
   const rows = summary!.groups.flatMap((group) => group.rows);
   // 每行拿服务端的真差；成员 / owner 有差的那些当断言样本（最多取 3 行点开）

@@ -34,6 +34,10 @@ export type NodeTimelineRow = {
   unitImpact: ModelVersionImpactKind | null;
   /** 这一会话子树里有几何要重算的最小交付单元数；没有节点版本表时为 null */
   unitsChanged: number | null;
+  changedNodes?: number;
+  metadataNodes?: number;
+  /** 子树中只有未进入模型版本表的属性发生变化。 */
+  subtreeAttributeOnly?: boolean;
   /** 自身记录改了几项（属性行 + 成员 + owner）；没有时间线时为 null */
   changedCount: number | null;
   kind: ModelAttributeHistoryEntry['kind'] | null;
@@ -92,12 +96,20 @@ export function buildNodeTimelineRows(input: NodeTimelineInput): NodeTimelineRow
   for (const version of input.timeline?.versions ?? []) {
     const row = ensure(version.sesno, version.sessionTime);
     row.selfImpact = version.elementImpact;
-    row.unitImpact = version.unitImpact;
+    // An explicit subtree query excludes changes to siblings in the same unit.
+    if (!nodeVersions || input.scope === 'self') row.unitImpact = version.unitImpact;
   }
   for (const version of nodeVersions?.versions ?? []) {
     const row = ensure(version.sesno, version.sessionTime);
     // 节点版本表说的就是子树：它在时压过单元那一列，自身列空着的也由它补
-    row.unitImpact = version.impact;
+    row.unitImpact = version.attributeOnly ? null : version.impact;
+    if (version.changedNodes !== undefined) {
+      row.changedNodes = version.changedNodes;
+      row.metadataNodes = version.metadataNodes;
+      row.subtreeAttributeOnly = version.attributeOnly;
+      row.user = version.user ?? null;
+      row.comment = version.comment ?? null;
+    }
     row.unitsChanged = version.unitsChanged;
     if (!row.selfImpact) row.selfImpact = version.selfImpact;
   }
@@ -122,7 +134,7 @@ export function buildNodeTimelineRows(input: NodeTimelineInput): NodeTimelineRow
   for (const row of bySesno.values()) {
     row.inScope = input.scope === 'self' && !selfColumnUnknown
       ? row.selfImpact !== null
-      : row.selfImpact !== null || ((subtreeKnown || hasUnit) && row.unitImpact !== null);
+      : row.selfImpact !== null || !!row.subtreeAttributeOnly || ((subtreeKnown || hasUnit) && row.unitImpact !== null);
   }
   return [...bySesno.values()].sort((x, y) => y.sesno - x.sesno);
 }
@@ -137,7 +149,7 @@ export function countNodeTimeline(rows: NodeTimelineRow[], scope: ModelNodeDiffS
   for (const row of rows) {
     if (!row.inScope) continue;
     // `self` 只看自身列；`subtree` 下子树列有它就仍是一版（自身只改了属性、成员却动了几何）
-    const onlyAttributes = scope === 'self' ? row.attributeOnly : row.attributeOnly && row.unitImpact === null;
+    const onlyAttributes = timelineRowAttributeOnly(row, scope, false);
     if (onlyAttributes) attributeOnly += 1;
     else versions += 1;
   }
@@ -170,7 +182,7 @@ export function filterNodeTimelineRows(rows: NodeTimelineRow[], filter: NodeTime
     if (selected) return true;
     if (!row.inScope) return false;
     if (filter.geometryOnly) {
-      const impact = filter.scope === 'self' ? row.selfImpact : row.unitImpact ?? row.selfImpact;
+      const impact = timelineRowImpact(row, filter.scope, !!filter.selfColumnUnknown);
       if (!impact || impact === 'noop') return false;
     }
     if (filter.selfOnly && filter.scope === 'subtree' && !filter.selfColumnUnknown && row.selfImpact === null) return false;
@@ -181,11 +193,13 @@ export function filterNodeTimelineRows(rows: NodeTimelineRow[], filter: NodeTime
 /** 行上那颗徽章显示哪一列：`仅自身` 看自身列；自身列未知（旧服务端）时只剩单元那一列可显示，别谎报「未变」 */
 export function timelineRowImpact(row: NodeTimelineRow, scope: ModelNodeDiffScope, selfColumnUnknown: boolean): ModelVersionImpactKind | null {
   if (scope === 'self' && !selfColumnUnknown) return row.selfImpact;
+  if (scope === 'subtree' && row.subtreeAttributeOnly) return 'noop';
   return row.unitImpact ?? row.selfImpact;
 }
 
 /** 单元根 / 容器的那一颗徽章要不要画成「仅属性」：显示的是自身列、且版本表没把这一会话算成一版 */
 export function timelineRowAttributeOnly(row: NodeTimelineRow, scope: ModelNodeDiffScope, selfColumnUnknown: boolean): boolean {
+  if (scope === 'subtree' && row.subtreeAttributeOnly) return true;
   if (!row.attributeOnly) return false;
   return scope === 'self' ? !selfColumnUnknown : row.unitImpact === null;
 }

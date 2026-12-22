@@ -2245,6 +2245,7 @@ export type AttributeDiffResponse = {
 };
 
 export type GenModelV1AttributeDiffRequest = {
+  manifestRevision?: string;
   dbnum: number;
   /** `a_b` / `a/b`，任意节点 */
   refno: string;
@@ -2268,6 +2269,7 @@ export function genModelV1ElementAttributeDiff(
     timeoutMs: options?.timeoutMs ?? MODEL_VERSIONS_TIMEOUT_MS,
     query: {
       dbnum: req.dbnum,
+      manifest_revision: req.manifestRevision,
       refno: toV1Refno(req.refno),
       a: req.a,
       b: req.b,
@@ -2278,6 +2280,11 @@ export function genModelV1ElementAttributeDiff(
 export type NodeDiffScopeDto = 'self' | 'subtree';
 
 export type NodeVersionDto = {
+  changed_nodes?: number;
+  metadata_nodes?: number;
+  attribute_only?: boolean;
+  user?: string;
+  comment?: string;
   sesno: number;
   session_time: string | null;
   /** 范围内折出来的影响（节点自身出现 / 被删压过一切，否则子树里最重的一档） */
@@ -2309,6 +2316,7 @@ export type NodeVersionsResponse = {
 };
 
 export type GenModelV1NodeVersionsRequest = GenModelV1ModelVersionsRequest & {
+  includeAttributes?: boolean;
   scope: NodeDiffScopeDto;
 };
 
@@ -2336,6 +2344,7 @@ export function genModelV1NodeVersions(
       timeoutMs: fetchOptions.timeoutMs ?? MODEL_VERSIONS_TIMEOUT_MS,
       query: {
         dbnum: req.dbnum,
+        include_attributes: req.includeAttributes || undefined,
         refno: toV1Refno(req.refno),
         scope: req.scope,
         since_sesno: req.sinceSesno,
@@ -2392,6 +2401,7 @@ export type NodeDiffSummaryResponse = {
 };
 
 export type GenModelV1NodeDiffSummaryRequest = {
+  includeAttributes?: boolean;
   dbnum: number;
   /** `a_b` / `a/b` */
   refno: string;
@@ -2413,6 +2423,7 @@ export function genModelV1NodeDiffSummary(
     timeoutMs: options?.timeoutMs ?? MODEL_VERSIONS_TIMEOUT_MS,
     query: {
       dbnum: req.dbnum,
+      include_attributes: req.includeAttributes || undefined,
       refno: toV1Refno(req.refno),
       a: req.a,
       b: req.b,
@@ -2670,7 +2681,49 @@ export function genModelV1DatacenterDeletes(
 /** 拖动浏览的几何请求预算（spec §3.2）：服务端超时预算 20 s，客户端给到 60 s 留排队与慢盘余量。 */
 export const HISTORY_GEOMETRY_TIMEOUT_MS = 60_000;
 
+export type HistoryTreeDto = {
+  dbnum: number; refno: string; sesno: number; previous: number | null; revision: string;
+  nodes: { refno: string; parent: string | null; name: string | null; noun: string; unit: string | null }[];
+  changes: {
+    refno: string; noun: string; name: string | null;
+    kind: 'added' | 'deleted' | 'entered' | 'left' | 'reparented' | 'modified' | 'metadata';
+    before_owner: string | null; after_owner: string | null;
+  }[];
+};
+
+export function genModelV1HistoryTree(
+  req: { dbnum: number; refno: string; sesno: number; revision: string },
+  options: GenModelV1RequestOptions,
+) {
+  return genModelV1Fetch<HistoryTreeDto>('/api/v1/node/history-tree', {
+    ...options, cache: 'no-store',
+    query: { dbnum: req.dbnum, refno: toV1Refno(req.refno), sesno: req.sesno, revision: req.revision },
+  });
+}
+
+export type HistoryManifestDto = {
+  dbnum: number; refno: string; sesno: number; base_sesno: number | null;
+  session_time: string | null; user: string; comment: string;
+  revision: string; exists: boolean; complete: boolean; total: number;
+  next_offset: number | null; confirm_threshold: number;
+  units: { unit_refno: string; noun: string; owner: string | null; reuse_base: boolean }[];
+};
+
+export function genModelV1HistoryManifest(
+  req: { dbnum: number; refno: string; sesno: number; baseSesno?: number; revision?: string; offset: number },
+  options: GenModelV1RequestOptions,
+) {
+  return genModelV1Fetch<HistoryManifestDto>('/api/v1/node/history-manifest', {
+    ...options, cache: 'no-store',
+    query: {
+      dbnum: req.dbnum, refno: toV1Refno(req.refno), sesno: req.sesno,
+      base_sesno: req.baseSesno, revision: req.revision, offset: req.offset, limit: 1000,
+    },
+  });
+}
+
 export type GenModelV1HistoryGeometryRequest = {
+  manifestRevision?: string;
   dbnum: number;
   /** `a_b` / `a/b`：最小交付单元根 */
   unitRefno: string;
@@ -2800,6 +2853,7 @@ export async function genModelV1ModelHistoryGeometry(
     query: {
       dbnum: req.dbnum,
       unit_refno: toV1Refno(req.unitRefno),
+      manifest_revision: req.manifestRevision,
       sesno: req.sesno,
       time: req.time,
     },
@@ -2820,13 +2874,13 @@ export async function genModelV1ModelHistoryGeometry(
  * 构件在该会话不存在回 `exists: false`——是正常态，不是 404。
  */
 export async function genModelV1ElementAttributesAt(
-  req: { dbnum: number; refno: string; sesno: number },
+  req: { dbnum: number; refno: string; sesno: number; manifestRevision?: string },
   options?: GenModelV1RequestOptions,
 ): Promise<AttributesAtRawResult> {
   const raw = await genModelV1FetchRaw<AttributesAtBodyDto>('/api/v1/element/attributes-at', {
     ...options,
     timeoutMs: options?.timeoutMs ?? MODEL_VERSIONS_TIMEOUT_MS,
-    query: { dbnum: req.dbnum, refno: toV1Refno(req.refno), sesno: req.sesno },
+    query: { dbnum: req.dbnum, refno: toV1Refno(req.refno), sesno: req.sesno, manifest_revision: req.manifestRevision },
   });
   return {
     ...rawEnvelope(raw, raw.json),

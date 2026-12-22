@@ -204,6 +204,9 @@ watch(
         </button>
         <div class="record-impact">
           <span v-if="!row.inScope">本范围无变化</span>
+          <span v-if="scope === 'subtree' && row.changedNodes" title="本次保存直接修改的节点数" data-testid="timeline-changed-nodes">
+            节点 {{ row.changedNodes }}<template v-if="row.metadataNodes && !row.subtreeAttributeOnly"> · 仅属性 {{ row.metadataNodes }}</template>
+          </span>
           <span v-if="scope === 'subtree' && row.unitsChanged !== null && row.unitsChanged > 0"
             title="几何变化的最小交付单元数" data-testid="model-unit-compare-units-changed">单元 {{ row.unitsChanged }}</span>
           <template v-if="queriedIsUnitRoot">
