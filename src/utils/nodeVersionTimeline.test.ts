@@ -68,6 +68,17 @@ const history: ModelAttributeHistory = {
 };
 
 describe('buildNodeTimelineRows', () => {
+  it('子树只有 UDA 改动时，几何过滤不会把生成器的保守重算当成位姿或几何变化', () => {
+    const nodeVersions: ModelNodeVersionTimeline = { ...timeline, scope: 'subtree', versions: [
+      { sesno: 573, sessionTime: 't573', impact: 'noop', selfImpact: null, unitsChanged: 0, unitsTouched: 0,
+        changedNodes: 1, metadataNodes: 1, attributeOnly: true },
+    ] };
+    const rows = buildNodeTimelineRows({ timeline, history, nodeVersions, scope: 'subtree' });
+    const filter = { selected: [], scope: 'subtree' as const, geometryOnly: true, selfOnly: false, selfColumnUnknown: false };
+    expect(filterNodeTimelineRows(rows, filter).map(r => r.sesno)).not.toContain(573);
+    expect(filterNodeTimelineRows(rows, { ...filter, selected: [573] }).map(r => r.sesno)).toContain(573);
+  });
+
   it('仅子节点改 UDA 的会话在子树中去重，排除同单元的兄弟节点且不改变自身计数', () => {
     const nodeVersions: ModelNodeVersionTimeline = { ...timeline, scope: 'subtree', versions: [
       { sesno: 15, sessionTime: 't15', impact: 'noop', selfImpact: null, unitsChanged: 0, unitsTouched: 0,

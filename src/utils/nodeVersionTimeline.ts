@@ -182,7 +182,7 @@ export function filterNodeTimelineRows(rows: NodeTimelineRow[], filter: NodeTime
     if (selected) return true;
     if (!row.inScope) return false;
     if (filter.geometryOnly) {
-      const impact = filter.scope === 'self' ? row.selfImpact : row.unitImpact ?? row.selfImpact;
+      const impact = timelineRowImpact(row, filter.scope, !!filter.selfColumnUnknown);
       if (!impact || impact === 'noop') return false;
     }
     if (filter.selfOnly && filter.scope === 'subtree' && !filter.selfColumnUnknown && row.selfImpact === null) return false;

@@ -34,7 +34,7 @@
 
 回放由模型来源端口读取 `GET /api/v1/node/history-manifest`。每次传入项目身份、dbnum、refno、sesno。首次返回 revision，下一页必须带上相同的 revision 和 next_offset 对应的 offset。传入 base_sesno 后，仅对同一版本数据源、相同单元及归属且明确返回 reuse_base 的单元复用几何。其余单元调用 `GET /api/v1/model/history/geometry` 并携带 manifest_revision，直接在目标会话求值。未传此参数时，原有单元版本查询规则不变。
 
-子树历史请求 `GET /api/v1/node/versions?scope=subtree&include_attributes=true`。每个保存会话只占一个刻度。`attribute_only` 表示这次保存只在属性历史中出现，不计入模型版本数。`metadata_nodes` 是本次保存中只改元数据的节点数，几何也有变化的会话中同样可能有此类节点。`GET /api/v1/node/history-tree` 绑定清单的 `revision`。属性面板和逐项差异请求携带同一 `manifest_revision`，拒绝混用已变化的数据源。
+子树历史请求 `GET /api/v1/node/versions?scope=subtree&include_attributes=true`。每个保存会话只占一个刻度。`attribute_only` 标记只改自定义属性等内容的保存，在子树回放里单独计数。对于未知的自定义属性，模型生成仍可能安排重算。画面是否实际变化以两帧的几何差异为准。`metadata_nodes` 是本次保存中只改元数据的节点数，几何也有变化的会话中同样可能有此类节点。`GET /api/v1/node/history-tree` 绑定清单的 `revision`。属性面板和逐项差异请求携带同一 `manifest_revision`，拒绝混用已变化的数据源。
 
 AMS 验证可从 SITE `24384_22399` 开始。核对仅属性记录、`626 → 630` 管件高度变化和 `643 → 645` 管道分支删除。不同工程副本的版本总数可能不同。生产验收应使用同版后端和真实工程，独立验证接口、原始数据以及 WebGL 渲染。
 

@@ -122,7 +122,14 @@ test.describe('真实 AMS 历史树', () => {
     const ids = (r: Row) => r.sesno;
     const bySession = (n: number) => table.versions.find((r: Row) => r.sesno === n);
     expect(table.truncated || plain.truncated).toBe(false);
-    expect(plain.versions.map(ids)).toEqual(table.versions.filter((r: Row) => !r.attribute_only).map(ids));
+    // The generator conservatively schedules unknown UDAs. Replay records
+    // the direct edit separately, even when the same save triggers a rebuild.
+    expect(plain.versions.map(ids)).toEqual(table.versions.map(ids));
+    expect(plain.versions.filter((r: Row) => [10, 15].includes(r.sesno))).toMatchObject([
+      { sesno: 10, impact: 'mesh', units_changed: 5 },
+      { sesno: 15, impact: 'mesh', units_changed: 3 },
+    ]);
+    expect(table.versions.filter((r: Row) => r.attribute_only).map(ids)).toEqual([10, 15]);
     expect(bySession(15)).toMatchObject({ changed_nodes: 4, metadata_nodes: 4, attribute_only: true, self_impact: null, units_changed: 0 });
     expect(bySession(10)).toMatchObject({ changed_nodes: 8, metadata_nodes: 8, attribute_only: true });
     expect(bySession(221)).toMatchObject({ units_changed: 2, changed_nodes: 3 });
