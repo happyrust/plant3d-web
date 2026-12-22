@@ -1,4 +1,27 @@
+import { MODEL_UNIT_VERSION_COMPARE_STATE_EVENT, type ModelUnitVersionCompareRuntimeState } from '../../src/utils/modelUnitVersionCompare';
+
 import type { Page, Response } from '@playwright/test';
+
+type ObservedComparison = { unitRefno: string; units: string[]; activeSide: string; viewMode: string };
+export type CompareWindow = Window & { __observedCompare?: ObservedComparison };
+
+/** 在导航前监听和面板相同的事件。生产构建没有开发模式的调试变量。 */
+export async function observeComparison(page: Page) {
+  await page.addInitScript(eventName => {
+    window.addEventListener(eventName, event => {
+      const runtime = (event as CustomEvent<ModelUnitVersionCompareRuntimeState | null>).detail;
+      const detail = runtime?.detail;
+      (window as CompareWindow).__observedCompare = runtime?.status === 'ready' && detail ? {
+        unitRefno: detail.unitRefno,
+        units: detail.units?.length ? detail.units.map(unit => unit.unitRefno) : [detail.unitRefno],
+        activeSide: runtime.activeSide,
+        viewMode: runtime.viewMode,
+      } : undefined;
+    });
+  }, MODEL_UNIT_VERSION_COMPARE_STATE_EVENT);
+}
+
+export const compareState = (page: Page) => page.evaluate(() => (window as CompareWindow).__observedCompare ?? null);
 
 /** 按历史响应选取有独立几何的构件，避免用定位结果本身决定该不该检查相机。 */
 export async function readProjectedRefnos<T>(page: Page, open: () => Promise<T>) {

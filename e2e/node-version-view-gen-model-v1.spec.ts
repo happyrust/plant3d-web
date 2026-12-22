@@ -23,9 +23,9 @@ import path from 'node:path';
 
 import { expect, test, type Page } from '@playwright/test';
 
-import { formatModelUnitVersionTime, MODEL_UNIT_VERSION_COMPARE_STATE_EVENT, type ModelUnitVersionCompareRuntimeState } from '../src/utils/modelUnitVersionCompare';
+import { formatModelUnitVersionTime } from '../src/utils/modelUnitVersionCompare';
 
-import { readProjectedRefnos } from './helpers/modelVersionProjection';
+import { compareState, observeComparison, readProjectedRefnos } from './helpers/modelVersionProjection';
 
 const GEN_MODEL_BASE = process.env.GEN_MODEL_V1_BASE_URL || 'http://127.0.0.1:8022';
 const DBNUM = Number(process.env.NODE_VERSION_E2E_DBNUM || '8000');
@@ -126,19 +126,7 @@ test.beforeEach(async () => {
 type Opened = { pageErrors: string[]; apiRequests: { method: string; url: string }[] };
 
 async function openPanel(page: Page, refno: string, extra: Record<string, string> = {}): Promise<Opened> {
-  // Production builds publish the same runtime events to the history panel.
-  // Record just the active comparison here, without requiring a debug global.
-  await page.addInitScript(eventName => {
-    window.addEventListener(eventName, event => {
-      const runtime = (event as CustomEvent<ModelUnitVersionCompareRuntimeState | null>).detail;
-      const detail = runtime?.detail;
-      (window as CompareWindow).__observedCompare = runtime?.status === 'ready' && detail ? {
-        unitRefno: detail.unitRefno,
-        units: detail.units?.length ? detail.units.map(unit => unit.unitRefno) : [detail.unitRefno],
-        viewMode: runtime.viewMode,
-      } : undefined;
-    });
-  }, MODEL_UNIT_VERSION_COMPARE_STATE_EVENT);
+  await observeComparison(page);
   const pageErrors: string[] = [];
   const apiRequests: { method: string; url: string }[] = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -184,9 +172,6 @@ function cameraDistanceFromParked(page: Page): Promise<number> {
     return Math.hypot(position.x - parked.x, position.y - parked.y, position.z - parked.z);
   }, PARKED_CAMERA);
 }
-
-type CompareWindow = { __observedCompare?: { unitRefno?: string; units?: string[]; viewMode?: string } };
-const compareState = (page: Page) => page.evaluate(() => (window as unknown as CompareWindow).__observedCompare ?? null);
 
 const timelineRows = (page: Page) => page.locator('[data-testid="model-unit-compare-timeline"] > li');
 const inScopeRows = (page: Page) => page.locator('[data-testid="model-unit-compare-timeline"] > li[data-in-scope="true"]');

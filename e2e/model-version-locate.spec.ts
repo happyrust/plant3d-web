@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import { readProjectedRefnos } from './helpers/modelVersionProjection';
+import { observeComparison, readProjectedRefnos, type CompareWindow } from './helpers/modelVersionProjection';
 
 // 固定会话，使用真实的 DTX 图层及内置基本体。接口拦截只在本测试的页面生效。
 async function installHistory(page: Page) {
@@ -100,22 +100,22 @@ async function installHistory(page: Page) {
   return { currentReads, historicalReads, released };
 }
 
-type Scene = {
+type Scene = CompareWindow & {
   __dtxViewer: { controls: { target: { x: number; y: number; z: number } } };
-  __modelUnitVersionCompare: { activeSide: string; viewMode: string };
 };
 
 test('容器版本对比按单元定位删除和新增构件，缺少历史几何时保留视角和历史属性', async ({ page }) => {
   test.setTimeout(120_000);
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
+  await observeComparison(page);
   const { currentReads, historicalReads, released } = await installHistory(page);
   const control = (id: string) => page.getByTestId('model-unit-compare-' + id);
   const locate = (id: number) => control('element-locate-24384_' + id);
   const scene = () => page.evaluate(() => {
-    const { __dtxViewer: viewer, __modelUnitVersionCompare: compare } = window as unknown as Scene;
+    const { __dtxViewer: viewer, __observedCompare: compare } = window as unknown as Scene;
     const { x, y, z } = viewer.controls.target;
-    return { x, y, z, side: compare.activeSide, mode: compare.viewMode };
+    return { x, y, z, side: compare?.activeSide, mode: compare?.viewMode };
   });
   const pin = page.getByTestId('properties-version-pin-notice');
   await page.goto('/?model_source=gen-model-v1&gm_backend=http%3A%2F%2F127.0.0.1%3A8022&dtx_units=m&output_project=AvevaMarineSample&unit_refno=24384_100&compare_autorun=1');
