@@ -35,6 +35,7 @@ export type NodeTimelineRow = {
   /** 这一会话子树里有几何要重算的最小交付单元数；没有节点版本表时为 null */
   unitsChanged: number | null;
   changedNodes?: number;
+  changeKeys?: import('@/model-source/ports').HistoryChangeKey[];
   metadataNodes?: number;
   /** 子树中只有未进入模型版本表的属性发生变化。 */
   subtreeAttributeOnly?: boolean;
@@ -105,6 +106,7 @@ export function buildNodeTimelineRows(input: NodeTimelineInput): NodeTimelineRow
     row.unitImpact = version.attributeOnly ? null : version.impact;
     if (version.changedNodes !== undefined) {
       row.changedNodes = version.changedNodes;
+      if (version.changeKeys) row.changeKeys = version.changeKeys;
       row.metadataNodes = version.metadataNodes;
       row.subtreeAttributeOnly = version.attributeOnly;
       row.user = version.user ?? null;

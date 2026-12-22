@@ -921,7 +921,10 @@ const playback = useHistoryPlayback({
 
 watch([playback.displayed, playback.comparing, playback.active], ([frame, comparing, active]) => {
   historyTreeFrame.value = active && !comparing && frame
-    ? { source: getModelSource().versions, manifest: frame.manifest, tree: frame.tree, pause: playback.pause }
+    ? { source: getModelSource().versions, manifest: frame.manifest, tree: frame.tree, pause: playback.pause,
+      drill: playback.drill, previousSide: playback.previousSide,
+      inspect: playback.inspecting.value === frame.manifest.sesno, focus: playback.focus.value,
+      keys: playback.versions.value.find(row => row.sesno === frame.manifest.sesno)?.changeKeys }
     : null;
 }, { flush: 'sync' });
 
@@ -1138,8 +1141,8 @@ async function copyScrubLink(): Promise<void> {
   const cursor = scrubber.cursor.value;
   if (cursor === null) return;
   const link = writeScrubUrl(window.location.href, {
-    unitRefno: elementTimeline.value?.refno ?? normalizedRefno.value,
-    scope: scope.value,
+    unitRefno: playback.current.value?.refno ?? elementTimeline.value?.refno ?? normalizedRefno.value,
+    scope: playback.canReturn.value ? 'subtree' : scope.value,
     cursor,
     a: scrubber.pins.value.a,
     b: scrubber.pins.value.b,

@@ -628,6 +628,7 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
           unitsTouched: row.units_touched ?? 0,
           ...(row.changed_nodes === undefined ? {} : {
             changedNodes: row.changed_nodes, metadataNodes: row.metadata_nodes,
+            ...(row.change_keys && { changeKeys: row.change_keys.map(key => ({ ...key, refno: fromV1Refno(key.refno) })) }),
             attributeOnly: row.attribute_only, user: row.user, comment: row.comment,
           }),
         });
@@ -1025,14 +1026,64 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
     }
   }
 
-  async function historyTree(req: HistoryTreeRequest, signal: AbortSignal): Promise<HistoryTree> {
-    signal.throwIfAborted();
+  function sessionPin(dbnum: number | undefined, sources?: Record<string, import('@/model-source/ports').HistoryPin>) {
+    if (dbnum === undefined) return undefined;
+    if (!Number.isSafeInteger(dbnum) || dbnum <= 0) throw new Error('跨库历史包含无效库号');
+    const pin = sources?.[dbnum];
+    if (!pin || pin.dbnum !== dbnum || !Number.isSafeInteger(pin.sesno) || pin.sesno < 1 || !pin.revision) {
+      throw new Error(`库 ${dbnum} 缺少可靠的历史保存映射`);
+    }
+    return pin;
+  }
+
+  async function historyTree(req: HistoryTreeRequest, signal: AbortSignal, parentRefno?: string): Promise<HistoryTree> {
     const fetchTree = api.historyTree ?? genModelV1HistoryTree;
-    const data = await fetchTree(req, { signal, timeoutMs: 90_000 }).catch(error => {
-      if (isMissingRoute(error)) throw new ModelVersionRouteUnavailableError('node/history-tree');
-      throw error;
-    });
-    signal.throwIfAborted();
+    let data: Awaited<ReturnType<typeof fetchTree>> | undefined;
+    let partial = false;
+    for (let offset = 0; ; ) {
+      signal.throwIfAborted();
+      const page = await fetchTree({ ...req, ...(offset ? { offset } : {}), ...(parentRefno ? { parentRefno } : {}) },
+        { signal, timeoutMs: 90_000 }).catch(error => {
+        if (isMissingRoute(error)) throw new ModelVersionRouteUnavailableError('node/history-tree');
+        throw error;
+      });
+      signal.throwIfAborted();
+      if (!req.revision || page.revision !== req.revision || page.dbnum !== req.dbnum || page.sesno !== req.sesno
+        || fromV1Refno(page.refno) !== req.refno || (data && (page.previous !== data.previous
+          || JSON.stringify(page.sources) !== JSON.stringify(data.sources)
+          || JSON.stringify(page.previous_sources) !== JSON.stringify(data.previous_sources)))) {
+        throw new Error('历史树与当前会话不一致，请重新查询');
+      }
+      if (page.total === undefined && page.total_changes === undefined && page.offset === undefined
+        && page.next_offset === undefined && !page.parent_refno && !data && !parentRefno) {
+        if (page.nodes.length > 200_000 || page.changes.length > 400_000) throw new Error('历史树超出安全范围');
+        data = page;
+        break;
+      }
+      const total = page.total;
+      const count = page.total_changes;
+      const end = page.next_offset;
+      if (page.offset !== offset || (page.parent_refno ?? undefined) !== parentRefno
+        || total === undefined || !Number.isSafeInteger(total) || total < 0 || total > 200_000
+        || count === undefined || !Number.isSafeInteger(count) || count < 0 || count > 400_000 || (parentRefno && count)
+        || (data && (data.total !== total || data.total_changes !== count))
+        || end === undefined || (end !== null && (!Number.isSafeInteger(end) || end <= offset || end >= Math.max(total, count)))
+        || page.nodes.length !== Math.max(0, Math.min(end ?? total, total) - offset)
+        || page.changes.length !== Math.max(0, Math.min(end ?? count, count) - offset)) {
+        throw new Error('历史树分页不完整或版本已改变');
+      }
+      if (!data) data = { ...page, nodes: [], changes: [] };
+      for (const row of page.nodes) data.nodes.push(row);
+      for (const row of page.changes) data.changes.push(row);
+      if (end === null) break;
+      // Changes are required for the entire save. Do not fetch the rest
+      // of a large tree once all changes have arrived for this view.
+      if (req.lazy && !parentRefno && end >= count && total > end) {
+        partial = true;
+        break;
+      }
+      offset = end;
+    }
     if (!req.revision || data.revision !== req.revision || data.dbnum !== req.dbnum
       || data.sesno !== req.sesno || fromV1Refno(data.refno) !== req.refno
       || (data.previous !== null && (!Number.isSafeInteger(data.previous) || data.previous >= data.sesno || data.previous < 1))) {
@@ -1047,34 +1098,43 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
     const nodes = data.nodes.map((row, i) => {
       const id = ref(row.refno);
       const parent = row.parent === null ? null : ref(row.parent);
-      if (seen.has(id) || (i === 0 ? id !== req.refno || parent !== null : !parent || !seen.has(parent))) {
+      if (seen.has(id) || (parentRefno ? parent !== parentRefno || id === parentRefno
+        : i === 0 ? id !== req.refno || parent !== null : !parent || !seen.has(parent))) {
         throw new Error('历史树存在重复节点或缺失的父节点');
       }
       seen.add(id);
-      return { refno: id, parent, noun: row.noun, name: row.name, unit: row.unit === null ? null : ref(row.unit) };
+      const sourcePin = sessionPin(row.source_dbnum, data.sources);
+      return { ...(sourcePin && { sourcePin }), refno: id, parent, noun: row.noun, name: row.name, unit: row.unit === null ? null : ref(row.unit),
+        ...(row.has_children === undefined ? {} : { hasChildren: row.has_children }) };
     });
     const changed = new Set<string>();
     const changes = data.changes.map(row => {
       const id = ref(row.refno);
       const absent = row.kind === 'deleted' || row.kind === 'left';
-      if (changed.has(id) || absent === seen.has(id) || data.previous === null
+      if (changed.has(id) || (absent ? seen.has(id) : !partial && !seen.has(id)) || data.previous === null
         || !['added', 'deleted', 'entered', 'left', 'reparented', 'modified', 'metadata'].includes(row.kind)) {
         throw new Error('变更记录与历史树不一致');
       }
       changed.add(id);
-      return { refno: id, noun: row.noun, name: row.name, kind: row.kind,
+      const sourcePin = sessionPin(row.source_dbnum, data.sources);
+      const previousPin = sessionPin(row.source_dbnum, data.previous_sources);
+      if (sourcePin && previousPin && sourcePin.revision !== previousPin.revision) throw new Error('跨库历史来源已改变');
+      return { ...(sourcePin && { sourcePin, previousPin }), refno: id, noun: row.noun, name: row.name, kind: row.kind,
         beforeOwner: row.before_owner === null ? null : ref(row.before_owner),
         afterOwner: row.after_owner === null ? null : ref(row.after_owner) };
     });
     return { dbnum: req.dbnum, refno: req.refno, revision: req.revision, sesno: req.sesno,
-      previous: data.previous, nodes, changes };
+      previous: data.previous, nodes, changes, ...(partial ? { totalNodes: data.total } : {}) };
   }
 
   async function historyManifest(req: HistoryManifestRequest, signal: AbortSignal): Promise<HistoryManifest> {
     const fetchPage = api.historyManifest ?? genModelV1HistoryManifest;
     const units: HistoryManifest['units'] = [];
+    const reasons: Record<string, number> = Object.create(null);
+    let elapsedMs = 0;
     const seen = new Set<string>();
     let revision = req.revision;
+    let mapped: string | undefined;
     let total: number | undefined;
     for (;;) {
       signal.throwIfAborted();
@@ -1084,20 +1144,31 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
       });
       revision ??= page.revision;
       total ??= page.total;
+      const identity = JSON.stringify(page.sources ?? {});
+      mapped ??= identity;
+      if (mapped !== identity) throw new Error('跨库历史清单来源已改变');
       if (!revision || revision !== page.revision || page.dbnum !== req.dbnum || page.sesno !== req.sesno
         || fromV1Refno(page.refno) !== req.refno || !page.complete || page.total !== total || !Number.isSafeInteger(total)
         || total < 0 || total > 200_000 || page.base_sesno !== (req.baseSesno ?? null)
         || typeof page.exists !== 'boolean' || (!page.exists && total !== 0)) throw new Error('历史清单不完整或版本已改变，请重新打开回放');
+      if (page.reuse_stats) {
+        elapsedMs += page.reuse_stats.elapsed_ms;
+        for (const [reason, count] of Object.entries(page.reuse_stats.reasons)) {
+          reasons[reason] = (reasons[reason] ?? 0) + count;
+        }
+      }
       for (const item of page.units) {
         const key = fromV1Refno(item.unit_refno);
         if (!/^\d+_\d+$/.test(key) || seen.has(key)) throw new Error('历史清单包含无效或重复单元');
         seen.add(key);
-        units.push({ unitRefno: key, noun: item.noun, owner: item.owner ? fromV1Refno(item.owner) : null,
+        const sourcePin = sessionPin(item.source_dbnum, page.sources);
+        units.push({ ...(sourcePin && { sourcePin }), unitRefno: key, noun: item.noun, owner: item.owner ? fromV1Refno(item.owner) : null,
           reuseBase: req.baseSesno !== undefined && item.reuse_base === true });
       }
       if (page.next_offset === null) {
         if (units.length !== total) throw new Error('历史清单数量不符');
         return { ...req, revision, units, sessionTime: page.session_time, exists: page.exists,
+          ...(page.reuse_stats ? { reuseStats: { reasons, elapsedMs } } : {}),
           user: page.user, comment: page.comment, confirmThreshold: page.confirm_threshold };
       }
       if (!page.units.length || page.next_offset !== units.length || units.length >= total) throw new Error('历史清单分页中断');
@@ -1107,6 +1178,7 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
   return {
     historyManifest,
     historyTree,
+    historyChildren: async (req, parent, signal) => (await historyTree(req, signal, parent)).nodes,
     listVersions,
     listElementVersions,
     loadVersion,

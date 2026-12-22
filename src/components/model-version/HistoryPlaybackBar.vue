@@ -7,11 +7,19 @@ import type { Playback } from '@/composables/useHistoryPlayback';
 import type { VersionScrubberState } from '@/composables/useVersionScrubber';
 
 import { formatModelUnitVersionTime } from '@/utils/modelUnitVersionCompare';
+import { changeLabels } from '@/utils/versionScrub/historyFilter';
 
 const props = defineProps<{ player: Playback; scrubber: VersionScrubberState; node: string }>();
 const emit = defineEmits<{ exit: []; share: [] }>();
 const { active, displayed, loading, playing, speed, comparing, error, progress, confirmCount, position, changes } = props.player;
-const { versions, cursor, pins } = props.scrubber;
+const { cursor, pins } = props.scrubber;
+const { versions, filter, matches, current, canReturn, returning } = props.player;
+const searching = ref(false);
+const targetSession = ref<number | ''>('');
+const results = computed(() => {
+  const ids = new Set(matches.value.map(row => row.sesno));
+  return versions.value.filter(row => ids.has(row.sesno) || row.sesno === pins.value.a || row.sesno === pins.value.b);
+});
 const frame = computed(() => displayed.value?.manifest);
 const compact = ref(false);
 const dragging = ref(false);
@@ -38,7 +46,9 @@ function pin(side: 'a' | 'b') {
   <section v-if="active" class="playback" data-testid="history-playback" aria-label="历史回放"
     :data-displayed="frame?.sesno" :data-playing="playing" :data-count="versions.length">
     <div class="row heading">
-      <strong>历史回放</strong><span class="node">{{ node }}</span>
+      <button v-if="canReturn && !comparing" type="button" data-testid="history-back" @click="player.back">返回上级</button>
+      <strong>历史回放</strong><span class="node">{{ current?.refno ?? node }}</span>
+      <span v-if="returning" role="status">正在读取下级历史…</span>
       <span v-if="frame">会话 {{ frame.sesno }} · {{ frame.units.length }} 个单元</span>
       <span v-if="loading" role="status">{{ progress }}</span>
       <span v-else-if="!comparing && position === end && !dragging && cursor === frame?.sesno" class="last">已到末尾</span>
@@ -74,6 +84,23 @@ function pin(side: 'a' | 'b') {
         </span>
         <span v-if="frame && cursor === frame.sesno" class="note" :title="frame.comment">{{ frame.user }} {{ frame.comment }}</span>
       </div>
+      <div v-if="!compact && searching" class="row filter">
+        <select v-model="filter.kind" aria-label="变更类型" @change="player.pause">
+          <option value="">全部变更</option>
+          <option v-for="(label, kind) in changeLabels" :key="kind" :value="kind">{{ label }}</option>
+        </select>
+        <input v-model="filter.text" type="search" placeholder="类型、名称、参考号或属性名" aria-label="查找历史保存" @input="player.pause" />
+        <span>{{ matches.length }} 次匹配</span>
+        <select v-model.number="targetSession" aria-label="选择历史保存" data-testid="history-sessions"
+          @change="targetSession && player.inspectSession(Number(targetSession)); targetSession = ''">
+          <option value="" disabled>选择历史保存</option>
+          <option v-for="row in results" :key="row.sesno" :value="row.sesno">
+            {{ row.sesno === pins.a ? 'A · ' : row.sesno === pins.b ? 'B · ' : '' }}会话 {{ row.sesno }} · {{ row.changedNodes ?? 0 }} 个节点
+          </option>
+        </select>
+        <button type="button" :disabled="!frame || loading" @click="frame && player.inspectSession(frame.sesno)">本次变更</button>
+        <span v-if="!versions.some(row => row.changeKeys?.length)" role="status">此版本表没有逐节点索引，可在历史树中查看本次变更</span>
+      </div>
       <input v-if="!compact" type="range" data-testid="replay-track" aria-label="回放会话"
         min="0" :max="Math.max(0, end)" step="1" :value="position" :aria-valuetext="'会话 ' + cursor"
         @pointerdown="player.pause(); dragging = true" @pointercancel="commit" @pointerup="dragging = false" @input="preview" @change="commit" />
@@ -90,6 +117,7 @@ function pin(side: 'a' | 'b') {
         </select>
         <span class="space" />
         <template v-if="!compact">
+          <button type="button" :aria-pressed="searching" data-testid="history-filter" @click="player.pause(); searching = !searching">筛选保存</button>
           <button v-for="side in ['a','b'] as const" :key="side" type="button" :data-testid="'replay-pin-' + side"
             :disabled="loading || cursor !== frame?.sesno" @click="pin(side)">
             {{ side.toUpperCase() }} {{ pins[side] ?? '＋' }}
@@ -105,6 +133,9 @@ function pin(side: 'a' | 'b') {
 .playback { pointer-events:auto; width:min(100%,820px); margin:auto; padding:9px 12px; border:1px solid hsl(var(--border)); border-radius:8px; background:hsl(var(--background) / .97); color:hsl(var(--foreground)); font-size:12px; font-variant-numeric:tabular-nums; box-shadow:0 4px 20px #0c20332b }
 .row { display:flex; align-items:center; gap:4px 7px; flex-wrap:wrap }
 .space { flex:1 }
+.filter { padding:6px 0 }
+.filter input,.filter select { min-width:0; max-width:100%; padding:5px 7px; border:1px solid hsl(var(--border)); border-radius:5px; color:inherit; background:hsl(var(--background)) }
+.filter input { flex:1 1 180px }
 .node,.note { max-width:45%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .note,.detail { color:hsl(var(--muted-foreground)) }
 .new { color:#088468 }

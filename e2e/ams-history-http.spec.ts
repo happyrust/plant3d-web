@@ -209,6 +209,71 @@ test.describe('AMS · 真实服务历史回放', () => {
     console.log('AMS manifest', a.total, b.total, 'reuse', b.units.filter(u=>u.reuse_base).length);
   });
 
+  test('SITE 连续播放和反复拖动十分钟后释放历史图层与属性绑定', async ({ page }) => {
+    const duration = Number(process.env.AMS_REPLAY_LIVE_SOAK_MS || 0);
+    test.skip(duration < 600_000, '需指定至少十分钟的 AMS_REPLAY_LIVE_SOAK_MS');
+    test.setTimeout(duration + 600_000);
+    const url = new URLSearchParams({ output_project: 'AvevaMarineSample', model_source: 'gen-model-v1',
+      gm_backend: backend!, unit_refno: '24384_22399', scope: 'subtree', cursor: '15', playback: '1' });
+    const errors: string[] = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(() => {
+      const frames: { sesno: number; result: string }[] = [];
+      Object.assign(window, { replayAudit: frames });
+      window.addEventListener('plant3d:history-replay-metrics', event => {
+        const { sesno, result } = (event as CustomEvent).detail;
+        frames.push({ sesno, result });
+      });
+    });
+    await page.goto('/?' + url.toString(), { waitUntil: 'domcontentloaded' });
+    const bar = page.getByTestId('history-playback');
+    const tree = page.getByTestId('history-tree');
+    await bar.getByTestId('replay-confirm').click({ timeout: 200_000 });
+    await expect(tree).toHaveAttribute('data-loaded', '15', { timeout: 200_000 });
+    await tree.getByTestId('tree-changes').click();
+    await tree.getByTestId('history-change-24384_24776').click();
+    await expect(page.getByTestId('properties-version-pin-notice')).toContainText('15');
+    const count = Number(await bar.getAttribute('data-count'));
+    expect(count).toBe(499);
+    await bar.getByTestId('replay-speed').selectOption('4');
+    const countReplayLayers = () => page.evaluate(() => {
+      const layers = (window as unknown as { __dtxShowDbnumExtraLayers: { getVisibleObjectIds(): string[] }[] }).__dtxShowDbnumExtraLayers;
+      return { layers: layers.length, objects: layers.flatMap(l => l.getVisibleObjectIds()).filter(id => id.startsWith('unit-browse:')).length };
+    });
+    const started = Date.now();
+    let scrubs = 0;
+    while (Date.now() - started < duration) {
+      if ((await bar.getAttribute('data-playing')) !== 'true') await bar.getByTestId('replay-play').click();
+      await page.waitForTimeout(6000);
+      await bar.getByTestId('replay-track').evaluate((el, index) => {
+        for (const value of [index + 2, index + 1, index]) {
+          (el as HTMLInputElement).value = String(value);
+          for (const type of ['input', 'change']) el.dispatchEvent(new Event(type, { bubbles: true }));
+        }
+      }, [2, 3, 60, 170, 310, 480][scrubs % 6]!);
+      await expect.poll(async () => {
+        const at = await bar.getAttribute('data-displayed');
+        const expected = await bar.getByTestId('replay-track').getAttribute('aria-valuetext');
+        return !!at && expected === '会话 ' + at && (await tree.getAttribute('data-loaded')) === at;
+      }, { timeout: 170_000 }).toBe(true);
+      expect(await bar.getByRole('alert').count()).toBe(0);
+      expect(await countReplayLayers()).toMatchObject({ layers: 1 });
+      scrubs++;
+    }
+    const metrics = await page.evaluate(() => (window as unknown as { replayAudit: { sesno: number; result: string }[] }).replayAudit);
+    const displayed = metrics.filter(row => row.result === 'displayed');
+    const report = { elapsed: Date.now() - started, scrubs, frames: displayed.length, cancelled: metrics.filter(row => row.result === 'cancelled').length, errors };
+    console.log('AMS live soak', JSON.stringify(report));
+    expect(scrubs).toBeGreaterThan(5);
+    expect(displayed.length).toBeGreaterThan(scrubs);
+    await bar.getByTestId('replay-exit').click();
+    await expect(bar).toHaveCount(0);
+    await expect(tree).toHaveCount(0);
+    await expect.poll(countReplayLayers).toEqual({ layers: 0, objects: 0 });
+    await expect(page.getByTestId('properties-version-pin-notice')).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
   test('空视口进入 SITE、播放暂停、拖动、A/B 分屏、还原和退出', async ({ page }) => {
     const manifest = await membership(643);
     const { errors, counts, bar, button, chain, wait, seek, split } = await openReplay(page, site, 643);

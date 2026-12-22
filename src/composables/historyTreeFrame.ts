@@ -7,6 +7,11 @@ export type HistoryTreeFrame = {
   manifest: HistoryManifest;
   tree?: HistoryTree;
   pause: () => void;
+  drill?: (node: HistoryTree['nodes'][number]) => Promise<void>;
+  previousSide?: (at: number, id: string, parent: string | null) => void;
+  inspect?: boolean;
+  focus?: { refno: string; parent: string | null; sesno: number } | null;
+  keys?: import('@/model-source/ports').HistoryChangeKey[];
 };
 
 // Only publish frames already committed to the viewer. The scrub cursor can

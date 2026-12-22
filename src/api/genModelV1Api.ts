@@ -2281,6 +2281,9 @@ export type NodeDiffScopeDto = 'self' | 'subtree';
 
 export type NodeVersionDto = {
   changed_nodes?: number;
+  change_keys?: {
+    refno: string; noun: string; name: string | null; kind: HistoryTreeDto['changes'][number]['kind']; attributes: string[];
+  }[];
   metadata_nodes?: number;
   attribute_only?: boolean;
   user?: string;
@@ -2681,32 +2684,39 @@ export function genModelV1DatacenterDeletes(
 /** 拖动浏览的几何请求预算（spec §3.2）：服务端超时预算 20 s，客户端给到 60 s 留排队与慢盘余量。 */
 export const HISTORY_GEOMETRY_TIMEOUT_MS = 60_000;
 
+export type HistoryPinDto = { dbnum: number; sesno: number; revision: string };
 export type HistoryTreeDto = {
+  sources?: Record<string, HistoryPinDto>;
+  previous_sources?: Record<string, HistoryPinDto>;
+  offset?: number; total?: number; total_changes?: number; next_offset?: number | null; parent_refno?: string | null;
   dbnum: number; refno: string; sesno: number; previous: number | null; revision: string;
-  nodes: { refno: string; parent: string | null; name: string | null; noun: string; unit: string | null }[];
+  nodes: { refno: string; parent: string | null; name: string | null; noun: string; unit: string | null; has_children?: boolean; source_dbnum?: number }[];
   changes: {
     refno: string; noun: string; name: string | null;
     kind: 'added' | 'deleted' | 'entered' | 'left' | 'reparented' | 'modified' | 'metadata';
-    before_owner: string | null; after_owner: string | null;
+    before_owner: string | null; after_owner: string | null; source_dbnum?: number;
   }[];
 };
 
 export function genModelV1HistoryTree(
-  req: { dbnum: number; refno: string; sesno: number; revision: string },
+  req: { dbnum: number; refno: string; sesno: number; revision: string; offset?: number; parentRefno?: string },
   options: GenModelV1RequestOptions,
 ) {
   return genModelV1Fetch<HistoryTreeDto>('/api/v1/node/history-tree', {
     ...options, cache: 'no-store',
-    query: { dbnum: req.dbnum, refno: toV1Refno(req.refno), sesno: req.sesno, revision: req.revision },
+    query: { dbnum: req.dbnum, refno: toV1Refno(req.refno), sesno: req.sesno, revision: req.revision,
+      limit: 4096, offset: req.offset ?? 0, parent_refno: req.parentRefno },
   });
 }
 
 export type HistoryManifestDto = {
+  sources?: Record<string, HistoryPinDto>;
+  reuse_stats?: { reasons: Record<string, number>; elapsed_ms: number };
   dbnum: number; refno: string; sesno: number; base_sesno: number | null;
   session_time: string | null; user: string; comment: string;
   revision: string; exists: boolean; complete: boolean; total: number;
   next_offset: number | null; confirm_threshold: number;
-  units: { unit_refno: string; noun: string; owner: string | null; reuse_base: boolean }[];
+  units: { unit_refno: string; noun: string; owner: string | null; reuse_base: boolean; source_dbnum?: number }[];
 };
 
 export function genModelV1HistoryManifest(
