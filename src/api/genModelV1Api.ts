@@ -2895,6 +2895,23 @@ export async function genModelV1ModelHistoryGeometry(
   };
 }
 
+export async function genModelV1ModelHistoryGeometryBatch(
+  req: { dbnum: number; sesno: number; revision: string; unitRefnos: readonly string[] },
+  options?: GenModelV1RequestOptions,
+) {
+  const raw = await genModelV1FetchRaw<{ items: HistoryGeometryBodyDto[] }>('/api/v1/model/history/geometry/batch', {
+    ...options,
+    method: 'POST',
+    timeoutMs: options?.timeoutMs ?? HISTORY_GEOMETRY_TIMEOUT_MS,
+    cache: 'no-store',
+    body: {
+      dbnum: req.dbnum, sesno: req.sesno, manifest_revision: req.revision,
+      unit_refnos: req.unitRefnos.map(toV1Refno),
+    },
+  });
+  return { ...rawEnvelope(raw, raw.json), items: raw.json?.items };
+}
+
 /**
  * `GET /api/v1/element/attributes-at`（后端 spec §4.15.3）：构件在某一版下的属性，不要快照句柄。
  * 构件在该会话不存在回 `exists: false`——是正常态，不是 404。

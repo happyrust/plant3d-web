@@ -20,6 +20,11 @@ for (const db of [7333, 7997, 1112]) {
     test.skip(!capture || !geometry || !assets, '需要 AMS 真实分层、单元几何与网格导出');
     test.setTimeout(2_400_000);
     const abortEarly = process.env.AMS_ABORT_PREVIEW === '1';
+    const legacy = process.env.AMS_LEGACY_GEOMETRY === '1';
+    const timeoutOnce = process.env.AMS_TIMEOUT_ONCE === '1' && !legacy;
+    let batchRequests = 0;
+    let singleRequests = 0;
+    let maxBatch = 0;
     const geo = read(geometry!, 'geometry-' + db);
     const root: string = geo.refno;
     const at: number = geo.sesno;
@@ -96,17 +101,46 @@ for (const db of [7333, 7997, 1112]) {
         return send({ ...tree, parent_refno: parent, offset, total: list.length, total_changes: changes.length,
           nodes: list.slice(offset, end), changes: changes.slice(offset, end), next_offset: end < Math.max(list.length, changes.length) ? end : null });
       }
-      if (api === 'model/history/geometry') {
-        const unit = q.get('unit_refno')!.replace('/', '_');
-        if (!ids.has(unit) || requested.has(unit) || q.get('manifest_revision') !== tree.revision || Number(q.get('sesno')) !== at) {
-          errors.push('wrong or duplicate unit ' + unit);
+      if (api === 'model/history/geometry' || api === 'model/history/geometry/batch') {
+        const batch = api.endsWith('/batch');
+        if (batch) {
+          batchRequests++;
+          if (legacy) return route.fulfill({ status: 404, body: '' });
+          expect(route.request().method()).toBe('POST');
+          if (timeoutOnce && batchRequests === 1) {
+            return route.fulfill({ status: 504, json: { code: 'HISTORY_QUERY_TIMEOUT', message: 'batch timeout' } });
+          }
+        } else {
+          singleRequests++;
         }
-        requested.add(unit);
+        const req = batch ? route.request().postDataJSON() : {
+          dbnum: Number(q.get('dbnum')), sesno: Number(q.get('sesno')),
+          unit_refnos: [q.get('unit_refno')], manifest_revision: q.get('manifest_revision'),
+        };
+        expect(req.dbnum).toBe(db);
+        expect(req.sesno).toBe(at);
+        expect(req.manifest_revision).toBe(tree.revision);
+        const refs: string[] = req.unit_refnos.map((id: string) => id.replace('/', '_'));
+        if (batch) {
+          maxBatch = Math.max(maxBatch, refs.length);
+          expect(refs.length).toBeGreaterThan(0);
+          expect(refs.length).toBeLessThanOrEqual(16);
+        }
+        for (const unit of refs) {
+          if (!ids.has(unit) || requested.has(unit)) {
+            errors.push('wrong or duplicate unit ' + unit);
+            return route.abort();
+          }
+          requested.add(unit);
+        }
         if (requested.size > 8) await pausedGeometry;
-        const body = read(geometry!, 'geo-' + db + '-' + unit);
-        for (const row of body.instances) if (row.mesh_id) expected.add(row.source_refno.replace('/', '_'));
-        for (const row of body.tubes) if (row.mesh_id) expected.add((row.container_refno || row.source_refno).replace('/', '_'));
-        return send(body);
+        const items = refs.map(unit => {
+          const body = read(geometry!, 'geo-' + db + '-' + unit);
+          for (const row of body.instances) if (row.mesh_id) expected.add(row.source_refno.replace('/', '_'));
+          for (const row of body.tubes) if (row.mesh_id) expected.add((row.container_refno || row.source_refno).replace('/', '_'));
+          return body;
+        });
+        return send(batch ? { items } : items[0]);
       }
       if (api === 'meshes/batch') return route.fulfill({ status: 404, json: {} });
       if (api.startsWith('meshes/')) {
@@ -174,11 +208,23 @@ for (const db of [7333, 7997, 1112]) {
       const full = await page.evaluate(state);
       const visible = new Set(full.refs);
       const stats = { db, root, at, interactive, levelReads, firstTick, elapsed: Date.now() - started,
-        requested: requested.size, expected: expected.size, objects: full.objects, refs: full.refs.length, layers: full.layers,
+        legacy, timeoutOnce, batchRequests, singleRequests, maxBatch, requested: requested.size, expected: expected.size, objects: full.objects, refs: full.refs.length, layers: full.layers,
         missing: [...expected].filter(id => !visible.has(id)).slice(0, 10), errors: errors.slice(0, 8) };
       console.log('AMS_FULL', JSON.stringify(stats));
       writeFileSync(test.info().outputPath('result.json'), JSON.stringify(stats));
       expect(requested.size).toBe(units.length);
+      if (units.length && timeoutOnce) {
+        expect(singleRequests).toBeGreaterThanOrEqual(8);
+        expect(maxBatch).toBe(4);
+      } else if (units.length && !legacy) {
+        expect(maxBatch).toBe(16);
+        expect(singleRequests + batchRequests).toBeLessThan(units.length / 10);
+      } else if (units.length) {
+        expect(singleRequests).toBe(units.length);
+        expect(batchRequests).toBe(1);
+      } else {
+        expect(batchRequests + singleRequests).toBe(0);
+      }
       expect(full.objects).toBe(geo.objects);
       await expect(treePanel.getByTestId('history-node-' + firstChild.refno)).toBeVisible();
       expect(full.layers).toBe(expected.size ? 1 : 0);

@@ -40,6 +40,7 @@ import type {
   ModelVersionLoadOptions,
   ModelVersionSource,
   AttributesAtSesnoRequest,
+  HistoryGeometryBatchRequest,
   HistoryGeometryQueryOptions,
   HistoryManifest,
   HistoryManifestRequest,
@@ -64,6 +65,7 @@ import {
   genModelV1HistoryTree,
   genModelV1ModelHistoryGenerate,
   genModelV1ModelHistoryGeometry,
+  genModelV1ModelHistoryGeometryBatch,
   genModelV1ModelHistoryQuery,
   genModelV1ModelVersions,
   genModelV1NodeDiffSummary,
@@ -78,6 +80,7 @@ import {
   type GenModelV1RequestOptions,
   type GeomInstQuery,
   type HistoryAttributesDto,
+  type HistoryGeometryBodyDto,
   type HistoryInstanceRowDto,
   type HistoryTubeRowDto,
   type ModelVersionsResponse,
@@ -117,6 +120,7 @@ export type GenModelV1VersionApi = {
   historyLevel?: typeof genModelV1HistoryLevel;
   historyTree?: typeof genModelV1HistoryTree;
   historyGeometry?: typeof genModelV1ModelHistoryGeometry;
+  historyGeometryBatch?: typeof genModelV1ModelHistoryGeometryBatch;
   attributesAt?: typeof genModelV1ElementAttributesAt;
   resolveNodeTime?: typeof genModelV1NodeVersionsResolve;
   /** `/health`；只用来读 `model_cache.realtime_history.concurrency_limit`，缺了回 null */
@@ -141,6 +145,7 @@ const defaultApi: GenModelV1VersionApi = {
   historyLevel: genModelV1HistoryLevel,
   historyTree: genModelV1HistoryTree,
   historyGeometry: genModelV1ModelHistoryGeometry,
+  historyGeometryBatch: genModelV1ModelHistoryGeometryBatch,
   attributesAt: genModelV1ElementAttributesAt,
   resolveNodeTime: genModelV1NodeVersionsResolve,
   health: genModelV1Health,
@@ -353,6 +358,15 @@ function mapHistoryRows(unitRefno: string, rows: GeometryRows): Pick<ModelVersio
     entries,
     ownerByRefno: ownerMapFromHistoryRows([...rows.instances, ...rows.tubes]),
   };
+}
+
+function pinnedGeometry(body: HistoryGeometryBodyDto, dbnum: number, sesno: number, unitRefno: string, geometryKey: string): ModelVersionGeometry {
+  if (body.dbnum !== dbnum || body.sesno !== sesno || typeof body.unit_refno !== 'string'
+    || fromV1Refno(body.unit_refno) !== unitRefno || typeof geometryKey !== 'string' || !geometryKey
+    || !Array.isArray(body.instances) || !Array.isArray(body.tubes) || body.stats?.failed) {
+    throw new HistoryQueryError('INVALID_RESPONSE', { status: 200, message: '历史几何不完整或与所选版本不符' });
+  }
+  return { ...mapHistoryRows(unitRefno, body), geometryKey, release: releaseNothing };
 }
 
 function taskFailureMessage(task: TaskEntryDto): string {
@@ -906,26 +920,41 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
         message: 'model/history/geometry 的 200 回执缺 geometryKey',
       });
     }
-    if (options.manifestRevision && (body.dbnum !== req.dbnum || fromV1Refno(body.unit_refno) !== unitRefno
-      || !('sesno' in req) || body.sesno !== req.sesno || !Array.isArray(body.instances) || !Array.isArray(body.tubes) || body.stats?.failed)) {
-      throw new Error('历史几何不完整或与所选版本不符');
-    }
-    const mapped = mapHistoryRows(unitRefno, {
-      instances: Array.isArray(body.instances) ? body.instances : [],
-      tubes: Array.isArray(body.tubes) ? body.tubes : [],
-    });
+    if (options.manifestRevision && !('sesno' in req)) throw new Error('历史几何不完整或与所选版本不符');
+    const geometry = options.manifestRevision && 'sesno' in req
+      ? pinnedGeometry(body, req.dbnum, req.sesno, unitRefno, geometryKey)
+      : {
+        ...mapHistoryRows(unitRefno, {
+          instances: Array.isArray(body.instances) ? body.instances : [],
+          tubes: Array.isArray(body.tubes) ? body.tubes : [],
+        }),
+        geometryKey, release: releaseNothing,
+      };
     return {
       kind: 'ok',
       sesno: raw.sesno ?? body.sesno,
       sessionTime: raw.sessionTime ?? body.session_time ?? null,
       geometryKey,
-      geometry: {
-        ...mapped,
-        geometryKey,
-        // 实时路由没有快照要还
-        release: releaseNothing,
-      },
+      geometry,
     };
+  }
+
+  async function queryHistoryGeometryBatch(req: HistoryGeometryBatchRequest, signal: AbortSignal) {
+    const route = 'model/history/geometry/batch';
+    const raw = await callOrTranslate(route, () => api.historyGeometryBatch!(req, { signal }), signal);
+    signal.throwIfAborted();
+    if ((raw.status === 404 || raw.status === 405) && !raw.hasEnvelope) return null;
+    if (raw.status !== 200) throw toHistoryError(route, raw);
+    if (!Array.isArray(raw.items) || raw.items.length !== req.unitRefnos.length) {
+      throw new HistoryQueryError('INVALID_RESPONSE', { status: 200, message: '历史几何批量回执数量不符' });
+    }
+    const units = new Map<string, ModelVersionGeometry>();
+    for (const [i, body] of raw.items.entries()) {
+      const key = fromV1Refno(req.unitRefnos[i]!);
+      if (!body || units.has(key)) throw new HistoryQueryError('INVALID_RESPONSE', { status: 200, message: '历史几何单元缺失或重复' });
+      units.set(key, pinnedGeometry(body, req.dbnum, req.sesno, key, body.geometryKey));
+    }
+    return units;
   }
 
   /**
@@ -1256,6 +1285,7 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
     listNodeVersions,
     diffSummary,
     queryHistoryGeometry,
+    ...(api.historyGeometryBatch && { queryHistoryGeometryBatch }),
     attributesAtSesno,
     resolveNodeTime,
     readRealtimeLimit,

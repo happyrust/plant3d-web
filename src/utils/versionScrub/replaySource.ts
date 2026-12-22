@@ -2,12 +2,14 @@ import type { HistoryManifest, HistoryTree, ModelVersion, ModelVersionGeometry, 
 import type { ModelUnitGeometryDiff } from '@/utils/modelUnitVersionCompare';
 import type { BrowseFrameDetail } from '@/viewer/modelUnitCompareController';
 
+import { HistoryQueryError } from '@/model-source/modelVersionErrors';
 import { readHistoryAttributes } from '@/utils/historyAttributes';
 import { buildModelUnitCompareView, type LoadedModelUnitComparePair } from '@/utils/modelUnitCompareLoader';
 import { compareModelUnitGeometry, geometrySnapshotsFromInstanceEntries } from '@/utils/modelUnitVersionCompare';
 import { retryOnBusy } from '@/utils/versionScrub/busyRetry';
 
 type Unit = HistoryManifest['units'][number] & { geometry: ModelVersionGeometry; full?: ModelVersionGeometry };
+const MAX_GEOMETRY_BATCH = 16;
 export type ReplayMetrics = {
   sesno: number; baseSesno?: number; prefetch: boolean; manifestMs: number; treeMs: number; geometryMs: number;
   requested: number; reused: number; notModified: number; manifestHit: boolean; frameHit: boolean;
@@ -58,6 +60,7 @@ export class ReplaySource {
   private limit?: Promise<number>;
   private cache = new Map<number, ReplayFrame>();
   private approved = false;
+  private batchLimit = MAX_GEOMETRY_BATCH;
   // A prefetch or a large-frame confirmation may stop after the manifest.
   // Scope this hint to the exact displayed base, not just the target session.
   private prepared?: { at: number; base?: number; manifest: HistoryManifest };
@@ -167,32 +170,82 @@ export class ReplaySource {
     report();
     this.limit ??= Promise.resolve(source.readRealtimeLimit?.()).then(n => Math.max(1, Math.min(16, n || 4)));
     const width = Math.min(pending.length, await this.limit);
+    const retry = { signal, maxRetries: prefetch ? 0 : 3 };
+    const single = async (item: HistoryManifest['units'][number]) => {
+      const { unitRefno } = item;
+      const old = base?.units.get(unitRefno);
+      const previous = item.sourcePin || old?.sourcePin ? undefined : withinUnit ? old?.full : old?.geometry;
+      const pin = item.sourcePin ?? manifest;
+      const response = await retryOnBusy(s => source.queryHistoryGeometry!({ dbnum: pin.dbnum, unitRefno, sesno: pin.sesno }, {
+        signal: s, manifestRevision: pin.revision, ifNoneMatch: previous?.geometryKey,
+      }), retry).catch(error => {
+        signal.throwIfAborted();
+        throw new Error(`单元 ${unitRefno} · ${error instanceof Error ? error.message : String(error)}`);
+      });
+      signal.throwIfAborted();
+      if (response.sesno !== pin.sesno) throw new Error(`单元 ${unitRefno} 返回了错误会话`);
+      if (response.kind === 'not-modified') metrics.notModified++;
+      const geometry = response.kind === 'not-modified'
+        ? previous?.geometryKey === response.geometryKey ? previous : null
+        : response.geometry;
+      if (!geometry) throw new Error(`单元 ${unitRefno} 缺少可复用的历史几何`);
+      units.set(unitRefno, { ...item, geometry });
+      report();
+    };
     let index = 0;
-    const worker = async (end: number) => {
+    const worker = async (end: number, fallback: HistoryManifest['units']) => {
       while (index < end) {
         signal.throwIfAborted();
-        const item = pending[index++]!;
-        const { unitRefno } = item;
-        const old = base?.units.get(unitRefno);
-        const previous = item.sourcePin || old?.sourcePin ? undefined : withinUnit ? old?.full : old?.geometry;
-        const pin = item.sourcePin ?? manifest;
-        metrics.requested++;
-        const response = await retryOnBusy(s => source.queryHistoryGeometry!({ dbnum: pin.dbnum, unitRefno, sesno: pin.sesno }, {
-          signal: s, manifestRevision: pin.revision, ifNoneMatch: previous?.geometryKey,
-        }), { signal, maxRetries: prefetch ? 0 : 3 }).catch(error => {
-          signal.throwIfAborted();
-          throw new Error(`单元 ${unitRefno} · ${error instanceof Error ? error.message : String(error)}`);
-        });
+        const first = index++;
+        const item = pending[first]!;
+        const { dbnum, sesno, revision } = item.sourcePin ?? manifest;
+        if (source.queryHistoryGeometryBatch && this.batchLimit > 1 && !base?.units.has(item.unitRefno)) {
+          while (index < end && index - first < this.batchLimit) {
+            const next = pending[index]!;
+            const pin = next.sourcePin ?? manifest;
+            if (base?.units.has(next.unitRefno) || dbnum !== pin.dbnum || sesno !== pin.sesno || revision !== pin.revision) break;
+            index++;
+          }
+        }
+        const last = index;
+        metrics.requested += last - first;
+        if (last === first + 1) {
+          await single(item);
+          continue;
+        }
+        const group = pending.slice(first, last);
+        const unitRefnos = group.map(row => row.unitRefno);
+        const geometries = await retryOnBusy(s => source.queryHistoryGeometryBatch!({ dbnum, sesno, revision, unitRefnos }, s), retry)
+          .catch((error: unknown) => {
+            signal.throwIfAborted();
+            if (prefetch || !(error instanceof HistoryQueryError)
+              || (error.code !== 'HISTORY_QUERY_TIMEOUT' && error.code !== 'CLIENT_TIMEOUT')) throw error;
+            // A slow batch can exhaust a shared deadline even when each unit fits.
+            this.batchLimit = Math.min(this.batchLimit, Math.floor(group.length / 2));
+            return undefined;
+          });
         signal.throwIfAborted();
-        if (response.sesno !== pin.sesno) throw new Error(`单元 ${unitRefno} 返回了错误会话`);
-        if (response.kind === 'not-modified') metrics.notModified++;
-        const geometry = response.kind === 'not-modified'
-          ? previous?.geometryKey === response.geometryKey ? previous : null
-          : response.geometry;
-        if (!geometry) throw new Error(`单元 ${unitRefno} 缺少可复用的历史几何`);
-        units.set(unitRefno, { ...item, geometry });
+        if (geometries === null || geometries === undefined) {
+          if (geometries === null) this.batchLimit = 1;
+          fallback.push(...group);
+          continue;
+        }
+        for (const member of group) {
+          const geometry = geometries.get(member.unitRefno);
+          if (!geometry) throw new Error(`单元 ${member.unitRefno} 缺少历史几何`);
+          units.set(member.unitRefno, { ...member, geometry });
+        }
         report();
       }
+    };
+    const loadRange = async (end: number) => {
+      const fallback: HistoryManifest['units'] = [];
+      await Promise.all(Array.from({ length: width }, () => worker(end, fallback)));
+      if (!fallback.length) return;
+      let next = 0;
+      await Promise.all(Array.from({ length: width }, async () => {
+        while (next < fallback.length) await single(fallback[next++]!);
+      }));
     };
     const begin = performance.now();
     const loadGeometry = async () => {
@@ -200,14 +253,14 @@ export class ReplaySource {
       // needs the complete membership before any sibling can be filtered.
       const stream = !base && !withinUnit && !target.selfOnly && !prefetch && onBatch && pending.length > 20;
       if (!stream) {
-        await Promise.all(Array.from({ length: width }, () => worker(pending.length)));
+        await loadRange(pending.length);
         return;
       }
       let batchSize = Math.min(8, width * 2);
       while (index < pending.length) {
         const first = index;
         const end = Math.min(first + batchSize, pending.length);
-        await Promise.all(Array.from({ length: width }, () => worker(end)));
+        await loadRange(end);
         signal.throwIfAborted();
         if (run !== this.generation) throw new DOMException('播放已结束', 'AbortError');
         const batch = new Map<string, Unit>();
@@ -255,7 +308,8 @@ export class ReplaySource {
         unit.geometry = restrictGeometry(unit.full, ids);
       }
     }
-    const frame = { manifest, units, tree };
+    const ordered = new Map(manifest.units.map(({ unitRefno }) => [unitRefno, units.get(unitRefno)!]));
+    const frame = { manifest, units: ordered, tree };
     this.cache.set(sesno, frame);
     while (this.cache.size > 5) this.cache.delete(this.cache.keys().next().value!);
     return frame;
