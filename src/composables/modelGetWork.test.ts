@@ -2179,6 +2179,22 @@ describe('取最新：因查空暂时撤下的节点在几何恢复后能装回�
   const BOX_A1 = '24384_30011';
   const BOX_REBUILT = '24384_30099';
 
+  it('同一水位下已查空的设备没有可重载几何，只有新的证据才尝试复装', () => {
+    const empty = root(EQ_A, { withdrawnEmpty: true, loadedModelSesno: 1146, loadedFileLatestSesno: 1146 });
+    const answer = { status: status('latest'), gone: false };
+    const decide = (r: GetWorkRoot, s = answer.status, restarted = false) =>
+      decideRootAction(r, { status: s, gone: false }, { restarted }).kind;
+    expect(decide(empty)).toBe('none');
+    expect(decide(empty, status('latest', { modelSesno: 1147, fileLatestSesno: 1147 }))).toBe('reload');
+    expect(decide(empty, status('latest', { modelSesno: 1144, fileLatestSesno: 1144 }))).toBe('reload');
+    expect(decide(empty, status('latest', { generated: { ...answer.status.generated!, basis: 'own_generation' } }))).toBe('reload');
+    expect(decide({ ...empty, loadedModelSesno: null })).toBe('reload');
+    expect(decide({ ...empty, staleReason: '重新生成' })).toBe('reload');
+    expect(decide({ ...empty, reloadHint: true })).toBe('reload');
+    expect(decide(empty, answer.status, true)).toBe('reload');
+    expect(decideRootAction(empty, { ...answer, gone: true }, { restarted: false }).kind).toBe('withdraw');
+  });
+
   it('K20 形态：节点因 empty 被撤下后保留追踪（withdrawnEmpty）；空着再点不重复撤；几何恢复后点取最新重新装回', async () => {
     const world = makeWorld({
       rows: [row(ROW_8000, { model_sesno: 1144, applied_sesno: 1144, file_latest_sesno: 1144 })],

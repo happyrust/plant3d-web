@@ -641,6 +641,32 @@ describe('useLoadedNodeStatus（接上后端的节点模型状态接口）', () 
     expect(store.view('24381_535')).toMatchObject({ verdict: 'untracked', iconKind: null, action: null });
   });
 
+  it('空设备也有生成根，水位已追平不等于查空后又有几何', async () => {
+    const { store, fetchFacts } = await loadStoreWithFacts();
+    const ref = '24384_24778';
+    const current = (sesno: number) => facts({
+      verdict: 'latest', dbnum: 8000, noun: 'EQUI',
+      units: { total: 1, generated: 1, missing: 0, failed: 0, lagging: 0, exact: true },
+      generatedAt: { sesnoMin: sesno, sesnoMax: sesno, timeMin: null, timeMax: null, basis: 'library_watermark' },
+      precheck: { unitsToGenerate: 0, needsConfirm: false, thresholdUnits: 20 },
+      library: { fileLatestSesno: sesno, modelSesno: sesno, modelSesnoTime: null, inWatchScope: true },
+    });
+    setRows({ ...ROW_8000, file_latest_sesno: 25, applied_sesno: 25, model_sesno: 25 });
+    fetchFacts.mockResolvedValue(current(25));
+    store.noteWithdrawnEmpty(ref, 8000, { modelSesno: 25, fileLatestSesno: 25 });
+    await settled(store, ref);
+    expect(store.view(ref)).toMatchObject({ action: null, iconKind: 'nothing', verdict: 'empty' });
+    store.recheck(ref);
+    await settled(store, ref);
+    expect(store.view(ref)?.action).toBeNull();
+
+    fetchFacts.mockResolvedValue(current(26));
+    setRows({ ...ROW_8000, file_latest_sesno: 26, applied_sesno: 26, model_sesno: 26 });
+    await nextTick();
+    await settled(store, ref);
+    expect(store.view(ref)?.action).toBe('reload');
+  });
+
   it('因名下暂时查空被撤下的节点（withdrawnEmpty，#322）：留在追踪表里，空着时显示 empty，几何恢复后行上出现可重载信号', async () => {
     const { store, fetchFacts } = await loadStoreWithFacts();
     const EQ_A = '24384_30010';

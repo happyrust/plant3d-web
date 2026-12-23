@@ -27,6 +27,7 @@ import {
   nodeModelStatusAction,
   nodeModelStatusIconKind,
   resolveNodeModelStatus,
+  stillEmptyAtCheckedVersion,
   type FetchNodeModelFacts,
   type ListNodeChangedSessions,
   type NodeChangedSession,
@@ -410,8 +411,7 @@ async function run(key: string): Promise<void> {
       dbnum: entry.dbnum,
       refno: entry.refno,
       row,
-      // 因名下查空暂时撤下的节点（`withdrawnEmpty`）：一旦后端回复 `latest` / `lagging` 就代表已有模型可装回，
-      // 不需要再走慢的 `node/versions` 逐会话核对（`loadedNodeView` 对 `withdrawnEmpty + latest` 直接出 `reloadable`）。
+      // 已查空的节点按查空时的版本判断是否要重新装载。
       loadedModelSesno: loadedEntry && !loadedEntry.withdrawnEmpty ? loadedEntry.loadedModelSesno : null,
       ...(factsQuery ? { fetchFacts: factsQuery } : {}),
       listChangedSessions: async (query) => {
@@ -716,8 +716,15 @@ export function loadedNodeView(refno: string): LoadedNodeView | null {
       checking: entry.checking,
     };
   }
-  // 之前因名下查空被撤下几何，现在后端说「最新」或「已有部分/全部模型但仍落后」（说明后端已有模型可装回）：
-  // 屏幕上仍空着，行上标成可重载（`latest` 直接出 `reloadable`，`lagging` 照旧给更新，不压掉落后提示）
+  if (stillEmptyAtCheckedVersion(entry, status) && !reloadHintHolds(entry)) {
+    return {
+      verdict: 'empty',
+      iconKind: 'nothing',
+      title: '本节点：当前版本没有可显示的几何',
+      action: null,
+      checking: entry.checking,
+    };
+  }
   if (entry.withdrawnEmpty && status.verdict === 'latest') {
     return {
       verdict: 'reloadable',

@@ -151,6 +151,20 @@ export type NodeModelStatus = {
   checkedAt: number;
 };
 
+/** 库水位只担保生成已完成。相同版本的完整查空结果仍然有效，按需生成和版本不明时重新取数。 */
+export function stillEmptyAtCheckedVersion(
+  root: { withdrawnEmpty?: boolean; loadedModelSesno: number | null; loadedFileLatestSesno: number | null },
+  status: NodeModelStatus,
+): boolean {
+  return root.withdrawnEmpty === true
+    && status.verdict === 'latest'
+    && status.generated?.basis === 'library_watermark'
+    && status.modelSesno !== null && status.modelSesno > 0
+    && status.fileLatestSesno === status.modelSesno
+    && root.loadedModelSesno === status.modelSesno
+    && root.loadedFileLatestSesno === status.fileLatestSesno;
+}
+
 function sesnoOf(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }

@@ -28,7 +28,7 @@ import type { NodeModelStatus } from '@/composables/nodeModelStatus';
 import type { TreeRefreshReport } from '@/composables/pdmsTreeRefresh';
 
 import { judgeDbnumFreshness } from '@/composables/dbnumFreshness';
-import { nodeModelStatusAction } from '@/composables/nodeModelStatus';
+import { nodeModelStatusAction, stillEmptyAtCheckedVersion } from '@/composables/nodeModelStatus';
 
 /** 等正在进行的装载 / 生成：多久看一次、最多等多久（等不到这一轮不做，照实说） */
 export const GETWORK_LOAD_WAIT_POLL_MS = 500;
@@ -394,7 +394,9 @@ export function decideRootAction(
     case 'reloadable':
       return { kind: 'reload', note: null };
     case 'latest':
-      // 本页装的是哪一版没记下来、水位回退、或上次查空撤下后现在后端又有模型了：换一次最稳（重载不生成，只是按后端现在的记录整套替换）
+      if (!options.restarted && !root.staleReason && !root.reloadHint && stillEmptyAtCheckedVersion(root, status)) {
+        return { kind: 'none' };
+      }
       if (mustReload) return { kind: 'reload', note: null };
       return { kind: 'none' };
     case 'lagging': {
