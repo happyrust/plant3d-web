@@ -40,6 +40,7 @@ import type {
   ModelVersionLoadOptions,
   ModelVersionSource,
   AttributesAtSesnoRequest,
+  HistoryGeometryBatchRequest,
   HistoryGeometryQueryOptions,
   HistoryManifest,
   HistoryManifestRequest,
@@ -60,9 +61,11 @@ import {
   genModelV1Health,
   genModelV1ModelHistoryDelete,
   genModelV1HistoryManifest,
+  genModelV1HistoryLevel,
   genModelV1HistoryTree,
   genModelV1ModelHistoryGenerate,
   genModelV1ModelHistoryGeometry,
+  genModelV1ModelHistoryGeometryBatch,
   genModelV1ModelHistoryQuery,
   genModelV1ModelVersions,
   genModelV1NodeDiffSummary,
@@ -77,6 +80,7 @@ import {
   type GenModelV1RequestOptions,
   type GeomInstQuery,
   type HistoryAttributesDto,
+  type HistoryGeometryBodyDto,
   type HistoryInstanceRowDto,
   type HistoryTubeRowDto,
   type ModelVersionsResponse,
@@ -113,8 +117,10 @@ export type GenModelV1VersionApi = {
    * 可选：只注入一部分后端面的调用方（测试、别的工作线）不必实现它们；缺了按「路由不可用」处理。
    */
   historyManifest?: typeof genModelV1HistoryManifest;
+  historyLevel?: typeof genModelV1HistoryLevel;
   historyTree?: typeof genModelV1HistoryTree;
   historyGeometry?: typeof genModelV1ModelHistoryGeometry;
+  historyGeometryBatch?: typeof genModelV1ModelHistoryGeometryBatch;
   attributesAt?: typeof genModelV1ElementAttributesAt;
   resolveNodeTime?: typeof genModelV1NodeVersionsResolve;
   /** `/health`；只用来读 `model_cache.realtime_history.concurrency_limit`，缺了回 null */
@@ -136,8 +142,10 @@ const defaultApi: GenModelV1VersionApi = {
   historyQuery: genModelV1ModelHistoryQuery,
   historyDelete: genModelV1ModelHistoryDelete,
   historyManifest: genModelV1HistoryManifest,
+  historyLevel: genModelV1HistoryLevel,
   historyTree: genModelV1HistoryTree,
   historyGeometry: genModelV1ModelHistoryGeometry,
+  historyGeometryBatch: genModelV1ModelHistoryGeometryBatch,
   attributesAt: genModelV1ElementAttributesAt,
   resolveNodeTime: genModelV1NodeVersionsResolve,
   health: genModelV1Health,
@@ -350,6 +358,15 @@ function mapHistoryRows(unitRefno: string, rows: GeometryRows): Pick<ModelVersio
     entries,
     ownerByRefno: ownerMapFromHistoryRows([...rows.instances, ...rows.tubes]),
   };
+}
+
+function pinnedGeometry(body: HistoryGeometryBodyDto, dbnum: number, sesno: number, unitRefno: string, geometryKey: string): ModelVersionGeometry {
+  if (body.dbnum !== dbnum || body.sesno !== sesno || typeof body.unit_refno !== 'string'
+    || fromV1Refno(body.unit_refno) !== unitRefno || typeof geometryKey !== 'string' || !geometryKey
+    || !Array.isArray(body.instances) || !Array.isArray(body.tubes) || body.stats?.failed) {
+    throw new HistoryQueryError('INVALID_RESPONSE', { status: 200, message: '历史几何不完整或与所选版本不符' });
+  }
+  return { ...mapHistoryRows(unitRefno, body), geometryKey, release: releaseNothing };
 }
 
 function taskFailureMessage(task: TaskEntryDto): string {
@@ -903,26 +920,41 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
         message: 'model/history/geometry 的 200 回执缺 geometryKey',
       });
     }
-    if (options.manifestRevision && (body.dbnum !== req.dbnum || fromV1Refno(body.unit_refno) !== unitRefno
-      || !('sesno' in req) || body.sesno !== req.sesno || !Array.isArray(body.instances) || !Array.isArray(body.tubes) || body.stats?.failed)) {
-      throw new Error('历史几何不完整或与所选版本不符');
-    }
-    const mapped = mapHistoryRows(unitRefno, {
-      instances: Array.isArray(body.instances) ? body.instances : [],
-      tubes: Array.isArray(body.tubes) ? body.tubes : [],
-    });
+    if (options.manifestRevision && !('sesno' in req)) throw new Error('历史几何不完整或与所选版本不符');
+    const geometry = options.manifestRevision && 'sesno' in req
+      ? pinnedGeometry(body, req.dbnum, req.sesno, unitRefno, geometryKey)
+      : {
+        ...mapHistoryRows(unitRefno, {
+          instances: Array.isArray(body.instances) ? body.instances : [],
+          tubes: Array.isArray(body.tubes) ? body.tubes : [],
+        }),
+        geometryKey, release: releaseNothing,
+      };
     return {
       kind: 'ok',
       sesno: raw.sesno ?? body.sesno,
       sessionTime: raw.sessionTime ?? body.session_time ?? null,
       geometryKey,
-      geometry: {
-        ...mapped,
-        geometryKey,
-        // 实时路由没有快照要还
-        release: releaseNothing,
-      },
+      geometry,
     };
+  }
+
+  async function queryHistoryGeometryBatch(req: HistoryGeometryBatchRequest, signal: AbortSignal) {
+    const route = 'model/history/geometry/batch';
+    const raw = await callOrTranslate(route, () => api.historyGeometryBatch!(req, { signal }), signal);
+    signal.throwIfAborted();
+    if ((raw.status === 404 || raw.status === 405) && !raw.hasEnvelope) return null;
+    if (raw.status !== 200) throw toHistoryError(route, raw);
+    if (!Array.isArray(raw.items) || raw.items.length !== req.unitRefnos.length) {
+      throw new HistoryQueryError('INVALID_RESPONSE', { status: 200, message: '历史几何批量回执数量不符' });
+    }
+    const units = new Map<string, ModelVersionGeometry>();
+    for (const [i, body] of raw.items.entries()) {
+      const key = fromV1Refno(req.unitRefnos[i]!);
+      if (!body || units.has(key)) throw new HistoryQueryError('INVALID_RESPONSE', { status: 200, message: '历史几何单元缺失或重复' });
+      units.set(key, pinnedGeometry(body, req.dbnum, req.sesno, key, body.geometryKey));
+    }
+    return units;
   }
 
   /**
@@ -1035,6 +1067,70 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
     }
     return pin;
   }
+
+  const historyLevel: NonNullable<ModelVersionSource['historyLevel']> = async (req, signal) => {
+    if (!api.historyLevel) return null;
+    const { dbnum, refno } = req;
+    let sesno = req.sesno;
+    const parent = req.parentRefno ?? refno;
+    if (req.parentRefno && (!req.revision || !sesno)) throw new Error('展开历史子级需要来源版本');
+    const nodes: HistoryTree['nodes'] = [];
+    const seen = new Set([refno, parent]);
+    const pinned = new Map<number, string>();
+    let revision = req.revision;
+    let previous: number | null | undefined;
+    let total: number | undefined;
+    for (let offset = 0; ; ) {
+      signal.throwIfAborted();
+      const page = await api.historyLevel({ ...req, sesno, revision, offset }, { signal, timeoutMs: 30_000 }).catch(error => {
+        if (!offset && !req.parentRefno && isMissingRoute(error)) return null;
+        throw error;
+      });
+      signal.throwIfAborted();
+      if (!page) return null;
+      revision ??= page.revision;
+      sesno ??= page.sesno;
+      if (!Number.isSafeInteger(sesno) || sesno < 1) throw new Error('历史保存号无效');
+      total ??= page.total_children;
+      if (previous === undefined) previous = page.previous;
+      const next = page.next_offset;
+      if (!revision || page.revision !== revision || page.sesno !== sesno || page.dbnum !== dbnum
+        || fromV1Refno(page.refno) !== refno || fromV1Refno(page.parent_refno) !== parent
+        || page.offset !== offset || !Number.isSafeInteger(total) || total < 0 || total >= 200_000
+        || page.total_children !== total || page.previous !== previous
+        || (previous !== null && (!Number.isSafeInteger(previous) || previous <= 0 || previous >= sesno))
+        || (next !== null && (!Number.isSafeInteger(next) || next <= offset || next >= total))
+        || page.children.length !== (next ?? total) - offset || page.children.length > 256
+        || fromV1Refno(page.root.refno) !== refno || page.root.parent !== null || page.root.source_dbnum !== undefined) {
+        throw new Error('历史子级的范围、保存或分页不一致');
+      }
+      const convert = (row: typeof page.root) => {
+        const sourcePin = sessionPin(row.source_dbnum, page.sources);
+        if (sourcePin) {
+          const token = sourcePin.revision + '/' + sourcePin.sesno;
+          if (pinned.has(sourcePin.dbnum) && pinned.get(sourcePin.dbnum) !== token) throw new Error('跨库保存已改变');
+          pinned.set(sourcePin.dbnum, token);
+        }
+        const id = fromV1Refno(row.refno);
+        const unit = row.unit === null ? null : fromV1Refno(row.unit);
+        if (!/^\d+_\d+$/.test(id) || (unit !== null && !/^\d+_\d+$/.test(unit))
+          || typeof row.has_children !== 'boolean') throw new Error('历史子级记录不完整');
+        return { refno: id, name: row.name, noun: row.noun, unit, hasChildren: row.has_children,
+          parent: row.parent === null ? null : fromV1Refno(row.parent), ...(sourcePin && { sourcePin }) };
+      };
+      const root = convert(page.root);
+      if (!offset) nodes.push(root);
+      else if (JSON.stringify(nodes[0]) !== JSON.stringify(root)) throw new Error('历史根节点版本变化');
+      for (const raw of page.children) {
+        const node = convert(raw);
+        if (node.parent !== parent || seen.has(node.refno)) throw new Error('历史子级重复或跨越父级');
+        nodes.push(node);
+        seen.add(node.refno);
+      }
+      if (next === null) return { dbnum, refno, sesno, revision, previous, nodes, changes: [], preview: true };
+      offset = next;
+    }
+  };
 
   async function historyTree(req: HistoryTreeRequest, signal: AbortSignal, parentRefno?: string): Promise<HistoryTree> {
     const fetchTree = api.historyTree ?? genModelV1HistoryTree;
@@ -1177,6 +1273,7 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
 
   return {
     historyManifest,
+    ...(api.historyLevel && { historyLevel }),
     historyTree,
     historyChildren: async (req, parent, signal) => (await historyTree(req, signal, parent)).nodes,
     listVersions,
@@ -1188,6 +1285,7 @@ export function createGenModelV1ModelVersionSource(api: GenModelV1VersionApi = d
     listNodeVersions,
     diffSummary,
     queryHistoryGeometry,
+    ...(api.historyGeometryBatch && { queryHistoryGeometryBatch }),
     attributesAtSesno,
     resolveNodeTime,
     readRealtimeLimit,

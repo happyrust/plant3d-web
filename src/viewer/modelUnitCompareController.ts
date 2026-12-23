@@ -182,6 +182,7 @@ export type ModelUnitCompareBrowseApi = {
   /** 进入浏览：只隐藏环境中这些单元，装一层空图层，相机等第一帧再对 */
   browseEnter(ctx: { dbnum: number; unitRefnos: string[]; focusRefno?: string | null }): void;
   /** 显示一帧；按单元比 `geometryKey`，相同只改角标（3.8）。`diffRows` = 单钉着色时的四态行 */
+  browsePreview?(frame: BrowseFrameDetail, signal: AbortSignal): Promise<boolean>;
   browseShow(frame: BrowseFrameDetail, opts?: { diffRows?: ModelUnitGeometryDiff[]; replaySignal?: AbortSignal }): Promise<void | false | { failures: string[] }>;
   /** 游标请求进行中：角标「正在加载 sesno N」，图层不动（3.3） */
   browsePending(sesno: number): void;
@@ -276,7 +277,11 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
   let flashTimer: ReturnType<typeof setTimeout> | undefined;
   // Retain only the immediately preceding compiled layer for reverse seeks.
   // Its frame identity is local to a single playback run (including its source revision).
-  let standby: { layer: DTXLayer; sesno: number } | null = null;
+  let standby: { layer: DTXLayer; sesno: number; revision?: string; units: Map<string, string | null> } | null = null;
+  let previewBatch: {
+    layer: DTXLayer; signal: AbortSignal; sesno: number; revision?: string;
+    ids: Set<string>; units: Set<string>; attached: boolean; stop: () => void;
+  } | null = null;
 
   function savePlaybackCamera() {
     const viewer = host.viewer();
@@ -396,6 +401,56 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     host.requestRender();
   }
 
+  // A progressive layer belongs to exactly one initial seek. It is never
+  // advertised as installed before every batch and the hierarchy validate.
+  async function browsePreview(frame: BrowseFrameDetail, signal: AbortSignal): Promise<boolean> {
+    const viewer = host.viewer();
+    const primary = host.primaryLayer();
+    if (!viewer || !primary || !browseLayer || displayedFrame || frame.dbnum !== browseDbnum || signal.aborted) return false;
+    if (previewBatch && previewBatch.signal !== signal) previewBatch.stop();
+    if (!previewBatch) {
+      const layer = host.createLayer(viewer, primary, true);
+      const stop = () => {
+        signal.removeEventListener('abort', stop);
+        if (previewBatch?.layer !== layer) return;
+        previewBatch = null;
+        disposeLayer(layer);
+        host.requestRender();
+      };
+      previewBatch = { layer, signal, sesno: frame.sesno, revision: frame.manifestRevision,
+        ids: new Set(), units: new Set(), attached: false, stop };
+      signal.addEventListener('abort', stop, { once: true });
+    }
+    const pending = previewBatch;
+    if (pending.sesno !== frame.sesno || pending.revision !== frame.manifestRevision) return false;
+    const entries: ModelUnitVersionSide['entries'] = new Map();
+    for (const unit of frame.units) {
+      if (pending.units.has(unit.unitRefno)) throw new Error('历史预览单元重复');
+      pending.units.add(unit.unitRefno);
+      for (const [id, instances] of unit.entries) {
+        if (pending.ids.has(id)) throw new Error('历史预览构件归属重复');
+        pending.ids.add(id);
+        entries.set(id, instances);
+      }
+    }
+    if (!entries.size) return true;
+    const result = await host.loadInstances(pending.layer, frame.dbnum, [...entries.keys()], {
+      instanceEntriesByRefno: entries, isolated: true, includeOwnedTubings: false,
+      objectIdPrefix: 'unit-browse:replay', signal,
+    });
+    if (signal.aborted || previewBatch !== pending || result.cancelled) return false;
+    checkMissing(result, '历史预览');
+    if (!result.loadedObjects) throw new Error('没有装入可显示的历史几何');
+    if (!pending.attached) {
+      host.attachLayer(pending.layer, viewer);
+      pending.attached = true;
+      const box = pending.layer.getBoundingBox();
+      if (usableBounds(box)) flyToComparisonBox(viewer, box, false, true);
+    }
+    host.requestRender();
+    return true;
+  }
+
   // Stage a complete scene outside the render loop. Cancellation and missing meshes
   // discard only the candidate. The previous frame remains visible until commit.
   async function showReplayFrame(frame: BrowseFrameDetail, signal: AbortSignal, rows: ModelUnitGeometryDiff[]) {
@@ -408,9 +463,15 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     const changed = !displayedFrame || next.size !== browseInstalled.size ||
       frame.units.some(u => !u.geometryKey || browseInstalled.get(u.unitRefno) !== u.geometryKey);
     let layer = old;
-    const cached = changed && standby?.sesno === frame.sesno ? standby.layer : null;
+    const cached = changed && standby?.sesno === frame.sesno && standby.revision === frame.manifestRevision
+      && next.size === standby.units.size && frame.units.every(u => !!u.geometryKey && standby?.units.get(u.unitRefno) === u.geometryKey)
+      ? standby.layer : null;
+    const staged = previewBatch?.signal === signal && previewBatch.sesno === frame.sesno
+      && previewBatch.revision === frame.manifestRevision && previewBatch.units.size === frame.units.length
+      && frame.units.every(u => previewBatch?.units.has(u.unitRefno)) ? previewBatch : null;
+    if (previewBatch && !staged) previewBatch.stop();
     if (changed && (cached || !displayedFrame || !applyReplayTransforms(old, displayedFrame, frame))) {
-      const candidate = cached ?? host.createLayer(viewer, primary, true);
+      const candidate = staged?.layer ?? cached ?? host.createLayer(viewer, primary, true);
       let committed = false;
       try {
         const entries: ModelUnitVersionSide['entries'] = new Map();
@@ -420,7 +481,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
             entries.set(id, instances);
           }
         }
-        if (entries.size && !cached) {
+        if (entries.size && !cached && !staged) {
           const result = await host.loadInstances(candidate, frame.dbnum, [...entries.keys()], {
             instanceEntriesByRefno: entries, isolated: true, includeOwnedTubings: false,
             objectIdPrefix: 'unit-browse:replay', signal,
@@ -430,7 +491,11 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
           if (!result.loadedObjects) throw new Error('没有装入可显示的历史几何');
         }
         if (signal.aborted || run !== browseRun || browseLayer !== old) return false;
-        host.attachLayer(candidate, viewer);
+        if (!staged?.attached) host.attachLayer(candidate, viewer);
+        if (staged) {
+          signal.removeEventListener('abort', staged.stop);
+          previewBatch = null;
+        }
         if (standby && standby.layer !== candidate) disposeLayer(standby.layer);
         standby = null;
         layer = candidate;
@@ -441,7 +506,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
           for (const [id, color] of browseColors) old.setObjectMaterial(id, { color });
           old.removeFromScene();
           host.forgetLayer(old);
-          standby = { layer: old, sesno: displayedFrame.sesno };
+          standby = { layer: old, sesno: displayedFrame.sesno, revision: displayedFrame.manifestRevision, units: browseInstalled };
         } else disposeLayer(old);
         browseColors.clear();
         const box = candidate.getBoundingBox();
@@ -450,7 +515,8 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
           browseFitted = true;
         }
       } finally {
-        if (!committed && !cached) disposeLayer(candidate);
+        if (!committed && staged) staged.stop();
+        else if (!committed && !cached) disposeLayer(candidate);
       }
     }
     clearTimeout(flashTimer);
@@ -740,6 +806,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
 
   /** 退出浏览：卸图层、恢复环境显隐、相机回原位、清角标（Requirement 3.14） */
   function browseExit(): void {
+    previewBatch?.stop();
     clearTimeout(flashTimer);
     if (standby) disposeLayer(standby.layer);
     standby = null;
@@ -1528,6 +1595,7 @@ export function createModelUnitCompareController(host: ModelUnitCompareHost): Mo
     isolatePlayback,
     savePlaybackCamera,
     browseEnter,
+    browsePreview,
     browseShow,
     browsePending,
     browseMissing,

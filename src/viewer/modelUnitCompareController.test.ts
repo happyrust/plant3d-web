@@ -946,6 +946,29 @@ describe('modelUnitCompareController', () => {
     expect(h.controller.browse.value.sesno).toBe(12);
   });
 
+  it('渐进预览取消时释放临时图层，完整提交不重复装载', async () => {
+    const h = current = harness();
+    const frame = browseFrame(10, 'g:preview');
+    h.controller.browseEnter({ dbnum: frame.dbnum, unitRefnos: [] });
+    const abort = new AbortController();
+    expect(await h.controller.browsePreview!(frame, abort.signal)).toBe(true);
+    expect(h.controller.browse.value.sesno).toBeNull();
+    const discarded = h.created.at(-1)!;
+    abort.abort();
+    expect(h.forgotten).toContain(discarded);
+    expect(h.controller.browse.value.sesno).toBeNull();
+    const final = new AbortController();
+    expect(await h.controller.browsePreview!(frame, final.signal)).toBe(true);
+    const installed = h.created.at(-1)!;
+    await h.controller.browseShow(frame, { replaySignal: final.signal });
+    expect(h.controller.browse.value.sesno).toBe(10);
+    expect(h.host.loadInstances).toHaveBeenCalledTimes(2);
+    final.abort();
+    expect(h.forgotten).not.toContain(installed);
+    h.controller.browseExit();
+    expect(h.forgotten).toContain(installed);
+  });
+
   it('browseShow：geometryKey 相同不重装几何，只改角标（R3.8）', async () => {
     const h = current = harness();
     h.controller.browseEnter({ dbnum: 8000, unitRefnos: ['1_1'] });

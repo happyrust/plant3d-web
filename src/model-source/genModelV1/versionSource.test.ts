@@ -12,6 +12,7 @@ import type { HistoryGeometryQueryOptions, ModelVersion } from '@/model-source/p
 
 import {
   GenModelV1ApiError,
+  genModelV1ModelHistoryGeometryBatch,
   unpackRefno,
   type AttributeDiffResponse,
   type AttributeHistoryResponse,
@@ -911,6 +912,59 @@ function errorRaw(status: number, code: string | null, extra: Partial<HistoryGeo
 }
 
 const geometryOpts: HistoryGeometryQueryOptions = { signal: new AbortController().signal };
+
+describe('同一保存的批量历史几何', () => {
+  const request = { dbnum: 7997, sesno: 66, revision: 'rev-66', unitRefnos: ['24381_145018', '24381_145019'] };
+  const first = geometryRaw().body!;
+  const second = { ...first, unit_refno: '24381_145019', instances: [], geometryKey: 'g:other' };
+
+  function fixture(payload: unknown, status = 200) {
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, _opts?: RequestInit) =>
+      new Response(JSON.stringify(payload), { status, headers: { 'Retry-After': '2' } }));
+    const source = createGenModelV1ModelVersionSource(api({
+      historyGeometryBatch: (req, opts) => genModelV1ModelHistoryGeometryBatch(req, {
+        ...opts, fetchImpl, baseUrl: 'https://example.test',
+      }),
+    }));
+    return { fetchImpl, load: () => source.queryHistoryGeometryBatch!(request, geometryOpts.signal) };
+  }
+
+  it('请求只传一份来源版本，按各自单元映射几何并保留空单元', async () => {
+    const { load, fetchImpl } = fixture({ items: [first, second] });
+    const units = await load();
+    const [url, options] = fetchImpl.mock.calls[0]!;
+    expect(url).toBe('https://example.test/api/v1/model/history/geometry/batch');
+    expect(options).toMatchObject({ method: 'POST', cache: 'no-store' });
+    expect(JSON.parse(String(options?.body))).toEqual({
+      dbnum: 7997, sesno: 66, manifest_revision: 'rev-66', unit_refnos: ['24381/145018', '24381/145019'],
+    });
+    expect(units?.get('24381_145018')?.refnos).toEqual(['24381_145020']);
+    expect(units?.get('24381_145019')).toMatchObject({ geometryKey: 'g:other', refnos: [] });
+  });
+
+  it.each([404, 405])('仅无业务错误码的 %i 表示不支持批量读取', async status => {
+    await expect(fixture(null, status).load()).resolves.toBeNull();
+    await expect(fixture({ message: 'not found' }, status).load()).resolves.toBeNull();
+  });
+
+  it.each([[404, 'UNIT_NOT_PRESENT'], [409, 'SOURCE_CHANGED'], [503, 'HISTORY_BUSY']] as const)(
+    '保留 %i 业务错误 %s 和重试时间', async (status, code) => {
+      await expect(fixture({ code }, status).load()).rejects.toMatchObject({ code, status, retryAfterMs: 2000 });
+    });
+
+  it('其他状态码不能触发回退', async () => {
+    await expect(fixture(null, 501).load()).rejects.toBeInstanceOf(Error);
+  });
+
+  it.each([
+    [first], [first, first], [second, first], [first, null], [first, second, second],
+    [first, { ...second, dbnum: 7998 }], [first, { ...second, sesno: 65 }],
+    [first, { ...second, stats: { failed: 1 } }], [first, { ...second, geometryKey: '' }],
+    [first, { ...second, tubes: null }],
+  ])('拒绝缺项、重复、乱序、错版或不完整的批次 %#', async (...items) => {
+    await expect(fixture({ items }).load()).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+  });
+});
 
 describe('queryHistoryGeometry（spec §4.15.1）', () => {
   it('200：给出 geometryKey、sesno 与按 loadVersion 同一段映射装好的几何，release 是空操作', async () => {
