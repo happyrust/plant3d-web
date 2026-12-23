@@ -7,8 +7,18 @@ import { buildModelUnitCompareView, type LoadedModelUnitComparePair } from '@/ut
 import { compareModelUnitGeometry, geometrySnapshotsFromInstanceEntries } from '@/utils/modelUnitVersionCompare';
 import { retryOnBusy } from '@/utils/versionScrub/busyRetry';
 
-type Unit = HistoryManifest['units'][number] & { geometry: ModelVersionGeometry };
-export type ReplayFrame = { manifest: HistoryManifest; units: Map<string, Unit>; tree?: HistoryTree };
+type Unit = HistoryManifest['units'][number] & { geometry: ModelVersionGeometry; full?: ModelVersionGeometry };
+export type ReplayMetrics = {
+  sesno: number; baseSesno?: number; prefetch: boolean; manifestMs: number; treeMs: number; geometryMs: number;
+  requested: number; reused: number; notModified: number; manifestHit: boolean; frameHit: boolean;
+  result: 'loaded' | 'cancelled' | 'deferred' | 'failed' | 'displayed'; viewportMs?: number;
+  reasons?: Record<string, number>;
+};
+
+export function reportReplayMetrics(metrics: ReplayMetrics) {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('plant3d:history-replay-metrics', { detail: { ...metrics } }));
+}
+export type ReplayFrame = { manifest: HistoryManifest; units: Map<string, Unit>; tree?: HistoryTree; metrics?: ReplayMetrics };
 export type ReplayTarget = { dbnum: number; refno: string; leaf: boolean; withinUnit?: boolean; selfOnly?: boolean };
 export type ReplayChanges = { rows: ModelUnitGeometryDiff[]; added: number; modified: number; deleted: number };
 export type ReplayProgress = (loaded: number, total: number) => void;
@@ -46,42 +56,96 @@ export class ReplaySource {
   private limit?: Promise<number>;
   private cache = new Map<number, ReplayFrame>();
   private approved = false;
-  constructor(private readonly source: ModelVersionSource, private readonly target: ReplayTarget) {}
+  // A prefetch or a large-frame confirmation may stop after the manifest.
+  // Scope this hint to the exact displayed base, not just the target session.
+  private prepared?: { at: number; base?: number; manifest: HistoryManifest };
+  private generation = 0;
+  constructor(private readonly source: ModelVersionSource, private readonly target: ReplayTarget, revision?: string) { this.revision = revision; }
 
   get cached() { return this.cache.size; }
   confirm() { this.approved = true; }
-  clear() { this.cache.clear(); }
+  clear() { this.generation++; this.cache.clear(); this.prepared = undefined; }
 
   async load(sesno: number, base: ReplayFrame | null, signal: AbortSignal, progress: ReplayProgress,
     prefetch = false): Promise<ReplayFrame> {
+    const metrics: ReplayMetrics = {
+      sesno, baseSesno: base?.manifest.sesno, prefetch, manifestMs: 0, treeMs: 0, geometryMs: 0,
+      requested: 0, reused: 0, notModified: 0, manifestHit: false, frameHit: false, result: 'failed',
+    };
+    const run = this.generation;
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      signal.throwIfAborted();
+      const result = await this.readFrame(sesno, base, controller.signal, progress, metrics, run);
+      signal.throwIfAborted();
+      metrics.result = 'loaded';
+      return { ...result, metrics };
+    } catch (error) {
+      if (signal.aborted) metrics.result = 'cancelled';
+      else if (error instanceof ConfirmReplay || (prefetch && controller.signal.aborted === false && error instanceof DOMException && error.name === 'AbortError')) {
+        metrics.result = 'deferred';
+      }
+      cancel();
+      throw error;
+    } finally {
+      signal.removeEventListener('abort', cancel);
+      reportReplayMetrics(metrics);
+    }
+  }
+
+  private async readFrame(sesno: number, base: ReplayFrame | null, signal: AbortSignal, progress: ReplayProgress,
+    metrics: ReplayMetrics, run: number): Promise<ReplayFrame> {
+    const { prefetch } = metrics;
     const { source, target } = this;
     if (!source.historyManifest || !source.queryHistoryGeometry) throw new Error('当前服务不支持完整历史回放，请升级模型服务');
     const { dbnum, refno } = target;
     signal.throwIfAborted();
+    if (base && (base.manifest.dbnum !== dbnum || base.manifest.refno !== refno
+      || (this.revision && base.manifest.revision !== this.revision))) throw new Error('历史帧的数据版本或范围已改变');
     const cached = this.cache.get(sesno);
-    if (cached) return cached;
-    const manifest = await source.historyManifest({
+    if (cached) {
+      metrics.frameHit = true;
+      metrics.reused = cached.units.size;
+      return cached;
+    }
+    const start = performance.now();
+    const ready = this.prepared;
+    metrics.manifestHit = ready?.at === sesno && ready.base === base?.manifest.sesno;
+    const manifest = metrics.manifestHit ? ready!.manifest : await source.historyManifest({
       dbnum, refno, sesno, baseSesno: base?.manifest.sesno, revision: this.revision,
     }, signal);
     signal.throwIfAborted();
-    this.revision ??= manifest.revision;
-    if (manifest.revision !== this.revision || manifest.sesno !== sesno || manifest.refno !== refno
-      || manifest.dbnum !== dbnum || (base && base.manifest.revision !== this.revision)) {
+    if (run !== this.generation) throw new DOMException('播放已结束', 'AbortError');
+    metrics.manifestMs = performance.now() - start;
+    metrics.reasons = manifest.reuseStats?.reasons;
+    if (!manifest.revision || (this.revision && manifest.revision !== this.revision) || manifest.sesno !== sesno || manifest.refno !== refno
+      || manifest.dbnum !== dbnum || (base && (base.manifest.revision !== manifest.revision
+        || base.manifest.refno !== refno || base.manifest.dbnum !== dbnum))) {
       throw new Error('数据版本已变化，请退出回放并重新查询');
     }
+    this.revision = manifest.revision;
     // An intermediate node in a delivery unit must exclude siblings even if
     // they share the same server-side geometry. Re-evaluate that subset per save.
     const withinUnit = target.leaf || target.withinUnit;
     const units = new Map<string, Unit>();
     const pending = manifest.units.filter(item => {
       const previous = base?.units.get(item.unitRefno);
-      if (withinUnit || !item.reuseBase || !previous || previous.owner !== item.owner || previous.noun !== item.noun) return true;
-      units.set(item.unitRefno, { ...item, geometry: previous.geometry });
+      if (item.sourcePin || previous?.sourcePin || !item.reuseBase || !previous || previous.owner !== item.owner || previous.noun !== item.noun) return true;
+      const geometry = withinUnit ? previous.full : previous.geometry;
+      if (!geometry) return true;
+      metrics.reused++;
+      units.set(item.unitRefno, { ...item, geometry });
       return false;
     });
-    if (prefetch && pending.length > 5) throw new DOMException('预取超出预算', 'AbortError');
     const threshold = Math.min(20, manifest.confirmThreshold ?? 20);
-    if (!this.approved && pending.length > threshold) throw new ConfirmReplay(pending.length);
+    if ((prefetch && pending.length > 5) || (!this.approved && pending.length > threshold)) {
+      this.prepared = { at: sesno, base: base?.manifest.sesno, manifest };
+      if (prefetch) throw new DOMException('预取超出预算', 'AbortError');
+      throw new ConfirmReplay(pending.length);
+    }
+    this.prepared = undefined;
     const report = () => { if (!signal.aborted) progress(units.size, manifest.units.length); };
     report();
     this.limit ??= Promise.resolve(source.readRealtimeLimit?.()).then(n => Math.max(1, Math.min(16, n || 4)));
@@ -92,15 +156,19 @@ export class ReplaySource {
         signal.throwIfAborted();
         const item = pending[index++]!;
         const { unitRefno } = item;
-        const previous = base?.units.get(unitRefno)?.geometry;
-        const response = await retryOnBusy(s => source.queryHistoryGeometry!({ dbnum, unitRefno, sesno }, {
-          signal: s, manifestRevision: manifest.revision, ifNoneMatch: previous?.geometryKey,
+        const old = base?.units.get(unitRefno);
+        const previous = item.sourcePin || old?.sourcePin ? undefined : withinUnit ? old?.full : old?.geometry;
+        const pin = item.sourcePin ?? manifest;
+        metrics.requested++;
+        const response = await retryOnBusy(s => source.queryHistoryGeometry!({ dbnum: pin.dbnum, unitRefno, sesno: pin.sesno }, {
+          signal: s, manifestRevision: pin.revision, ifNoneMatch: previous?.geometryKey,
         }), { signal, maxRetries: prefetch ? 0 : 3 }).catch(error => {
           signal.throwIfAborted();
           throw new Error(`单元 ${unitRefno} · ${error instanceof Error ? error.message : String(error)}`);
         });
         signal.throwIfAborted();
-        if (response.sesno !== sesno) throw new Error(`单元 ${unitRefno} 返回了错误会话`);
+        if (response.sesno !== pin.sesno) throw new Error(`单元 ${unitRefno} 返回了错误会话`);
+        if (response.kind === 'not-modified') metrics.notModified++;
         const geometry = response.kind === 'not-modified'
           ? previous?.geometryKey === response.geometryKey ? previous : null
           : response.geometry;
@@ -109,14 +177,30 @@ export class ReplaySource {
         report();
       }
     };
+    const begin = performance.now();
     const [hierarchy] = await Promise.all([
-      source.historyTree?.({ dbnum, refno, sesno, revision: manifest.revision }, signal),
-      ...Array.from({ length: width }, worker),
+      source.historyTree?.({ dbnum, refno, sesno, revision: manifest.revision,
+        ...(!withinUnit && !target.selfOnly && source.historyChildren && { lazy: true }) }, signal)
+        .finally(() => { metrics.treeMs = performance.now() - begin; }),
+      Promise.all(Array.from({ length: width }, worker))
+        .finally(() => { metrics.geometryMs = performance.now() - begin; }),
     ]);
+    if (run !== this.generation) throw new DOMException('播放已结束', 'AbortError');
     signal.throwIfAborted();
     if (hierarchy && (hierarchy.sesno !== sesno || hierarchy.revision !== manifest.revision
       || hierarchy.dbnum !== dbnum || hierarchy.refno !== refno || !!hierarchy.nodes.length !== manifest.exists)) {
       throw new Error('历史层级与目标会话不一致，请重新查询');
+    }
+    if (hierarchy) {
+      for (const node of hierarchy.nodes) {
+        if (!node.unit) continue;
+        const unit = units.get(node.unit);
+        if (!unit && node.sourcePin) throw new Error('历史树缺少对应的跨库单元');
+        if (unit && (node.sourcePin?.dbnum !== unit.sourcePin?.dbnum
+          || node.sourcePin?.sesno !== unit.sourcePin?.sesno || node.sourcePin?.revision !== unit.sourcePin?.revision)) {
+          throw new Error('历史树与几何使用了不同的跨库保存');
+        }
+      }
     }
     const tree = hierarchy && (target.selfOnly || target.leaf)
       ? { ...hierarchy, nodes: hierarchy.nodes.slice(0, 1), changes: hierarchy.changes.filter(c => c.refno === refno) }
@@ -124,12 +208,23 @@ export class ReplaySource {
     if (withinUnit) {
       if (!target.leaf && !tree) throw new Error('缺少历史层级，无法确定子树内的构件');
       const ids = new Set(tree?.nodes.map(n => n.refno) ?? [refno]);
-      for (const unit of units.values()) unit.geometry = restrictGeometry(unit.geometry, ids);
+      for (const unit of units.values()) {
+        unit.full = unit.geometry;
+        unit.geometry = restrictGeometry(unit.full, ids);
+      }
     }
     const frame = { manifest, units, tree };
     this.cache.set(sesno, frame);
     while (this.cache.size > 5) this.cache.delete(this.cache.keys().next().value!);
     return frame;
+  }
+
+  private attributes(frame: ReplayFrame, refno: string, signal?: AbortSignal) {
+    const member = frame.tree?.nodes.find(row => row.refno === refno);
+    const unit = frame.units.get(member?.unit ?? refno) ?? (member ? undefined
+      : [...frame.units.values()].find(entry => entry.geometry.entries.has(refno)));
+    const pin = member?.sourcePin ?? unit?.sourcePin ?? frame.manifest;
+    return readHistoryAttributes(this.source, { dbnum: pin.dbnum, refno, sesno: pin.sesno, manifestRevision: pin.revision }, signal);
   }
 
   detail(frame: ReplayFrame): BrowseFrameDetail {
@@ -140,7 +235,7 @@ export class ReplaySource {
       units: [...frame.units.values()].map(({ unitRefno, geometry }) => ({
         unitRefno, entries: geometry.entries, geometryKey: geometry.geometryKey ?? null,
       })),
-      attributesAt: (refno, signal) => readHistoryAttributes(this.source, { dbnum, refno, sesno, manifestRevision: frame.manifest.revision }, signal),
+      attributesAt: (refno, signal) => this.attributes(frame, refno, signal),
     };
   }
 
@@ -162,9 +257,7 @@ export class ReplaySource {
     if (!loaded.length) throw new Error('这两个会话均无可对比的历史单元');
     const view = buildModelUnitCompareView(loaded, {
       dbnum, container: { unitRefno: refno, unitNoun: noun },
-      attributesAt: (side, id, signal) => readHistoryAttributes(this.source, {
-        dbnum, refno: id, manifestRevision: a.manifest.revision, sesno: (side === 'before' ? a : b).manifest.sesno,
-      }, signal),
+      attributesAt: (side, id, signal) => this.attributes(side === 'before' ? a : b, id, signal),
     });
     view.detail.replay = true;
     view.detail.manifestRevision = a.manifest.revision;

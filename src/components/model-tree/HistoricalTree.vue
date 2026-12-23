@@ -9,10 +9,16 @@ import type { HistoryTree, HistoryTreeChange, HistoryTreeNode, ModelAttributeDif
 import { useSelectionStore } from '@/composables/useSelectionStore';
 import { modelVersionAttributesToUiAttr } from '@/model-source';
 import { readHistoryAttributes } from '@/utils/historyAttributes';
+import { changeLabels as labels, matchesRecord } from '@/utils/versionScrub/historyFilter';
 
 const props = defineProps<{ frame: HistoryTreeFrame }>();
 const selection = useSelectionStore();
 const tree = shallowRef<HistoryTree | null>(null);
+const loadingBranches = ref(new Set<string>());
+const branchError = ref('');
+let expandRequest: AbortController | undefined;
+const loadedParents = new Set<string>();
+let retryBranch: (() => void) | undefined;
 const query = ref('');
 const tab = ref<'tree' | 'changes'>('tree');
 const expanded = ref(new Set<string>());
@@ -24,9 +30,8 @@ const scroll = ref<HTMLElement>();
 const offset = ref(0);
 const rowSize = 32;
 const viewportHeight = ref(600);
-const labels: Record<HistoryTreeChange['kind'], string> = {
-  added: '新增', deleted: '删除', entered: '迁入', left: '迁出', reparented: '改挂', modified: '修改', metadata: '仅属性',
-};
+const kind = ref<HistoryTreeChange['kind'] | ''>('');
+const indexed = computed(() => new Map(props.frame.keys?.map(item => [item.refno, item])));
 const session = computed(() => props.frame.manifest.sesno);
 const selected = computed(() => selection.selectedRefno.value);
 const nodes = computed(() => new Map(tree.value?.nodes.map(node => [node.refno, node])));
@@ -42,7 +47,7 @@ const children = computed(() => {
 });
 const filter = computed(() => query.value.trim().toLowerCase().replace(/^=/, '').replace(/^(\d+)\//, '$1_'));
 function matches(item: { refno: string; noun: string; name: string | null }) {
-  return !filter.value || [item.refno, item.name, item.noun].some(v => v?.toLowerCase().includes(filter.value));
+  return matchesRecord(indexed.value.get(item.refno) ?? item, filter.value);
 }
 const rows = computed(() => {
   const keep = new Set<string>();
@@ -63,7 +68,7 @@ const rows = computed(() => {
     if (filter.value && !keep.has(node.refno)) continue;
     const list = children.value.get(node.refno);
     const open = !!filter.value || expanded.value.has(node.refno);
-    out.push({ node, depth, branch: !!list?.length, open });
+    out.push({ node, depth, branch: !!list?.length || !!node.hasChildren, open });
     if (list && open) {
       for (let i = list.length - 1; i >= 0; i--) pending.push({ node: list[i]!, depth: depth + 1 });
     }
@@ -75,7 +80,8 @@ const visible = computed(() => rows.value.slice(first.value, first.value + Math.
 const onlyMetadata = ref(false);
 const metadataCount = computed(() => tree.value?.changes.filter(c => c.kind === 'metadata').length ?? 0);
 const filteredChanges = computed(() => (tree.value?.changes ?? []).filter(change =>
-  (!onlyMetadata.value || change.kind === 'metadata') && matches(change)));
+  (!onlyMetadata.value || change.kind === 'metadata') && (!kind.value || kind.value === change.kind)
+    && matchesRecord(indexed.value.get(change.refno) ?? change, query.value)));
 const changeLimit = ref(60);
 let request: AbortController | undefined;
 let detailRequest: AbortController | undefined;
@@ -94,7 +100,7 @@ function scrollTop() {
   if (scroll.value) scroll.value.scrollTop = 0;
   changeLimit.value = 60;
 }
-watch([query, tab, onlyMetadata], () => {
+watch([query, tab, onlyMetadata, kind], () => {
   scrollTop();
   if (openChange.value && (tab.value !== 'changes' || !filteredChanges.value.some(c => c.refno === openChange.value))) clearDetails();
 });
@@ -107,19 +113,68 @@ watch(scroll, el => {
     observer.observe(el);
   }
 });
+async function fetchBranch(id?: string) {
+  const initial = tree.value;
+  const { source, manifest } = props.frame;
+  if (!initial?.totalNodes || !source.historyTree || !source.historyChildren || (id && loadedParents.has(id))) return;
+  const req = { dbnum: manifest.dbnum, refno: manifest.refno, sesno: manifest.sesno, revision: manifest.revision };
+  const signal = expandRequest?.signal;
+  if (!signal || signal.aborted || loadingBranches.value.has(id ?? '')) return;
+  loadingBranches.value.add(id ?? '');
+  branchError.value = '';
+  try {
+    if (!id) {
+      const complete = await source.historyTree(req, signal);
+      if (signal.aborted) return;
+      if (complete.nodes.length !== initial.totalNodes || complete.revision !== req.revision
+        || complete.sesno !== req.sesno || complete.refno !== req.refno || complete.dbnum !== req.dbnum) {
+        throw new Error('补全历史层级时数据版本已改变');
+      }
+      tree.value = complete;
+      await nextTick();
+      if (!signal.aborted) reveal(selected.value);
+      return;
+    }
+    const list = await source.historyChildren(req, id, signal);
+    const current = tree.value;
+    if (signal.aborted || !current?.totalNodes) return;
+    const known = new Map(current.nodes.map(node => [node.refno, node]));
+    const children = new Set<string>();
+    for (const row of list) {
+      const old = known.get(row.refno);
+      if (row.parent !== id || children.has(row.refno) || (old && old.parent !== id)) throw new Error('历史子节点与父级不一致');
+      children.add(row.refno);
+      known.set(row.refno, row);
+    }
+    if (known.size > current.totalNodes || current.nodes.some(n => n.parent === id && !children.has(n.refno))) {
+      throw new Error('历史子节点数量不一致');
+    }
+    loadedParents.add(id);
+    tree.value = { ...current, nodes: [...known.values()] };
+  } catch (cause) {
+    if (signal.aborted) return;
+    branchError.value = cause instanceof Error ? cause.message : '层级读取失败';
+    retryBranch = () => { void fetchBranch(id); };
+  } finally {
+    if (!signal.aborted) loadingBranches.value.delete(id ?? '');
+  }
+}
 function toggle(id: string) {
   if (expanded.value.has(id)) expanded.value.delete(id);
-  else expanded.value.add(id);
+  else { expanded.value.add(id); void fetchBranch(id); }
 }
-function pin(node: HistoryTreeNode) {
+watch([filter, tab], ([value, current]) => {
+  if (current === 'tree' && value) void fetchBranch();
+});
+function pin(node: HistoryTreeNode, label: '浏览' | 'A' = '浏览') {
   const { manifest, source } = props.frame;
-  const { dbnum, sesno } = manifest;
+  const { dbnum, sesno, revision } = node.sourcePin ?? manifest;
   const { refno } = node;
   pinned = refno;
   selection.setSelectedRefnoAtVersion(refno, {
-    sesno, dbnum, label: '浏览', manifestRevision: manifest.revision, unitRefno: node.unit ?? manifest.refno,
+    sesno, dbnum, label, manifestRevision: revision, unitRefno: node.unit ?? manifest.refno,
     load: async signal => modelVersionAttributesToUiAttr(refno,
-      await readHistoryAttributes(source, { dbnum, sesno, refno, manifestRevision: manifest.revision }, signal)),
+      await readHistoryAttributes(source, { dbnum, sesno, refno, manifestRevision: revision }, signal)),
   });
 }
 function select(node: HistoryTreeNode) {
@@ -147,11 +202,18 @@ function reveal(id: string | null) {
 }
 watch(selected, id => {
   if (id !== pinned) pinned = undefined;
+  if (id && !nodes.value.has(id) && tree.value?.totalNodes) void fetchBranch();
   reveal(id);
 });
 
 async function load() {
   request?.abort();
+  expandRequest?.abort();
+  expandRequest = new AbortController();
+  loadingBranches.value.clear();
+  loadedParents.clear();
+  branchError.value = '';
+  retryBranch = undefined;
   clearDetails();
   tree.value = null;
   error.value = '';
@@ -164,6 +226,8 @@ async function load() {
   if (firstFrame) {
     query.value = '';
     onlyMetadata.value = false;
+    kind.value = '';
+    tab.value = 'tree';
     pinned = undefined;
     expanded.value.clear();
     scrollTop();
@@ -177,7 +241,33 @@ async function load() {
     if (value.sesno !== sesno || value.revision !== revision || value.refno !== refno
       || value.dbnum !== dbnum || !!value.nodes.length !== manifest.exists) throw new Error('历史层级与已显示会话不一致');
     tree.value = value;
-    if (firstFrame && value.nodes.length <= 24) {
+    if (value.totalNodes) {
+      if (filter.value || props.frame.focus || (selected.value && !nodes.value.has(selected.value))) {
+        await fetchBranch();
+        if (controller.signal.aborted) return;
+      } else {
+        // A prefix may end in the middle of a child list. Query only
+        // expanded parents that are not known to be complete.
+        for (const parent of expanded.value) {
+          if (nodes.value.get(parent)?.hasChildren) void fetchBranch(parent);
+        }
+      }
+    }
+    if (props.frame.inspect) {
+      tab.value = 'changes';
+      query.value = '';
+      onlyMetadata.value = false;
+      kind.value = '';
+      scrollTop();
+    }
+    const focus = props.frame.focus;
+    if (focus && focus.sesno === sesno) {
+      tab.value = 'tree';
+      query.value = '';
+      const match = nodes.value.get(focus.refno) ?? nodes.value.get(focus.parent ?? '');
+      if (match) { pin(match, 'A'); reveal(match.refno); }
+    }
+    if (firstFrame && !value.totalNodes && value.nodes.length <= 24) {
       for (const node of value.nodes) expanded.value.add(node.refno);
     }
     const currentPin = selection.selectedVersionPin.value;
@@ -185,8 +275,8 @@ async function load() {
     const id = selected.value ?? pinned;
     if (id && (pinned === id || currentPin?.label === '浏览')) {
       const row = nodes.value.get(id);
-      if (!row) { pinned = undefined; selection.clearSelection(); }
-      else if (currentPin?.sesno !== sesno) pin(row);
+      if (!row && !tree.value?.totalNodes) { pinned = undefined; selection.clearSelection(); }
+      else if (row && currentPin?.sesno !== (row.sourcePin?.sesno ?? sesno)) pin(row);
     }
     await nextTick();
     if (controller.signal.aborted || !scroll.value) return;
@@ -201,7 +291,12 @@ async function load() {
   }
 }
 watch(() => props.frame, () => { void load(); }, { immediate: true, flush: 'sync' });
-onBeforeUnmount(() => { request?.abort(); detailRequest?.abort(); observer?.disconnect(); });
+onBeforeUnmount(() => {
+  request?.abort(); detailRequest?.abort(); expandRequest?.abort(); observer?.disconnect();
+  const own = selection.selectedVersionPin.value;
+  const expected = pinned ? nodes.value.get(pinned)?.sourcePin?.sesno ?? session.value : null;
+  if (pinned && selected.value === pinned && own?.sesno === expected && (own.label === '浏览' || own.label === 'A')) selection.clearSelection();
+});
 
 async function inspect(change: HistoryTreeChange) {
   props.frame.pause();
@@ -212,16 +307,25 @@ async function inspect(change: HistoryTreeChange) {
   openChange.value = change.refno;
   const row = nodes.value.get(change.refno);
   if (row) pin(row);
+  else if (tree.value?.totalNodes && !['deleted', 'left'].includes(change.kind)) {
+    pin({ ...change, parent: change.afterOwner, unit: null });
+  }
   else { pinned = undefined; selection.clearSelection(); }
   const controller = new AbortController();
   detailRequest = controller;
-  const { source, manifest: { dbnum, sesno } } = props.frame;
+  const { source, manifest } = props.frame;
+  const { dbnum, sesno, revision } = change.sourcePin ?? manifest;
+  const from = change.previousPin?.sesno ?? previous;
   try {
-    const result = await source.attributeDiff(dbnum, change.refno, previous, sesno, {
-      signal: controller.signal, manifestRevision: props.frame.manifest.revision,
+    if (from === sesno) {
+      detailError.value = '两侧对应同一次库内保存，只有范围归属发生变化';
+      return;
+    }
+    const result = await source.attributeDiff(dbnum, change.refno, from, sesno, {
+      signal: controller.signal, manifestRevision: revision,
     });
     if (controller.signal.aborted) return;
-    if (result.dbnum !== dbnum || result.refno !== change.refno || result.a !== previous || result.b !== sesno) {
+    if (result.dbnum !== dbnum || result.refno !== change.refno || result.a !== from || result.b !== sesno) {
       throw new Error('属性差异与所选会话不符');
     }
     details.value = result;
@@ -238,14 +342,18 @@ async function inspect(change: HistoryTreeChange) {
       <div class="title"><strong>历史模型树</strong><span>会话 {{ session }}</span></div>
       <div class="tabs">
         <button type="button" :aria-pressed="tab === 'tree'" @click="tab = 'tree'">
-          层级{{ tree ? ' ' + tree.nodes.length : '' }}
+          层级{{ tree ? ' ' + (tree.totalNodes ?? tree.nodes.length) : '' }}
         </button>
         <button type="button" data-testid="tree-changes" :aria-pressed="tab === 'changes'" @click="tab = 'changes'">
           本次变更{{ tree ? ' ' + tree.changes.length : '' }}
         </button>
       </div>
-      <label class="search"><Search :size="14" /><input v-model="query" type="search" placeholder="名称、类型或参考号" aria-label="搜索历史节点" /></label>
+      <label class="search"><Search :size="14" /><input v-model="query" type="search" placeholder="名称、类型、参考号或变更属性名" aria-label="搜索历史节点" /></label>
     </header>
+    <div v-if="branchError" class="empty" role="alert">
+      {{ branchError }}<button type="button" @click="retryBranch?.()">重试</button>
+    </div>
+    <div v-if="loadingBranches.size" class="pair" role="status">正在读取历史子节点…</div>
     <div v-if="error" class="empty" role="alert">
       {{ error }}<button type="button" @click="load">重试</button>
     </div>
@@ -264,8 +372,12 @@ async function inspect(change: HistoryTreeChange) {
                 <ChevronRight :size="14" :class="open ? 'open' : ''" />
               </button>
               <span v-else class="spacer" />
-              <button class="name" type="button" :title="[node.noun, node.name, node.refno].filter(Boolean).join(' · ')" @click="select(node)">
+              <button class="name" :data-testid="'history-select-' + node.refno" type="button" :title="[node.noun, node.name, node.refno].filter(Boolean).join(' · ')" @click="select(node)">
                 <small>{{ node.noun }}</small><span>{{ node.name || node.refno }}</span>
+              </button>
+              <button v-if="frame.drill && node.refno !== frame.manifest.refno" type="button" class="drill"
+                :data-testid="'history-drill-' + node.refno" :aria-label="'查看 ' + node.refno + ' 的完整历史'" @click="frame.drill(node)">
+                历史
               </button>
               <b v-if="changes.has(node.refno)" :class="changes.get(node.refno)?.kind">{{ labels[changes.get(node.refno)!.kind] }}</b>
             </div>
@@ -278,7 +390,11 @@ async function inspect(change: HistoryTreeChange) {
       <template v-else>
         <div class="pair">
           <span>会话 {{ tree.previous }} → {{ session }} · {{ filteredChanges.length }} 个节点</span>
-          <label><input v-model="onlyMetadata" type="checkbox" data-testid="history-metadata-only" />仅属性 {{ metadataCount }}</label>
+          <select v-model="kind" aria-label="筛选本次变更" @change="onlyMetadata = false">
+            <option value="">全部类型</option>
+            <option v-for="(label, key) in labels" :key="key" :value="key">{{ label }}</option>
+          </select>
+          <label><input v-model="onlyMetadata" type="checkbox" data-testid="history-metadata-only" @change="kind = ''" />仅属性 {{ metadataCount }}</label>
         </div>
         <p v-if="!filteredChanges.length" class="empty">{{ filter || onlyMetadata ? '没有匹配变更' : '本次保存没有直接修改子树记录' }}</p>
         <div v-for="change in filteredChanges.slice(0, changeLimit)" :key="change.refno" class="change">
@@ -288,7 +404,15 @@ async function inspect(change: HistoryTreeChange) {
           </button>
           <div v-if="openChange === change.refno" class="detail" data-testid="history-change-detail">
             <p v-if="change.beforeOwner !== change.afterOwner">所属节点 {{ change.beforeOwner ?? '无' }} → {{ change.afterOwner ?? '无' }}</p>
-            <p v-if="detailError" role="alert">{{ detailError }}</p>
+            <button v-if="frame.previousSide && tree.previous && ['deleted', 'left'].includes(change.kind)"
+              type="button" class="drill" data-testid="history-previous-side"
+              @click="frame.previousSide(tree.previous, change.refno, change.beforeOwner)">
+              回到会话 {{ tree.previous }}，定位 A 侧
+            </button>
+            <p v-if="detailError" role="alert">
+              {{ detailError }}
+              <button type="button" @click="clearDetails(); inspect(change)">重试</button>
+            </p>
             <p v-else-if="!details">正在读取属性…</p>
             <template v-else>
               <p v-if="details.attributesUnavailable">{{ details.attributesUnavailable }}</p>
@@ -332,6 +456,8 @@ button:focus-visible,input:focus-visible { outline:2px solid #2184db; outline-of
 .node.selected,.change button[aria-expanded=true] { background:#deefff; }
 .toggle,.spacer { width:19px; flex:none; display:flex; justify-content:center; padding:0; }
 .toggle { height:28px; }
+.drill,.change button.drill { color:#1264ac; padding:4px 6px; flex:none; }
+.pair select { border:1px solid #cfdce5; padding:3px; border-radius:4px; background:#fff; }
 .open { transform:rotate(90deg); }
 .name { min-height:30px; flex:1; text-align:left; padding:0; }
 .name span,.change button span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

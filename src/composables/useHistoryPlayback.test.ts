@@ -20,7 +20,7 @@ function playback() {
     isolatePlayback: () => restore } as unknown as VersionBrowseApi;
   const player = useHistoryPlayback({ source, scrubber, viewer: () => viewer, closeCompare: vi.fn(), showCompare: vi.fn() });
   const open = () => player.enter({ refno: '1_1', dbnum: 8000, leaf: false }, 'SITE');
-  return { player, cursor, resolve, open, show, restore };
+  return { player, cursor, resolve, open, show, restore, source, scrubber };
 }
 describe('会话回放时序', () => {
   it('慢帧不能覆盖快速拖动的目标，退出释放环境', async () => {
@@ -63,5 +63,41 @@ describe('会话回放时序', () => {
       expect(h.player.playing.value).toBe(false);
       expect(h.show).toHaveBeenCalledTimes(6);
     } finally { h.player.exit(); vi.useRealTimers(); }
+  });
+});
+
+describe('从父级下钻后返回', () => {
+  it('恢复筛选、播放位置、A/B 并拒绝迟到的范围请求', async () => {
+    const h = playback();
+    const pins = { a: 5 as number | null, b: 20 as number | null };
+    h.scrubber.pins = computed(() => pins);
+    h.scrubber.clearPins = () => { pins.a = pins.b = null; };
+    h.scrubber.dragPin = (side, value) => { pins[side] = value; };
+    const node = { refno: '1_2', parent: '1_1', name: null, noun: 'BRAN', unit: '1_2' };
+    const table = { refno: node.refno, dbnum: 8000, unitRefno: node.unit, versions: [{ sesno: 2, impact: 'delivery' }, { sesno: 9, impact: 'mesh' }] };
+    const list = vi.fn().mockResolvedValue(table);
+    h.source.listNodeVersions = list;
+    h.open();
+    await vi.waitFor(() => expect(h.player.displayed.value?.manifest.sesno).toBe(5));
+    h.player.filter.value = { kind: 'metadata', text: 'UDA' };
+    await h.player.drill(node);
+    await vi.waitFor(() => expect(h.player.displayed.value?.manifest.sesno).toBe(2));
+    expect(h.player.versions.value).toHaveLength(2);
+    expect(pins).toEqual({ a: null, b: null });
+    h.player.back();
+    await vi.waitFor(() => expect(h.player.displayed.value?.manifest.refno).toBe('1_1'));
+    expect(h.cursor.value).toBe(5);
+    expect(pins).toEqual({ a: 5, b: 20 });
+    expect(h.player.filter.value).toEqual({ kind: 'metadata', text: 'UDA' });
+    expect(h.player.versions.value).toHaveLength(4);
+    let complete!: (value: typeof table) => void;
+    list.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    const late = h.player.drill(node);
+    h.player.exit();
+    complete(table);
+    await late;
+    expect(h.player.canReturn.value).toBe(false);
+    expect(h.player.displayed.value).toBeNull();
+    expect(h.player.active.value).toBe(false);
   });
 });
