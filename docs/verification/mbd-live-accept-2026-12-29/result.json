@@ -1,0 +1,182 @@
+{
+  "refno": "24381_145018",
+  "steps": {
+    "1-panel-open": {
+      "mbdRecords": 106,
+      "byKind": {
+        "slope_mark": 7,
+        "aid_line": 21,
+        "linear_dim": 19,
+        "label": 34,
+        "weld_mark": 22,
+        "aid_text": 3
+      },
+      "drawn": 0,
+      "hidden": {
+        "pipe-far": 106
+      },
+      "layoutCount": 106,
+      "focus": {
+        "mode": "far",
+        "subject": null,
+        "selected": null,
+        "reason": "distance",
+        "source": "auto",
+        "scale": 0,
+        "changes": 0
+      },
+      "pipeSubjects": [
+        "24381_145018"
+      ],
+      "lodHiddenText": "LOD 隐藏 106 条（atta 远景 0 / 短段 0 / 收纳标牌 0 / 相压 0 / 细节 0 / 视距与聚焦 106）",
+      "kindFilterText": "MBD 图元类别（已载入 106 条） 只看长度 全部 长度尺寸安装角坡度焊缝位号标签引线辅助线辅助弧辅助圆辅助点辅助文字分级显示（LOD） LOD 隐藏 106 条（atta 远景 0 / 短段 0 / 收纳标牌 0 / 相压 0 / 细节 0 / 视距与聚焦 106） 三维标注呈现（尺寸线外移 / 数字在线上方 / 实心箭头 / 标签卡片带引线）开"
+    },
+    "2-far-focus": {
+      "mbdRecords": 106,
+      "byKind": {
+        "slope_mark": 7,
+        "aid_line": 21,
+        "linear_dim": 19,
+        "label": 34,
+        "weld_mark": 22,
+        "aid_text": 3
+      },
+      "drawn": 0,
+      "hidden": {
+        "pipe-far": 106
+      },
+      "layoutCount": 106,
+      "focus": {
+        "mode": "far",
+        "subject": null,
+        "selected": null,
+        "reason": "distance",
+        "source": "auto",
+        "scale": 0,
+        "changes": 0
+      },
+      "pipeSubjects": [
+        "24381_145018"
+      ],
+      "lodHiddenText": "LOD 隐藏 106 条（atta 远景 0 / 短段 0 / 收纳标牌 0 / 相压 0 / 细节 0 / 视距与聚焦 106）",
+      "kindFilterText": "MBD 图元类别（已载入 106 条） 只看长度 全部 长度尺寸安装角坡度焊缝位号标签引线辅助线辅助弧辅助圆辅助点辅助文字分级显示（LOD） LOD 隐藏 106 条（atta 远景 0 / 短段 0 / 收纳标牌 0 / 相压 0 / 细节 0 / 视距与聚焦 106） 三维标注呈现（尺寸线外移 / 数字在线上方 / 实心箭头 / 标签卡片带引线）开",
+      "focusText": "远景已隐藏标注，放大或从明细定位"
+    },
+    "3-item-label": "坡度 slope 0.4% 直段 0 · Head~24381_145019 放大查看 点击定位",
+    "3-located": {
+      "mbdRecords": 106,
+      "byKind": {
+        "slope_mark": 7,
+        "aid_line": 21,
+        "linear_dim": 19,
+        "label": 34,
+        "weld_mark": 22,
+        "aid_text": 3
+      },
+      "drawn": 3,
+      "hidden": {
+        "pipe-single": 51,
+        "pipe-outside": 52
+      },
+      "layoutCount": 106,
+      "focus": {
+        "mode": "segment",
+        "subject": "24381_145018",
+        "selected": "24381_145018:isoline:0:slope:mark:Head~24381_145019",
+        "source": "picked",
+        "scale": 946.9924455535496,
+        "changes": 1
+      },
+      "pipeSubjects": [
+        "24381_145018"
+      ],
+      "lodHiddenText": "LOD 隐藏 103 条（atta 远景 0 / 短段 0 / 收纳标牌 0 / 相压 0 / 细节 0 / 视距与聚焦 103）",
+      "kindFilterText": "MBD 图元类别（已载入 106 条） 只看长度 全部 长度尺寸安装角坡度焊缝位号标签引线辅助线辅助弧辅助圆辅助点辅助文字分级显示（LOD） LOD 隐藏 103 条（atta 远景 0 / 短段 0 / 收纳标牌 0 / 相压 0 / 细节 0 / 视距与聚焦 103） 三维标注呈现（尺寸线外移 / 数字在线上方 / 实心箭头 / 标签卡片带引线）开"
+    },
+    "4-lod-off": {
+      "mbdRecords": 106,
+      "byKind": {
+        "slope_mark": 7,
+        "aid_line": 21,
+        "linear_dim": 19,
+        "label": 34,
+        "weld_mark": 22,
+        "aid_text": 3
+      },
+      "drawn": 103,
+      "hidden": {
+        "overlap": 3
+      },
+      "layoutCount": 106,
+      "focus": null,
+      "pipeSubjects": [
+        "24381_145018"
+      ],
+      "lodHiddenText": "已关闭，每条尺寸照常出图",
+      "kindFilterText": "MBD 图元类别（已载入 106 条） 只看长度 全部 长度尺寸安装角坡度焊缝位号标签引线辅助线辅助弧辅助圆辅助点辅助文字分级显示（LOD）已关闭，每条尺寸照常出图三维标注呈现（尺寸线外移 / 数字在线上方 / 实心箭头 / 标签卡片带引线）开",
+      "url": "http://127.0.0.1:4180/review/3d-view?form_id=accept&user_token=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJwcm9qZWN0X2lkIjoiQXZldmFNYXJpbmVTYW1wbGUiLCJ1c2VyX2lkIjoiSkgiLCJ1c2VyX25hbWUiOiJKSCIsInJvbGUiOiJqZCIsImV4cCI6MTc5ODU2NDQ5MSwiaWF0IjoxNzk4NDc4MDkxfQ.dV-JNbK_wiwrHEIKZM6qbKZTAk7QH5ofLyg6bEwAmPA&output_project=AvevaMarineSample&mbd_refno=24381_145018&mbd_lod=0"
+    },
+    "5-kind-linear": {
+      "mbdRecords": 19,
+      "byKind": {
+        "linear_dim": 19
+      },
+      "drawn": 16,
+      "hidden": {
+        "overlap": 3
+      },
+      "layoutCount": 19,
+      "focus": null,
+      "pipeSubjects": [
+        "24381_145018"
+      ],
+      "lodHiddenText": "已关闭，每条尺寸照常出图",
+      "kindFilterText": "MBD 图元类别（已载入 19 条） 只看长度 全部 长度尺寸安装角坡度焊缝位号标签引线辅助线辅助弧辅助圆辅助点辅助文字分级显示（LOD）已关闭，每条尺寸照常出图三维标注呈现（尺寸线外移 / 数字在线上方 / 实心箭头 / 标签卡片带引线）开",
+      "url": "http://127.0.0.1:4180/review/3d-view?form_id=accept&user_token=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJwcm9qZWN0X2lkIjoiQXZldmFNYXJpbmVTYW1wbGUiLCJ1c2VyX2lkIjoiSkgiLCJ1c2VyX25hbWUiOiJKSCIsInJvbGUiOiJqZCIsImV4cCI6MTc5ODU2NDQ5MSwiaWF0IjoxNzk4NDc4MDkxfQ.dV-JNbK_wiwrHEIKZM6qbKZTAk7QH5ofLyg6bEwAmPA&output_project=AvevaMarineSample&mbd_refno=24381_145018&mbd_lod=0&mbd_kinds=linear_dim"
+    },
+    "6-kind-all": {
+      "mbdRecords": 106,
+      "byKind": {
+        "slope_mark": 7,
+        "aid_line": 21,
+        "linear_dim": 19,
+        "label": 34,
+        "weld_mark": 22,
+        "aid_text": 3
+      },
+      "drawn": 103,
+      "hidden": {
+        "overlap": 3
+      },
+      "layoutCount": 106,
+      "focus": null,
+      "pipeSubjects": [
+        "24381_145018"
+      ],
+      "lodHiddenText": "已关闭，每条尺寸照常出图",
+      "kindFilterText": "MBD 图元类别（已载入 106 条） 只看长度 全部 长度尺寸安装角坡度焊缝位号标签引线辅助线辅助弧辅助圆辅助点辅助文字分级显示（LOD）已关闭，每条尺寸照常出图三维标注呈现（尺寸线外移 / 数字在线上方 / 实心箭头 / 标签卡片带引线）开"
+    },
+    "7-diagnostics": {
+      "text": "MBD 诊断（0） 实时 · 24381_145018 · EM9 仪表管求解器自报 排版模式：isodim_mainisolines=11 ldirs=11 isodim_main=true empty_isolines=1 installation_angles=0mbd_lod=0：已关闭分级显示（LOD），每条尺寸照常出图"
+    }
+  },
+  "apiCalls": [
+    {
+      "url": "/api/mbd/v2/object/24381_145018",
+      "status": 200
+    }
+  ],
+  "errors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 404 (Not Found)"
+  ]
+}
