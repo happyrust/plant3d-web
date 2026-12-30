@@ -248,6 +248,17 @@ describe('collectRecordsForAncestors：几个祖先打包成一发（批量形�
   const shapeOf = (records: ReturnType<typeof vi.fn>) => records.mock.calls.map(([req]) => (req as BatchReq).generationRoots?.join('+') ?? `single:${(req as BatchReq).generationRoot}`);
   const names = (count: number) => Array.from({ length: count }, (_, i) => `5_${i + 1}`);
 
+  it('跨库预热只合并相同 ref0 的相邻根，保留请求顺序和去重', async () => {
+    const { records, rowsFor } = backend(() => 1);
+    const roots = ['24384_24935', '24381_145018', '24381_145019', '2438_1'];
+    const result = await collectRecordsForAncestors([...roots, '24384/24935'], {
+      concurrency: 1, batchAncestors: 8, skipBatchRamp: true,
+    }, api({ records: records as never }));
+    expect(shapeOf(records)).toEqual(['single:24384_24935', '24381_145018+24381_145019', 'single:2438_1']);
+    expect(result.ancestors).toEqual(roots);
+    expect(result.items).toEqual(roots.flatMap(rowsFor));
+  });
+
   it('不给 batchAncestors：一个祖先一发，一个批量形请求都不发', async () => {
     const { records } = backend(() => 2);
     await collectRecordsForAncestors(names(5), { concurrency: 2 }, api({ records: records as never }));
