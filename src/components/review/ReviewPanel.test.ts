@@ -997,7 +997,17 @@ describe('ReviewPanel', () => {
     expect(document.body.textContent).toContain('本单据批注');
     expect(document.body.textContent).not.toContain('未绑定草稿');
 
-    mounted.unmount();
+    try {
+      const confirm = document.querySelector<HTMLButtonElement>('button[data-command="review.confirm"]');
+      expect(confirm?.disabled).toBe(false);
+      confirm!.click();
+      await settlePanel();
+      expect(addConfirmedRecordMock).toHaveBeenCalledTimes(1);
+      const saved = addConfirmedRecordMock.mock.calls[0]![0] as { annotations: { id: string }[] };
+      expect(saved.annotations.map(item => item.id)).toEqual(['anno-bound']);
+    } finally {
+      mounted.unmount();
+    }
   });
 
   it('外部单据的批注全部绑定本单据时不提示未绑定草稿', async () => {

@@ -1223,6 +1223,7 @@ const hasPendingData = computed(() => {
 const {
   currentDraftConfirmPayload,
   confirmedSnapshotPayload,
+  missingConfirmedAnnotation,
   hasUnsavedChanges,
   panelNote,
   confirmSaving,
@@ -1230,6 +1231,7 @@ const {
   saveEvidence,
 } = useReviewConfirmSession({
   confirmedRecords: () => currentTaskConfirmedRecords.value,
+  scopedFormId: () => isExternalFormFocused.value ? activeReviewFormId.value : null,
 });
 const pendingMeasurementCount = computed(() => currentDraftConfirmPayload.value.measurements.length);
 const hasUnsavedPendingData = hasUnsavedChanges;
@@ -1246,7 +1248,7 @@ const submitBlockingConfirmPayload = computed(() => (
   )
 ));
 const hasUnsavedBlockingSubmitData = computed(() => (
-  hasSubmitBlockingReviewConfirmPayloadData(submitBlockingConfirmPayload.value)
+  Boolean(confirmRestoreBlockReason.value) || hasSubmitBlockingReviewConfirmPayloadData(submitBlockingConfirmPayload.value)
 ));
 
 async function confirmCurrentData() {
@@ -2061,8 +2063,16 @@ function handleAnnotationQueueCompleted() {
         data-testid="external-sj-existing-annotations-only">
         设计人员仅可查看和处理已有批注，无法新增批注或测量证据。
       </div>
-      <div v-if="restoreError" role="alert" class="w-full text-xs text-danger">
-        {{ restoreError }}
+      <div v-if="currentTask && reviewStore.recordsReadBlock?.value?.taskId === currentTask.id"
+        role="alert" class="w-full text-xs text-danger">
+        {{ reviewStore.recordsReadBlock.value.message }}
+        <button type="button" class="ml-2 underline" :disabled="reviewStore.loading.value"
+          @click="reviewStore.loadConfirmedRecords(currentTask.id, { formId: currentTask.formId })">
+          重新加载确认记录
+        </button>
+      </div>
+      <div v-else-if="restoreError || missingConfirmedAnnotation" role="alert" class="w-full text-xs text-danger">
+        {{ restoreError || confirmRestoreBlockReason }}
         <button type="button" class="ml-2 underline" :disabled="confirmedRecordsRestorer.restoring.value" @click="restoreConfirmedRecordsIntoScene(true)">重试回放</button>
       </div>
       <ReviewModelVersionSelector :groups="confirmedRecordsRestorer.modelVersionGroups.value"

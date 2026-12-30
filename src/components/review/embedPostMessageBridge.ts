@@ -14,6 +14,7 @@ type BridgeOptions = {
     taskId?: string;
     status?: string;
     currentNode?: string;
+    detailsUnavailable?: boolean;
     error?: string;
   }>;
   /** 只受理这些 origin 发来的消息；空 / 不传 = 不按 origin 过滤（仍受 `trustedSource` 约束）。 */
@@ -88,6 +89,7 @@ export function attachEmbedPostMessageBridge(options: BridgeOptions): () => void
         taskId: result.taskId,
         status: result.status,
         currentNode: result.currentNode,
+        ...(result.detailsUnavailable ? { detailsUnavailable: true } : {}),
         error: result.error,
         requestId: data.requestId,
       };

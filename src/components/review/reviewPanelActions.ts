@@ -7,6 +7,7 @@ import type {
   ElevationDeltaMeasurementRecord,
   ElevationPointMeasurementRecord,
   MeasurementRecord,
+  useToolStore,
   XeokitAngleMeasurementRecord,
   XeokitDistanceMeasurementRecord,
   XeokitElevationDeltaMeasurementRecord,
@@ -216,6 +217,52 @@ function dedupeSnapshotCollection(items: unknown[]): unknown[] {
   return [...keyedItems.values(), ...dedupedAnonymousItems];
 }
 
+// 已确认的旧条目由记录提供单号；未绑定的本机草稿不能借用当前单号。
+function scopeReviewEvidence(
+  payload: ReviewConfirmSnapshotPayload,
+  formId?: string | null,
+  confirmed = false,
+): ReviewConfirmSnapshotPayload {
+  const form = formId?.trim();
+  if (!form) return payload;
+  const belongs = (item: unknown, allowUnbound = confirmed) => {
+    if (!isPlainObject(item)) return false;
+    const id = typeof item.formId === 'string' ? item.formId.trim() : '';
+    return id ? id === form : allowUnbound;
+  };
+  const annotation = (item: unknown) => belongs(item);
+  return {
+    ...payload,
+    annotations: payload.annotations.filter(annotation),
+    cloudAnnotations: payload.cloudAnnotations.filter(annotation),
+    rectAnnotations: payload.rectAnnotations.filter(annotation),
+    obbAnnotations: payload.obbAnnotations.filter(annotation),
+    // 独立测量没有自动盖单号，仍可确认；显式属于其他单据的测量不可带入。
+    measurements: payload.measurements.filter(item => belongs(item, true)),
+  };
+}
+
+export function readReviewDraft(
+  tools: ReturnType<typeof useToolStore>,
+  context: Pick<ReviewConfirmSnapshotPayload, 'modelContext' | 'clearanceSnapshot' | 'dimensionDocument' | 'dimensionDocumentVersion'>,
+  formId?: string | null,
+): ReviewConfirmSnapshotPayload {
+  return scopeReviewEvidence(buildReviewConfirmSnapshotPayload({
+    ...context,
+    annotations: tools.annotations?.value,
+    cloudAnnotations: tools.cloudAnnotations?.value,
+    rectAnnotations: tools.rectAnnotations?.value,
+    obbAnnotations: tools.obbAnnotations?.value,
+    measurements: [...(tools.measurements?.value ?? [])],
+    unifiedMeasurements: [...(tools.unifiedMeasurements?.value ?? [])],
+    legacyMeasurements: [...(tools.legacyMeasurements?.value ?? [])],
+    xeokitDistanceMeasurements: [...(tools.xeokitDistanceMeasurements?.value ?? [])],
+    xeokitAngleMeasurements: [...(tools.xeokitAngleMeasurements?.value ?? [])],
+    xeokitElevationPointMeasurements: [...(tools.xeokitElevationPointMeasurements?.value ?? [])],
+    xeokitElevationDeltaMeasurements: [...(tools.xeokitElevationDeltaMeasurements?.value ?? [])],
+  }), formId);
+}
+
 export function buildReviewConfirmSnapshotPayload(
   payload: ReviewConfirmSnapshotPayloadInput,
 ): ReviewConfirmSnapshotPayload {
@@ -277,7 +324,8 @@ export function buildReviewConfirmSnapshotPayload(
 }
 
 export function buildReviewConfirmSnapshotPayloadFromRecords(
-  records: ReviewConfirmSnapshotRecordLike[]
+  records: ReviewConfirmSnapshotRecordLike[],
+  formId?: string | null,
 ): ReviewConfirmSnapshotPayload {
   const latestDimensionRecord = records
     .filter((record) => record.dimensionDocument !== undefined)
@@ -285,7 +333,7 @@ export function buildReviewConfirmSnapshotPayloadFromRecords(
       (b.dimensionDocumentVersion ?? 0) - (a.dimensionDocumentVersion ?? 0)
       || (b.confirmedAt ?? 0) - (a.confirmedAt ?? 0)
     ))[0];
-  return buildReviewConfirmSnapshotPayload({
+  return scopeReviewEvidence(buildReviewConfirmSnapshotPayload({
     clearanceSnapshot: records.filter(record => record.clearanceSnapshot).sort((a, b) => (b.confirmedAt ?? 0) - (a.confirmedAt ?? 0))[0]?.clearanceSnapshot,
     modelContext: records.filter(record => record.modelContext).sort((a, b) => (b.confirmedAt ?? 0) - (a.confirmedAt ?? 0))[0]?.modelContext,
     annotations: records.flatMap((record) => record.annotations ?? []),
@@ -295,7 +343,7 @@ export function buildReviewConfirmSnapshotPayloadFromRecords(
     measurements: records.flatMap((record) => record.measurements ?? []),
     dimensionDocument: latestDimensionRecord?.dimensionDocument,
     dimensionDocumentVersion: latestDimensionRecord?.dimensionDocumentVersion,
-  });
+  }), formId, true);
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -775,6 +823,20 @@ export function countReviewConfirmEvidenceItems(
 /**
  * 确认记录回放中断或净距比较未决时禁止直接保存，防止用不完整或空白画布覆盖已确认记录。
  */
+export function hasMissingConfirmedAnnotation(
+  current: ReviewConfirmSnapshotPayload,
+  baseline: ReviewConfirmSnapshotPayload,
+): boolean {
+  // 数组缺项不能证明用户明确要求删除，整槽写入前必须先恢复已确认的条目。
+  return (['annotations', 'cloudAnnotations', 'rectAnnotations', 'obbAnnotations'] as const).some(field => {
+    const ids = new Set(current[field].map(getSnapshotItemId));
+    return baseline[field].some(item => {
+      const id = getSnapshotItemId(item);
+      return id !== null && !ids.has(id);
+    });
+  });
+}
+
 export function getReviewConfirmRestoreBlockReason(params: {
   restoreError?: string | null;
   hasUnresolvedClearanceConflict?: boolean;
@@ -792,6 +854,9 @@ export function getReviewConfirmRestoreBlockReason(params: {
   }
   if (params.hasUnresolvedClearanceConflict) {
     return '净距比较尚未处理，请先选择「保留本机结果」或「备份本机并恢复云端」后再保存';
+  }
+  if (hasMissingConfirmedAnnotation(params.currentDraft, params.confirmedSnapshot)) {
+    return '当前草稿缺少已确认批注，请先恢复已确认数据再保存或流转';
   }
   return null;
 }

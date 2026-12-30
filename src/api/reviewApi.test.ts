@@ -20,6 +20,8 @@ import {
   reviewTaskGetWorkflow,
   reviewTaskSubmitToNext,
   reviewVerifyWorkflow,
+  reviewAttachmentDelete,
+  reviewWorkflowSyncMutation,
   reviewWorkflowSyncQuery,
   shouldRetryAttachmentUploadAsJson,
   normalizeReviewTask,
@@ -639,6 +641,33 @@ describe('reviewApi base url defaults', () => {
     );
     expect(response.record?.dimensionDocument).toEqual(dimensionDocument);
     expect(response.record?.dimensionDocumentVersion).toBe(5);
+  });
+
+  it('仅草稿截图清理附带来源和单号，普通附件删除地址不变', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => new Response('{"success":true}'));
+    vi.stubGlobal('fetch', fetchMock);
+    await reviewAttachmentDelete('img', { formId: 'A/B', annotationId: 'a+b' });
+    await reviewAttachmentDelete('plain');
+    expect(fetchMock.mock.calls[0]![0]).toContain('/attachments/img?form_id=A%2FB&source_annotation_id=a%2Bb');
+    expect(fetchMock.mock.calls[1]![0]).toMatch(/\/attachments\/plain$/);
+  });
+
+  it('保留已提交但详情待刷新的回执标记', async () => {
+    const stub = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({
+      code: 200, message: '已提交', data: {
+        task_id: 't', current_node: 'sj', task_status: 'draft', details_unavailable: true,
+      },
+    }), { status: 200 }));
+    try {
+      const res = await reviewWorkflowSyncMutation({
+        formId: 'F', token: 'test-token', action: 'return',
+        actor: { id: 'JH', name: '校核', roles: 'jd' },
+        nextStep: { assigneeId: 'SJ', name: '设计', roles: 'sj' },
+      });
+      expect(res.data).toMatchObject({ taskId: 't', currentNode: 'sj', taskStatus: 'draft', detailsUnavailable: true });
+    } finally {
+      stub.mockRestore();
+    }
   });
 
   it('uses attachment description as visible name when workflow/sync only returns description fields', async () => {

@@ -983,6 +983,9 @@ describe('DesignerCommentHandlingPanel', () => {
     await flushUi();
 
     expect(addConfirmedRecordMock).toHaveBeenCalledTimes(1);
+    expect(addConfirmedRecordMock).toHaveBeenCalledWith(expect.objectContaining({
+      annotations: [expect.objectContaining({ id: 'annot-open', formId: 'FORM-1001' })],
+    }));
     expect(restoreConfirmedRecordsIntoSceneMock).toHaveBeenCalledWith(true);
     expect(emitToastMock).toHaveBeenCalledWith(expect.objectContaining({
       message: expect.stringContaining('确认数据已保存'),

@@ -27,7 +27,7 @@ const reviewStoreMock = {
 
 const toolStoreMock = {
   annotations: { value: [] as Record<string, unknown>[] },
-  cloudAnnotations: { value: [] as Record<string, unknown>[] },
+  cloudAnnotations: ref<Record<string, unknown>[]>([]),
   rectAnnotations: { value: [] as Record<string, unknown>[] },
   obbAnnotations: { value: [] as Record<string, unknown>[] },
   measurements: { value: [] as Record<string, unknown>[] },
@@ -188,6 +188,48 @@ describe('ReviewConfirmation', () => {
     } finally {
       scope.stop();
     }
+  });
+
+  it('同数量换掉已确认云线不能覆盖原记录，恢复后允许确认', async () => {
+    reviewStoreMock.currentTask.value = { id: 'task-1', formId: 'F' };
+    reviewStoreMock.sortedConfirmedRecords.value = [{
+      taskId: 'task-1', formId: 'F', cloudAnnotations: [{ id: 'a' }], confirmedAt: 1,
+    }];
+    toolStoreMock.cloudAnnotations.value = [{ id: 'b', formId: 'F' }];
+    await mountComponent();
+    const btn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('确认完成'));
+    expect(btn?.disabled).toBe(true);
+    expect(document.body.textContent).toContain('缺少已确认批注');
+    btn!.click();
+    expect(addConfirmedRecordMock).not.toHaveBeenCalled();
+    toolStoreMock.cloudAnnotations.value.push({ id: 'a', formId: 'F' });
+    await nextTick();
+    expect(btn!.disabled).toBe(false);
+    btn!.click();
+    await nextTick();
+    expect(addConfirmedRecordMock).toHaveBeenCalledWith(expect.objectContaining({
+      cloudAnnotations: [{ id: 'b', formId: 'F' }, { id: 'a', formId: 'F' }],
+    }));
+  });
+
+  it('浮卡只统计并确认本单批注，旧确认记录继承本单号', async () => {
+    reviewStoreMock.currentTask.value = { id: 'task-1', formId: 'F' };
+    reviewStoreMock.sortedConfirmedRecords.value = [{
+      taskId: 'task-1', annotations: [{ id: 'old' }], confirmedAt: 1,
+    }];
+    toolStoreMock.annotations.value = [
+      { id: 'old', formId: 'F' }, { id: 'new', formId: 'F' },
+      { id: 'orphan' }, { id: 'foreign', formId: 'G' },
+    ];
+    await mountComponent();
+    expect(document.body.textContent).toContain('批注 2');
+    const btn = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('确认完成'));
+    expect(btn?.disabled).toBe(false);
+    btn!.click();
+    await nextTick();
+    expect(addConfirmedRecordMock).toHaveBeenCalledWith(expect.objectContaining({
+      annotations: [{ id: 'old', formId: 'F' }, { id: 'new', formId: 'F' }],
+    }));
   });
 
   it('二次确认提交当前完整草稿，避免同槽已确认批注被覆盖', async () => {
@@ -506,6 +548,11 @@ describe('ReviewConfirmation', () => {
     expect(confirmButton.disabled).toBe(true);
 
     reviewStoreMock.clearanceSnapshotConflict.value = null;
+    await nextTick();
+    expect(confirmButton.disabled).toBe(true);
+    expect(document.querySelector('[data-testid="review-confirmation-restore-blocked"]')?.textContent)
+      .toContain('缺少已确认批注');
+    toolStoreMock.cloudAnnotations.value = [{ id: 'cloud-1', title: '已确认云线批注', refnos: ['24381_145018'] }];
     await nextTick();
     expect(confirmButton.disabled).toBe(false);
   });

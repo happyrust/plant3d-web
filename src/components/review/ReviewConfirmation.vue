@@ -4,9 +4,8 @@ import { computed, nextTick, ref } from 'vue';
 import { AlertCircle, CheckCircle, RotateCw, X } from 'lucide-vue-next';
 
 import { readPersistedEmbedModeParams } from './embedRoleLanding';
-import {
-  getReviewConfirmRestoreBlockReason,
-} from './reviewPanelActions';
+import { currentReviewRecordGroup } from './reviewModelVersionGroups';
+import { getReviewConfirmRestoreBlockReason } from './reviewPanelActions';
 import { resolvePassiveWorkflowMode } from './workflowMode';
 
 import { useReviewConfirmSession } from '@/composables/useReviewConfirmSession';
@@ -52,13 +51,15 @@ const canvasDragArmed = computed(() => {
   return mode === 'annotation_obb' || mode === 'pick_refno_box';
 });
 
+const sceneRecords = computed(() => {
+  const task = reviewStore.currentTask.value;
+  return task ? currentReviewRecordGroup(
+    reviewStore.sortedConfirmedRecords.value, task, reviewStore.getSelectedReviewModelGroup?.(),
+  ) : [];
+});
 const pendingAnnotationCount = computed(() => {
-  return (
-    toolStore.annotationCount.value +
-    toolStore.cloudAnnotationCount.value +
-    toolStore.rectAnnotationCount.value +
-    toolStore.obbAnnotationCount.value
-  );
+  const draft = currentDraftConfirmPayload.value;
+  return draft.annotations.length + draft.cloudAnnotations.length + draft.rectAnnotations.length + draft.obbAnnotations.length;
 });
 
 const hasPendingData = computed(() => {
@@ -70,6 +71,7 @@ const hasPendingData = computed(() => {
 const {
   currentDraftConfirmPayload,
   confirmedSnapshotPayload,
+  missingConfirmedAnnotation,
   hasPendingConfirmation,
   confirmNote,
   confirmSaving,
@@ -77,16 +79,19 @@ const {
   saveEvidence,
   noteBeforeEdit,
 } = useReviewConfirmSession({
-  confirmedRecords: () => {
-    const taskId = reviewStore.currentTask.value?.id;
-    if (!taskId) return [];
-    return reviewStore.sortedConfirmedRecords.value.filter((record) => record.taskId === taskId);
+  scopedFormId: () => {
+    const embedParams = readPersistedEmbedModeParams();
+    return resolvePassiveWorkflowMode({ embedParams })
+      ? reviewStore.currentTask.value?.formId || embedParams?.formId
+      : null;
   },
+  confirmedRecords: () => sceneRecords.value ?? [],
 });
 const pendingMeasurementCount = computed(() => currentDraftConfirmPayload.value.measurements.length);
 const hasUnsavedPendingData = hasPendingConfirmation;
 const confirmRestoreBlockReason = computed(() => getReviewConfirmRestoreBlockReason({
-  restoreError: reviewStore.confirmedRecordsRestoreError?.value ?? null,
+  restoreError: reviewStore.confirmedRecordsRestoreError?.value
+    ?? (sceneRecords.value === null ? '请先恢复模型版本' : null),
   hasUnresolvedClearanceConflict: Boolean(reviewStore.clearanceSnapshotConflict?.value),
   currentDraft: currentDraftConfirmPayload.value,
   confirmedSnapshot: confirmedSnapshotPayload.value,
@@ -111,7 +116,7 @@ const canCreateReviewEvidence = computed(() => {
 const isVisible = computed(() => {
   return canCreateReviewEvidence.value
     && reviewStore.reviewMode.value
-    && (hasPendingData.value || hasUnsavedPendingData.value);
+    && (hasPendingData.value || hasUnsavedPendingData.value || missingConfirmedAnnotation.value);
 });
 
 const evidenceStatus = computed(() => {

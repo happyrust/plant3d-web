@@ -303,6 +303,7 @@ const hasUnmatchedExternalEntry = computed(() => {
 const {
   currentDraftConfirmPayload,
   confirmedSnapshotPayload,
+  missingConfirmedAnnotation,
   unsavedConfirmPayload,
   hasUnsavedChanges,
   hasPendingConfirmation,
@@ -313,14 +314,17 @@ const {
   saveEvidence,
 } = useReviewConfirmSession({
   confirmedRecords: () => currentTaskConfirmedRecords.value,
+  scopedFormId: () => activeReviewFormId.value,
 });
 const hasUnsavedPendingData = hasUnsavedChanges;
-const confirmRestoreBlockReason = computed(() => getReviewConfirmRestoreBlockReason({
-  restoreError: restoreError.value ?? reviewStore.confirmedRecordsRestoreError?.value ?? null,
-  hasUnresolvedClearanceConflict: Boolean(reviewStore.clearanceSnapshotConflict?.value),
-  currentDraft: currentDraftConfirmPayload.value,
-  confirmedSnapshot: confirmedSnapshotPayload.value,
-}));
+const confirmRestoreBlockReason = computed(() => hasUnmatchedExternalEntry.value
+  ? '目标单据与当前任务不一致，请重新打开对应单据'
+  : getReviewConfirmRestoreBlockReason({
+    restoreError: restoreError.value ?? reviewStore.confirmedRecordsRestoreError?.value ?? null,
+    hasUnresolvedClearanceConflict: Boolean(reviewStore.clearanceSnapshotConflict?.value),
+    currentDraft: currentDraftConfirmPayload.value,
+    confirmedSnapshot: confirmedSnapshotPayload.value,
+  }));
 const unsavedAnnotationCount = computed(() => (
   unsavedConfirmPayload.value.annotations.length
   + unsavedConfirmPayload.value.cloudAnnotations.length
@@ -1018,9 +1022,17 @@ onMounted(() => {
           </div>
         </div>
       </div>
-      <div v-if="restoreError || confirmError" class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-danger">
-        <span v-if="restoreError" role="alert">
-          {{ restoreError }}
+      <div v-if="currentTask && reviewStore.recordsReadBlock?.value?.taskId === currentTask.id"
+        role="alert" class="w-full text-xs text-danger">
+        {{ reviewStore.recordsReadBlock.value.message }}
+        <button type="button" class="ml-2 underline" :disabled="reviewStore.loading.value"
+          @click="reviewStore.loadConfirmedRecords(currentTask.id, { formId: currentTask.formId })">
+          重新加载确认记录
+        </button>
+      </div>
+      <div v-else-if="restoreError || confirmError || missingConfirmedAnnotation" class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-danger">
+        <span v-if="restoreError || missingConfirmedAnnotation" role="alert">
+          {{ restoreError || confirmRestoreBlockReason }}
           <button type="button" class="ml-2 underline" :disabled="confirmedRecordsRestorer.restoring.value" @click="confirmedRecordsRestorer.restoreConfirmedRecordsIntoScene(true)">重试回放</button>
         </span>
         <span v-if="confirmError">{{ confirmError }}</span>
