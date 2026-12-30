@@ -34,7 +34,7 @@ import { useToolStore } from './useToolStore';
 
 import type { ReviewClearanceSnapshot } from '@/components/review/reviewClearanceSnapshot';
 
-import { reviewRecordCreate } from '@/api/reviewApi';
+import { reviewRecordCreate, reviewRecordGetByTaskId } from '@/api/reviewApi';
 import { ReviewClearanceConflictError, reviewClearanceSnapshotKey } from '@/components/review/reviewClearanceSnapshot';
 import { reviewModelVersionKey, type ReviewModelContext } from '@/components/review/reviewModelContext';
 import { dimensionDocumentToSnapshot } from '@/dimension/adapters/reviewSnapshotAdapter';
@@ -531,7 +531,7 @@ describe('useReviewStore - confirm without OBB', () => {
     }
   });
 
-  it('PMS 预保存提交当前完整草稿，不把同槽里已确认的批注盖掉', async () => {
+  async function setupFlushTask() {
     const review = useReviewStore();
     const toolStore = useToolStore();
     await review.setCurrentTask({
@@ -555,9 +555,14 @@ describe('useReviewStore - confirm without OBB', () => {
       updatedAt: 1,
       currentNode: 'jd',
     });
+    return { review, toolStore };
+  }
+
+  it('PMS 预保存提交当前完整草稿，不把同槽里已确认的批注盖掉', async () => {
+    const { review, toolStore } = await setupFlushTask();
 
     toolStore.addAnnotation({
-      id: 'text-confirmed', entityId: 'e1', worldPos: [0, 0, 0],
+      id: 'text-confirmed', formId: 'FORM-FLUSH-FULL', entityId: 'e1', worldPos: [0, 0, 0],
       visible: true, glyph: '1', title: '已确认的批注', description: '', createdAt: 1,
     });
     await review.addConfirmedRecord({
@@ -569,7 +574,7 @@ describe('useReviewStore - confirm without OBB', () => {
       note: '第一次确认',
     });
     toolStore.addAnnotation({
-      id: 'text-new', entityId: 'e2', worldPos: [1, 0, 0],
+      id: 'text-new', formId: 'FORM-FLUSH-FULL', entityId: 'e2', worldPos: [1, 0, 0],
       visible: true, glyph: '2', title: '确认之后新加的批注', description: '', createdAt: 2,
     });
 
@@ -595,6 +600,97 @@ describe('useReviewStore - confirm without OBB', () => {
     expect(sent.annotations.map((item) => (item as { id: string }).id).sort())
       .toEqual(['text-confirmed', 'text-new']);
     expect(sent.note).toBe('PMS workflow_pre_action 自动保存');
+  });
+
+  it('PMS 预保存只提交本单四类批注，未绑定和其他单据的草稿仍留在本机', async () => {
+    const { review, toolStore } = await setupFlushTask();
+
+    const items = [
+      { id: 'here', formId: 'FORM-FLUSH-FULL' },
+      { id: 'loose' },
+      { id: 'elsewhere', formId: 'FORM-OTHER' },
+    ];
+    const groups = ['annotations', 'cloudAnnotations', 'rectAnnotations', 'obbAnnotations'] as const;
+    for (const group of groups) toolStore[group].value = items.slice() as never;
+    const result = await review.flushPendingConfirmForExternalAction('FORM-FLUSH-FULL');
+    expect(result).toEqual({ ok: true });
+    expect(reviewRecordCreate).toHaveBeenCalledTimes(1);
+    const sent = vi.mocked(reviewRecordCreate).mock.calls[0]![0];
+    for (const group of groups) {
+      expect(sent[group]?.map(item => (item as { id: string }).id)).toEqual(['here']);
+      expect(toolStore[group].value.map(item => item.id)).toEqual(['here', 'loose', 'elsewhere']);
+    }
+  });
+
+  it('仅少了已确认的云线时，PMS 预保存不能静默成功或清掉原槽', async () => {
+    const { review, toolStore } = await setupFlushTask();
+
+    const clouds = ['a', 'b'].map(id => ({ id, formId: 'FORM-FLUSH-FULL', title: id }));
+    toolStore.cloudAnnotations.value = clouds as never;
+    await review.addConfirmedRecord({
+      type: 'batch', annotations: [], cloudAnnotations: [...toolStore.cloudAnnotations.value],
+      rectAnnotations: [], obbAnnotations: [], measurements: [], note: '两条云线',
+    });
+    vi.mocked(reviewRecordCreate).mockClear();
+    toolStore.removeCloudAnnotation('b');
+    const result = await review.flushPendingConfirmForExternalAction('FORM-FLUSH-FULL');
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('已确认');
+    expect(reviewRecordCreate).not.toHaveBeenCalled();
+    expect(review.sortedConfirmedRecords.value[0]?.cloudAnnotations.map(item => item.id)).toEqual(['a', 'b']);
+  });
+
+  it('请求仍在读取时不允许保存，场景回放清空错误也不能解除保护', async () => {
+    const { review, toolStore } = await setupFlushTask();
+    toolStore.annotations.value = [{ id: 'new', formId: 'FORM-FLUSH-FULL' }] as never;
+    let finish!: (value: { success: boolean; records: [] }) => void;
+    vi.mocked(reviewRecordGetByTaskId).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const pending = review.loadConfirmedRecords('flush-full-task', { formId: 'FORM-FLUSH-FULL' });
+    review.setConfirmedRecordsRestoreError(null);
+    expect((await review.flushPendingConfirmForExternalAction('FORM-FLUSH-FULL')).ok).toBe(false);
+    expect(reviewRecordCreate).not.toHaveBeenCalled();
+    finish({ success: true, records: [] });
+    await pending;
+    expect(review.confirmedRecordsRestoreError.value).toBeNull();
+    expect((await review.flushPendingConfirmForExternalAction('FORM-FLUSH-FULL')).ok).toBe(true);
+    expect(reviewRecordCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it('确认记录加载失败时不预保存、不流转；成功重新加载后解除阻塞', async () => {
+    const { review, toolStore } = await setupFlushTask();
+    toolStore.annotations.value = [{ id: 'new', formId: 'FORM-FLUSH-FULL' }] as never;
+    vi.mocked(reviewRecordGetByTaskId).mockRejectedValueOnce(new Error('读取确认记录超时'));
+    await review.loadConfirmedRecords('flush-full-task', { formId: 'FORM-FLUSH-FULL' });
+    review.setConfirmedRecordsRestoreError(null);
+    const failed = await review.prepareExternalWorkflowAction({ action: 'agree', formId: 'FORM-FLUSH-FULL' });
+    expect(failed).toMatchObject({ ok: false, saveOk: false, verifyPassed: false });
+    expect(failed.error).toContain('读取确认记录超时');
+    expect(reviewRecordCreate).not.toHaveBeenCalled();
+    await review.loadConfirmedRecords('flush-full-task', { formId: 'FORM-FLUSH-FULL' });
+    expect(await review.flushPendingConfirmForExternalAction('FORM-FLUSH-FULL')).toEqual({ ok: true });
+    expect(reviewRecordCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it('PMS 不将其他单据的测量和批注写进当前槽，也不因未绑定批注而新建空记录', async () => {
+    const { review, toolStore } = await setupFlushTask();
+    toolStore.annotations.value = [{ id: 'other', formId: 'OTHER' }, { id: 'unbound' }] as never;
+    toolStore.addMeasurement({
+      id: 'foreign-m', formId: 'OTHER', kind: 'distance', visible: true, createdAt: 10,
+      origin: { entityId: 'from', worldPos: [0, 0, 0] },
+      target: { entityId: 'to', worldPos: [1, 0, 0] },
+    });
+    expect(toolStore.measurements.value.map(m => m.id)).toContain('foreign-m');
+    expect(await review.flushPendingConfirmForExternalAction('FORM-FLUSH-FULL')).toEqual({ ok: true });
+    expect(reviewRecordCreate).not.toHaveBeenCalled();
+    toolStore.addMeasurement({
+      id: 'local-m', kind: 'distance', visible: true, createdAt: 20,
+      origin: { entityId: 'from', worldPos: [0, 0, 0] },
+      target: { entityId: 'to', worldPos: [1, 0, 0] },
+    });
+    expect(await review.flushPendingConfirmForExternalAction('FORM-FLUSH-FULL')).toEqual({ ok: true });
+    expect(reviewRecordCreate).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(reviewRecordCreate).mock.calls[0]![0].measurements.map(m => m.id)).toEqual(['local-m']);
+    expect(toolStore.measurements.value.map(m => m.id)).toContain('foreign-m');
   });
 
   it('回放未完成（confirmedRecordsRestoreError 非空）时拒绝 PMS 自动保存，避免覆盖已确认批注 (#215)', async () => {

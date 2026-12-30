@@ -406,6 +406,7 @@ export type WorkflowNextStepDetail = {
 };
 
 export type WorkflowSyncData = {
+  detailsUnavailable?: boolean;
   title?: string;
   models: (string | Record<string, unknown>)[];
   taskId?: string;
@@ -592,6 +593,8 @@ type RawWorkflowNextStepDetail = {
 };
 
 type RawWorkflowSyncData = {
+  details_unavailable?: boolean;
+  detailsUnavailable?: boolean;
   title?: string;
   models?: (string | Record<string, unknown>)[];
   task_id?: string;
@@ -920,6 +923,7 @@ function normalizeWorkflowSyncResponse(raw: RawWorkflowSyncResponse): WorkflowSy
     message: raw.message || '',
     title: raw.title,
     data: data ? {
+      ...((data.detailsUnavailable ?? data.details_unavailable) === true ? { detailsUnavailable: true } : {}),
       title: data.title,
       models: Array.isArray(data.models) ? data.models : [],
       taskId: data.taskId || data.task_id,
@@ -2159,8 +2163,14 @@ export function reviewAttachmentUploadWithProgress(
  * 删除附件
  * DELETE /api/review/attachments/{attachmentId}
  */
-export async function reviewAttachmentDelete(attachmentId: string): Promise<ReviewActionResponse> {
-  return await fetchJson(`/api/review/attachments/${encodeURIComponent(attachmentId)}`, {
+export async function reviewAttachmentDelete(
+  attachmentId: string,
+  draft?: { formId: string; annotationId: string },
+): Promise<ReviewActionResponse> {
+  const query = draft
+    ? '?' + new URLSearchParams({ form_id: draft.formId, source_annotation_id: draft.annotationId })
+    : '';
+  return await fetchJson(`/api/review/attachments/${encodeURIComponent(attachmentId)}${query}`, {
     method: 'DELETE',
   });
 }

@@ -3,6 +3,7 @@ import { computed, ref, watch, type Ref } from 'vue';
 
 import { LayoutGrid, List, MessageSquareMore } from 'lucide-vue-next';
 
+import { removeAnnotationDrafts } from './annotationDraftRemoval';
 import AnnotationScreenshotCard from './AnnotationScreenshotCard.vue';
 
 import {
@@ -463,32 +464,6 @@ function flyRect(id: string) {
     return;
   }
   props.tools.flyToRectAnnotation?.(id);
-}
-
-function removeText(id: string) {
-  const attachmentId = store.getAnnotationScreenshot('text', id)?.attachmentId;
-  props.tools.removeAnnotation(id);
-  cleanupScreenshotAttachment(attachmentId, '截图附件删除失败');
-}
-
-function removeCloud(id: string) {
-  const attachmentId = store.getAnnotationScreenshot('cloud', id)?.attachmentId;
-  if (props.tools.removeCloudAnnotation) {
-    props.tools.removeCloudAnnotation(id);
-  } else {
-    store.removeCloudAnnotation(id);
-  }
-  cleanupScreenshotAttachment(attachmentId, '截图附件删除失败');
-}
-
-function removeRect(id: string) {
-  const attachmentId = store.getAnnotationScreenshot('rect', id)?.attachmentId;
-  if (props.tools.removeRectAnnotation) {
-    props.tools.removeRectAnnotation(id);
-  } else {
-    store.removeRectAnnotation(id);
-  }
-  cleanupScreenshotAttachment(attachmentId, '截图附件删除失败');
 }
 
 function updateTitle(v: string) {
@@ -1050,7 +1025,7 @@ function formatCommentTime(timestamp: number): string {
 
             <button type="button"
               class="h-8 rounded-md border border-input bg-background px-2 text-xs text-destructive hover:bg-muted"
-              @click.stop="removeText(a.id)">
+              @click.stop="removeAnnotationDrafts(store, reviewStore, props.tools, 'text', a.id)">
               删除
             </button>
           </div>
@@ -1130,7 +1105,7 @@ function formatCommentTime(timestamp: number): string {
 
             <button type="button"
               class="h-8 rounded-md border border-input bg-background px-2 text-xs text-destructive hover:bg-muted"
-              @click.stop="removeCloud(a.id)">
+              @click.stop="removeAnnotationDrafts(store, reviewStore, props.tools, 'cloud', a.id)">
               删除
             </button>
           </div>
@@ -1197,7 +1172,7 @@ function formatCommentTime(timestamp: number): string {
 
             <button type="button"
               class="h-8 rounded-md border border-input bg-background px-2 text-xs text-destructive hover:bg-muted"
-              @click.stop="removeRect(a.id)">
+              @click.stop="removeAnnotationDrafts(store, reviewStore, props.tools, 'rect', a.id)">
               删除
             </button>
           </div>

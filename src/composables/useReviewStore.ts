@@ -32,13 +32,14 @@ import {
   readPersistedEmbedModeParams,
   resolveTrustedEmbedIdentity,
 } from '@/components/review/embedRoleLanding';
-import { hasReviewClearanceResults, ReviewClearanceConflictError, reviewClearanceSnapshotKey, type ReviewClearanceConflict, type ReviewClearanceResolution, type ReviewClearanceSnapshot } from '@/components/review/reviewClearanceSnapshot';
+import { ReviewClearanceConflictError, reviewClearanceSnapshotKey, type ReviewClearanceConflict, type ReviewClearanceResolution, type ReviewClearanceSnapshot } from '@/components/review/reviewClearanceSnapshot';
 import { isReviewModelContext, reviewModelContextKey, reviewModelVersionKey, type ReviewModelContext } from '@/components/review/reviewModelContext';
-import { groupReviewRecordsByModelVersion } from '@/components/review/reviewModelVersionGroups';
+import { currentReviewRecordGroup, groupReviewRecordsByModelVersion } from '@/components/review/reviewModelVersionGroups';
 import {
-  buildReviewConfirmSnapshotPayload,
+  readReviewDraft,
   buildReviewConfirmSnapshotPayloadFromRecords,
-  buildUnsavedReviewConfirmPayload,
+  buildUnsavedReviewEvidencePayload,
+  getReviewConfirmRestoreBlockReason,
   hasReviewEvidenceData,
 } from '@/components/review/reviewPanelActions';
 import { useUserStore } from '@/composables/useUserStore';
@@ -140,11 +141,16 @@ function selectReviewModelGroup(key: string | null): void {
   selectedReviewModelGroup.value = { scope: reviewModelGroupScope(), key };
 }
 const confirmedRecordsRestoreErrorState = ref<{ scope: string; message: string } | null>(null);
-const confirmedRecordsRestoreError = computed(() => (
-  confirmedRecordsRestoreErrorState.value?.scope === reviewModelGroupScope()
+// 场景重绘成功不能解除服务器确认记录尚未读到的保护。
+const recordsReadBlock = ref<{ taskId: string; message: string } | null>(null);
+const confirmedRecordsRestoreError = computed(() => {
+  if (recordsReadBlock.value && recordsReadBlock.value.taskId === currentTask.value?.id) {
+    return recordsReadBlock.value.message;
+  }
+  return confirmedRecordsRestoreErrorState.value?.scope === reviewModelGroupScope()
     ? confirmedRecordsRestoreErrorState.value.message
-    : null
-));
+    : null;
+});
 function setConfirmedRecordsRestoreError(message: string | null): void {
   const trimmed = typeof message === 'string' ? message.trim() : '';
   confirmedRecordsRestoreErrorState.value = trimmed
@@ -421,6 +427,7 @@ async function addConfirmedRecord(
   const operatorId = resolveRealtimeUserId()?.trim();
   const currentNode = node ?? 'sj';
   if (isCurrentTaskTerminal()) throw new Error(error.value!);
+  if (confirmedRecordsRestoreError.value) throw new Error(confirmedRecordsRestoreError.value);
 
   if (!USE_BACKEND.value) {
     const message = '校审确认记录必须保存到数据库，当前不允许切换到本地模式';
@@ -648,6 +655,7 @@ async function loadConfirmedRecords(
 ): Promise<void> {
   if (!USE_BACKEND.value) return;
   const sequence = ++recordsLoadSequence;
+  recordsReadBlock.value = { taskId, message: '正在读取确认记录，请稍后再试' };
 
   loading.value = true;
   error.value = null;
@@ -657,16 +665,14 @@ async function loadConfirmedRecords(
     });
     if (sequence !== recordsLoadSequence) return;
     const scopedFormId = options?.formId?.trim();
-    let usedTaskScopeFallback = false;
-    if (response.success && scopedFormId && (response.records?.length ?? 0) === 0) {
+    if (response.success && scopedFormId && response.records?.length === 0) {
       response = await reviewRecordGetByTaskId(taskId, {
         formId: undefined,
       });
       if (sequence !== recordsLoadSequence) return;
-      usedTaskScopeFallback = true;
     }
     if (response.success && response.records) {
-      const records = usedTaskScopeFallback && scopedFormId
+      const records = scopedFormId
         ? response.records.filter((r) => {
           const recordFormId = r.formId?.trim();
           return !recordFormId || recordFormId === scopedFormId;
@@ -692,11 +698,16 @@ async function loadConfirmedRecords(
         confirmedAt: r.confirmedAt,
         note: r.note,
       }));
-    } else if (response.error_message) {
-      throw new Error(response.error_message);
+      recordsReadBlock.value = null;
+    } else {
+      throw new Error(response.error_message || '加载确认记录失败');
     }
   } catch (e) {
-    if (sequence === recordsLoadSequence) error.value = e instanceof Error ? e.message : '加载确认记录失败';
+    if (sequence === recordsLoadSequence) {
+      const message = e instanceof Error ? e.message : '加载确认记录失败';
+      error.value = message;
+      recordsReadBlock.value = { taskId, message };
+    }
   } finally {
     if (sequence === recordsLoadSequence) loading.value = false;
   }
@@ -726,6 +737,7 @@ async function setCurrentTask(task: ReviewTask | null) {
   const activationEpoch = ++taskActivationEpoch;
   recordsLoadSequence += 1;
   if (task?.id !== currentTask.value?.id) {
+    recordsReadBlock.value = null;
     clearBoundDimensionDocumentSession();
   }
   if (task && USE_BACKEND.value && task.id?.trim()) {
@@ -797,6 +809,7 @@ function applyPolledReviewTask(task: {
 function clearCurrentTask() {
   taskActivationEpoch += 1;
   recordsLoadSequence += 1;
+  recordsReadBlock.value = null;
   clearBoundDimensionDocumentSession();
   currentTask.value = null;
   disconnectWebSocket();
@@ -977,6 +990,7 @@ type ApplyExternalWorkflowChangePayload = {
 
 type ApplyExternalWorkflowChangeResult = {
   ok: boolean;
+  detailsUnavailable?: boolean;
   taskId?: string;
   status?: string;
   currentNode?: string;
@@ -1029,33 +1043,14 @@ async function flushPendingConfirmForExternalAction(
     };
   }
 
-  const toolStore = useToolStore();
-  const activeDimensionState = activeDimensionDocumentSession?.state;
-  const draftPayload = buildReviewConfirmSnapshotPayload({
-    ...getBoundDimensionConfirmPayload(),
-    annotations: [...toolStore.annotations.value],
-    cloudAnnotations: [...toolStore.cloudAnnotations.value],
-    rectAnnotations: [...toolStore.rectAnnotations.value],
-    obbAnnotations: [...toolStore.obbAnnotations.value],
-    measurements: [...toolStore.measurements.value],
-    unifiedMeasurements: [...(toolStore.unifiedMeasurements?.value ?? [])],
-    legacyMeasurements: [...(toolStore.legacyMeasurements?.value ?? [])],
-    xeokitDistanceMeasurements: [...toolStore.xeokitDistanceMeasurements.value],
-    xeokitAngleMeasurements: [...toolStore.xeokitAngleMeasurements.value],
-    xeokitElevationPointMeasurements: [...(toolStore.xeokitElevationPointMeasurements?.value ?? [])],
-    xeokitElevationDeltaMeasurements: [...(toolStore.xeokitElevationDeltaMeasurements?.value ?? [])],
-    dimensionDocument: activeDimensionState
-      ? dimensionDocumentToSnapshot(activeDimensionState)
-      : undefined,
-    dimensionDocumentVersion: activeDimensionState?.baseVersion,
-  });
-  const confirmedSnapshot = buildReviewConfirmSnapshotPayloadFromRecords(
-    sortedConfirmedRecords.value,
-  );
-  const unsavedPayload = buildUnsavedReviewConfirmPayload(draftPayload, confirmedSnapshot);
-  const clearanceRemoved = unsavedPayload.clearanceSnapshot !== undefined
-    && !hasReviewClearanceResults(unsavedPayload.clearanceSnapshot);
-  if (!hasReviewEvidenceData(unsavedPayload) && !clearanceRemoved) {
+  const draftPayload = readReviewDraft(useToolStore(), getBoundDimensionConfirmPayload(), taskFormId);
+  const records = currentReviewRecordGroup(sortedConfirmedRecords.value, task, getSelectedReviewModelGroup());
+  if (!records) return { ok: false, error: '请先选择并恢复当前单据的模型版本，再执行流转' };
+  const confirmedSnapshot = buildReviewConfirmSnapshotPayloadFromRecords(records, taskFormId);
+  const blocked = getReviewConfirmRestoreBlockReason({ currentDraft: draftPayload, confirmedSnapshot });
+  if (blocked) return { ok: false, error: blocked };
+  const unsavedPayload = buildUnsavedReviewEvidencePayload(draftPayload, confirmedSnapshot);
+  if (!hasReviewEvidenceData(unsavedPayload) && unsavedPayload.clearanceSnapshot === undefined) {
     return { ok: true };
   }
 
@@ -1297,10 +1292,9 @@ async function applyExternalWorkflowChange(
     return { ok: false, error: `missing_next_step_for_${syncAction}` };
   }
 
-  let responseStatus: string | undefined;
-  let responseCurrentNode: string | undefined;
+  let response: Awaited<ReturnType<typeof reviewWorkflowSyncMutation>>;
   try {
-    const response = await reviewWorkflowSyncMutation({
+    response = await reviewWorkflowSyncMutation({
       formId: syncContext.formId,
       token: syncContext.token,
       action: syncAction,
@@ -1313,20 +1307,29 @@ async function applyExternalWorkflowChange(
         targetNode: payload.targetNode,
       },
     });
-    responseStatus = response.data?.taskStatus;
-    responseCurrentNode = response.data?.currentNode;
+    if (response.code !== 200 || !response.data) {
+      return { ok: false, error: response.message || '流程未返回提交回执，请核对单据状态' };
+    }
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
 
   const userStore = useUserStore();
-  await userStore.loadReviewTasks();
+  let detailsUnavailable = response.data.detailsUnavailable === true;
+  try {
+    await userStore.loadReviewTasks();
+    if (userStore.error?.value) detailsUnavailable = true;
+  } catch {
+    // 服务端已确认提交，不能要求 PMS 重试同一次流转。
+    detailsUnavailable = true;
+  }
   const refreshed = userStore.reviewTasks.value.find((t: ReviewTask) => t.id === task.id);
   return {
     ok: true,
     taskId: task.id,
-    status: refreshed?.status ?? responseStatus ?? task.status,
-    currentNode: refreshed?.currentNode ?? responseCurrentNode ?? task.currentNode,
+    status: response.data.taskStatus ?? refreshed?.status ?? task.status,
+    currentNode: response.data.currentNode ?? refreshed?.currentNode ?? task.currentNode,
+    ...(detailsUnavailable ? { detailsUnavailable: true } : {}),
   };
 }
 
@@ -1429,6 +1432,7 @@ export function useReviewStore() {
     getSelectedReviewModelGroup,
     selectReviewModelGroup,
     confirmedRecordsRestoreError,
+    recordsReadBlock,
     setConfirmedRecordsRestoreError,
     bindClearanceSnapshotProvider,
     prepareBoundClearanceRestore,

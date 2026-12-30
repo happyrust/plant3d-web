@@ -29,6 +29,7 @@ vi.mock('@/composables/useUserStore', () => ({
 vi.mock('@/api/reviewApi', () => ({
   reviewTaskGetById: vi.fn(async () => ({ success: false })),
   reviewTaskGetHistory: vi.fn(async () => ({ success: true, records: [] })),
+  reviewRecordGetByTaskId: vi.fn(async () => ({ success: true, records: [] })),
   reviewRecordCreate: vi.fn(),
   reviewRecordsGet: vi.fn(async () => ({ success: true, records: [] })),
   reviewRecordsClear: vi.fn(),

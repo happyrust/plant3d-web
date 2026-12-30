@@ -6,7 +6,8 @@ import { Clock, FileText, HelpCircle, PlayCircle, RefreshCw, User, XCircle } fro
 import AssociatedFilesList from './AssociatedFilesList.vue';
 import { refreshReviewerTasksSafely, startReviewerTask } from './reviewerTaskListActions';
 import {
-  buildReviewConfirmSnapshotPayload,
+  readReviewDraft,
+  getReviewConfirmRestoreBlockReason,
   buildReviewConfirmSnapshotPayloadFromRecords,
   buildSubmitBlockingReviewConfirmPayload,
   canReturnAtCurrentNode,
@@ -109,22 +110,13 @@ const selectedTaskConfirmedRecords = computed(() => {
   if (!selectedTaskId || activeWorkbenchTask.value?.id !== selectedTaskId) return [];
   return reviewStore.sortedConfirmedRecords.value.filter((record) => record.taskId === selectedTaskId);
 });
-const selectedTaskDraftConfirmPayload = computed(() => buildReviewConfirmSnapshotPayload({
-  annotations: [...toolStore.annotations.value],
-  cloudAnnotations: [...toolStore.cloudAnnotations.value],
-  rectAnnotations: [...toolStore.rectAnnotations.value],
-  obbAnnotations: [...toolStore.obbAnnotations.value],
-  measurements: [...toolStore.measurements.value],
-  unifiedMeasurements: [...(toolStore.unifiedMeasurements?.value ?? [])],
-  legacyMeasurements: [...(toolStore.legacyMeasurements?.value ?? [])],
-  xeokitDistanceMeasurements: [...toolStore.xeokitDistanceMeasurements.value],
-  xeokitAngleMeasurements: [...toolStore.xeokitAngleMeasurements.value],
-  xeokitElevationPointMeasurements: [...(toolStore.xeokitElevationPointMeasurements?.value ?? [])],
-  xeokitElevationDeltaMeasurements: [...(toolStore.xeokitElevationDeltaMeasurements?.value ?? [])],
-  ...(reviewStore.getBoundDimensionConfirmPayload?.() ?? {}),
-}));
+const selectedTaskDraftConfirmPayload = computed(() => readReviewDraft(
+  toolStore,
+  reviewStore.getBoundDimensionConfirmPayload?.() ?? {},
+  isPassiveWorkflow.value ? selectedTask.value?.formId : null,
+));
 const selectedTaskConfirmedSnapshotPayload = computed(() => (
-  buildReviewConfirmSnapshotPayloadFromRecords(selectedTaskConfirmedRecords.value)
+  buildReviewConfirmSnapshotPayloadFromRecords(selectedTaskConfirmedRecords.value, isPassiveWorkflow.value ? selectedTask.value?.formId : null)
 ));
 const selectedTaskSubmitBlockingPayload = computed(() => (
   buildSubmitBlockingReviewConfirmPayload(
@@ -135,7 +127,13 @@ const selectedTaskSubmitBlockingPayload = computed(() => (
 const selectedTaskHasUnsavedBlockingData = computed(() => {
   const selectedTaskId = selectedTask.value?.id;
   if (!selectedTaskId || activeWorkbenchTask.value?.id !== selectedTaskId) return false;
-  return hasSubmitBlockingReviewConfirmPayloadData(selectedTaskSubmitBlockingPayload.value);
+  const blocked = getReviewConfirmRestoreBlockReason({
+    restoreError: reviewStore.confirmedRecordsRestoreError?.value,
+    hasUnresolvedClearanceConflict: Boolean(reviewStore.clearanceSnapshotConflict?.value),
+    currentDraft: selectedTaskDraftConfirmPayload.value,
+    confirmedSnapshot: selectedTaskConfirmedSnapshotPayload.value,
+  });
+  return Boolean(blocked) || hasSubmitBlockingReviewConfirmPayloadData(selectedTaskSubmitBlockingPayload.value);
 });
 
 async function refreshTasks() {

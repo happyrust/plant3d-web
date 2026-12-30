@@ -40,6 +40,7 @@ export type Plant3dWorkflowPreActionAckedMessage = {
 
 export type Plant3dWorkflowSyncedMessage = {
   type: 'plant3d.workflow_synced';
+  detailsUnavailable?: boolean;
   formId: string;
   action: string;
   ok: boolean;

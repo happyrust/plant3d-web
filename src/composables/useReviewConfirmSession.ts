@@ -1,10 +1,11 @@
 import { computed, reactive, toRefs, watch } from 'vue';
 
 import {
-  buildReviewConfirmSnapshotPayload,
+  readReviewDraft,
   buildReviewConfirmSnapshotPayloadFromRecords,
   buildUnsavedReviewEvidencePayload,
   confirmCurrentDataSafely,
+  hasMissingConfirmedAnnotation,
   hasReviewEvidenceData,
   hasUnsavedReviewEvidenceChanges,
   resolveReviewEvidenceSaveErrorMessage,
@@ -43,6 +44,7 @@ let generation = 0;
  */
 export function useReviewConfirmSession(options: {
   confirmedRecords?: () => readonly ConfirmSessionRecord[];
+  scopedFormId?: () => string | null | undefined;
 } = {}) {
   const toolStore = useToolStore();
   const reviewStore = useReviewStore();
@@ -75,23 +77,14 @@ export function useReviewConfirmSession(options: {
     },
   });
 
-  const currentDraftConfirmPayload = computed(() => buildReviewConfirmSnapshotPayload({
-    annotations: [...(toolStore.annotations?.value ?? [])],
-    cloudAnnotations: [...(toolStore.cloudAnnotations?.value ?? [])],
-    rectAnnotations: [...(toolStore.rectAnnotations?.value ?? [])],
-    obbAnnotations: [...(toolStore.obbAnnotations?.value ?? [])],
-    measurements: [...(toolStore.measurements?.value ?? [])],
-    unifiedMeasurements: [...(toolStore.unifiedMeasurements?.value ?? [])],
-    legacyMeasurements: [...(toolStore.legacyMeasurements?.value ?? [])],
-    xeokitDistanceMeasurements: [...(toolStore.xeokitDistanceMeasurements?.value ?? [])],
-    xeokitAngleMeasurements: [...(toolStore.xeokitAngleMeasurements?.value ?? [])],
-    xeokitElevationPointMeasurements: [...(toolStore.xeokitElevationPointMeasurements?.value ?? [])],
-    xeokitElevationDeltaMeasurements: [...(toolStore.xeokitElevationDeltaMeasurements?.value ?? [])],
-    ...(reviewStore.getBoundDimensionConfirmPayload?.() ?? {}),
-  }));
+  const currentDraftConfirmPayload = computed(() => readReviewDraft(
+    toolStore,
+    reviewStore.getBoundDimensionConfirmPayload?.() ?? {},
+    options.scopedFormId?.(),
+  ));
 
   const confirmedSnapshotPayload = computed(() => (
-    buildReviewConfirmSnapshotPayloadFromRecords([...(options.confirmedRecords?.() ?? [])])
+    buildReviewConfirmSnapshotPayloadFromRecords([...(options.confirmedRecords?.() ?? [])], options.scopedFormId?.())
   ));
 
   const unsavedConfirmPayload = computed(() => buildUnsavedReviewEvidencePayload(
@@ -112,6 +105,10 @@ export function useReviewConfirmSession(options: {
   ));
 
   const hasDraftEvidence = computed(() => hasReviewEvidenceData(currentDraftConfirmPayload.value));
+  const missingConfirmedAnnotation = computed(() => hasMissingConfirmedAnnotation(
+    currentDraftConfirmPayload.value,
+    confirmedSnapshotPayload.value,
+  ));
 
   function buildConfirmRecord(note: string): ReviewConfirmRecordDraft {
     const payload = currentDraftConfirmPayload.value;
@@ -183,6 +180,7 @@ export function useReviewConfirmSession(options: {
     hasUnsavedChanges,
     hasPendingConfirmation,
     hasDraftEvidence,
+    missingConfirmedAnnotation,
     buildConfirmRecord,
     captureReceiptStamp,
     shouldClearDraftAfterConfirm,

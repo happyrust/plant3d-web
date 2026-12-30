@@ -5,6 +5,8 @@ const reviewRecordGetByTaskIdMock = vi.fn();
 const reviewTaskGetByIdMock = vi.fn();
 const reviewTaskGetHistoryMock = vi.fn();
 const reviewVerifyWorkflowMock = vi.fn();
+const syncMutation = vi.fn();
+const refreshTasks = vi.fn();
 const readPersistedEmbedModeParamsMock = vi.fn();
 const resolveTrustedEmbedIdentityMock = vi.fn();
 
@@ -18,6 +20,7 @@ vi.mock('@/api/reviewApi', () => ({
   reviewTaskGetHistory: (...args: unknown[]) => reviewTaskGetHistoryMock(...args),
   reviewTaskReturn: vi.fn(),
   reviewVerifyWorkflow: (...args: unknown[]) => reviewVerifyWorkflowMock(...args),
+  reviewWorkflowSyncMutation: (...args: unknown[]) => syncMutation(...args),
   getReviewUserWebSocketUrl: vi.fn(() => null),
 }));
 
@@ -32,6 +35,7 @@ vi.mock('@/composables/useUserStore', () => ({
   useUserStore: () => ({
     currentUser: { value: { id: 'checker-1' } },
     reviewTasks: reviewTaskArray,
+    loadReviewTasks: refreshTasks,
   }),
 }));
 
@@ -67,6 +71,8 @@ describe('useReviewStore', () => {
     reviewTaskGetByIdMock.mockReset();
     reviewTaskGetHistoryMock.mockReset();
     reviewVerifyWorkflowMock.mockReset();
+    syncMutation.mockReset();
+    refreshTasks.mockReset();
     readPersistedEmbedModeParamsMock.mockReset();
     resolveTrustedEmbedIdentityMock.mockReset();
     reviewRecordCreateMock.mockImplementation(async (record) => ({
@@ -389,7 +395,7 @@ describe('useReviewStore', () => {
 
     toolStore.clearAll();
     toolStore.addAnnotation({
-      id: 'anno-rus-248',
+      id: 'anno-rus-248', formId: 'FORM-248',
       entityId: 'entity-1',
       worldPos: [0, 0, 0],
       visible: true,
@@ -459,6 +465,36 @@ describe('useReviewStore', () => {
         summary: expect.objectContaining({ open: 1 }),
       }),
     }));
+  });
+
+  it('已提交的退回不因任务刷新失败或旧列表变成失败或旧节点；真正失败不报成功', async () => {
+    const identity = { formId: 'FORM-COMMIT', userId: 'JH', workflowRole: 'jd' };
+    readPersistedEmbedModeParamsMock.mockReturnValue({ ...identity, userToken: 'test-token' });
+    resolveTrustedEmbedIdentityMock.mockReturnValue(identity);
+    const { useReviewStore } = await import('./useReviewStore');
+    const store = useReviewStore();
+    const task = { id: 'task-commit', formId: identity.formId, currentNode: 'jd', status: 'submitted', requesterId: 'SJ', components: [] };
+    reviewTaskArray.value = [task];
+    await store.setCurrentTask(task as never);
+    const change = { formId: identity.formId, action: 'return' as const };
+    const receipt = {
+      code: 200, message: '流转已提交，详情暂不可用',
+      data: { taskId: task.id, currentNode: 'sj', taskStatus: 'draft', detailsUnavailable: true },
+    };
+    syncMutation.mockResolvedValueOnce(receipt);
+    refreshTasks.mockRejectedValueOnce(new Error('刷新超时'));
+    expect(await store.applyExternalWorkflowChange(change)).toMatchObject({
+      ok: true, taskId: task.id, currentNode: 'sj', status: 'draft', detailsUnavailable: true,
+    });
+    expect(syncMutation).toHaveBeenCalledTimes(1);
+    syncMutation.mockResolvedValueOnce({ ...receipt, data: { ...receipt.data, detailsUnavailable: false } });
+    expect(await store.applyExternalWorkflowChange(change)).toMatchObject({
+      ok: true, currentNode: 'sj', status: 'draft',
+    });
+    syncMutation.mockRejectedValueOnce(new Error('事务已回滚'));
+    expect(await store.applyExternalWorkflowChange(change)).toEqual({ ok: false, error: '事务已回滚' });
+    expect(syncMutation).toHaveBeenCalledTimes(3);
+    expect(refreshTasks).toHaveBeenCalledTimes(2);
   });
 
   it('resolves currentTask from userStore.reviewTasks when currentTask is null on external actions', async () => {

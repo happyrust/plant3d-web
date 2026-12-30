@@ -279,7 +279,7 @@ async function uiSjInitiate(formId, sjToken, pkg, { submit = true } = {}) {
       .then(() => true)
       .catch(() => false);
     step('构件列表出现 BRAN', listHasBran, BRAN);
-    await page.getByPlaceholder('输入编校审数据包名称...').fill(pkg);
+    await page.getByRole('textbox', { name: '数据包名称', exact: true }).fill(pkg);
     const checkerSel = page.locator('[data-testid="initiate-checker-select"]');
     const approverSel = page.locator('[data-testid="initiate-approver-select"]');
     if ((await checkerSel.count()) && (await approverSel.count())) {
@@ -337,13 +337,13 @@ async function uiJhAnnotate(formId, jhToken, title, { withAnnotation = true } = 
     await page.waitForFunction(() => typeof window.__plant3dReviewerE2E?.addMockAnnotation === 'function', null, { timeout: 60_000 });
     await waitStable(page, 'JH');
     const text = await bodyText(page);
-    const node = (text.match(/当前节点[：:]?\s*[^\n]{0,20}/) || [null])[0];
-    const taskBound = text.includes(formId);
-    step('JH 页面显示当前节点 / 外部流程模式 / 任务详情含 form_id', !!node && taskBound, {
-      node,
-      external: /外部流程模式/.test(text),
-      taskBound,
-      status: (text.match(/当前状态[：:]?\s*[^\n]{0,12}/) || [null])[0],
+    const node = await page.locator('[data-guide="workflow-step-bar"] [aria-current="step"]').first().innerText({ timeout: 15_000 });
+    const details = page.getByTestId('review-workbench-context-zone');
+    const taskBound = await details.getByText(formId, { exact: true }).first().isVisible();
+    const workflow = await page.getByTestId('review-workbench-workflow-zone').innerText({ timeout: 15_000 });
+    const external = /请在外部平台提交或驳回|外部流程模式/.test(workflow);
+    step('JH 校对节点、外部流程和当前单号一致', /校对|校核/.test(node) && taskBound && external, {
+      node, external, taskBound, status: workflow.split('·')[0].trim(),
     });
     let annotationId = null;
     let measureId = null;

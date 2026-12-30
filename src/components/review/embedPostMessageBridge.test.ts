@@ -65,7 +65,7 @@ describe('attachEmbedPostMessageBridge', () => {
 
   it('trustedOrigins 给了就按 origin 过滤', async () => {
     const postMessage = vi.fn();
-    const onPmsWorkflowChanged = vi.fn().mockResolvedValue({ ok: true, taskId: 't-1' });
+    const onPmsWorkflowChanged = vi.fn().mockResolvedValue({ ok: true, taskId: 't-1', detailsUnavailable: true });
 
     detach = attachEmbedPostMessageBridge({
       onPmsWorkflowPreAction: vi.fn(),
@@ -92,6 +92,7 @@ describe('attachEmbedPostMessageBridge', () => {
       type: 'plant3d.workflow_synced',
       requestId: 'x-2',
       ok: true,
+      detailsUnavailable: true,
       taskId: 't-1',
     }), '*');
   });

@@ -19,6 +19,8 @@ import {
   X,
 } from 'lucide-vue-next';
 
+import { removeAnnotationDrafts } from './annotationDraftRemoval';
+
 import type { PendingCloudAnchor } from '@/composables/dtxTools/types';
 
 import { setAnnotationProcessingEntryTarget } from '@/components/review/annotationProcessingEntry';
@@ -610,32 +612,8 @@ function toggleCurrentVisible(): void {
 }
 
 function deleteCurrent(): void {
-  if (!currentAnnotation.value) return;
-  switch (currentAnnotation.value.type) {
-    case 'text':
-      props.tools.removeAnnotation(currentAnnotation.value.id);
-      return;
-    case 'cloud':
-      if (props.tools.removeCloudAnnotation) {
-        props.tools.removeCloudAnnotation(currentAnnotation.value.id);
-      } else {
-        store.removeCloudAnnotation(currentAnnotation.value.id);
-      }
-      return;
-    case 'rect':
-      if (props.tools.removeRectAnnotation) {
-        props.tools.removeRectAnnotation(currentAnnotation.value.id);
-      } else {
-        store.removeRectAnnotation(currentAnnotation.value.id);
-      }
-      return;
-    case 'obb':
-      if (props.tools.removeObbAnnotation) {
-        props.tools.removeObbAnnotation(currentAnnotation.value.id);
-      } else {
-        store.removeObbAnnotation(currentAnnotation.value.id);
-      }
-  }
+  const item = currentAnnotation.value;
+  if (item) removeAnnotationDrafts(store, reviewStore, props.tools, item.type, item.id);
 }
 
 function toggleCurrentTypeVisible(): void {
@@ -645,7 +623,7 @@ function toggleCurrentTypeVisible(): void {
 
 function clearCurrentType(): void {
   if (!currentType.value) return;
-  store.clearAnnotationType(currentType.value);
+  removeAnnotationDrafts(store, reviewStore, props.tools, currentType.value);
 }
 
 function toggleAllVisible(): void {
@@ -654,7 +632,7 @@ function toggleAllVisible(): void {
 }
 
 function clearAll(): void {
-  store.clearAllAnnotations();
+  removeAnnotationDrafts(store, reviewStore, props.tools);
 }
 
 // ==================== 严重度 ====================

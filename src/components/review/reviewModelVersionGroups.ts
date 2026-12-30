@@ -1,6 +1,7 @@
 import { isReviewModelContext, reviewModelVersionKey } from './reviewModelContext';
 
 import type { ConfirmedRecord } from '@/composables/useReviewStore';
+import type { ReviewTask } from '@/types/auth';
 
 export type ReviewModelVersionGroup = Readonly<{ key: string; label: string; count: number; disabled: boolean; records: ConfirmedRecord[] }>;
 
@@ -18,4 +19,15 @@ export function groupReviewRecordsByModelVersion(records: ConfirmedRecord[]): Re
     groups.set(key, { key, label, count: (previous?.count ?? 0) + 1, disabled: key === '__invalid__', records: [...(previous?.records ?? []), record] });
   }
   return [...groups.values()].map(group => ({ ...group, disabled: group.disabled || (groups.size > 1 && group.key === '__legacy__') }));
+}
+
+export function currentReviewRecordGroup(
+  records: ConfirmedRecord[], task: Pick<ReviewTask, 'id' | 'formId'>, selected?: string | null,
+) {
+  const form = task.formId?.trim();
+  const groups = groupReviewRecordsByModelVersion(records.filter(record =>
+    record.taskId === task.id && (!form || !record.formId?.trim() || record.formId.trim() === form)));
+  if (!groups.length) return [];
+  const active = groups.length === 1 ? groups[0] : groups.find(group => group.key === selected);
+  return active && !active.disabled ? active.records : null;
 }

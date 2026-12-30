@@ -113,6 +113,69 @@ describe('AnnotationOverlayBar', () => {
     host = null;
   });
 
+  it('删除草稿仅清理本单独占的代表截图，清空时保护已确认及其他单据', async () => {
+    const remove = vi.fn().mockResolvedValue({ success: true });
+    const confirmed = { id: 'kept', formId: 'F', screenshot: { attachmentId: 'proof', url: '/files/proof.png' } };
+    vi.doMock('@/api/reviewApi', async (importOriginal) => ({
+      ...await importOriginal<typeof import('@/api/reviewApi')>(),
+      reviewAttachmentDelete: remove,
+    }));
+    vi.doMock('@/composables/useReviewStore', () => ({
+      useReviewStore: () => ({
+        currentTask: ref({ id: 'task', formId: 'F', status: 'in_review', currentNode: 'jd' }),
+        sortedConfirmedRecords: ref([{ taskId: 'task', formId: 'F', annotations: [confirmed] }]),
+      }),
+    }));
+    vi.doMock('@/composables/useDockApi', () => ({ ensurePanelAndActivate: vi.fn() }));
+    vi.doMock('@/composables/useUserStore', () => ({
+      useUserStore: () => ({ currentUser: ref({ id: 'JH', role: 'reviewer' }) }),
+    }));
+    const { useToolStore } = await import('@/composables/useToolStore');
+    const { default: Bar } = await import('./AnnotationOverlayBar.vue');
+    const store = useToolStore();
+    store.clearAll();
+    store.setToolMode('annotation');
+    for (const [id, formId, attachmentId] of [
+      ['kept', 'F', 'proof'], ['foreign', 'G', 'other'], ['copy', 'F', 'proof'],
+      ['batch', 'F', 'shot-batch'], ['single', 'F', 'shot-one'],
+    ] as const) {
+      store.addAnnotation({
+        id, formId, entityId: id, worldPos: [1, 2, 3], title: id, description: '',
+        glyph: '1', visible: true, createdAt: 1,
+        screenshot: { attachmentId, url: '/files/' + attachmentId + '.png' },
+      });
+    }
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const app = createApp(Bar, {
+      tools: { ready: ref(true), statusText: ref('文字批注'), flyToAnnotation: vi.fn(), removeAnnotation: store.removeAnnotation },
+    });
+    try {
+      app.mount(host);
+      await nextTick();
+      const click = async (key: string) => {
+        const button = host.querySelector<HTMLButtonElement>('[data-testid="annotation-overlay-' + key + '"]');
+        expect(button).toBeTruthy();
+        button!.click();
+        await nextTick();
+      };
+      await click('more');
+      await click('delete-current');
+      expect(store.annotations.value.some(item => item.id === 'single')).toBe(false);
+      expect(remove.mock.calls.map(args => args[0])).toEqual(['shot-one']);
+      expect(remove).toHaveBeenCalledWith('shot-one', { formId: 'F', annotationId: 'single' });
+      if (!host.querySelector('[data-testid="annotation-overlay-type-clear"]')) await click('more');
+      await click('type-clear');
+      expect(remove.mock.calls.map(args => args[0])).toEqual(['shot-one', 'shot-batch']);
+      expect(store.annotations.value.map(item => item.id)).toEqual(['kept', 'foreign']);
+    } finally {
+      app.unmount();
+      host.remove();
+      store.clearAll();
+      vi.doUnmock('@/api/reviewApi');
+    }
+  });
+
   it('应支持切换四种批注模式，并按当前批注类型执行批量动作', async () => {
     vi.doMock('@/composables/useDockApi', () => ({
       ensurePanelAndActivate: vi.fn(),
