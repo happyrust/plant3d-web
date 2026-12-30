@@ -90,6 +90,12 @@ describe('materialConfig', () => {
       createLocalStorageMock() as unknown as Storage;
   });
 
+  it('嵌入页的默认显示配置从应用根目录读取', async () => {
+    const fetchConfig = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}));
+    await loadModelDisplayConfig();
+    expect(fetchConfig.mock.calls[0]?.[0]).toBe('/config/model-display.config.json');
+  });
+
   it('design3d + BRAN + PIPE 返回蓝色覆盖', () => {
     const resolved = resolveMaterialWithTheme(config, 'R1', 'PIPE', 'BRAN', 'design3d', 1);
 

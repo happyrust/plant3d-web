@@ -75,7 +75,7 @@ export type ResolvedMaterial = {
   hidden: boolean
 }
 
-export const DEFAULT_CONFIG_URL = 'config/model-display.config.json';
+export const DEFAULT_CONFIG_URL = `${import.meta.env.BASE_URL}config/model-display.config.json`;
 export const LOCAL_STORAGE_KEY = 'dtx_material_config';
 
 const DEFAULT_MATERIAL: MaterialConfigEntry = {

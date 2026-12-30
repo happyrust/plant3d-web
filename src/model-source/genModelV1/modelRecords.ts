@@ -439,8 +439,10 @@ export async function collectRecordsForAncestors(
       ? Math.max(1, Math.min(batchMax, skipBatchRamp ? (total - next) : Math.min(RECORDS_BATCH_RAMP[issued] ?? batchMax, fairShare)))
       : 1;
     issued++;
-    const group: number[] = [];
-    while (group.length < size && next < total) group.push(next++);
+    // 相同 ref0 可安全合批；不同 ref0 不推算库号，分开发送。
+    const prefix = size > 1 ? unique[next]!.match(/^\d+_/)?.[0] : undefined;
+    const group = [next++];
+    while (prefix && group.length < size && next < total && unique[next]!.startsWith(prefix)) group.push(next++);
     return group;
   };
   const readGroup = async (group: number[]): Promise<void> => {
