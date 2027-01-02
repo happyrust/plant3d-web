@@ -152,3 +152,26 @@ describe('历史树延迟展开', () => {
     expect(root.querySelector('[data-testid="history-tree"]')?.getAttribute('data-loaded')).toBe('11');
   });
 });
+it('层级预览可展开和查看属性，不提前标为已显示', async () => {
+  const top = { ...node, hasChildren: true };
+  const section = { ...child, hasChildren: true };
+  const deeper = { ...child, refno: '1_3', parent: child.refno, name: 'deeper' };
+  const { shown } = start(() => new Promise<HistoryTree>(() => {}));
+  const level = vi.fn().mockResolvedValue({ ...tree(10), preview: true, nodes: [top, deeper], changes: [] });
+  shown.value = { ...shown.value, source: { ...shown.value.source, historyLevel: level },
+    tree: { ...tree(10), preview: true, nodes: [top, section], changes: [] } };
+  await tick();
+  const panel = root.querySelector('[data-testid="history-tree"]')!;
+  expect(panel.getAttribute('data-preview')).toBe('10');
+  expect(panel.hasAttribute('data-loaded')).toBe(false);
+  expect(root.querySelector<HTMLButtonElement>('[data-testid="tree-changes"]')!.disabled).toBe(true);
+  root.querySelector<HTMLButtonElement>('[data-testid="history-node-1_2"] .toggle')!.click();
+  await tick();
+  expect(level).toHaveBeenCalledWith(expect.objectContaining({ parentRefno: '1_2', revision: 'rev', sesno: 10 }), expect.anything());
+  click('history-select-1_3');
+  expect(mocks.select).toHaveBeenCalledWith('1_3', expect.objectContaining({ sesno: 10, manifestRevision: 'rev' }));
+  shown.value = { ...shown.value, tree: tree(10) };
+  await tick();
+  expect(panel.getAttribute('data-loaded')).toBe('10');
+  expect(panel.hasAttribute('data-preview')).toBe(false);
+});

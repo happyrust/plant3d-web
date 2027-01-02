@@ -64,6 +64,7 @@ test('AMS SITE · 按真实历史清单和网格核对每个显示会话', async
     }
     if (api === 'element/attribute-diff') return json({ ...node, changes: [], kind: 'unchanged' });
     const sesno = Number(q.get('sesno'));
+    if (api === 'node/history-level') return route.fulfill({ status: 404, body: '' });
     if (api === 'node/history-tree') {
       const tree = read('tree-' + sesno);
       expect(q.get('revision')).toBe(tree.revision);
@@ -79,13 +80,28 @@ test('AMS SITE · 按真实历史清单和网格核对每个显示会话', async
       }
       return json(m);
     }
-    if (api === 'model/history/geometry') {
-      const unit = q.get('unit_refno')!.replace('/', '_');
-      const stored = files(sesno)[unit];
-      if (!stored) { errors.push('missing ' + unit + '@' + sesno); return route.abort(); }
-      const body = read(stored.slice(0, -5));
-      // Content-addressed exports share identical geometry across sessions.
-      return json({ ...body, sesno });
+    if (api === 'model/history/geometry' || api === 'model/history/geometry/batch') {
+      const batch = api.endsWith('/batch');
+      const req = batch ? route.request().postDataJSON() : {
+        dbnum: Number(q.get('dbnum')), sesno, unit_refnos: [q.get('unit_refno')], manifest_revision: q.get('manifest_revision'),
+      };
+      const at = req.sesno;
+      const manifest = read('manifest-' + at);
+      if (req.dbnum !== timeline.dbnum || req.manifest_revision !== manifest.revision
+        || req.unit_refnos.length < 1 || req.unit_refnos.length > 16) {
+        errors.push('invalid geometry request @' + at);
+        return route.abort();
+      }
+      const items = [];
+      for (const id of req.unit_refnos) {
+        const unit = id.replace('/', '_');
+        const stored = files(at)[unit];
+        if (!stored) { errors.push('missing ' + unit + '@' + at); return route.abort(); }
+        const body = read(stored.slice(0, -5));
+        // The export deduplicates identical geometry across saves by content.
+        items.push({ ...body, sesno: at });
+      }
+      return json(batch ? { items } : items[0]);
     }
     // The capture contains individual .mesh bodies. Use the single-file fallback.
     if (api === 'meshes/batch') return route.fulfill({ status: 404, json: {} });

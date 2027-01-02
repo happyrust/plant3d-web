@@ -656,6 +656,7 @@ export type HistoryManifestRequest = {
 };
 export type HistoryChangeKey = Pick<HistoryTreeChange, 'refno' | 'name' | 'noun' | 'kind'> & { attributes: string[] };
 export type HistoryPin = { dbnum: number; sesno: number; revision: string };
+export type HistoryGeometryBatchRequest = HistoryPin & { unitRefnos: readonly string[] };
 export type HistoryTreeNode = {
   sourcePin?: HistoryPin;
   hasChildren?: boolean;
@@ -674,6 +675,8 @@ export type HistoryTree = {
   nodes: HistoryTreeNode[]; changes: HistoryTreeChange[];
   /** Only an initial BFS prefix is present. Expand by parent or request the full tree for search. */
   totalNodes?: number;
+  /** Only the root and one level. No subtree totals or changes yet. */
+  preview?: boolean;
 };
 
 export type HistoryTreeRequest = Pick<HistoryTree, 'dbnum' | 'refno' | 'sesno' | 'revision'> & { lazy?: boolean };
@@ -691,6 +694,9 @@ export type HistoryManifest = {
 };
 
 export type ModelVersionSource = {
+  historyLevel?(req: Pick<HistoryTreeRequest, 'dbnum' | 'refno'> & {
+    sesno?: number; revision?: string; parentRefno?: string;
+  }, signal: AbortSignal): Promise<HistoryTree | null>;
   historyTree?(req: HistoryTreeRequest, signal: AbortSignal): Promise<HistoryTree>;
   historyChildren?(req: HistoryTreeRequest, parentRefno: string, signal: AbortSignal): Promise<HistoryTreeNode[]>;
   historyManifest?(req: HistoryManifestRequest, signal: AbortSignal): Promise<HistoryManifest>;
@@ -766,6 +772,8 @@ export type ModelVersionSource = {
    * 调用方主动中止 → `DOMException('AbortError')`。
    */
   queryHistoryGeometry?(req: HistoryGeometryRequest, opts: HistoryGeometryQueryOptions): Promise<HistoryGeometryResult>;
+  /** 一次读取同一保存的完整几何。仅旧服务缺少批量路由时返回 null。 */
+  queryHistoryGeometryBatch?(req: HistoryGeometryBatchRequest, signal: AbortSignal): Promise<ReadonlyMap<string, ModelVersionGeometry> | null>;
   /** 某构件在某 sesno 下的属性（`element/attributes-at`），不要快照句柄；不存在回 `exists: false`。 */
   attributesAtSesno?(req: AttributesAtSesnoRequest, opts?: ModelVersionLoadOptions): Promise<ModelVersionAttributes>;
   /** 按时刻在节点版本表上解析会话（`node/resolve-time`）；早于第一个会话等由服务端以 `HistoryQueryError` 回。 */

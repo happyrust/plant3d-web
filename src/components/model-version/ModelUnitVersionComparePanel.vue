@@ -397,7 +397,36 @@ async function reloadVersions(): Promise<void> {
   await loadVersions();
 }
 
-async function loadVersions(): Promise<void> {
+// Read only a pinned level while the independent version and attribute
+// queries run. Never put speculative rows into the timeline or viewer.
+let opening: { controller: AbortController; tree?: import('@/model-source/ports').HistoryTree } | undefined;
+
+function endOpening() {
+  const request = opening;
+  opening = undefined;
+  request?.controller.abort();
+  if (request?.tree && historyTreeFrame.value?.tree === request.tree && !playback.active.value) historyTreeFrame.value = null;
+  return request?.tree;
+}
+
+function previewOpening(dbnum: number, refno: string, sesno: number | undefined, run: number) {
+  const source = getModelSource().versions;
+  if (!source.historyLevel) return;
+  const request: NonNullable<typeof opening> = { controller: new AbortController() };
+  opening = request;
+  void source.historyLevel({ dbnum, refno, sesno }, request.controller.signal).then(tree => {
+    if (!tree?.preview || opening !== request || request.controller.signal.aborted || requestId !== run
+      || playback.active.value || tree.dbnum !== dbnum || tree.refno !== refno || (sesno && tree.sesno !== sesno)) return;
+    request.tree = tree;
+    historyTreeFrame.value = {
+      source, tree, pause: playback.pause, manifest: { dbnum, refno, sesno: tree.sesno, revision: tree.revision, exists: true },
+    };
+  }).catch(() => {
+    // The normal history query remains authoritative when a preview is unavailable.
+  });
+}
+
+async function loadVersions(initial?: { at?: number }): Promise<void> {
   exitPlayback();
   void exitBrowse();
   closeCompare();
@@ -437,6 +466,7 @@ async function loadVersions(): Promise<void> {
     await ensureDbMetaInfoLoaded();
     const resolvedDbnum = getDbnumByRefno(refno);
     if (run !== requestId) return;
+    if (initial) previewOpening(resolvedDbnum, refno, initial.at, run);
     const result = await queryNodeHistory(getModelSource(), resolvedDbnum, refno);
     if (run !== requestId) return;
     const { timeline, history, hasMembers: members } = result;
@@ -462,7 +492,10 @@ async function loadVersions(): Promise<void> {
         : messageOf(cause);
     }
   } finally {
-    if (run === requestId) loadingVersions.value = false;
+    if (run === requestId) {
+      loadingVersions.value = false;
+      if (error.value || !elementTimeline.value) endOpening();
+    }
   }
 }
 
@@ -919,7 +952,15 @@ const playback = useHistoryPlayback({
   },
 });
 
-watch([playback.displayed, playback.comparing, playback.active], ([frame, comparing, active]) => {
+watch([playback.displayed, playback.comparing, playback.active, playback.preview], ([frame, comparing, active, preview]) => {
+  if (active && !comparing && !frame && preview) {
+    historyTreeFrame.value = {
+      source: getModelSource().versions, tree: preview, pause: playback.pause,
+      manifest: { dbnum: preview.dbnum, sesno: preview.sesno, refno: preview.refno, revision: preview.revision, exists: true },
+    };
+    return;
+  }
+  if (frame && historyTreeFrame.value?.tree === frame.tree && historyTreeFrame.value?.manifest === frame.manifest && !comparing && active) return;
   historyTreeFrame.value = active && !comparing && frame
     ? { source: getModelSource().versions, manifest: frame.manifest, tree: frame.tree, pause: playback.pause,
       drill: playback.drill, previousSide: playback.previousSide,
@@ -929,6 +970,7 @@ watch([playback.displayed, playback.comparing, playback.active], ([frame, compar
 }, { flush: 'sync' });
 
 function exitPlayback() {
+  endOpening();
   replayHistoryRequest?.abort();
   replayHistoryRequest = undefined;
   preparingReplay.value = false;
@@ -972,10 +1014,11 @@ function enterPreparedPlayback(start?: number) {
   if (dbnum.value === null) return;
   playbackHost.value = document.getElementById('history-playback-host');
   const withinUnit = !!queriedElementRefno.value;
+  const initial = endOpening();
   playback.enter({
     dbnum: dbnum.value, refno: queriedRefno.value, withinUnit, leaf: withinUnit && scope.value === 'self',
     selfOnly: scope.value === 'self',
-  }, nodeNoun.value ?? '', start);
+  }, nodeNoun.value ?? '', start, initial);
 }
 
 async function startPlayback(start?: number) {
@@ -984,7 +1027,10 @@ async function startPlayback(start?: number) {
   const subtree = start === undefined
     ? !hasUnit.value || queriedIsUnitRoot.value || scope.value === 'subtree'
     : scope.value === 'subtree';
-  if (!await prepareReplayHistory(subtree) || current !== requestId) return;
+  if (!await prepareReplayHistory(subtree) || current !== requestId) {
+    if (current === requestId) endOpening();
+    return;
+  }
   await exitBrowse();
   closeCompare();
   if (current !== requestId || dbnum.value === null) return;
@@ -1173,7 +1219,10 @@ async function restoreFromScrubUrl(): Promise<void> {
   }
   const run = requestId;
   const restorePlayback = new URLSearchParams(window.location.search).get('playback') === '1';
-  if (restorePlayback && !await prepareReplayHistory((read.scope ?? scope.value) === 'subtree')) return;
+  if (restorePlayback && !await prepareReplayHistory((read.scope ?? scope.value) === 'subtree')) {
+    if (run === requestId) endOpening();
+    return;
+  }
   if (run !== requestId) return;
   if (read.scope === 'subtree' && nodeVersions.value?.versions.length) hasMembers.value = true;
   if (read.scope !== null && read.scope !== scope.value) setScope(read.scope);
@@ -1286,7 +1335,7 @@ function inspectRefno(refno: string, replay = false): void {
   if (!normalized) return;
   unitRefno.value = normalized;
   const run = requestId + 1;
-  void loadVersions().then(() => { if (replay && requestId === run) void startPlayback(); });
+  void loadVersions(replay ? {} : undefined).then(() => { if (replay && requestId === run) void startPlayback(); });
 }
 
 function handleInspectRequest(event: Event): void {
@@ -1320,7 +1369,8 @@ onMounted(() => {
     if (scrub.kind === 'ok') {
       const run = requestId + 1;
       unitRefno.value = scrub.unitRefno;
-      await loadVersions();
+      const preview = scrub.scope === 'subtree' && new URLSearchParams(window.location.search).get('playback') === '1';
+      await loadVersions(preview ? { at: scrub.cursor } : undefined);
       if (run === requestId && elementTimeline.value) await restoreFromScrubUrl();
       return;
     }
@@ -1360,7 +1410,7 @@ onBeforeUnmount(() => {
           <LocateFixed aria-hidden="true" />查选中节点
         </button>
       </div>
-      <form class="history-search" @submit.prevent="loadVersions">
+      <form class="history-search" @submit.prevent="loadVersions()">
         <Search aria-hidden="true" />
         <input v-model="unitRefno" data-testid="model-unit-compare-refno" aria-label="节点参考号"
           placeholder="参考号，如 24384/23262" autocomplete="off" />

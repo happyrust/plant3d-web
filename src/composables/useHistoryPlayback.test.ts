@@ -101,3 +101,29 @@ describe('从父级下钻后返回', () => {
     expect(h.player.active.value).toBe(false);
   });
 });
+it('预览早于完整帧，切换和退出不接受迟到的层级', async () => {
+  const h = playback();
+  const start = h.resolve.getMockImplementation()!;
+  let finish!: () => void;
+  const gate = new Promise<void>(resolve => { finish = resolve; });
+  h.resolve.mockImplementationOnce(async req => { await gate; return start(req); });
+  const signals: AbortSignal[] = [];
+  h.source.historyLevel = async (req, signal) => {
+    signals.push(signal);
+    return { ...req, sesno: req.sesno!, revision: 'first', preview: true, previous: null, changes: [],
+      nodes: [{ refno: req.refno, name: null, parent: null, noun: 'SITE', unit: null }] };
+  };
+  h.open();
+  await vi.waitFor(() => expect(h.player.preview.value?.sesno).toBe(5));
+  expect(h.player.displayed.value).toBeNull();
+  expect(h.show).not.toHaveBeenCalled();
+  h.player.cursor(20, false);
+  await vi.waitFor(() => expect(h.player.displayed.value?.manifest.sesno).toBe(20));
+  expect(signals[0]?.aborted).toBe(true);
+  expect(h.player.preview.value).toBeNull();
+  finish();
+  await gate;
+  h.player.exit();
+  expect(h.player.preview.value).toBeNull();
+  expect(h.player.displayed.value).toBeNull();
+});

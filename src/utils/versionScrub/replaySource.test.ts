@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { changesBetween, ConfirmReplay, ReplaySource } from './replaySource';
 
-import type { HistoryManifest, HistoryManifestRequest, ModelVersionSource } from '@/model-source/ports';
+import type { HistoryGeometryBatchRequest, HistoryManifest, HistoryManifestRequest, ModelVersionGeometry, ModelVersionSource } from '@/model-source/ports';
+
+import { HistoryQueryError } from '@/model-source/modelVersionErrors';
 
 const target = { dbnum: 8000, refno: '24384_22399', leaf: false };
 const unit = (key: number, owner = '24384_11') => ({
@@ -143,4 +145,211 @@ it('跨库对齐后，几何及属性使用真实库号、保存与来源版本'
   expect(geo).toHaveBeenCalledWith({ dbnum: 7999, sesno: 6, unitRefno: other }, expect.objectContaining({ manifestRevision: 'r7999' }));
   await source.detail(frame).attributesAt!(other, signal);
   expect(attributes).toHaveBeenCalledWith({ dbnum: 7999, sesno: 6, refno: other, manifestRevision: 'r7999' }, { signal });
+});
+describe('批量历史几何回放', () => {
+  function setup(units: HistoryManifest['units'], limit = 4) {
+    const { historyManifest, queryHistoryGeometry } = fixture();
+    historyManifest.mockImplementation(async req => ({
+      ...req, revision: 'r1', sessionTime: null, user: '', comment: '', exists: true, units, confirmThreshold: 20,
+    }));
+    const batch = vi.fn(async (req: HistoryGeometryBatchRequest, signal: AbortSignal): Promise<ReadonlyMap<string, ModelVersionGeometry> | null> => {
+      signal.throwIfAborted();
+      return new Map(req.unitRefnos.map(id => [id, {
+        geometryKey: 'key-' + id, entries: new Map(), refnos: [], release: vi.fn(),
+      }]));
+    });
+    const source = new ReplaySource({
+      historyManifest, queryHistoryGeometry, queryHistoryGeometryBatch: batch, readRealtimeLimit: async () => limit,
+    } as unknown as ModelVersionSource, target);
+    const c = new AbortController();
+    const load = () => source.load(7, null, c.signal, vi.fn());
+    return { source, batch, queryHistoryGeometry, c, load };
+  }
+
+  it('确认后每次最多传 16 个，按清单顺序交付预览，最后一件走单取', async () => {
+    const units = Array.from({ length: 57 }, (_, i) => unit(i + 1));
+    const { source, batch, queryHistoryGeometry, c, load } = setup(units);
+    await expect(load()).rejects.toBeInstanceOf(ConfirmReplay);
+    expect(batch).not.toHaveBeenCalled();
+    source.confirm();
+    const ids: string[] = [];
+    const done: number[] = [];
+    const frame = await source.load(7, null, c.signal, vi.fn(), false, async (part, received) => {
+      expect(source.cached).toBe(0);
+      ids.push(...part.units.keys());
+      done.push(received);
+    });
+    expect(batch.mock.calls.map(([req]) => req.unitRefnos.length)).toEqual([8, 16, 16, 16]);
+    expect(queryHistoryGeometry).toHaveBeenCalledOnce();
+    expect(done).toEqual([8, 24, 56, 57]);
+    expect(ids).toEqual(units.map(item => item.unitRefno));
+    expect([...frame.units.keys()]).toEqual(ids);
+    expect(frame.metrics?.requested).toBe(57);
+  });
+
+  it('分开不同库号、会话、来源版本，沿用上一帧摘要时仍单件校验', async () => {
+    const pins = [
+      { dbnum: 7999, sesno: 5, revision: 'r2' },
+      { dbnum: 7999, sesno: 6, revision: 'r2' },
+      { dbnum: 7999, sesno: 6, revision: 'r3' },
+    ];
+    const units = [unit(1), unit(2), ...pins.flatMap((sourcePin, i) => [3, 4].map(n => ({
+      ...unit(n + i * 2), unitRefno: '24383_' + (n + i * 2), sourcePin,
+    })))];
+    const { batch, load, source, queryHistoryGeometry, c } = setup(units);
+    const first = await load();
+    expect(batch.mock.calls.map(([req]) => req)).toEqual([
+      { dbnum: 8000, sesno: 7, revision: 'r1', unitRefnos: ['24384_1', '24384_2'] },
+      ...pins.map((pin, i) => ({ ...pin, unitRefnos: ['24383_' + (3 + i * 2), '24383_' + (4 + i * 2)] })),
+    ]);
+    expect(first.units.get('24383_7')?.geometry.geometryKey).toBe('key-24383_7');
+    expect(queryHistoryGeometry).not.toHaveBeenCalled();
+    units[0]!.reuseBase = false;
+    await source.load(8, first, c.signal, vi.fn());
+    expect(queryHistoryGeometry).toHaveBeenCalledWith({ dbnum: 8000, sesno: 8, unitRefno: '24384_1' },
+      expect.objectContaining({ manifestRevision: 'r1', ifNoneMatch: 'key-24384_1' }));
+  });
+
+  it('路由缺失只探测一次，旧接口仍完整接手后续预览批次', async () => {
+    const { source, batch, queryHistoryGeometry, c } = setup(Array.from({ length: 57 }, (_, i) => unit(i + 1)));
+    batch.mockResolvedValue(null);
+    const real = queryHistoryGeometry.getMockImplementation()!;
+    let running = 0, peak = 0;
+    queryHistoryGeometry.mockImplementation(async req => {
+      peak = Math.max(++running, peak);
+      const result = await real(req);
+      running--;
+      return result;
+    });
+    source.confirm();
+    const result = await source.load(7, null, c.signal, vi.fn(), false, async () => { expect(peak).toBe(4); });
+    expect(batch).toHaveBeenCalledOnce();
+    expect(queryHistoryGeometry).toHaveBeenCalledTimes(57);
+    expect(result.units.size).toBe(57);
+    expect(result.metrics?.requested).toBe(57);
+  });
+
+  it.each(['HISTORY_QUERY_TIMEOUT', 'CLIENT_TIMEOUT'] as const)('%s 将当前组交给单件队列，后续批次缩小并保持顺序', async code => {
+    const rows = Array.from({ length: 20 }, (_, i) => unit(i + 1));
+    const { source, batch, queryHistoryGeometry, load } = setup(rows, 1);
+    source.confirm();
+    batch.mockRejectedValueOnce(new HistoryQueryError(code));
+    const result = await load();
+    expect(batch.mock.calls.map(([req]) => req.unitRefnos.length)).toEqual([16, 4]);
+    expect(queryHistoryGeometry).toHaveBeenCalledTimes(16);
+    expect([...result.units.keys()]).toEqual(rows.map(row => row.unitRefno));
+    expect(result.metrics?.requested).toBe(rows.length);
+  });
+
+  it('超时的预取不发起单件恢复', async () => {
+    const { source, batch, c, queryHistoryGeometry } = setup([unit(1), unit(2)]);
+    batch.mockRejectedValue(new HistoryQueryError('HISTORY_QUERY_TIMEOUT'));
+    await expect(source.load(7, null, c.signal, vi.fn(), true)).rejects.toMatchObject({ code: 'HISTORY_QUERY_TIMEOUT' });
+    expect(batch).toHaveBeenCalledOnce();
+    expect(queryHistoryGeometry).not.toHaveBeenCalled();
+    expect(source.cached).toBe(0);
+  });
+
+  it('取消优先于超时，不拆批也不提交部分帧', async () => {
+    const { source, batch, c, queryHistoryGeometry, load } = setup([unit(1), unit(2)]);
+    batch.mockImplementationOnce(async () => {
+      c.abort();
+      throw new HistoryQueryError('HISTORY_QUERY_TIMEOUT');
+    });
+    await expect(load()).rejects.toMatchObject({ name: 'AbortError' });
+    expect(queryHistoryGeometry).not.toHaveBeenCalled();
+    expect(source.cached).toBe(0);
+  });
+
+  it('单件也超时就结束，保留失败状态供用户重试', async () => {
+    const { source, batch, queryHistoryGeometry, load } = setup([unit(1), unit(2)], 1);
+    batch.mockRejectedValue(new HistoryQueryError('HISTORY_QUERY_TIMEOUT'));
+    queryHistoryGeometry.mockRejectedValue(new HistoryQueryError('CLIENT_TIMEOUT'));
+    await expect(load()).rejects.toThrow();
+    expect(batch).toHaveBeenCalledOnce();
+    expect(queryHistoryGeometry).toHaveBeenCalledOnce();
+    expect(source.cached).toBe(0);
+  });
+
+  it('批量业务错误不重发单件，也不写入缓存', async () => {
+    const { source, batch, queryHistoryGeometry, load } = setup([unit(1), unit(2)]);
+    batch.mockRejectedValue(new HistoryQueryError('UNIT_NOT_PRESENT', { status: 404 }));
+    await expect(load()).rejects.toMatchObject({ code: 'UNIT_NOT_PRESENT' });
+    expect(queryHistoryGeometry).not.toHaveBeenCalled();
+    expect(source.cached).toBe(0);
+  });
+
+  it('遇忙后等待重试，取消能中断正在读取的一整批', async () => {
+    const { source, batch, c, load } = setup([unit(1), unit(2)]);
+    batch.mockRejectedValueOnce(new HistoryQueryError('HISTORY_BUSY', { retryAfterMs: 2000 }))
+      .mockImplementationOnce(async () => { c.abort(); return new Map(); });
+    vi.useFakeTimers();
+    try {
+      const result = expect(load()).rejects.toMatchObject({ name: 'AbortError' });
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(batch).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      await result;
+      expect(batch).toHaveBeenCalledTimes(2);
+      expect(source.cached).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('并发批数不超过实时并发上限，返回顺序不改变最终清单', async () => {
+    const units = Array.from({ length: 99 }, (_, i) => unit(i + 1));
+    const { source, batch, load } = setup(units, 2);
+    let running = 0, peak = 0;
+    const real = batch.getMockImplementation()!;
+    batch.mockImplementation(async (req, signal) => {
+      peak = Math.max(++running, peak);
+      if (req.unitRefnos[0] === '24384_1') await new Promise(resolve => setTimeout(resolve, 10));
+      const result = await real(req, signal);
+      running--;
+      return result;
+    });
+    source.confirm();
+    const frame = await load();
+    expect(peak).toBe(2);
+    expect([...frame.units.keys()]).toEqual(units.map(item => item.unitRefno));
+  });
+});
+
+describe('初次渐进几何', () => {
+  it('确认前零请求，分批交付一次且只缓存完整结果，后续切换不分批', async () => {
+    const { source, historyManifest, queryHistoryGeometry } = fixture();
+    const initial = await historyManifest({ ...target, sesno: 1 });
+    historyManifest.mockImplementation(async req => ({ ...initial, sesno: req.sesno,
+      units: Array.from({ length: 53 }, (_, i) => ({ ...unit(i + 200), reuseBase: false })) }));
+    const signal = new AbortController().signal;
+    const emitted: string[] = [];
+    const batch = vi.fn(async (part: { units: Map<string, unknown> }) => {
+      expect(source.cached).toBe(0);
+      emitted.push(...part.units.keys());
+    });
+    await expect(source.load(1, null, signal, vi.fn(), false, batch)).rejects.toBeInstanceOf(ConfirmReplay);
+    expect(queryHistoryGeometry).not.toHaveBeenCalled();
+    source.confirm();
+    const shown = await source.load(1, null, signal, vi.fn(), false, batch);
+    expect(shown.metrics?.batches).toBeGreaterThan(1);
+    expect(new Set(emitted)).toEqual(new Set(shown.units.keys()));
+    expect(emitted).toHaveLength(53);
+    expect(queryHistoryGeometry).toHaveBeenCalledTimes(53);
+    batch.mockClear();
+    await source.load(2, shown, signal, vi.fn(), false, batch);
+    expect(batch).not.toHaveBeenCalled();
+  });
+  it('首批取消时没有完整缓存和后续请求', async () => {
+    const { source, historyManifest, queryHistoryGeometry } = fixture();
+    const initial = await historyManifest({ ...target, sesno: 1 });
+    historyManifest.mockResolvedValue({ ...initial, sesno: 1, units: Array.from({ length: 53 }, (_, i) => unit(i + 1)) });
+    source.confirm();
+    const controller = new AbortController();
+    const batch = vi.fn(async () => controller.abort());
+    await expect(source.load(1, null, controller.signal, vi.fn(), false, batch)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(source.cached).toBe(0);
+    expect(batch).toHaveBeenCalledOnce();
+    expect(queryHistoryGeometry.mock.calls.length).toBeLessThan(53);
+  });
 });

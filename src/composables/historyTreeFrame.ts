@@ -4,7 +4,7 @@ import type { HistoryManifest, HistoryTree, ModelVersionSource } from '@/model-s
 
 export type HistoryTreeFrame = {
   source: ModelVersionSource;
-  manifest: HistoryManifest;
+  manifest: Pick<HistoryManifest, 'dbnum' | 'sesno' | 'refno' | 'revision' | 'exists'> & Partial<HistoryManifest>;
   tree?: HistoryTree;
   pause: () => void;
   drill?: (node: HistoryTree['nodes'][number]) => Promise<void>;
@@ -14,6 +14,6 @@ export type HistoryTreeFrame = {
   keys?: import('@/model-source/ports').HistoryChangeKey[];
 };
 
-// Only publish frames already committed to the viewer. The scrub cursor can
-// be ahead of it while a drag, request or upload is pending.
+// The first preview has no authoritative changes or subtree totals. During
+// later seeks the tree stays with the last frame committed to the viewer.
 export const historyTreeFrame = shallowRef<HistoryTreeFrame | null>(null);
